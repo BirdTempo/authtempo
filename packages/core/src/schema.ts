@@ -1804,7 +1804,16 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
     unique: [["path"]],
     // rootId: each end of a subtree, because startsWith on path uses no index. parentId: the
     // children of one grant. userId and rootClientId: the live roots of one user for one client.
-    // clientId: the client delete. expiresAt: the sweep.
-    indexes: [["rootId"], ["parentId"], ["userId", "rootClientId"], ["clientId"], ["expiresAt"]],
+    // clientId: the client delete. rootClientId alone: the client delete, a fixed end of the
+    // grants of a client, and the idle client sweep. These reads have no userId, so the index on
+    // userId and rootClientId cannot serve them (ruling T10-R2). expiresAt: the sweep.
+    indexes: [
+      ["rootId"],
+      ["parentId"],
+      ["userId", "rootClientId"],
+      ["clientId"],
+      ["rootClientId"],
+      ["expiresAt"],
+    ],
   },
 };

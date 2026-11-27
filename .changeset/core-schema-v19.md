@@ -2,7 +2,7 @@
 "@authtempo/core": minor
 ---
 
-Move the schema to version 19. The new table `agentGrant` holds the agent grants of one consent as a tree. It has a unique `path`. It has indexes on `rootId`, `parentId`, `clientId`, `expiresAt`, and on `userId` with `rootClientId`. The refresh token gets the column `grantId` and an index on it. The new column is nullable, so an old row stays valid. The account delete removes the agent grants of the user.
+Move the schema to version 19. The new table `agentGrant` holds the agent grants of one consent as a tree. It has a unique `path`. It has indexes on `rootId`, `parentId`, `clientId`, `rootClientId`, `expiresAt`, and on `userId` with `rootClientId`. The refresh token gets the column `grantId` and an index on it. The new column is nullable, so an old row stays valid. The account delete removes the agent grants of the user.
 
 Add the config key `agents`. It is on when `oauth` is on, and `agents: false` removes it. `accessTtlMinutes` is 1 to 15, default 5. `maxDepth` is 1 to 5, default 3. `maxLifeHours` is 1 to 720, default 24. `dpop` is `"required"` or `"when-offered"`, default `"when-offered"`. `budget` is true by default. An `agents` object with `oauth` off throws a `ConfigError`, and so do `agents: null` and each other key. Core exports the types `AgentsConfig` and `AgentGrantRow`.
 

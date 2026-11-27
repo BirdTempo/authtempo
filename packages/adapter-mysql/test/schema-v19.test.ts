@@ -104,7 +104,7 @@ describe("the 0007 text of schema version 19 (plan 14a)", () => {
 
 for (const server of MYSQL_SERVERS) {
   describe(`schema version 19 on MySQL ${server.version} (plan 14a)`, () => {
-    it("makes ta_agent_grant with the unique key on path and the five keys on a fresh database", async () => {
+    it("makes ta_agent_grant with the unique key on path and the six keys on a fresh database", async () => {
       db = await freshDatabase(server);
       expect(await versionOf(db.pool)).toBe("19");
       expect(await columnsOf(db.pool, "ta_agent_grant")).toEqual(AGENT_GRANT_COLUMNS);
@@ -118,6 +118,7 @@ for (const server of MYSQL_SERVERS) {
         "ix_ta_agent_grant__client_id (client_id)",
         "ix_ta_agent_grant__expires_at (expires_at)",
         "ix_ta_agent_grant__parent_id (parent_id)",
+        "ix_ta_agent_grant__root_client_id (root_client_id)",
         "ix_ta_agent_grant__root_id (root_id)",
         "ix_ta_agent_grant__user_id__root_client_id (user_id,root_client_id)",
         "ix_ta_oauth_token__grant_id (grant_id)",

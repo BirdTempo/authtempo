@@ -705,6 +705,7 @@ model TaAgentGrant {
   @@index([parentId], map: "ix_ta_agent_grant__parent_id")
   @@index([userId, rootClientId], map: "ix_ta_agent_grant__user_id__root_client_id")
   @@index([clientId], map: "ix_ta_agent_grant__client_id")
+  @@index([rootClientId], map: "ix_ta_agent_grant__root_client_id")
   @@index([expiresAt], map: "ix_ta_agent_grant__expires_at")
   @@map("ta_agent_grant")
 }

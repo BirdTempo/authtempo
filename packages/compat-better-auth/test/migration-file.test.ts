@@ -1545,6 +1545,7 @@ describe("migration 0016 (plan 14a)", () => {
       "ix_ta_agent_grant__client_id (client_id)",
       "ix_ta_agent_grant__expires_at (expires_at)",
       "ix_ta_agent_grant__parent_id (parent_id)",
+      "ix_ta_agent_grant__root_client_id (root_client_id)",
       "ix_ta_agent_grant__root_id (root_id)",
       "ix_ta_agent_grant__user_id__root_client_id (user_id, root_client_id)",
       "ux_ta_agent_grant__path unique (path)",

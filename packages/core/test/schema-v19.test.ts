@@ -79,7 +79,7 @@ describe("schema version 19 (plan 14a)", () => {
     expect(SCHEMA_VERSION).toBe(19);
   });
 
-  it("model: agentGrant has the 23 fields of the contract, one unique key, and five indexes", () => {
+  it("model: agentGrant has the 23 fields of the contract, one unique key, and six indexes", () => {
     const string = { type: "string" };
     const nullString = { type: "string", nullable: true };
     const integer = { type: "integer" };
@@ -116,6 +116,7 @@ describe("schema version 19 (plan 14a)", () => {
       ["parentId"],
       ["userId", "rootClientId"],
       ["clientId"],
+      ["rootClientId"],
       ["expiresAt"],
     ]);
   });

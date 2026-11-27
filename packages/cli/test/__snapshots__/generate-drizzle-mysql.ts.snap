@@ -800,6 +800,7 @@ export const taAgentGrant = mysqlTable(
     index("ix_ta_agent_grant__parent_id").on(t.parentId),
     index("ix_ta_agent_grant__user_id__root_client_id").on(t.userId, t.rootClientId),
     index("ix_ta_agent_grant__client_id").on(t.clientId),
+    index("ix_ta_agent_grant__root_client_id").on(t.rootClientId),
     index("ix_ta_agent_grant__expires_at").on(t.expiresAt),
   ],
 );

@@ -101,8 +101,8 @@ describe("schemaDdl (plan 12g)", () => {
     // the index of user on isAnonymous and createdAt (ruling 25 H1).
     // Version 17 (plan 13a) adds 3 models with 5 named keys. Version 18 (plan 13b) adds the
     // audit index on organizationId and id, and 3 indexes on expiryNoticeAt. Version 19 (plan
-    // 14a) adds agentGrant with 6 named keys, and the index of oauthToken on grantId.
-    expect(want).toHaveLength(83);
+    // 14a) adds agentGrant with 7 named keys, and the index of oauthToken on grantId.
+    expect(want).toHaveLength(84);
     for (const d of DIALECTS) {
       const have = ddlKeys(d);
       expect({ dialect: d.name, keys: have }).toEqual({ dialect: d.name, keys: want });
