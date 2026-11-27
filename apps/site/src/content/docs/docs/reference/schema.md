@@ -163,6 +163,13 @@ Version 18 comes from the `0018_schema_v18` migration of D1 and Postgres, from `
 
 A row of version 17 reads null in each new column. A SAML connection gets its certificate end and its notice date at its next sign-in or its next certificate write. A SCIM token gets its notice date at its next SCIM call. A setup link of version 17 gets no notice. Until the fill, the sweep sends no notice for that row. An audit row of version 17 keeps a null `organizationId`, so the organization audit starts at version 18 and holds no older row.
 
+Version 19 comes from the `0019_schema_v19` migration of D1 and Postgres, from `0007_schema_v19` on MySQL, and from `0016_compat_schema_v19` in the compatibility package. It adds the table `ta_agent_grant` and the column `grant_id` of `ta_oauth_token`. The migration changes no row.
+
+| Field | Column | Type | What it holds |
+| --- | --- | --- | --- |
+| `agentGrant` | `ta_agent_grant` | table | One agent grant of a consent tree. A unique index on `path`, and indexes on `root_id`, `parent_id`, (`user_id`, `root_client_id`), `client_id`, and `expires_at`. No column has a default: core writes each field. On MySQL, `path` is `VARCHAR(150)` ascii, the width of five grant ids. |
+| `oauthToken.grantId` | `ta_oauth_token.grant_id` | string, nullable | The agent grant of a refresh row, with an index. Null on a plain grant and on each row from before version 19. |
+
 The counts are `integer` on Postgres, as every count of core is, except the passkey `counter` and the TOTP `lastStep`.
 
 The table prefix `ta_` and the advisory lock names keep the old product name tempo-auth for compatibility. A change needs a migration.
@@ -284,6 +291,7 @@ The compatibility package keeps the tables of Better Auth 1.7. It adds columns t
 | `0013_compat_schema_v16` | `taProved` on `session`, which holds `proved`. NOT NULL with the default false. The fill sets true on each session whose user has a verified address. A placeholder address of Better Auth counts as no address. The text names the session and user tables, so tables with other names take the text of `compatMigration0013Sql`. |
 | `0014_compat_schema_v17` | The three tables of version 17, and the columns that version 17 adds to `ta_sso_connection`, `ta_sso_domain`, and `ta_scim_token`, with the same defaults. The text names `ta_` tables only, so it is the same for every naming. |
 | `0015_compat_schema_v18` | No table. The columns and indexes that version 18 adds to `ta_operator_audit`, `ta_sso_connection`, `ta_scim_token`, and `ta_sso_setup_link`. Each new column is nullable with no default. The text names `ta_` tables only, so it is the same for every naming. |
+| `0016_compat_schema_v19` | The table `ta_agent_grant` of version 19, and `grant_id` on `ta_oauth_token`, nullable with no default. The text names `ta_` tables only, so it is the same for every naming. |
 
 On D1, a database made by a Better Auth older than 1.7 uses the folder `d1-before-1.7`. [Better Auth compatibility](/docs/reference/compat-better-auth/) tells the rest.
 

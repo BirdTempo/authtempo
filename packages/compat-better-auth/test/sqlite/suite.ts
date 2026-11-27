@@ -41,6 +41,8 @@ const ALL_NAMES = [
   "0014_compat_schema_v17",
   // Plan 13b: core's schema version 18.
   "0015_compat_schema_v18",
+  // Plan 14a: core's schema version 19.
+  "0016_compat_schema_v19",
 ];
 
 const shippedD1 = (name: string) =>
@@ -124,8 +126,8 @@ export async function sqliteCompatSuite(kind: string, open: () => OpenSqlite): P
       expect(firstRun).toEqual(ALL_NAMES);
       expect(await compat().migrate()).toEqual([]);
       expect(await metaRows(main)).toEqual([
-        { key: "compat_better_auth", value: "15" },
-        { key: "schema_version", value: "18" },
+        { key: "compat_better_auth", value: "16" },
+        { key: "schema_version", value: "19" },
       ]);
       const record = await main.driver.db.prepare("SELECT name FROM ta_migrations").all();
       expect(record.results.map((r) => r.name)).toEqual(ALL_NAMES);
@@ -222,8 +224,8 @@ export async function sqliteCompatSuite(kind: string, open: () => OpenSqlite): P
             .first("name"),
         ).toBe("ux_account__issuer__account_id");
         expect(await metaRows(old)).toEqual([
-          { key: "compat_better_auth", value: "15" },
-          { key: "schema_version", value: "18" },
+          { key: "compat_better_auth", value: "16" },
+          { key: "schema_version", value: "19" },
         ]);
         // The two 0010 variants make other team tables (12g fix wave, ledger
         // line 49). "before-1.7" makes them in the 1.4.21 form, then adds
@@ -257,8 +259,8 @@ export async function sqliteCompatSuite(kind: string, open: () => OpenSqlite): P
         const s = betterAuthSchemaStorage({ dialect: "sqlite", driver: d1Flow.driver });
         expect(await s.migrate()).toEqual(ALL_NAMES.slice(2));
         expect(await metaRows(d1Flow)).toEqual([
-          { key: "compat_better_auth", value: "15" },
-          { key: "schema_version", value: "18" },
+          { key: "compat_better_auth", value: "16" },
+          { key: "schema_version", value: "19" },
         ]);
         await expect(s.storage.findOne("user", [eq("id", "x")])).resolves.toBeNull();
       } finally {

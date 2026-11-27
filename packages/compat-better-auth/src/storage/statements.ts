@@ -272,6 +272,10 @@ export const CORE_TABLE_MODELS: ReadonlySet<ModelName> = new Set<ModelName>([
   "ssoSetupLink",
   "ssoTestRun",
   "ssoSetupSession",
+  // Plan 14a Task 1: core's own table of schema version 19. Better Auth has no
+  // agent grant, so no Better Auth table is read or written. Compat migration
+  // 0016 creates it.
+  "agentGrant",
 ]);
 
 function withCoreTables(st: CompatStatements, dialect: "postgres" | "sqlite"): CompatStatements {

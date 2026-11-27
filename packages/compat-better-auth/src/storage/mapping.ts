@@ -162,6 +162,9 @@ export type MappedModel = Exclude<
   | "ssoSetupLink"
   | "ssoTestRun"
   | "ssoSetupSession"
+  // Plan 14a Task 1: core's own table of schema version 19. Better Auth has no
+  // agent grant. Compat migration 0016 creates it.
+  | "agentGrant"
 >;
 
 export const MAPPING: { [M in MappedModel]: ModelMap<M> } = {

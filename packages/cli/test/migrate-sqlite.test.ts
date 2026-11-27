@@ -54,6 +54,7 @@ const CORE = [
   "0016_schema_v16",
   "0017_schema_v17",
   "0018_schema_v18",
+  "0019_schema_v19",
 ];
 
 /** The CLI's own libSQL server (ruling 1 of plan 12g, map point 15). */
@@ -117,7 +118,7 @@ describe("authtempo migrate --target sqlite (plan 12g Task 6)", () => {
       tables: "core",
       dryRun: false,
       before: null,
-      after: 18,
+      after: 19,
       pending: CORE,
       applied: CORE,
       copied: [],
@@ -129,8 +130,8 @@ describe("authtempo migrate --target sqlite (plan 12g Task 6)", () => {
     const again = migrateFile(["--json"]);
     expect(again.status, again.stderr).toBe(0);
     expect(JSON.parse(again.stdout)).toMatchObject({
-      before: 18,
-      after: 18,
+      before: 19,
+      after: 19,
       pending: [],
       applied: [],
     });
@@ -235,25 +236,25 @@ describe("authtempo migrate --target sqlite (plan 12g Task 6)", () => {
   it("stops on a newer database before any write", () => {
     expect(migrateFile().status).toBe(0);
     const db = new DatabaseSync(file);
-    db.exec(readFileSync(join(PKG, "test/fixtures/sqlite/0019_future.sql"), "utf8"));
+    db.exec(readFileSync(join(PKG, "test/fixtures/sqlite/0020_future.sql"), "utf8"));
     const before = db.prepare("SELECT name, applied_at FROM ta_migrations ORDER BY name").all();
     db.close();
     const r = migrateFile();
     expect(r.status).toBe(2);
     expect(r.stdout).toBe("");
     expect(linesOf(r.stderr).at(-1)).toBe(
-      "stopped: the database is at version 19; this CLI knows version 18; use a newer CLI",
+      "stopped: the database is at version 20; this CLI knows version 19; use a newer CLI",
     );
     const after = new DatabaseSync(file);
     try {
       expect(
         after.prepare("SELECT name, applied_at FROM ta_migrations ORDER BY name").all(),
       ).toEqual(before);
-      // The 18 core files and the future fixture.
-      expect(before).toHaveLength(19);
+      // The 19 core files and the future fixture.
+      expect(before).toHaveLength(20);
       expect(
         after.prepare("SELECT value FROM ta_meta WHERE key = 'schema_version'").get()?.value,
-      ).toBe("19");
+      ).toBe("20");
     } finally {
       after.close();
     }
@@ -306,14 +307,14 @@ describe("authtempo migrate --target sqlite (plan 12g Task 6)", () => {
     );
     try {
       expect(r.status, r.stderr).toBe(0);
-      expect(JSON.parse(r.stdout)).toMatchObject({ before: null, after: 18, applied: CORE });
+      expect(JSON.parse(r.stdout)).toMatchObject({ before: null, after: 19, applied: CORE });
       expect(linesOf(r.stderr)[0]).toBe(`connecting to ${LIBSQL_URL.replace(/^\w+:\/\//, "")}`);
       for (const line of [...linesOf(r.stdout), ...linesOf(r.stderr)]) {
         expect(line).not.toContain(token);
         expect(line).not.toContain(query);
       }
       const rs = await client.execute("SELECT value FROM ta_meta WHERE key = 'schema_version'");
-      expect(rs.rows[0]?.value).toBe("18");
+      expect(rs.rows[0]?.value).toBe("19");
     } finally {
       client.close();
     }
@@ -344,7 +345,7 @@ describe("authtempo check --target sqlite (plan 12g Task 6)", () => {
       id: "schema_version",
       status: "pass",
       code: null,
-      detail: "the database is at version 18",
+      detail: "the database is at version 19",
     });
     expect(result(report, "schema_shape")).toEqual({
       id: "schema_shape",

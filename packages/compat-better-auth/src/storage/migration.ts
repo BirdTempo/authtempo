@@ -1540,6 +1540,97 @@ export function compatMigration0015Sql(dialect: "postgres" | "sqlite"): string {
   ].join("\n")}\n`;
 }
 
+export const MIGRATION_0016_NAME = "0016_compat_schema_v19";
+
+/** The core statements of migration 0016, by dialect: core 0019's text for the agent grants. */
+const COMPAT_0016_CORE: Readonly<Record<"postgres" | "sqlite", string>> = {
+  postgres: `ALTER TABLE ta_oauth_token ADD COLUMN grant_id text;
+CREATE INDEX ix_ta_oauth_token__grant_id ON ta_oauth_token (grant_id);
+CREATE TABLE ta_agent_grant (
+  id text PRIMARY KEY,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  root_id text NOT NULL,
+  parent_id text,
+  path text NOT NULL,
+  depth integer NOT NULL,
+  user_id text NOT NULL,
+  client_id text NOT NULL,
+  root_client_id text NOT NULL,
+  agent_name text NOT NULL,
+  purpose text NOT NULL,
+  scopes jsonb NOT NULL,
+  resource text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  ended_at timestamptz,
+  end_reason text,
+  ended_by text,
+  dpop_jkt text,
+  units_total integer,
+  units_left integer,
+  per_minute integer,
+  children integer NOT NULL
+);
+CREATE UNIQUE INDEX ux_ta_agent_grant__path ON ta_agent_grant (path);
+CREATE INDEX ix_ta_agent_grant__root_id ON ta_agent_grant (root_id);
+CREATE INDEX ix_ta_agent_grant__parent_id ON ta_agent_grant (parent_id);
+CREATE INDEX ix_ta_agent_grant__user_id__root_client_id ON ta_agent_grant (user_id, root_client_id);
+CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
+CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);`,
+  sqlite: `ALTER TABLE ta_oauth_token ADD COLUMN grant_id TEXT;
+CREATE INDEX ix_ta_oauth_token__grant_id ON ta_oauth_token (grant_id);
+CREATE TABLE ta_agent_grant (
+  id TEXT PRIMARY KEY NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  root_id TEXT NOT NULL,
+  parent_id TEXT,
+  path TEXT NOT NULL,
+  depth INTEGER NOT NULL,
+  user_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  root_client_id TEXT NOT NULL,
+  agent_name TEXT NOT NULL,
+  purpose TEXT NOT NULL,
+  scopes TEXT NOT NULL,
+  resource TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  ended_at INTEGER,
+  end_reason TEXT,
+  ended_by TEXT,
+  dpop_jkt TEXT,
+  units_total INTEGER,
+  units_left INTEGER,
+  per_minute INTEGER,
+  children INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX ux_ta_agent_grant__path ON ta_agent_grant (path);
+CREATE INDEX ix_ta_agent_grant__root_id ON ta_agent_grant (root_id);
+CREATE INDEX ix_ta_agent_grant__parent_id ON ta_agent_grant (parent_id);
+CREATE INDEX ix_ta_agent_grant__user_id__root_client_id ON ta_agent_grant (user_id, root_client_id);
+CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
+CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);`,
+};
+
+/**
+ * Migration 0016 (plan 14a): core's schema version 19, the agent grants.
+ * Core 19 adds the model `agentGrant` and the field `grantId` of
+ * `oauthToken`. Better Auth has no agent grant, so `agentGrant` is core's own
+ * table in this database (`CORE_TABLE_MODELS`), as `oauthToken` is. So the
+ * text is the statements of core 0019, as 0015 holds core 0018. `grant_id` is
+ * nullable with no default, so a refresh row of compat 15 reads a null
+ * `grantId`. No column of `ta_agent_grant` has a default. The text changes
+ * no row, and it names `ta_` tables only, so it is the same for every naming
+ * and for both D1 variants. Append-only.
+ */
+export function compatMigration0016Sql(dialect: "postgres" | "sqlite"): string {
+  return `${[
+    COMPAT_0016_CORE[dialect],
+    "UPDATE ta_meta SET value = '19' WHERE key = 'schema_version';",
+    "UPDATE ta_meta SET value = '16' WHERE key = 'compat_better_auth';",
+  ].join("\n")}\n`;
+}
+
 /**
  * The names of the compat migrations, in order (plan 11c). Each name is the
  * file name, without `.sql`, under `migrations/d1/` and
@@ -1562,6 +1653,7 @@ export const COMPAT_MIGRATION_NAMES: readonly string[] = [
   MIGRATION_0013_NAME,
   MIGRATION_0014_NAME,
   MIGRATION_0015_NAME,
+  MIGRATION_0016_NAME,
 ];
 
 /**
@@ -1586,6 +1678,7 @@ const POSTGRES_TEXTS: readonly ((names: Names) => string)[] = [
   (names) => compatMigration0013Sql("postgres", names),
   () => compatMigration0014Sql("postgres"),
   () => compatMigration0015Sql("postgres"),
+  () => compatMigration0016Sql("postgres"),
 ];
 if (POSTGRES_TEXTS.length !== COMPAT_MIGRATION_NAMES.length)
   throw new Error(
@@ -1637,6 +1730,8 @@ const SQLITE_TEXTS: readonly ((names: Names, variant: SqliteVariant) => string)[
   () => compatMigration0014Sql("sqlite"),
   // Plan 13b: core's schema version 18, the same text for both variants.
   () => compatMigration0015Sql("sqlite"),
+  // Plan 14a: core's schema version 19, the same text for both variants.
+  () => compatMigration0016Sql("sqlite"),
 ];
 if (SQLITE_TEXTS.length !== COMPAT_MIGRATION_NAMES.length)
   throw new Error(
