@@ -463,6 +463,34 @@ describe("an agent token at auth.caller and at introspection (plan 14a Task 8)",
     }
   });
 
+  it("T12-R4: a token with purpose or act and no gid answers null, not a plain caller", async () => {
+    const { h, u, t } = await rootWorld();
+    const rs = await resourceServer(h);
+    const claims = claimsOf(t.access_token);
+    const signed = (over: Record<string, unknown>) =>
+      signToken(h.config, ACCESS_TOKEN_TYPE, { ...claims, jti: crypto.randomUUID(), ...over });
+    // The control: a plain user token passes, with no agent.
+    expect(await h.auth.caller(atResource(u.access_token))).toMatchObject({
+      kind: "oauth",
+      agent: null,
+    });
+    for (const over of [
+      { gid: undefined },
+      { gid: undefined, act: undefined },
+      { gid: undefined, purpose: undefined },
+    ]) {
+      const token = await signed(over);
+      expect({ over, caller: await h.auth.caller(atResource(token)) }).toEqual({
+        over,
+        caller: null,
+      });
+      expect({ over, body: await introspected(h, rs, token) }).toEqual({
+        over,
+        body: { active: false },
+      });
+    }
+  });
+
   it("M2: a forged aud of another resource, a scope outside the grant, or a bound grant token with no cnf answers null", async () => {
     // Two resources, so the other aud is still one of oauth.resources and the grant row must refuse it.
     const { h, t } = await rootWorld({

@@ -323,6 +323,8 @@ describe("the agent claim rule equals the engine's rule (plan 14a Task 12, CR15)
       { purpose: undefined },
       { purpose: 42 },
       { purpose: null },
+      // M2: an empty purpose. Core refuses it at the row compare, the verifier offline.
+      { purpose: "" },
       { act: undefined },
       { act: null },
       { act: gid },
@@ -340,16 +342,18 @@ describe("the agent claim rule equals the engine's rule (plan 14a Task 12, CR15)
       });
   });
 
-  it("refuses a purpose or an act with no gid: core never signs one (one-sided, see the Task 12 report)", async () => {
+  it("T12-R4: refuses a purpose or an act with no gid in both copies: core never signs one", async () => {
     const { server, signed, v } = await agentWorld();
     for (const over of [
       { gid: undefined },
       { gid: undefined, act: undefined },
       { gid: undefined, purpose: undefined },
-    ]) {
-      const r = await agentAnswers(server, v, await signed(over));
-      expect({ over, verifier: r.verifier }).toEqual({ over, verifier: false });
-    }
+    ])
+      expect({ over, ...(await agentAnswers(server, v, await signed(over))) }).toEqual({
+        over,
+        engine: false,
+        verifier: false,
+      });
   });
 
   it("the tool name rule of the guard equals the tool rule of the use check", () => {
@@ -365,6 +369,9 @@ describe("the agent claim rule equals the engine's rule (plan 14a Task 12, CR15)
       "a‮b",
       "a​b",
       "a‍b",
+      // M3: a paragraph separator (refused) and the zero-width non-joiner (allowed).
+      "a b",
+      "a‌b",
       "\ud800",
       "a�b",
       "Grüße 🙂",

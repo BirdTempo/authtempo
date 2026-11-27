@@ -908,11 +908,14 @@ export type ResolvedAccess =
  * empty, `purpose` is a string, and the outer actor of `act` is the grant
  * and the token's client (RFC 8693 section 4.1, read 2026-11-27). The claims
  * are signed, so another shape never comes from core: it is no token.
+ * Core writes `purpose` and `act` only with `gid`. So either one with no
+ * `gid` is no token, never a plain token with no use check (ruling T12-R4,
+ * as `@authtempo/verify` reads it). The check reads no storage.
  */
 function agentClaims(
   p: Record<string, unknown>,
 ): { gid: string; purpose: string } | null | undefined {
-  if (p.gid === undefined) return null;
+  if (p.gid === undefined) return p.purpose === undefined && p.act === undefined ? null : undefined;
   const { gid, purpose, act } = p;
   if (typeof gid !== "string" || gid.length === 0 || typeof purpose !== "string") return undefined;
   if (typeof act !== "object" || act === null) return undefined;
