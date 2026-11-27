@@ -56,6 +56,7 @@ async function grantedBrowser() {
     id: "token-1",
     tokenHash: "h1",
     familyId: "family-1",
+    grantId: null,
     userId,
     clientId,
     scopes: ["openid", "offline_access"],
