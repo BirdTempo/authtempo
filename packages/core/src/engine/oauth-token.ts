@@ -25,7 +25,7 @@ import type {
 import { hasAddress, provedAccount } from "./address.js";
 // A cycle of modules: agent-delegate.ts imports this file too. Each side reads the other only inside a function.
 import { type ActClaim, actOf } from "./agent-delegate.js";
-import { endGrants, grantLive } from "./agent-grants.js";
+import { endGrants, endTreesOf, grantLive } from "./agent-grants.js";
 import {
   entryOfIssuer,
   issuerOf,
@@ -673,10 +673,52 @@ async function revokeReusedCode(config: ResolvedConfig, valueHash: string): Prom
   if (row && row.consumedAt !== null) await revokeFamily(config, row.id);
 }
 
-/** A spent refresh token presented again: someone holds a copy. The whole family goes. */
+/**
+ * A spent refresh token presented again: someone holds a copy. The whole
+ * family goes, and the agent grants that hang on it (plan 14a Task 10, R6).
+ * A plain row ends each tree of its user and client, the client of the
+ * consent. A row of a grant ends that grant and each grant below it. The
+ * end runs before and again after the family end (R18), as the holder
+ * revoke does, and one `agents.end` holds the count of both runs. No
+ * transaction holds two calls here, so no lock order applies (CR16).
+ */
 async function reuse(config: ResolvedConfig, row: OAuthTokenRow): Promise<OAuthResult<never>> {
+  const end = await reuseEnd(config, row);
+  let count = await end();
   await revokeFamily(config, row.familyId);
+  count += await end();
+  if (count > 0) config.observe.emit({ name: "agents.end", reason: "reuse", count });
   return oauthFail("invalid_grant");
+}
+
+/**
+ * The tree end of a reuse of `row`: none with `agents` off. A row of a grant
+ * reads its grant (one read). A grant of another user or client than the
+ * row's is no grant of this family: core never writes such a row. A grant
+ * past its `expiresAt` ended by its life, and each grant below it too, so
+ * the end leaves it (review M1 of Task 8).
+ */
+async function reuseEnd(
+  config: ResolvedConfig,
+  row: OAuthTokenRow,
+): Promise<() => Promise<number>> {
+  const none = () => Promise.resolve(0);
+  if (config.agents === null) return none;
+  const at = { reason: "reuse" as const, at: config.clock.now() };
+  if (row.grantId === null)
+    return () => endTreesOf(config.storage, { userId: row.userId, rootClientId: row.clientId }, at);
+  const grant = await config.storage.findOne("agentGrant", [
+    { field: "id", op: "eq", value: row.grantId },
+  ]);
+  if (
+    !grant ||
+    grant.userId !== row.userId ||
+    grant.clientId !== row.clientId ||
+    !grantLive(grant, at.at)
+  )
+    return none;
+  return () =>
+    endGrants(config.storage, { rootId: grant.rootId, path: grant.path }, { ...at, by: null });
 }
 
 /**

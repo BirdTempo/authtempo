@@ -1,8 +1,9 @@
 import type { ResolvedConfig } from "../config.js";
 import { sha256Hex } from "../primitives/crypto.js";
 import { idTime, newId } from "../primitives/ids.js";
-import type { OAuthTokenRow } from "../schema.js";
+import type { AgentEndReason, OAuthTokenRow } from "../schema.js";
 import { type StorageAdapter, StorageError, type Where } from "../storage/port.js";
+import { endTreesOf } from "./agent-grants.js";
 import { oauthOf } from "./oauth-result.js";
 
 /**
@@ -87,16 +88,66 @@ export async function revokeFamily(config: ResolvedConfig, familyId: string): Pr
 }
 
 /**
+ * One end of the agent trees of a user, or of a user and one client of
+ * consent (plan 14a Task 10). `count` is the count of rows that the end
+ * ended so far, over both runs.
+ */
+export interface TreeEnd {
+  where: { userId: string; rootClientId?: string };
+  reason: AgentEndReason;
+  count: number;
+}
+
+/**
  * The families that a transaction deletes, to end after its commit (ruling
  * 43 of plan 12e). `scopes` holds each delete's where, so a second read
  * after the commit finds a family that a parallel request wrote meanwhile.
+ * `trees` holds each end of the agent trees in the transaction, so
+ * `endFamilies` runs it again after the commit (ruling R18 of plan 14a).
  */
 export interface FamilyEnds {
   scopes: Where<"oauthToken">[][];
   ids: Set<string>;
+  trees: TreeEnd[];
 }
 
-export const familyEnds = (): FamilyEnds => ({ scopes: [], ids: new Set() });
+export const familyEnds = (): FamilyEnds => ({ scopes: [], ids: new Set(), trees: [] });
+
+/**
+ * The worst calls of one end of the agent trees, in D1 statements. In the
+ * transaction: 2, the undo read and the update. After the commit, the
+ * second run of `endFamilies`: 1. So a call budget keeps 3. With `agents`
+ * off: 0 and 0, so a deployment with no agents keeps the pages and the
+ * budgets of before plan 14a. Measured on the D1 binding, 2026-11-27: a ban
+ * with a reserve of 2 ended the request at query 51.
+ */
+export const treeEndCalls = (config: ResolvedConfig): { inTx: number; after: number } =>
+  config.agents === null ? { inTx: 0, after: 0 } : { inTx: 2, after: 1 };
+
+/** The calls that a budget keeps for one end of the agent trees: both runs. */
+export const treeEndReserve = (config: ResolvedConfig): number => {
+  const calls = treeEndCalls(config);
+  return calls.inTx + calls.after;
+};
+
+/**
+ * Inside a transaction, after its writes of `oauthToken` rows: ends the
+ * agent trees of `where` in one update (`endTreesOf`), and notes the end in
+ * `ends` for its second run after the commit. The refresh rows come first,
+ * because the lock order of plan 14a is `oauthToken` before `agentGrant`
+ * (CR16). With `agents` off the call sends nothing: no grant serves then.
+ */
+export async function endTreesIn(
+  tx: StorageAdapter,
+  config: ResolvedConfig,
+  ends: FamilyEnds,
+  where: TreeEnd["where"],
+  reason: AgentEndReason,
+): Promise<void> {
+  if (config.agents === null) return;
+  const count = await endTreesOf(tx, where, { reason, at: config.clock.now() });
+  ends.trees.push({ where, reason, count });
+}
 
 /**
  * Inside a transaction: notes the families of the rows of `where`, then
@@ -119,10 +170,30 @@ export async function deleteFamilies(
  * flight still sees its spent row until the commit. So it can write a new
  * row that the delete did not see. The mark of `revokeFamily` commits
  * before its own delete, so its argument covers that row too.
+ *
+ * Then each end of `ends.trees` runs again (ruling R18 of plan 14a), and
+ * emits one `agents.end` with the count of both runs, when it is above 0.
+ * The trees come after the families. A root of a delegation stays long only
+ * while its read after the insert finds a live plain family (T5-R2). When
+ * that read found a family that `revokeFamily` deletes here, the root
+ * committed before this delete, so the second run sees it. The second run
+ * also runs when a family end throws, and the throw then passes on.
  */
 export async function endFamilies(config: ResolvedConfig, ends: FamilyEnds): Promise<void> {
-  for (const where of ends.scopes)
-    for (const row of await config.storage.findMany("oauthToken", where))
-      ends.ids.add(row.familyId);
-  for (const id of ends.ids) await revokeFamily(config, id);
+  try {
+    for (const where of ends.scopes)
+      for (const row of await config.storage.findMany("oauthToken", where))
+        ends.ids.add(row.familyId);
+    for (const id of ends.ids) await revokeFamily(config, id);
+  } finally {
+    // The list empties first, so a second call runs and emits no end again.
+    for (const end of ends.trees.splice(0)) {
+      end.count += await endTreesOf(config.storage, end.where, {
+        reason: end.reason,
+        at: config.clock.now(),
+      });
+      if (end.count > 0)
+        config.observe.emit({ name: "agents.end", reason: end.reason, count: end.count });
+    }
+  }
 }

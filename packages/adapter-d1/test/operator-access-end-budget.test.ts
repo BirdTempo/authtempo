@@ -693,12 +693,17 @@ async function familyMarks(): Promise<number> {
  *
  * Plan 14a Task 13 fix round 1 (run of 2026-11-27, 20:20, load 6.5): the agent grant step
  * reads by `expiresAt`, 1 query in an idle sweep. It starts only while its 3 queries fit, so a
- * sweep of 48 queries or more sends none.
+ * sweep of 48 queries or more sends none. Then: 0: [50, 31, 0, [37]], 7: [50, 17, 7, [48, 24]],
+ * 20: [50, 1, 15, [48, 49]].
+ *
+ * Plan 14a Task 10 (run of 2026-11-27): the end of the agent trees takes 3 queries of the
+ * act, 2 in the transaction (the undo read and the update) and 1 after the commit. So the
+ * page ends 3 sessions fewer, or 2 families fewer, and the sweep does the rest.
  */
 const BAN_FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [50, 31, 0, [37]],
-  7: [50, 17, 7, [48, 24]],
-  20: [50, 1, 15, [48, 49]],
+  0: [50, 28, 0, [39]],
+  7: [50, 14, 7, [48, 26]],
+  20: [50, 2, 13, [48, 50, 23]],
 };
 
 describe("the OAuth families of a ban on D1 (ruling 55 of plan 12d)", () => {

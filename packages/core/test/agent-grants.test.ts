@@ -26,6 +26,7 @@ function grant(
   id: string,
   parent: AgentGrantRow | null,
   over: Partial<Omit<AgentGrantRow, "rootClientId">> = {},
+  consent?: string,
 ): AgentGrantRow {
   const clientId = over.clientId ?? parent?.clientId ?? "cl_C";
   const row: AgentGrantRow = {
@@ -36,8 +37,9 @@ function grant(
     depth: (parent?.depth ?? 0) + 1,
     userId: parent?.userId ?? "u1",
     clientId,
-    // A root holds the client of the consent. A child keeps the client of its root.
-    rootClientId: parent?.rootClientId ?? clientId,
+    // A root holds the client of the consent, or `consent` for a root that the
+    // consent client gives to another client (Task 7). A child keeps the client of its root.
+    rootClientId: parent?.rootClientId ?? consent ?? clientId,
     agentName: "sorter",
     purpose: "sort mail",
     scopes: ["read"],
@@ -310,8 +312,9 @@ describe("deleteTreesOf", () => {
       await deleteTreesOf(tx, { clientId: "cl_C" });
       return (tx.statementsSent?.() ?? 0) - before;
     });
-    // Two pages. Each page: one read, one delete of the trees, one delete of the
-    // refresh rows. The second page has fewer rows than a page, so no read follows.
+    // Two page reads by rootClientId and two by clientId: each second page has
+    // fewer rows than a page, so no read follows. Then one refresh delete and one
+    // tree delete: 2 * floor(51 / 50) + 4 (plan 14a Task 10, CR16 and CR19; 6 before).
     expect(sent).toBe(6);
 
     expect(await storage.findMany("agentGrant", [])).toEqual([other]);
@@ -330,15 +333,26 @@ describe("deleteTreesOf", () => {
     await deleteTreesOf(storage, { clientId: "cl_C" });
 
     expect(refreshLists(calls)).toEqual([rows.length]);
-    // The first page is full, so one more read finds the end.
-    expect(calls.map((c) => c.method)).toEqual(["findMany", "deleteRows", "delete", "findMany"]);
+    // Each first page is full, so one more read finds the end: 2 reads by
+    // rootClientId and 2 by clientId. Then the refresh delete and the tree delete,
+    // in that order (CR16).
+    expect(calls.map((c) => `${c.method}:${String(c.model)}`)).toEqual([
+      "findMany:agentGrant",
+      "findMany:agentGrant",
+      "findMany:agentGrant",
+      "findMany:agentGrant",
+      "delete:oauthToken",
+      "delete:agentGrant",
+    ]);
     expect(await memory.findMany("oauthToken", [])).toEqual([]);
     expect(await memory.findMany("agentGrant", [])).toEqual([]);
   });
 
   it("splits the refresh delete of a page at LIST_MAX ids", async () => {
     const memory = createMemoryAdapter();
-    // Five trees of 421 rows. The five roots sort first, so the first page holds them all.
+    // Five trees of 421 rows, 2105 rows of the client. The read takes them in pages of
+    // 50, and the five roots sort first, so the first page holds the five roots. The
+    // refresh deletes come after the last page.
     const rows = ["A", "B", "C", "D", "E"].flatMap((t) => tree(`ag_0${t}`, 20, 20));
     expect(rows.length).toBeGreaterThan(LIST_MAX);
     await seed(memory, rows);
@@ -364,9 +378,9 @@ describe("deleteTreesOf", () => {
 
     await deleteTreesOf(storage, { clientId: "cl_C" });
 
-    expect(calls.filter((c) => c.method === "deleteRows")).toEqual([
+    expect(calls.filter((c) => c.method === "delete" && c.model === "agentGrant")).toEqual([
       {
-        method: "deleteRows",
+        method: "delete",
         model: "agentGrant",
         where: [
           { field: "rootId", op: "eq", value: "ag_ER" },
@@ -377,12 +391,53 @@ describe("deleteTreesOf", () => {
     expect(await memory.findMany("agentGrant", [])).toEqual([er]);
   });
 
-  it("reads no row through rootClientId", async () => {
+  it("lock order (CR16): each refresh delete comes before each grant delete, also over two pages", async () => {
+    const memory = createMemoryAdapter();
+    const roots = Array.from({ length: AGENT_DELETE_PAGE + 1 }, (_, i) =>
+      grant(`ag_P${String(i).padStart(3, "0")}`, null),
+    );
+    // A subtree of the client below a root of client E, read on the second page.
+    const er = grant("ag_ER", null, { clientId: "cl_E" });
+    const es = grant("ag_ZS", er, { clientId: "cl_C" });
+    await seed(memory, [...roots, er, es]);
+    for (const row of [...roots, es]) await refresh(memory, `t_${row.id}`, row);
+    const { storage, calls } = recording(memory);
+
+    await deleteTreesOf(storage, { clientId: "cl_C" });
+
+    const deletes = calls
+      .filter((c) => c.method === "delete" || c.method === "deleteRows")
+      .map((c) => String(c.model));
+    expect(deletes).toEqual(["oauthToken", "agentGrant", "agentGrant"]);
+    expect(await memory.findMany("agentGrant", [])).toEqual([er]);
+    expect(await memory.findMany("oauthToken", [])).toEqual([]);
+  });
+
+  it("CR19: a root that client B holds under the consent of C goes with each row below it and their refresh rows", async () => {
+    const memory = createMemoryAdapter();
+    // C gives B a root from a user token (Task 7): clientId B, rootClientId C.
+    const br = grant("ag_BR", null, { clientId: "cl_B" }, "cl_C");
+    const br1 = grant("ag_BR1", br);
+    const br2 = grant("ag_BR2", br1, { clientId: "cl_G" });
+    // A root of B under its own consent stays.
+    const own = grant("ag_OWN", null, { clientId: "cl_B" });
+    await seed(memory, [br, br1, br2, own]);
+    for (const row of [br, br1, br2, own]) await refresh(memory, `t_${row.id}`, row);
+
+    await deleteTreesOf(memory, { clientId: "cl_C" });
+
+    expect(await memory.findMany("agentGrant", [])).toEqual([own]);
+    expect((await memory.findMany("oauthToken", [])).map((t) => t.id)).toEqual(["t_ag_OWN"]);
+  });
+
+  it("CR19: the reads go by rootClientId and by clientId, each in pages by id", async () => {
     const memory = createMemoryAdapter();
     await seed(memory, [grant("ag_R", null)]);
     const { storage, calls } = recording(memory);
     await deleteTreesOf(storage, { clientId: "cl_C" });
-    const fields = calls.flatMap((c) => (c.where as { field: string }[]).map((w) => w.field));
-    expect(fields).not.toContain("rootClientId");
+    const reads = calls
+      .filter((c) => c.method === "findMany")
+      .map((c) => (c.where as { field: string }[]).map((w) => w.field));
+    expect(reads).toEqual([["rootClientId"], ["clientId"]]);
   });
 });

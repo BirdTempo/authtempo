@@ -840,6 +840,12 @@ describe("the revoke of an agent grant by its holder (plan 14a Task 8)", () => {
     });
     for (const id of [gidOf(t), gidOf(child)])
       expect(await grantOf(h, id)).toMatchObject({ endedAt: null, endReason: null, endedBy: null });
+    // The family of the revoked refresh token still goes (P4 of plan 14a).
+    expect(
+      await h.storage.findOne("oauthToken", [
+        { field: "tokenHash", op: "eq", value: await sha256Hex(t.refresh_token ?? "") },
+      ]),
+    ).toBeNull();
     // As the other ends of core: an end that ends no row emits no agents.end.
     expect((await h.events()).filter((e) => e.name === "agents.end")).toEqual([]);
   });

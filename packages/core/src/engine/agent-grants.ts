@@ -86,70 +86,96 @@ export function endTreesOf(
 
 /**
  * Deletes the grants of a client, in the caller's transaction (ruling R23):
- * each tree whose root client is the client, and each subtree whose top row
- * the client holds. Then it deletes the refresh rows of the deleted grants.
+ * each row whose `rootClientId` is the client, and each subtree whose top row
+ * the client holds below a root of another client, with the refresh rows of
+ * those grants.
  *
- * No index has `rootClientId` alone, so the reads go through `[clientId]`.
- * A root always holds its own consent client. So each row of a tree of the
- * client is in a tree whose root the read finds, and the delete goes by
- * `rootId`. A row of the client in a tree of another client is the top of a
- * subtree: its delete goes by `rootId` and `path`.
+ * Two reads find them. The first reads by `rootClientId`: every row of a
+ * tree of the client's consent has it, also a root that another client holds
+ * (Task 7 gives client B a root under the consent of C). No index has
+ * `rootClientId` alone, so this read scans the table; it is an admin action,
+ * not a request path. The delete of those trees goes by `rootId`. The second
+ * reads by `clientId` (index `[clientId]`). A row of the client in a tree of
+ * another client is the top of a subtree: its delete goes by `rootId` and
+ * `path`.
  *
- * The reads are pages of `AGENT_DELETE_PAGE` rows by `id`. A page costs one
- * read, one delete of its trees, one delete for each subtree top, and one
- * delete of refresh rows for each `LIST_MAX` deleted grants. A page with
- * fewer rows than the page size is the last. So a client with N trees, no
- * subtree, and at most 2000 deleted grants per page costs
- * 3 * (floor(N / 50) + 1) calls, less 2 when N is a multiple of 50.
+ * The lock order of plan 14a is `oauthToken` before `agentGrant` in each
+ * transaction (CR16). So all reads come first, then every refresh delete,
+ * then every grant delete. A refresh delete of a later page after a grant
+ * delete of an earlier page would break the order. A user delete takes the
+ * refresh rows of the user and then the grants of the user, so the two
+ * transactions could then wait on each other on Postgres.
+ *
+ * The cost. Each read goes in pages of `AGENT_DELETE_PAGE` rows by `id`; a
+ * page with fewer rows than the page size is the last. So R rows of the
+ * consent of the client cost floor(R / 50) + 1 reads, and M rows that the
+ * client holds floor(M / 50) + 1 more. The first read holds each row of the
+ * trees, so only a subtree top needs a read of its rows: one each. Then one
+ * refresh delete for each `LIST_MAX` deleted grants, one tree delete for each
+ * `LIST_MAX` roots, and one delete for each subtree top. So a client with N
+ * one-row trees, no subtree, and N at most 2000 costs 2 * floor(N / 50) + 4
+ * calls, and 2 calls for N = 0. The ids of all the deleted grants stay in
+ * memory until the deletes.
  */
 export async function deleteTreesOf(
   tx: StorageAdapter,
   where: { clientId: string },
 ): Promise<void> {
+  const roots = new Set<string>();
+  const tops: AgentGrantRow[] = [];
+  const ids: string[] = [];
+  for (const row of await pagedRows(tx, "rootClientId", where.clientId)) {
+    roots.add(row.rootId);
+    ids.push(row.id);
+  }
+  for (const row of await pagedRows(tx, "clientId", where.clientId))
+    if (row.rootClientId !== where.clientId) tops.push(row);
+  if (roots.size === 0 && tops.length === 0) return;
+
+  // A subtree top below another top goes with that top. The tops sort by
+  // depth first, so an upper top comes before each top below it.
+  tops.sort((x, y) => x.depth - y.depth);
+  const kept: AgentGrantRow[] = [];
+  for (const row of tops)
+    if (!kept.some((k) => k.rootId === row.rootId && row.path.startsWith(k.path))) kept.push(row);
+  const topWhere = (top: AgentGrantRow) => [
+    { field: "rootId" as const, op: "eq" as const, value: top.rootId },
+    { field: "path" as const, op: "startsWith" as const, value: top.path },
+  ];
+
+  // The lists of `listChunks`: at most `LIST_MAX` values and `LIST_BYTES_MAX`
+  // bytes each, so each list is one statement on every store (port.ts, list rule).
+  const rootLists = listChunks([...roots]);
+  for (const top of kept)
+    for (const row of await tx.findMany("agentGrant", topWhere(top))) ids.push(row.id);
+
+  for (const list of listChunks(ids))
+    await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: list }]);
+  for (const list of rootLists)
+    await tx.delete("agentGrant", [{ field: "rootId", op: "in", value: list }]);
+  for (const top of kept) await tx.delete("agentGrant", topWhere(top));
+}
+
+/** Each grant row with `field` equal to `value`, read in pages of `AGENT_DELETE_PAGE` by `id`. */
+async function pagedRows(
+  tx: StorageAdapter,
+  field: "clientId" | "rootClientId",
+  value: string,
+): Promise<AgentGrantRow[]> {
+  const rows: AgentGrantRow[] = [];
   let after: string | null = null;
   for (;;) {
     const page: AgentGrantRow[] = await tx.findMany(
       "agentGrant",
       [
-        { field: "clientId", op: "eq", value: where.clientId },
+        { field, op: "eq", value },
         ...(after === null ? [] : [{ field: "id" as const, op: "gt" as const, value: after }]),
       ],
       { sort: { field: "id", dir: "asc", notNull: true }, limit: AGENT_DELETE_PAGE },
     );
+    rows.push(...page);
     const last = page.at(-1);
-    if (last === undefined) return;
+    if (last === undefined || page.length < AGENT_DELETE_PAGE) return rows;
     after = last.id;
-
-    const roots = new Set<string>();
-    const tops: AgentGrantRow[] = [];
-    for (const row of page) {
-      if (row.rootClientId === where.clientId) roots.add(row.rootId);
-      else tops.push(row);
-    }
-    // A subtree top below another top of the page goes with that top. The
-    // page is in id order, so the tops sort by depth first.
-    tops.sort((x, y) => x.depth - y.depth);
-    const kept: AgentGrantRow[] = [];
-    for (const row of tops)
-      if (!kept.some((k) => k.rootId === row.rootId && row.path.startsWith(k.path))) kept.push(row);
-
-    const ids: string[] = [];
-    if (roots.size > 0)
-      for (const row of await tx.deleteRows("agentGrant", [
-        { field: "rootId", op: "in", value: [...roots] },
-      ]))
-        ids.push(row.id);
-    for (const top of kept)
-      for (const row of await tx.deleteRows("agentGrant", [
-        { field: "rootId", op: "eq", value: top.rootId },
-        { field: "path", op: "startsWith", value: top.path },
-      ]))
-        ids.push(row.id);
-    // The lists of `listChunks`: at most `LIST_MAX` ids and `LIST_BYTES_MAX`
-    // bytes each, so each list is one statement on every store (port.ts, list rule).
-    for (const list of listChunks(ids))
-      await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: list }]);
-
-    if (page.length < AGENT_DELETE_PAGE) return;
   }
 }

@@ -3,7 +3,13 @@ import { clientRef } from "../redact.js";
 import { ok, type Result } from "../result.js";
 import { findManyIn } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
-import { deleteFamilies, endFamilies, type FamilyEnds, familyEnds } from "./oauth-family.js";
+import {
+  deleteFamilies,
+  endFamilies,
+  endTreesIn,
+  type FamilyEnds,
+  familyEnds,
+} from "./oauth-family.js";
 
 /**
  * The grants of a user (plan 9g final fix wave, review I-1). A grant is
@@ -105,6 +111,16 @@ export async function revokeGrant(
       { field: "userId", op: "eq", value: input.userId },
       { field: "clientId", op: "eq", value: input.clientId },
     ]);
+    // The agent trees of the consent: each tree whose root client is this
+    // client (plan 14a Task 10). A subtree of this client below a root of
+    // another client hangs on the consent of that client (ruling T3-R2).
+    await endTreesIn(
+      tx,
+      config,
+      ends,
+      { userId: input.userId, rootClientId: input.clientId },
+      "consent",
+    );
   });
   await endFamilies(config, ends);
   config.observe.emit({
@@ -122,16 +138,20 @@ export async function revokeGrant(
  * every decided device row of the user. A code from before the reset then
  * gives nothing. A device code that the user approved is such a code (plan
  * 12e). The consents stay, so the next authorize asks for no consent. But
- * each client must send the person through the authorize step again. The
- * caller ends `ends` after its commit (`endFamilies`, ruling 43 of plan 12e).
+ * each client must send the person through the authorize step again. Each
+ * agent tree of the user ends with `reset` (plan 14a ruling R6). The caller
+ * ends `ends` after its commit (`endFamilies`, ruling 43 of plan 12e): the
+ * families, then the trees again.
  */
 export async function deleteOAuthTokens(
   tx: StorageAdapter,
+  config: ResolvedConfig,
   userId: string,
   ends: FamilyEnds,
 ): Promise<void> {
   await deleteFamilies(tx, [{ field: "userId", op: "eq", value: userId }], ends);
   await deleteOAuthCodes(tx, userId);
+  await endTreesIn(tx, config, ends, { userId }, "reset");
 }
 
 /**

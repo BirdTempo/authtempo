@@ -4,6 +4,7 @@ import { createAuth } from "../../src/create-auth.js";
 import { deleteAccount } from "../../src/engine/account-delete.js";
 import { mintSessionJwt, sessionLive } from "../../src/engine/jwt.js";
 import { createClient } from "../../src/engine/oauth-client-store.js";
+import { familyEnds } from "../../src/engine/oauth-family.js";
 import { markAllAccessEnd } from "../../src/engine/operator/access-end.js";
 import { revokedFor } from "../../src/engine/operator/guards.js";
 import { createOrganizationToken } from "../../src/engine/organization-tokens.js";
@@ -1613,6 +1614,13 @@ describe("the record of a SCIM deactivate and the door of each family (ruling 56
     for (let day = 1; day <= 300; day += 10) {
       w.clock.advance(before + day * DAY - w.clock.now().getTime());
       await sweepExpired(w.config);
+      // Plan 14a Task 10: the act keeps calls for the end of the agent trees and ends fewer
+      // families, so on day 1 the pending-end row can need more than one sweep. The record
+      // comes after the deploy in each case.
+      for (let i = 0; day === 1 && (await rowsOf(w, "session-end", user.id)).length > 0; i++) {
+        if (i > 10) throw new Error("the sweep makes no progress");
+        await sweepExpired(w.config);
+      }
       const records = await rowsOf(w, "session-end-record", user.id);
       expect(records, `day ${day}`).toHaveLength(1);
       for (const r of records) expiries.add(r.expiresAt.getTime());
@@ -1924,7 +1932,7 @@ describe("the credentials and the small round of a SCIM deprovision (ruling 69 o
     });
     w.clock.advance(-30_000);
     const before = await w.storage.transaction((tx) =>
-      markAllAccessEnd(tx, w.config, ada.id, meterOf(w.storage, 0), "revoked"),
+      markAllAccessEnd(tx, w.config, ada.id, meterOf(w.storage, 0), "revoked", familyEnds()),
     );
     expect(before.getTime()).toBeGreaterThanOrEqual(ahead.session.createdAt.getTime());
     // The door reads the row for a session from before the user mark of the act.
@@ -1982,7 +1990,14 @@ describe("the credentials and the small round of a SCIM deprovision (ruling 69 o
     const deviceCode = await approvedDevice(handle, clientId, cookie);
     w.clock.advance(-ahead);
     const before = await w.storage.transaction(async (tx) => {
-      const at = await markAllAccessEnd(tx, w.config, ada.id, meterOf(w.storage, 0), "revoked");
+      const at = await markAllAccessEnd(
+        tx,
+        w.config,
+        ada.id,
+        meterOf(w.storage, 0),
+        "revoked",
+        familyEnds(),
+      );
       const now = Math.max(w.clock.now().getTime(), at.getTime());
       await tx.update("user", [{ field: "id", op: "eq", value: ada.id }], {
         updatedAt: new Date(now),

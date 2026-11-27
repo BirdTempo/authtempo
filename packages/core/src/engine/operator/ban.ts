@@ -8,8 +8,8 @@ import { ROUNDS } from "../rounds.js";
 import { later } from "../second-factor.js";
 import { sessionsEnded } from "../sessions.js";
 import {
-  ACCESS_END_KEEP,
-  ACCESS_END_LEAST,
+  accessEndKeep,
+  accessEndLeast,
   endAllAccessPage,
   endImpersonationsPage,
 } from "./access-end.js";
@@ -248,7 +248,7 @@ export async function banUser(
     config.storage,
     input.actor,
     undefined,
-    fixed + role + STEP_WORST.hold + ACCESS_END_LEAST,
+    fixed + role + STEP_WORST.hold + accessEndLeast(config),
   );
   if (!budget.ok) return budget;
   const target = await targetOf(config, input);
@@ -303,7 +303,7 @@ export async function banUser(
         now,
         meter,
         budget.value,
-        ACCESS_END_KEEP,
+        accessEndKeep(config),
         "banned",
         stops,
       );

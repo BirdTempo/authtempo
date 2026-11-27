@@ -711,7 +711,14 @@ describe("the delegation for the same client (plan 14a Task 5)", () => {
     const { h, c, u } = await rootWorld();
     const userId = String(claimsOf(u.access_token).sub);
     await h.storage.transaction(async (tx) => {
-      const at = await markAllAccessEnd(tx, h.config, userId, meterOf(h.storage, 0), "revoked");
+      const at = await markAllAccessEnd(
+        tx,
+        h.config,
+        userId,
+        meterOf(h.storage, 0),
+        "revoked",
+        familyEnds(),
+      );
       const now = Math.max(h.clock.now().getTime(), at.getTime());
       await tx.update("user", [{ field: "id", op: "eq", value: userId }], {
         updatedAt: new Date(now),
@@ -1606,7 +1613,14 @@ describe("a root lives long only from a live refresh family (ruling T5-R2), and 
     h.hooks.afterCreate = async (model) => {
       if (model !== "agentGrant") return;
       await h.storage.transaction(async (tx) => {
-        const at = await markAllAccessEnd(tx, h.config, userId, meterOf(h.storage, 0), "revoked");
+        const at = await markAllAccessEnd(
+          tx,
+          h.config,
+          userId,
+          meterOf(h.storage, 0),
+          "revoked",
+          familyEnds(),
+        );
         await tx.update("user", [{ field: "id", op: "eq", value: userId }], {
           updatedAt: new Date(Math.max(h.clock.now().getTime(), at.getTime())),
         });

@@ -34,7 +34,7 @@ import { type StorageAdapter, StorageError, type Where } from "../../storage/por
 import { claimAnswer, createSteps, verifySteps } from "../create-steps.js";
 import { OLD_ADDRESS_PROOFS } from "../email-change.js";
 import { hookGuard, runAfter, runBefore, stopWith } from "../hooks.js";
-import { endFamilies, familyEnds } from "../oauth-family.js";
+import { endFamilies, familyEnds, treeEndReserve } from "../oauth-family.js";
 import { endAllAccessPage, markAllAccessEnd } from "../operator/access-end.js";
 import {
   impersonationStops,
@@ -1529,7 +1529,14 @@ async function writeChange(
               ? {
                   ended: 0,
                   left: true,
-                  before: await markAllAccessEnd(tx, config, user.id, meter, "revoked"),
+                  before: await markAllAccessEnd(
+                    tx,
+                    config,
+                    user.id,
+                    meter,
+                    "revoked",
+                    ends.families,
+                  ),
                 }
               : await endAllAccessPage(
                   tx,
@@ -1578,13 +1585,15 @@ async function writeChange(
   // page, and its pending-end row covers every session and family of the user. So the
   // doors refuse them at once. The answer is 409, with nothing written, only when every
   // round is lost, or when the meter has no room for one more small round. Each guard
-  // counts the calls of an address move and a name fill of the round (`extra`).
+  // counts the calls of an address move and a name fill of the round (`extra`), and the two
+  // runs of the end of the agent trees (`trees`, plan 14a Task 10), which neither tail holds.
   let written: Awaited<ReturnType<typeof run>> | null = null;
   let small = false;
+  const trees = treeEndReserve(config);
   for (let round = 0; round < ROUNDS && written === null; round++) {
     // D1 stops a request at its 51st query, in the middle of the writes. So a round that
     // does not fit even in the small form does not start, and the answer is 409.
-    if (small && meter.used + SMALL_TAIL + extra > OPERATOR_CALL_BUDGET) break;
+    if (small && meter.used + SMALL_TAIL + trees + extra > OPERATOR_CALL_BUDGET) break;
     try {
       written = await run(plan, small);
     } catch (err) {
@@ -1595,7 +1604,7 @@ async function writeChange(
         meter.step(1);
       }
       plan = planOf(next);
-      small = meter.used + ROUND_TAIL + extra > OPERATOR_CALL_BUDGET;
+      small = meter.used + ROUND_TAIL + trees + extra > OPERATOR_CALL_BUDGET;
     }
   }
   if (written === null)

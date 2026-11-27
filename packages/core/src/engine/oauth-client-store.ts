@@ -3,6 +3,7 @@ import { randomToken } from "../primitives/crypto.js";
 import { clientRef } from "../redact.js";
 import type { ClientAuthMethod, OAuthClientRow } from "../schema.js";
 import type { Where } from "../storage/port.js";
+import { deleteTreesOf } from "./agent-grants.js";
 import { newClientSecret } from "./oauth-client-secret.js";
 import { CLIENT_ID_PREFIX, type ClientFields, validClientMetadata } from "./oauth-clients.js";
 import { deleteFamilies, endFamilies, familyEnds } from "./oauth-family.js";
@@ -269,6 +270,14 @@ export async function updateClient(
  * on `clientId`, so their deletes scan; this call is an admin action, not a
  * request path. After the commit, each refresh family of the client ends
  * with its mark (`endFamilies`, ruling 43 of plan 12e).
+ *
+ * The agent grants of the client go too (plan 14a Task 10, ruling R23):
+ * `deleteTreesOf` after the refresh rows, for the lock order (CR16). The
+ * client row goes first, so a delegation that reads its client after its
+ * insert finds none and removes its own row (CR1, CR3). After the commit,
+ * `deleteTreesOf` runs again (R18), and then one delete takes each refresh
+ * row of the client that a request in flight wrote. With `agents` off the
+ * grant steps send nothing.
  */
 export async function deleteClient(
   config: ResolvedConfig,
@@ -278,15 +287,22 @@ export async function deleteClient(
   if (!row) return oauthFail("invalid_client");
   const byClient = [{ field: "clientId" as const, op: "eq" as const, value: row.id }];
   const ends = familyEnds();
+  const agents = config.agents !== null;
   await config.storage.transaction(async (tx) => {
+    await tx.delete("oauthClient", [{ field: "id", op: "eq", value: row.id }]);
     await tx.delete("oauthConsent", byClient);
     await deleteFamilies(tx, byClient, ends);
     await tx.delete("oauthDevice", byClient);
     await tx.delete("oauthSessionClient", byClient);
     await tx.delete("oauthLogout", byClient);
-    await tx.delete("oauthClient", [{ field: "id", op: "eq", value: row.id }]);
+    if (agents) await deleteTreesOf(tx, { clientId: row.id });
   });
   await endFamilies(config, ends);
+  if (agents) {
+    // Outside a transaction: each statement commits alone, so no lock order applies.
+    await deleteTreesOf(config.storage, { clientId: row.id });
+    await config.storage.delete("oauthToken", byClient);
+  }
   return oauthOk({ ok: true });
 }
 

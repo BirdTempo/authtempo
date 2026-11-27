@@ -1,0 +1,1198 @@
+import { describe, expect, it } from "vitest";
+import type { AuthConfig, MailMessage } from "../src/config.js";
+import { deleteAccount } from "../src/engine/account-delete.js";
+import { spendUnits } from "../src/engine/agent-budget.js";
+import { agentGrantId, childPath } from "../src/engine/agent-grants.js";
+import { confirmEmailChange, requestEmailChange } from "../src/engine/email-change.js";
+import { createClient } from "../src/engine/oauth-client-store.js";
+import { endFamilies, familyEnds } from "../src/engine/oauth-family.js";
+import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
+import type { TokenAnswer } from "../src/engine/oauth-token.js";
+import { markAllAccessEnd } from "../src/engine/operator/access-end.js";
+import { grantPlatformRole, revokePlatformRole } from "../src/engine/operator/platform-role.js";
+import { changePassword, requestPasswordReset, resetPassword } from "../src/engine/password.js";
+import { createScimToken } from "../src/engine/scim/tokens.js";
+import { createSession, resolveSession } from "../src/engine/sessions.js";
+import type { AuthEvent } from "../src/observe/port.js";
+import { randomBase64Url, sha256Hex } from "../src/primitives/crypto.js";
+import { decodeJws } from "../src/primitives/jwk.js";
+import type { AgentGrantRow } from "../src/schema.js";
+import { meterOf } from "../src/storage/meter.js";
+import type { StorageAdapter } from "../src/storage/port.js";
+import { BASE_URL, post, recordCredential } from "./helpers.js";
+import {
+  authorized,
+  basicHeader,
+  type Handle,
+  oauthHandle,
+  pkce,
+  REDIRECT,
+  RESOURCE,
+  signedIn,
+  tokenPost,
+} from "./oauth-helpers.js";
+import { OPERATOR_SECRETS } from "./operator-helpers.js";
+import { FAST } from "./password-helpers.js";
+import { SCIM_APP, scim } from "./scim/helpers.js";
+import { acmeWithSso, ssoSignInWorld } from "./sso/sign-in-helpers.js";
+
+/**
+ * The existing ends of a user grant reach the agent grant tree (plan 14a
+ * Task 10, rulings R6, R18, R19, R23). User U holds a tree under client C
+ * (a root and a child) and a root under client D. A subtree that C holds
+ * sits below the D root (ruling T3-R2): it hangs on the consent of U and D.
+ * The test seeds that row through the storage, with the fields that Task 7
+ * writes; Task 7 makes the state reachable. User V holds a tree under C.
+ */
+
+const SCOPES = { read: "Read your mail", write: "Change your mail" };
+const FULL = ["authorization_code", "refresh_token", EXCHANGE_GRANT];
+const APP = { kind: "app", name: "support-tool" } as const;
+const NEW_PASSWORD = "a new long password";
+const DAY_MS = 86_400_000;
+/** The port calls that write, so a lock can come from them. */
+const WRITES = new Set(["create", "createMany", "update", "delete", "deleteRows", "lockInOrder"]);
+
+type Tokens = TokenAnswer;
+
+/**
+ * The storage view of a test. `calls` holds each call as `method:model`
+ * while it is not null. `txs` holds the writes of each outer transaction.
+ * `afterTreeCommit` runs one time after the commit of the first outer
+ * transaction that writes an `agentGrant` row: a rival request at that time.
+ */
+interface Meter {
+  calls: string[] | null;
+  txs: string[][];
+  afterTreeCommit: (() => Promise<void>) | null;
+}
+
+function counted(base: StorageAdapter, meter: Meter) {
+  const wrap = (s: StorageAdapter, steps: string[] | null): StorageAdapter =>
+    new Proxy(s, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver) as unknown;
+        if (typeof value !== "function") return value;
+        if (key === "transaction")
+          return async (fn: (tx: StorageAdapter) => Promise<unknown>) => {
+            meter.calls?.push("transaction");
+            const own: string[] = [];
+            if (steps === null) meter.txs.push(own);
+            const out = await (value as (f: typeof fn) => Promise<unknown>).call(target, (tx) =>
+              fn(wrap(tx, steps ?? own)),
+            );
+            const rival = meter.afterTreeCommit;
+            if (steps === null && rival && own.some((x) => x.endsWith(":agentGrant"))) {
+              meter.afterTreeCommit = null;
+              await rival();
+            }
+            return out;
+          };
+        return (...args: unknown[]) => {
+          const call = `${String(key)}:${typeof args[0] === "string" ? args[0] : ""}`;
+          meter.calls?.push(call);
+          if (steps !== null && WRITES.has(String(key))) steps.push(call);
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    }) as StorageAdapter;
+  return wrap(base, null);
+}
+
+/** The engine and the routes over a counted memory storage, with OAuth, agents, passwords, and the operator tools. */
+async function world(extra: Partial<AuthConfig> = {}) {
+  for (const secret of Object.values(OPERATOR_SECRETS)) recordCredential(secret);
+  const outer = oauthHandle();
+  const base = outer.storage;
+  const meter: Meter = { calls: null, txs: [], afterTreeCommit: null };
+  const batches: AuthEvent[][] = [];
+  const mails: MailMessage[] = [];
+  const inner = oauthHandle({
+    oauth: { resources: [RESOURCE], scopes: SCOPES, registration: { cimd: false, dynamic: true } },
+    password: { hash: FAST, uniformSignUp: false },
+    mail: { send: async (m) => void mails.push(m) },
+    organizations: {
+      platformRole: "operator",
+      platformOrganization: "platform-co",
+      ranks: { viewer: 1, member: 2, admin: 3, owner: 4, operator: 5 },
+    },
+    operator: {
+      secrets: [
+        {
+          name: "support",
+          secretHash: await sha256Hex(OPERATOR_SECRETS.support),
+          scopes: ["users", "sessions", "audit"],
+        },
+      ],
+      users: true,
+    },
+    observe: { sink: { write: (b: readonly AuthEvent[]) => void batches.push([...b]) } },
+    ...extra,
+    storage: counted(base, meter),
+    clock: outer.clock,
+  });
+  // The engine calls of a test take `config`, which has its own observer: flush both.
+  const ends = async () => {
+    await inner.auth.observe.flush();
+    await inner.config.observe.flush();
+    return batches.flat().filter((e) => e.name === "agents.end");
+  };
+  await seedPlatformOrganization(base, outer.clock.now());
+  return { ...inner, storage: base, clock: outer.clock, meter, mails, ends };
+}
+type World = Awaited<ReturnType<typeof world>>;
+
+/** The platform organization and its root, as a migration writes them. */
+async function seedPlatformOrganization(storage: StorageAdapter, now: Date) {
+  await storage.create("user", {
+    id: "u-root",
+    email: "root@example.com",
+    emailVerified: true,
+    name: null,
+    image: null,
+    bannedAt: null,
+    banReason: null,
+    banUntil: null,
+    username: null,
+    displayUsername: null,
+    phone: null,
+    isAnonymous: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await storage.create("organization", {
+    id: "org-platform",
+    slug: "platform-co",
+    name: "Platform",
+    metadata: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+  await storage.create("member", {
+    id: "m-root",
+    organizationId: "org-platform",
+    userId: "u-root",
+    role: "owner,operator",
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+interface Client {
+  id: string;
+  auth: string;
+}
+
+/** A confidential client that delegates, refreshes, and introspects. */
+async function clientOf(h: Handle, name: string): Promise<Client> {
+  const clients = h.auth.api.oauth?.clients;
+  if (!clients) throw new Error("oauth is off");
+  const r = await clients.create({
+    name,
+    authMethod: "client_secret_basic",
+    redirectUris: [REDIRECT],
+    // With agents off a client cannot hold the exchange grant.
+    grantTypes: h.config.agents === null ? FULL.filter((t) => t !== EXCHANGE_GRANT) : FULL,
+    introspect: true,
+  });
+  if (!r.ok) throw new Error(r.error);
+  const secret = r.value.clientSecret;
+  if (!secret) throw new Error("create answered no secret");
+  recordCredential(secret);
+  return { id: r.value.client.id, auth: basicHeader(r.value.client.id, secret) };
+}
+
+async function tokens(res: Response): Promise<Tokens> {
+  if (res.status !== 200) throw new Error(`token answered ${res.status}: ${await res.text()}`);
+  const t = (await res.json()) as Tokens;
+  recordCredential(t.access_token);
+  if (t.refresh_token) recordCredential(t.refresh_token);
+  return t;
+}
+
+/** The user tokens of `c` through the authorize step and the code exchange. */
+async function userTokens(h: Handle, c: Client, cookie: string): Promise<Tokens> {
+  const p = await pkce();
+  const { code } = await authorized(h, cookie, {
+    clientId: c.id,
+    challenge: p.challenge,
+    scope: "read write offline_access",
+  });
+  return tokens(
+    await h.auth.handle(
+      tokenPost(
+        {
+          grant_type: "authorization_code",
+          code,
+          code_verifier: p.verifier,
+          redirect_uri: REDIRECT,
+          resource: RESOURCE,
+        },
+        { authorization: c.auth },
+      ),
+    ),
+  );
+}
+
+/** A delegation of `subject` by `c` through the token route. */
+const delegated = async (h: Handle, c: Client, subject: string) =>
+  tokens(
+    await h.auth.handle(
+      tokenPost(
+        {
+          grant_type: EXCHANGE_GRANT,
+          subject_token: subject,
+          subject_token_type: ACCESS_TOKEN_URN,
+          scope: "read",
+          purpose: "sort mail",
+          agent_name: "sorter",
+        },
+        { authorization: c.auth },
+      ),
+    ),
+  );
+
+const refreshPost = (c: Client, rt: string) =>
+  tokenPost({ grant_type: "refresh_token", refresh_token: rt }, { authorization: c.auth });
+
+const answer = async (res: Response) => ({
+  status: res.status,
+  body: (await res.json()) as Record<string, unknown>,
+});
+const claimsOf = (jwt: string) => decodeJws(jwt)?.payload as Record<string, unknown>;
+const gidOf = (t: Tokens) => String(claimsOf(t.access_token).gid);
+const atResource = (token: string) =>
+  new Request(`${RESOURCE}/tools`, { headers: { authorization: `Bearer ${token}` } });
+const introspected = async (h: Handle, asker: Client, token: string) =>
+  (
+    await answer(
+      await h.auth.handle(
+        new Request(`${BASE_URL}/auth/oauth/introspect`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            authorization: asker.auth,
+            "cf-connecting-ip": "198.51.100.9",
+          },
+          body: new URLSearchParams({ token }).toString(),
+        }),
+      ),
+    )
+  ).body;
+
+async function grantOf(storage: StorageAdapter, id: string): Promise<AgentGrantRow> {
+  const row = await storage.findOne("agentGrant", [{ field: "id", op: "eq", value: id }]);
+  if (!row) throw new Error(`no grant ${id}`);
+  return row;
+}
+
+/**
+ * A grant row below `parent`, as a delegation writes it: the path, the
+ * depth, the root fields, and one more child on the parent. Then its
+ * refresh row, as `writeRefresh` writes it. With `parent` null, a root of
+ * `clientId` for `userId`.
+ */
+async function seedGrant(
+  storage: StorageAdapter,
+  now: Date,
+  at: {
+    parent: AgentGrantRow | null;
+    userId: string;
+    clientId: string;
+    /** For a root: the client of the consent, when it gave the root to `clientId` (Task 7). */
+    consent?: string;
+  },
+): Promise<AgentGrantRow> {
+  const id = agentGrantId(now);
+  const { parent } = at;
+  const row: AgentGrantRow = {
+    id,
+    rootId: parent?.rootId ?? id,
+    parentId: parent?.id ?? null,
+    path: childPath(parent, id),
+    depth: (parent?.depth ?? 0) + 1,
+    userId: at.userId,
+    clientId: at.clientId,
+    rootClientId: parent?.rootClientId ?? at.consent ?? at.clientId,
+    agentName: "sorter",
+    purpose: "sort mail",
+    scopes: ["read"],
+    resource: RESOURCE,
+    expiresAt: new Date(now.getTime() + DAY_MS),
+    endedAt: null,
+    endReason: null,
+    endedBy: null,
+    dpopJkt: null,
+    unitsTotal: null,
+    unitsLeft: null,
+    perMinute: null,
+    children: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await storage.create("agentGrant", row);
+  if (parent)
+    await storage.update("agentGrant", [{ field: "id", op: "eq", value: parent.id }], {
+      children: parent.children + 1,
+    });
+  const token = randomBase64Url(32);
+  await storage.create("oauthToken", {
+    id: `t-${id}`,
+    tokenHash: await sha256Hex(token),
+    familyId: id,
+    userId: at.userId,
+    clientId: at.clientId,
+    scopes: ["read"],
+    resource: RESOURCE,
+    expiresAt: row.expiresAt,
+    usedAt: null,
+    parentId: null,
+    dpopJkt: null,
+    grantId: id,
+    createdAt: now,
+    updatedAt: now,
+  });
+  return row;
+}
+
+/**
+ * The scene: clients C and D, user U with user tokens of both, user V with
+ * a user token of C. With `grants`: the C tree of U (a root and a child),
+ * the D root of U, the subtree of C below the D root, and the C root of V.
+ */
+async function scene(extra: Partial<AuthConfig> = {}, grants = true) {
+  const h = await world(extra);
+  const c = await clientOf(h, "Mail app");
+  const d = await clientOf(h, "Files app");
+  const u = await signedIn(h);
+  const v = await signedIn(h, "bob@example.com");
+  const uc = await userTokens(h, c, u.cookie);
+  const ud = await userTokens(h, d, u.cookie);
+  const vc = await userTokens(h, c, v.cookie);
+  if (!grants) return { h, c, d, u, v, uc, ud, vc, g: null };
+  const cRoot = await delegated(h, c, uc.access_token);
+  const cKid = await delegated(h, c, cRoot.access_token);
+  const dRoot = await delegated(h, d, ud.access_token);
+  const vRoot = await delegated(h, c, vc.access_token);
+  const held = await seedGrant(h.storage, h.clock.now(), {
+    parent: await grantOf(h.storage, gidOf(dRoot)),
+    userId: u.user.id,
+    clientId: c.id,
+  });
+  return { h, c, d, u, v, uc, ud, vc, g: { cRoot, cKid, dRoot, vRoot, held } };
+}
+type Scene = Awaited<ReturnType<typeof scene>>;
+type Grants = NonNullable<Scene["g"]>;
+
+/** The end reason of each grant of the scene, by name: null while it is live. */
+async function reasons(h: World, g: Grants) {
+  const of = async (id: string) => (await grantOf(h.storage, id)).endReason;
+  return {
+    cRoot: await of(gidOf(g.cRoot)),
+    cKid: await of(gidOf(g.cKid)),
+    dRoot: await of(gidOf(g.dRoot)),
+    held: await of(g.held.id),
+    vRoot: await of(gidOf(g.vRoot)),
+  };
+}
+
+/** Each end reason of U for `reason`, and V live. */
+const allOfU = (reason: string) => ({
+  cRoot: reason,
+  cKid: reason,
+  dRoot: reason,
+  held: reason,
+  vRoot: null,
+});
+
+/**
+ * The lock order of the plan (CR16): in each transaction, no `oauthToken`
+ * write comes after an `agentGrant` write. The answer is each break.
+ */
+function lockBreaks(h: World): string[] {
+  const found: string[] = [];
+  for (const [i, steps] of h.meter.txs.entries()) {
+    const first = steps.findIndex((s) => s.endsWith(":agentGrant"));
+    if (first < 0) continue;
+    for (const s of steps.slice(first))
+      if (s.endsWith(":oauthToken"))
+        found.push(`transaction ${i + 1}: ${s} after an agentGrant write`);
+  }
+  return found;
+}
+
+/** True when one transaction wrote both tables, so `lockBreaks` checked a real pair. */
+const bothInOne = (h: World) =>
+  h.meter.txs.some(
+    (steps) =>
+      steps.some((s) => s.endsWith(":agentGrant")) && steps.some((s) => s.endsWith(":oauthToken")),
+  );
+
+async function resolved(h: Handle, token: string) {
+  const s = await resolveSession(h.config, token);
+  if (!s) throw new Error("no session");
+  return s;
+}
+
+const tokenIn = (mail: MailMessage | undefined) => {
+  const token = /token=([A-Za-z0-9_%-]+)/.exec(mail?.text ?? "")?.[1];
+  if (!token) throw new Error("no token in the mail");
+  return recordCredential(decodeURIComponent(token));
+};
+
+/** A reset of the password of U by the mailed link. */
+async function reset(h: World, s: Scene) {
+  await requestPasswordReset(h.config, { email: s.u.user.email ?? "", ip: null });
+  const done = await resetPassword(h.config, {
+    token: tokenIn(h.mails.filter((m) => m.to === s.u.user.email).at(-1)),
+    password: NEW_PASSWORD,
+    ip: null,
+    userAgent: null,
+  });
+  if (!done.ok) throw new Error(done.code);
+}
+
+/** The flows of the ends that take the trees of U, or of U and C. */
+const FLOWS: Record<string, (h: World, s: Scene) => Promise<unknown>> = {
+  consent: async (h, s) => {
+    const done = await h.auth.api.oauth?.revoke({ userId: s.u.user.id, clientId: s.c.id });
+    if (!done?.ok) throw new Error("the revoke failed");
+  },
+  reset,
+  "password change": async (h, s) => {
+    const done = await changePassword(h.config, {
+      session: await resolved(h, s.u.token),
+      newPassword: NEW_PASSWORD,
+    });
+    if (!done.ok) throw new Error(done.code);
+  },
+  "change of address": async (h, s) => {
+    const asked = await requestEmailChange(h.config, {
+      session: await resolved(h, s.u.token),
+      newEmail: "ada.new@example.com",
+    });
+    if (!asked.ok) throw new Error(asked.code);
+    const done = await confirmEmailChange(h.config, {
+      token: tokenIn(h.mails.filter((m) => m.to === "ada.new@example.com").at(-1)),
+      ip: null,
+      userAgent: null,
+    });
+    if (!done.ok) throw new Error(done.code);
+  },
+  ban: async (h, s) => {
+    const done = await h.auth.api.operator?.users.ban({
+      actor: APP,
+      userId: s.u.user.id,
+      reason: "Abuse report 7",
+      ip: null,
+      userAgent: null,
+    });
+    if (!done?.ok) throw new Error("the ban failed");
+  },
+  "role revoke": async (h, s) => {
+    const act = {
+      actor: APP,
+      userId: s.u.user.id,
+      reason: "Support case 9",
+      ip: null,
+      userAgent: null,
+    };
+    const granted = await grantPlatformRole(h.config, act);
+    if (!granted.ok) throw new Error(granted.code);
+    const revoked = await revokePlatformRole(h.config, act);
+    if (!revoked.ok) throw new Error(revoked.code);
+  },
+  "end sessions": async (h, s) => {
+    const done = await h.auth.api.operator?.sessions.endUser({
+      actor: APP,
+      userId: s.u.user.id,
+      reason: "Lost laptop",
+      ip: null,
+      userAgent: null,
+    });
+    if (!done?.ok) throw new Error("the session end failed");
+  },
+  "user reuse": async (h, s) => {
+    await tokens(await h.auth.handle(refreshPost(s.c, s.uc.refresh_token ?? "")));
+    const again = await answer(await h.auth.handle(refreshPost(s.c, s.uc.refresh_token ?? "")));
+    expect(again).toEqual({ status: 400, body: { error: "invalid_grant" } });
+  },
+  "client delete": async (h, s) => {
+    const done = await h.auth.api.oauth?.clients.delete({ clientId: s.c.id });
+    if (!done?.ok) throw new Error("the client delete failed");
+  },
+};
+
+/** The reason of the rows of U after each flow, for the flows that end each tree of U. */
+const USER_ENDS: Record<string, string> = {
+  reset: "reset",
+  "password change": "reset",
+  "change of address": "reset",
+  ban: "ban",
+  "role revoke": "operator",
+  "end sessions": "operator",
+};
+
+describe("the consent revoke ends the trees of the user and the client (plan 14a Task 10)", () => {
+  it("consent: api.oauth.revoke ends each C row of U with consent; the D rows and V stay live; one agents.end", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    await FLOWS.consent?.(s.h, s);
+    expect(await reasons(s.h, g)).toEqual({
+      cRoot: "consent",
+      cKid: "consent",
+      dRoot: null,
+      held: null,
+      vRoot: null,
+    });
+    expect(await s.h.ends()).toMatchObject([{ reason: "consent", count: 2 }]);
+  });
+
+  it("consent: the route POST /oauth/grants/revoke ends the same rows", async () => {
+    const s = await scene();
+    const res = await s.h.auth.handle(
+      post("/auth/oauth/grants/revoke", { clientId: s.c.id }, { cookie: s.u.cookie }),
+    );
+    expect(res.status).toBe(200);
+    expect(await reasons(s.h, s.g as Grants)).toEqual({
+      cRoot: "consent",
+      cKid: "consent",
+      dRoot: null,
+      held: null,
+      vRoot: null,
+    });
+  });
+
+  it("CR14: after the revoke an agent token of C is inactive at once at auth.caller, at introspection, and at its refresh", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    expect(await s.h.auth.caller(atResource(g.cKid.access_token))).not.toBeNull();
+    await FLOWS.consent?.(s.h, s);
+    for (const t of [g.cRoot, g.cKid]) {
+      expect(await s.h.auth.caller(atResource(t.access_token))).toBeNull();
+      expect(await introspected(s.h, s.c, t.access_token)).toEqual({ active: false });
+      expect(await answer(await s.h.auth.handle(refreshPost(s.c, t.refresh_token ?? "")))).toEqual({
+        status: 400,
+        body: { error: "invalid_grant" },
+      });
+    }
+    // The D root of the same user stays live.
+    expect(await s.h.auth.caller(atResource(g.dRoot.access_token))).not.toBeNull();
+  });
+
+  it("T3-R2: the revoke of U and D ends the D root and the subtree of C below it; the C tree stays live", async () => {
+    const s = await scene();
+    const done = await s.h.auth.api.oauth?.revoke({ userId: s.u.user.id, clientId: s.d.id });
+    expect(done?.ok).toBe(true);
+    expect(await reasons(s.h, s.g as Grants)).toEqual({
+      cRoot: null,
+      cKid: null,
+      dRoot: "consent",
+      held: "consent",
+      vRoot: null,
+    });
+    expect(await s.h.ends()).toMatchObject([{ reason: "consent", count: 2 }]);
+  });
+
+  /** A root that C gives to D from a user token of U (Task 7), with a child: it hangs on the consent of U and C. */
+  const givenRoot = async (s: Scene) => {
+    const root = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: s.d.id,
+      consent: s.c.id,
+    });
+    const kid = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: root,
+      userId: s.u.user.id,
+      clientId: s.d.id,
+    });
+    return { root, kid };
+  };
+
+  it("CR19: the revoke of U and C ends a root that D holds under the consent of C; the revoke of U and D does not", async () => {
+    const s = await scene();
+    const { root, kid } = await givenRoot(s);
+    const reasonOf = async (row: AgentGrantRow) => (await grantOf(s.h.storage, row.id)).endReason;
+    const byD = await s.h.auth.api.oauth?.revoke({ userId: s.u.user.id, clientId: s.d.id });
+    expect(byD?.ok).toBe(true);
+    expect([await reasonOf(root), await reasonOf(kid)]).toEqual([null, null]);
+    const byC = await s.h.auth.api.oauth?.revoke({ userId: s.u.user.id, clientId: s.c.id });
+    expect(byC?.ok).toBe(true);
+    expect([await reasonOf(root), await reasonOf(kid)]).toEqual(["consent", "consent"]);
+  });
+
+  it("CR19: deleteClient of C removes a root that D holds under the consent of C, each row below it, and their refresh rows", async () => {
+    const s = await scene();
+    const { root, kid } = await givenRoot(s);
+    await FLOWS["client delete"]?.(s.h, s);
+    const ids = [root.id, kid.id];
+    expect(
+      await s.h.storage.findMany("agentGrant", [{ field: "id", op: "in", value: ids }]),
+    ).toEqual([]);
+    expect(
+      await s.h.storage.findMany("oauthToken", [{ field: "grantId", op: "in", value: ids }]),
+    ).toEqual([]);
+  });
+});
+
+describe("each end of all access of the user ends each tree of the user (plan 14a Task 10)", () => {
+  for (const [name, reason] of Object.entries(USER_ENDS))
+    it(`${name}: each row of U ends with ${reason}; the rows of V stay live; one agents.end`, async () => {
+      const s = await scene();
+      await FLOWS[name]?.(s.h, s);
+      expect(await reasons(s.h, s.g as Grants)).toEqual(allOfU(reason));
+      expect(await s.h.ends()).toMatchObject([{ reason, count: 4 }]);
+    });
+
+  it("reset (review focus line 3): the grant ends, its refresh answers invalid_grant, and a use answers ended", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    await reset(s.h, s);
+    for (const t of [g.cRoot, g.dRoot])
+      expect(await answer(await s.h.auth.handle(refreshPost(s.c, t.refresh_token ?? "")))).toEqual({
+        status: 400,
+        body: { error: "invalid_grant" },
+      });
+    // The use check of Task 9 maps "ended" to the deny `grant_ended` (CR7).
+    expect(await spendUnits(s.h.config, await grantOf(s.h.storage, gidOf(g.cRoot)), 1)).toBe(
+      "ended",
+    );
+  });
+
+  it("role revoke, the retry of a revoke that left sessions: the second call ends a root made after the first", async () => {
+    const s = await scene();
+    const act = {
+      actor: APP,
+      userId: s.u.user.id,
+      reason: "Support case 9",
+      ip: null,
+      userAgent: null,
+    };
+    const granted = await grantPlatformRole(s.h.config, act);
+    if (!granted.ok) throw new Error(granted.code);
+    // More sessions than one page of END_ALL_LIMIT (500): the revoke leaves a pending-end row.
+    for (let i = 0; i < 501; i++)
+      await createSession(s.h.config, {
+        userId: s.u.user.id,
+        ip: null,
+        userAgent: null,
+        proved: true,
+      });
+    const first = await revokePlatformRole(s.h.config, act);
+    if (!first.ok) throw new Error(first.code);
+    const late = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: s.c.id,
+    });
+    const again = await revokePlatformRole(s.h.config, act);
+    if (!again.ok) throw new Error(again.code);
+    expect((await grantOf(s.h.storage, late.id)).endReason).toBe("operator");
+  });
+});
+
+describe("a refresh reuse ends the trees of the family (plan 14a Task 10, R6)", () => {
+  it("user reuse: a spent plain row of U and C ends each C row of U with reuse; the D rows and V stay live", async () => {
+    const s = await scene();
+    await FLOWS["user reuse"]?.(s.h, s);
+    expect(await reasons(s.h, s.g as Grants)).toEqual({
+      cRoot: "reuse",
+      cKid: "reuse",
+      dRoot: null,
+      held: null,
+      vRoot: null,
+    });
+    expect(await s.h.ends()).toMatchObject([{ reason: "reuse", count: 2 }]);
+  });
+
+  it("grant reuse: a spent refresh row of grant G ends the G subtree with reuse; the other rows stay live", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    const rt = g.cKid.refresh_token ?? "";
+    await tokens(await s.h.auth.handle(refreshPost(s.c, rt)));
+    expect(await answer(await s.h.auth.handle(refreshPost(s.c, rt)))).toEqual({
+      status: 400,
+      body: { error: "invalid_grant" },
+    });
+    expect(await reasons(s.h, g)).toEqual({
+      cRoot: null,
+      cKid: "reuse",
+      dRoot: null,
+      held: null,
+      vRoot: null,
+    });
+    expect(await s.h.ends()).toMatchObject([{ reason: "reuse", count: 1 }]);
+    // The plain family of U and C stays.
+    expect((await s.h.auth.handle(refreshPost(s.c, s.uc.refresh_token ?? ""))).status).toBe(200);
+  });
+});
+
+describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
+  it("user delete: the account delete of U leaves no grant row of U and no refresh row of their ids", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    const ids = (
+      await s.h.storage.findMany("agentGrant", [{ field: "userId", op: "eq", value: s.u.user.id }])
+    ).map((r) => r.id);
+    expect(ids).toHaveLength(4);
+    const done = await deleteAccount(s.h.config, {
+      session: await resolved(s.h, s.u.token),
+      ip: null,
+      userAgent: null,
+    });
+    expect(done.ok).toBe(true);
+    expect(
+      await s.h.storage.findMany("agentGrant", [{ field: "userId", op: "eq", value: s.u.user.id }]),
+    ).toEqual([]);
+    expect(
+      await s.h.storage.findMany("oauthToken", [{ field: "grantId", op: "in", value: ids }]),
+    ).toEqual([]);
+    expect((await grantOf(s.h.storage, gidOf(g.vRoot))).endReason).toBeNull();
+    expect(lockBreaks(s.h)).toEqual([]);
+  });
+
+  it("client delete: the C trees and the subtree of C go with their refresh rows; the D root stays", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    await FLOWS["client delete"]?.(s.h, s);
+    expect((await s.h.storage.findMany("agentGrant", [])).map((r) => r.id)).toEqual([
+      gidOf(g.dRoot),
+    ]);
+    expect(
+      (await s.h.storage.findMany("oauthToken", [{ field: "grantId", op: "ne", value: null }])).map(
+        (r) => r.grantId,
+      ),
+    ).toEqual([gidOf(g.dRoot)]);
+    expect(
+      await s.h.storage.findMany("oauthClient", [{ field: "id", op: "eq", value: s.c.id }]),
+    ).toEqual([]);
+  });
+
+  it("client delete: a grant row of C that a rival writes after the commit goes at the second run", async () => {
+    const s = await scene();
+    s.h.meter.afterTreeCommit = async () => {
+      await seedGrant(s.h.storage, s.h.clock.now(), {
+        parent: null,
+        userId: s.v.user.id,
+        clientId: s.c.id,
+      });
+    };
+    await FLOWS["client delete"]?.(s.h, s);
+    expect(
+      await s.h.storage.findMany("agentGrant", [{ field: "clientId", op: "eq", value: s.c.id }]),
+    ).toEqual([]);
+    expect(
+      await s.h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: s.c.id }]),
+    ).toEqual([]);
+  });
+});
+
+describe("each end runs two times (rulings R18 and CR10)", () => {
+  /** A root of U and C that a delegation inserts after the commit of the first end. */
+  const lateRoot = (s: Scene) => async () => {
+    await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: s.c.id,
+    });
+  };
+
+  it("second pass: a root of U and C that commits after the revoke commit ends with consent; the event counts both runs", async () => {
+    const s = await scene();
+    s.h.meter.afterTreeCommit = lateRoot(s);
+    await FLOWS.consent?.(s.h, s);
+    const live = await s.h.storage.findMany("agentGrant", [
+      { field: "rootClientId", op: "eq", value: s.c.id },
+      { field: "userId", op: "eq", value: s.u.user.id },
+      { field: "endedAt", op: "eq", value: null },
+    ]);
+    expect(live).toEqual([]);
+    expect(await s.h.ends()).toMatchObject([{ reason: "consent", count: 3 }]);
+  });
+
+  it("CR10: a root that a delegation inserts between the two ends of a reset ends at the second", async () => {
+    const s = await scene();
+    s.h.meter.afterTreeCommit = lateRoot(s);
+    await reset(s.h, s);
+    const live = await s.h.storage.findMany("agentGrant", [
+      { field: "userId", op: "eq", value: s.u.user.id },
+      { field: "endedAt", op: "eq", value: null },
+    ]);
+    expect(live).toEqual([]);
+    expect(await s.h.ends()).toMatchObject([{ reason: "reset", count: 5 }]);
+  });
+});
+
+describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () => {
+  for (const name of Object.keys(FLOWS))
+    it(`${name}: oauthToken before agentGrant in each transaction`, async () => {
+      const s = await scene();
+      await FLOWS[name]?.(s.h, s);
+      expect(lockBreaks(s.h)).toEqual([]);
+    });
+
+  it("the pair is real: the consent revoke, the reset, the ban, and the client delete write both tables in one transaction", async () => {
+    for (const name of ["consent", "reset", "ban", "client delete"]) {
+      const s = await scene();
+      await FLOWS[name]?.(s.h, s);
+      expect(bothInOne(s.h), name).toBe(true);
+    }
+  });
+
+  /**
+   * The `agentGrant` calls of each end for a user with no grant: one end in
+   * the transaction and one after the commit. The client delete reads the
+   * grants of the client by `rootClientId` and by `clientId`, in the
+   * transaction and again after the commit (CR19). With `agents: false` each
+   * end makes none.
+   */
+  const ZERO_GRANT_CALLS: Record<string, string[]> = {
+    consent: ["update:agentGrant", "update:agentGrant"],
+    reset: ["update:agentGrant", "update:agentGrant"],
+    "password change": ["update:agentGrant", "update:agentGrant"],
+    "change of address": ["update:agentGrant", "update:agentGrant"],
+    ban: ["update:agentGrant", "update:agentGrant"],
+    "role revoke": ["update:agentGrant", "update:agentGrant"],
+    "end sessions": ["update:agentGrant", "update:agentGrant"],
+    "user reuse": ["update:agentGrant", "update:agentGrant"],
+    "client delete": [
+      "findMany:agentGrant",
+      "findMany:agentGrant",
+      "findMany:agentGrant",
+      "findMany:agentGrant",
+    ],
+  };
+
+  for (const name of Object.keys(FLOWS)) {
+    it(`${name}: a user with no grant pays the calls of ZERO_GRANT_CALLS, and no agents.end`, async () => {
+      const s = await scene({}, false);
+      s.h.meter.calls = [];
+      await FLOWS[name]?.(s.h, s);
+      const calls = s.h.meter.calls;
+      s.h.meter.calls = null;
+      expect(calls.filter((c) => c.endsWith(":agentGrant"))).toEqual(ZERO_GRANT_CALLS[name]);
+      expect(await s.h.ends()).toEqual([]);
+    });
+
+    it(`${name}: with agents false the end makes no agentGrant call`, async () => {
+      const s = await scene({ agents: false }, false);
+      s.h.meter.calls = [];
+      await FLOWS[name]?.(s.h, s);
+      const calls = s.h.meter.calls;
+      s.h.meter.calls = null;
+      expect(calls.filter((c) => c.endsWith(":agentGrant"))).toEqual([]);
+    });
+  }
+});
+
+describe("a SCIM deactivate ends each tree of the user with deprovision (plan 14a Task 10, R19)", () => {
+  const USER_URN = "urn:ietf:params:scim:schemas:core:2.0:User";
+  const PATCH_URN = "urn:ietf:params:scim:api:messages:2.0:PatchOp";
+  const ADA = "ada@acme.example";
+  const OFF = {
+    schemas: [PATCH_URN],
+    Operations: [{ op: "replace", path: "active", value: false }],
+  };
+
+  /** Acme with SCIM and OAuth on, Ada made by the directory with a session, and a tree of Ada and a root of the owner. */
+  async function scimScene() {
+    const batches: AuthEvent[][] = [];
+    const w = ssoSignInWorld({
+      password: { hash: FAST, uniformSignUp: false, requireVerified: false },
+      scim: {},
+      oauth: {
+        resources: [RESOURCE],
+        scopes: SCOPES,
+        registration: { cimd: false, dynamic: true },
+      },
+      observe: { sink: { write: (b: readonly AuthEvent[]) => void batches.push([...b]) } },
+    });
+    const acme = await acmeWithSso(w);
+    const made = await createScimToken(w.config, SCIM_APP, {
+      organizationId: acme.organizationId,
+      name: "directory",
+    });
+    if (!made.ok) throw new Error(made.code);
+    const token = made.value.token;
+    const res = await scim(w, token, "POST", "/Users", {
+      schemas: [USER_URN],
+      userName: ADA,
+      emails: [{ value: ADA, type: "work", primary: true }],
+    });
+    expect(res.status).toBe(201);
+    const id = String(((await res.json()) as { id: string }).id);
+    const ada = await w.storage.findOne("user", [{ field: "email", op: "eq", value: ADA }]);
+    const owner = await w.storage.findOne("user", [
+      { field: "email", op: "eq", value: "owner@acme.example" },
+    ]);
+    if (!ada || !owner) throw new Error("no user");
+    const session = await createSession(w.config, {
+      userId: ada.id,
+      ip: null,
+      userAgent: null,
+      proved: true,
+    });
+    const client = await createClient(w.config, {
+      name: "Mail app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: FULL,
+    });
+    if (!client.ok) throw new Error(client.error);
+    const now = w.clock.now();
+    const at = (userId: string, parent: AgentGrantRow | null) =>
+      seedGrant(w.storage, now, { parent, userId, clientId: client.value.client.id });
+    const root = await at(ada.id, null);
+    const kid = await at(ada.id, root);
+    const other = await at(owner.id, null);
+    const ends = async () => {
+      await w.config.observe.flush();
+      return batches.flat().filter((e) => e.name === "agents.end");
+    };
+    return { w, token, id, ada, session, root, kid, other, ends };
+  }
+
+  const reasonOf = async (w: { storage: StorageAdapter }, row: AgentGrantRow) =>
+    (await grantOf(w.storage, row.id)).endReason;
+
+  it("full round: a PATCH of active false ends each row of Ada with deprovision; the owner's row stays live", async () => {
+    const s = await scimScene();
+    expect((await scim(s.w, s.token, "PATCH", `/Users/${s.id}`, OFF)).status).toBe(200);
+    expect(await reasonOf(s.w, s.root)).toBe("deprovision");
+    expect(await reasonOf(s.w, s.kid)).toBe("deprovision");
+    expect(await reasonOf(s.w, s.other)).toBeNull();
+    expect(await s.ends()).toMatchObject([{ reason: "deprovision", count: 2 }]);
+  });
+
+  it("small round: lost rounds make a small round, which ends no session and each row of Ada with deprovision", async () => {
+    const s = await scimScene();
+    // A group write that changes the member row in the first round: a lost round.
+    const real = s.w.config.storage;
+    let lose = 1;
+    const losing = (st: StorageAdapter, inTx: boolean): StorageAdapter =>
+      new Proxy(st, {
+        get(target, key, receiver) {
+          const value = Reflect.get(target, key, receiver) as unknown;
+          if (typeof value !== "function") return value;
+          if (key === "transaction")
+            return (fn: (tx: StorageAdapter) => Promise<unknown>) =>
+              (value as (f: typeof fn) => Promise<unknown>).call(target, (tx) =>
+                fn(losing(tx, true)),
+              );
+          return (...args: unknown[]) => {
+            if (inTx && key === "delete" && args[0] === "member" && lose > 0) {
+              lose--;
+              return Promise.resolve(0);
+            }
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      }) as StorageAdapter;
+    (s.w.config as { storage: StorageAdapter }).storage = losing(real, false);
+    // With a name fill (NAME_CALLS) after one lost round, the meter of the memory store
+    // has room for a small round and not for a full one. Without it the next round is full.
+    const body = {
+      ...OFF,
+      Operations: [...OFF.Operations, { op: "replace", path: "name.givenName", value: "Ada" }],
+    };
+    const r = await scim(s.w, s.token, "PATCH", `/Users/${s.id}`, body);
+    expect(r.status, await r.clone().text()).toBe(200);
+    // A small round ends no session: its pending-end row covers them.
+    expect(
+      await real.findOne("session", [{ field: "id", op: "eq", value: s.session.session.id }]),
+    ).not.toBeNull();
+    expect(await reasonOf(s.w, s.root)).toBe("deprovision");
+    expect(await reasonOf(s.w, s.kid)).toBe("deprovision");
+    expect(await reasonOf(s.w, s.other)).toBeNull();
+    expect(await s.ends()).toMatchObject([{ reason: "deprovision", count: 2 }]);
+  });
+
+  it("small form: markAllAccessEnd ends the trees in the transaction, and endFamilies runs the end again", async () => {
+    const s = await scimScene();
+    const families = familyEnds();
+    s.w.clock.advance(1);
+    const late = { row: null as AgentGrantRow | null };
+    await s.w.storage.transaction(async (tx) => {
+      await markAllAccessEnd(
+        tx,
+        s.w.config,
+        s.ada.id,
+        meterOf(s.w.storage, 0),
+        "revoked",
+        families,
+      );
+    });
+    expect(await reasonOf(s.w, s.root)).toBe("deprovision");
+    // A root that commits after the commit: the second run ends it.
+    late.row = await seedGrant(s.w.storage, s.w.clock.now(), {
+      parent: null,
+      userId: s.ada.id,
+      clientId: s.root.clientId,
+    });
+    await endFamilies(s.w.config, families);
+    expect(await reasonOf(s.w, late.row)).toBe("deprovision");
+    expect(await s.ends()).toMatchObject([{ reason: "deprovision", count: 3 }]);
+  });
+});
+
+/**
+ * Ruling R19 and S-R4: each user-scoped delete of the refresh rows names the
+ * tree end beside it. The scan reads each call of `deleteFamilies` and each
+ * `delete("oauthToken"` in `packages/core/src`, by file and top-level
+ * function. A new site with no entry fails. An entry with `end` holds the
+ * text of the tree end, after the call in the same function. The user delete
+ * takes the agent grants through `USER_CHILD_MODELS` (R23), not here.
+ */
+const SITES: Record<string, { end: string } | { none: string }> = {
+  "engine/oauth-grants.ts revokeGrant deleteFamilies": {
+    end: 'endTreesIn(tx, config, ends, { userId: input.userId, rootClientId: input.clientId }, "consent")',
+  },
+  "engine/oauth-grants.ts deleteOAuthTokens deleteFamilies": {
+    end: 'endTreesIn(tx, config, ends, { userId }, "reset")',
+  },
+  "engine/operator/access-end.ts endAllAccessPage delete oauthToken": {
+    end: "endTreesIn(tx, config, ends.families, { userId }, TREE_END_OF[reason])",
+  },
+  "engine/operator/sessions.ts endUserSessions delete oauthToken": {
+    end: 'endTreesIn(tx, config, ends.families, { userId }, "operator")',
+  },
+  "engine/oauth-client-store.ts deleteClient deleteFamilies": {
+    none: "a client scope: deleteTreesOf deletes the trees of the client",
+  },
+  "engine/oauth-client-store.ts deleteClient delete oauthToken": {
+    none: "a client scope, after the commit (CR3)",
+  },
+  "engine/oauth-clients.ts refreshCimdRow deleteFamilies": {
+    none: "a client scope: a client that becomes public loses its refresh rows",
+  },
+  "engine/oauth-family.ts revokeFamily delete oauthToken": {
+    none: "one family by its id: each caller ends its own trees",
+  },
+  "engine/oauth-family.ts deleteFamilies delete oauthToken": {
+    none: "the body of deleteFamilies: each call of it is an entry here",
+  },
+  "engine/oauth-token.ts issueTokens delete oauthToken": {
+    none: "one new row by its id, never answered",
+  },
+  "engine/agent-delegate.ts dropOwn delete oauthToken": {
+    none: "the rows of one new grant",
+  },
+  "engine/agent-delegate.ts standsAfterInsert delete oauthToken": {
+    none: "the rows of one new grant",
+  },
+  "engine/agent-grants.ts deleteTreesOf delete oauthToken": {
+    none: "the rows of the deleted grants of a client",
+  },
+  "engine/sweep.ts sweepExpired delete oauthToken": { none: "the expired rows of every user" },
+  "storage/conformance.ts runAdapterConformance delete oauthToken": {
+    none: "the conformance kit, not an end",
+  },
+};
+
+/**
+ * CR20: each delete of an `oauthClient` row deletes the trees of the client.
+ * The same scan, for each `delete("oauthClient"` and `deleteRows("oauthClient"`.
+ * An `open` entry is a known gap, named for the controller: no test holds it.
+ */
+const CLIENT_SITES: Record<string, { end: string } | { open: string }> = {
+  "engine/oauth-client-store.ts deleteClient delete oauthClient": {
+    end: "deleteTreesOf(tx, { clientId: row.id })",
+  },
+  "engine/sweep.ts sweepClients delete oauthClient": {
+    open: "the idle client sweep deletes the row with no tree delete; sweep.ts is in the Task 13 lane",
+  },
+};
+
+describe("the call sites of a refresh row delete (R19, S-R4) and of a client delete (CR20)", () => {
+  interface SourceFs {
+    readdirSync(dir: URL, options: { recursive: true }): string[];
+    readFileSync(file: URL, encoding: "utf8"): string;
+  }
+  const FS_MODULE = "node:fs";
+
+  /** Each match of `call` in the source, by file, top-level function, and `name`, with the text from the match on. */
+  async function sitesOf(call: RegExp, name: (match: string) => string) {
+    const { readdirSync, readFileSync }: SourceFs = await import(/* @vite-ignore */ FS_MODULE);
+    const src = new URL("../src/", import.meta.url);
+    const found = new Map<string, string>();
+    for (const file of readdirSync(src, { recursive: true }).filter((f) => f.endsWith(".ts"))) {
+      const text = readFileSync(new URL(file, src), "utf8");
+      for (const part of text.split(/\n(?=(?:export )?(?:async )?function )/)) {
+        const fn = /^(?:export )?(?:async )?function (\w+)/.exec(part)?.[1] ?? "(top)";
+        const seen = new Map<string, number>();
+        for (const m of part.matchAll(call)) {
+          const what = name(m[0]);
+          const n = (seen.get(what) ?? 0) + 1;
+          seen.set(what, n);
+          found.set(`${file} ${fn} ${what}${n > 1 ? ` #${n}` : ""}`, part.slice(m.index));
+        }
+      }
+    }
+    return found;
+  }
+
+  // The formatter may break a call over lines: compare with no white space and no last comma.
+  const squash = (s: string) => s.replace(/\s+/g, "").replace(/,\)/g, ")");
+
+  it("each refresh row delete has an entry, and each user-scoped entry names the tree end after the call", async () => {
+    const found = await sitesOf(
+      /(?<![\w.])(?<!function )deleteFamilies\(|\bdelete\("oauthToken"/g,
+      (m) => (m.startsWith("deleteFamilies") ? "deleteFamilies" : "delete oauthToken"),
+    );
+    expect([...found.keys()].sort()).toEqual(Object.keys(SITES).sort());
+    for (const [key, entry] of Object.entries(SITES))
+      if ("end" in entry) expect(squash(found.get(key) ?? ""), key).toContain(squash(entry.end));
+  });
+
+  it("each client row delete has an entry, and each closed entry names the tree delete in its function", async () => {
+    const found = await sitesOf(
+      /\b(?:delete|deleteRows)\("oauthClient"/g,
+      () => "delete oauthClient",
+    );
+    expect([...found.keys()].sort()).toEqual(Object.keys(CLIENT_SITES).sort());
+    for (const [key, entry] of Object.entries(CLIENT_SITES))
+      if ("end" in entry) expect(squash(found.get(key) ?? ""), key).toContain(squash(entry.end));
+  });
+});
+
+describe("a client of a metadata document can come back with the same id (CR20)", () => {
+  it("after deleteClient of a cimd client, no grant row and no refresh row of its id stays", async () => {
+    const s = await scene();
+    const url = "https://agent.example.com/client.json";
+    const row = await s.h.storage.findOne("oauthClient", [
+      { field: "id", op: "eq", value: s.c.id },
+    ]);
+    if (!row) throw new Error("no client");
+    await s.h.storage.create("oauthClient", { ...row, id: url, kind: "cimd" });
+    const now = s.h.clock.now();
+    const userId = s.u.user.id;
+    const own = await seedGrant(s.h.storage, now, { parent: null, userId, clientId: url });
+    await seedGrant(s.h.storage, now, { parent: own, userId, clientId: s.c.id });
+    // A root that the url client gives to C, an ended row, and a subtree of url below the D root.
+    await seedGrant(s.h.storage, now, { parent: null, userId, clientId: s.c.id, consent: url });
+    const ended = await seedGrant(s.h.storage, now, { parent: null, userId, clientId: url });
+    await s.h.storage.update("agentGrant", [{ field: "id", op: "eq", value: ended.id }], {
+      endedAt: now,
+      endReason: "user",
+    });
+    const dRoot = await grantOf(s.h.storage, gidOf((s.g as Grants).dRoot));
+    await seedGrant(s.h.storage, now, { parent: dRoot, userId, clientId: url });
+    const done = await s.h.auth.api.oauth?.clients.delete({ clientId: url });
+    expect(done?.ok).toBe(true);
+    for (const field of ["clientId", "rootClientId"] as const)
+      expect(await s.h.storage.findMany("agentGrant", [{ field, op: "eq", value: url }])).toEqual(
+        [],
+      );
+    expect(
+      await s.h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: url }]),
+    ).toEqual([]);
+    // No refresh row of a deleted grant stays either.
+    const grants = new Set((await s.h.storage.findMany("agentGrant", [])).map((g) => g.id));
+    for (const t of await s.h.storage.findMany("oauthToken", [
+      { field: "grantId", op: "ne", value: null },
+    ]))
+      expect(grants.has(String(t.grantId))).toBe(true);
+    expect((await grantOf(s.h.storage, dRoot.id)).endReason).toBeNull();
+  });
+});

@@ -2023,7 +2023,7 @@ function applyReset(
     // The OAuth refresh tokens and codes end with the sessions: a reset after a
     // compromise must cut off every agent too. The consents stay, so the
     // person signs each client in again with no new consent (plan 9g final fix wave).
-    await deleteOAuthTokens(tx, user.id, families);
+    await deleteOAuthTokens(tx, config, user.id, families);
     // The other links and codes for this address. A person who reads the
     // mailbox later must not set a password with a second proof (plan 9e).
     await tx.delete("verification", [
@@ -2211,6 +2211,7 @@ export async function changePassword(
       // in a reset (plan 9f).
       endedCount = await endOtherAccess(
         tx,
+        config,
         user.id,
         session.id,
         ended ?? null,

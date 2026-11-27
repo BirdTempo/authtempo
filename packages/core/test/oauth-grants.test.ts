@@ -605,7 +605,7 @@ describe("a reset or a change of the password ends the refresh tokens and keeps 
     const h = { ...oauthHandle({ storage, clock: outer.clock }), storage: outer.storage };
     const c = await codeFor(h);
     // The reset's own delete, with the consent kept, as a reset leaves it.
-    resetFirst = () => deleteOAuthTokens(outer.storage, c.user.id, familyEnds());
+    resetFirst = () => deleteOAuthTokens(outer.storage, h.config, c.user.id, familyEnds());
     expect(await answer(await h.auth.handle(exchange(c.code, c.clientId, c.verifier)))).toEqual(
       GRANT,
     );
