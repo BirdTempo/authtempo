@@ -36,7 +36,7 @@ export interface LimitsConfig {
    * defaults are the reviewed numbers. The limiter stores a count under the
    * key and its window, so a change of a window starts a new count.
    *
-   * Six families take their window from another setting, and this block
+   * Seven families take their window from another setting, and this block
    * refuses them: `LIMITS_FROM_SETTINGS` lists them.
    */
   windows?: Partial<Record<LimitFamily, LimitOverride>>;
@@ -60,6 +60,8 @@ export const LIMITS_FROM_SETTINGS: Readonly<Partial<Record<LimitFamily, string>>
   "phone-otp:all-day": "phone.dailyCap",
   "anonymous:all-day": "anonymous.dailyCap",
   "passkey-sign-up:all-day": "passkey.signUp.dailyCap",
+  // Plan 14a: the cap that a grant sells. A window of the config would replace it.
+  "agents-rate:grant": "the per_minute of the grant budget",
 });
 
 const LIMITS_KEYS: Readonly<Record<keyof LimitsConfig, true>> = { noClientIp: true, windows: true };

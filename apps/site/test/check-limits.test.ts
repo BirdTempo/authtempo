@@ -62,7 +62,11 @@ describe("checkLimits", () => {
     const list = Object.keys(LIMITS_FROM_SETTINGS);
     const pass = real(list);
     expect(pass.failures).toEqual([]);
-    expect(pass.counts.fromSettings).toBe(6);
+    // Plan 14a Task 9 adds agents-rate:grant, whose maximum is the per_minute of the grant.
+    expect(pass.counts.fromSettings).toBe(7);
+    expect(real(list.filter((f) => f !== "agents-rate:grant")).failures).toEqual([
+      "family agents-rate:grant takes a part of its window from a setting, and LIMITS_FROM_SETTINGS of core does not list it",
+    ]);
     // A family that the list lacks: the config would take a window that the code ignores.
     expect(real(list.filter((f) => f !== "phone-otp:all-day")).failures).toEqual([
       "family phone-otp:all-day takes a part of its window from a setting, and LIMITS_FROM_SETTINGS of core does not list it",

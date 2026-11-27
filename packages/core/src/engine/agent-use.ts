@@ -1,0 +1,262 @@
+import type { ResolvedConfig } from "../config.js";
+import { limit } from "../limiter/limit.js";
+import { hasRefusedChar } from "../primitives/text.js";
+import { fail, ok, type Result } from "../result.js";
+import {
+  AGENT_TOOL_MAX,
+  type AgentGrantRow,
+  USE_EFFECTS,
+  type UseDenyReason,
+  type UseEffect,
+} from "../schema.js";
+import { spendUnits } from "./agent-budget.js";
+import { grantLive } from "./agent-grants.js";
+import { visibleResources } from "./oauth-introspect.js";
+import { oauthOf } from "./oauth-result.js";
+import { resolveAccessToken } from "./oauth-token.js";
+import { COUNT_MAX } from "./token-use.js";
+import type { Caller } from "./tokens.js";
+
+/**
+ * The use check of an agent grant (plan 14a Task 9). A resource asks core
+ * at each tool call, and one answer decides the call. In process the app
+ * calls `auth.api.agents.use` with the caller of `auth.caller` (ruling R12).
+ * Over HTTP a resource server posts the token to `POST /oauth/agents/use`.
+ *
+ * Promise (2) of the plan lives here and in agent-budget.ts: a budget
+ * refuses at zero. The count of units is in core's storage, and the update
+ * of `spendUnits` keeps it. The count of uses of `perMinute` is in the
+ * limiter (ruling R16). The default limiter counts for each isolate, so that
+ * cap is exact only with a shared limiter.
+ */
+
+export type { UseDenyReason };
+
+/**
+ * The rules of one use, in this order. The first rule that denies decides,
+ * and no later rule runs. So a rate deny moves no unit. Plan 14b adds
+ * `canary` and `taint` after `live`; plan 14c adds `approval` before `rate`.
+ * A new rule is one entry here and one entry of `USE_RULES`.
+ */
+export const USE_RULE_ORDER = ["live", "rate", "budget"] as const;
+export type UseRule = (typeof USE_RULE_ORDER)[number];
+
+export type UseAnswer = { decision: "allow" } | { decision: "deny"; reason: UseDenyReason };
+
+/** One tool call. `units` is a whole number from 0 to 2147483647, default 1. */
+export interface UseInput {
+  tool: string;
+  effect: UseEffect;
+  units?: number;
+}
+
+/** A use with each field checked, and `units` set. */
+interface CheckedUse {
+  tool: string;
+  effect: UseEffect;
+  units: number;
+}
+
+/** The window length of the `perMinute` cap of a grant: one minute (ruling R16). */
+export const AGENT_RATE_SECONDS = 60;
+// The start numbers are those of the introspection limits (plan 14a contract). Task 15
+// sets the final numbers. The route counts the IP before the client auth, so a failed
+// auth counts too, and the client after it.
+export const AGENT_USE_PER_IP = { seconds: 60, max: 600 };
+export const AGENT_USE_PER_CLIENT = { seconds: 60, max: 600 };
+
+type UseRuleCheck = (
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  use: CheckedUse,
+) => Promise<UseDenyReason | null>;
+
+/** The deny of each answer of `spendUnits`. `"busy"` is no empty budget, so it is `rate_limited` (ruling R22). */
+const SPEND_DENY: Readonly<Record<Awaited<ReturnType<typeof spendUnits>>, UseDenyReason | null>> = {
+  spent: null,
+  exhausted: "budget_exhausted",
+  ended: "grant_ended",
+  busy: "rate_limited",
+};
+
+/** Each rule of `USE_RULE_ORDER`. The type needs one entry for each name of the order. */
+const USE_RULES: { readonly [R in UseRule]: UseRuleCheck } = {
+  live: async (config, row) => (grantLive(row, config.clock.now()) ? null : "grant_ended"),
+  // R16: the cap counts uses, not units, so a use of 0 units counts one use too.
+  rate: async (config, row) =>
+    row.perMinute === null ||
+    (await limit(config, "agents-rate:grant", row.id, {
+      seconds: AGENT_RATE_SECONDS,
+      max: row.perMinute,
+    }))
+      ? null
+      : "rate_limited",
+  // spendUnits checks the row again in its update, so an end after the read moves no unit.
+  budget: async (config, row, use) => SPEND_DENY[await spendUnits(config, row, use.units)],
+};
+
+/** The answer of a deny, with its one event. */
+function denied(config: ResolvedConfig, reason: UseDenyReason): UseAnswer {
+  config.observe.emit({ name: "agents.use", decision: "deny", reason });
+  return { decision: "deny", reason };
+}
+
+/**
+ * Runs each rule of `USE_RULE_ORDER` on `row`, the grant row as the caller
+ * read it, and answers the first deny or allow. A throw of a rule or of
+ * storage goes to the caller: it is a failed call, never an allow.
+ */
+async function useRow(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  use: CheckedUse,
+): Promise<UseAnswer> {
+  for (const rule of USE_RULE_ORDER) {
+    const reason = await USE_RULES[rule](config, row, use);
+    if (reason !== null) return denied(config, reason);
+  }
+  config.observe.emit({ name: "agents.use", decision: "allow" });
+  return { decision: "allow" };
+}
+
+/** True for 1 to `AGENT_TOOL_MAX` UTF-16 units with no character of `hasRefusedChar` and no U+FFFD. */
+function toolName(value: unknown): value is string {
+  if (typeof value !== "string" || value.length < 1 || value.length > AGENT_TOOL_MAX) return false;
+  // The rule of `purpose` at the delegation (Task 5): a lone surrogate and a bad UTF-8 byte reach a form as U+FFFD.
+  return !hasRefusedChar(value) && !value.includes("�");
+}
+
+/** The use of `input` with each field checked, or null for a wrong field. `units` absent is 1. */
+function checkedUse(input: { tool: unknown; effect: unknown; units?: unknown }): CheckedUse | null {
+  const { tool, effect } = input;
+  const units = input.units === undefined ? 1 : input.units;
+  if (!toolName(tool)) return null;
+  if (typeof effect !== "string" || !(USE_EFFECTS as readonly string[]).includes(effect))
+    return null;
+  if (typeof units !== "number" || !Number.isSafeInteger(units) || units < 0 || units > COUNT_MAX)
+    return null;
+  return { tool, effect: effect as UseEffect, units };
+}
+
+/** The facts of the token that the caller holds, to compare with the grant row. */
+interface Holder {
+  userId: string;
+  clientId: string;
+  resource: string;
+  purpose: string;
+}
+
+/**
+ * The use check of the grant `grantId`: one read of the row by its id,
+ * then the rules. An unknown id is a deny `invalid_token`, and so is a row
+ * that disagrees with `holder`, the token that the caller holds. `input`
+ * must be checked: a bad `units` throws a `RangeError` of `spendUnits`.
+ */
+export async function useGrant(
+  config: ResolvedConfig,
+  grantId: string,
+  input: UseInput,
+  holder?: Holder,
+): Promise<UseAnswer> {
+  const row = await config.storage.findOne("agentGrant", [
+    { field: "id", op: "eq", value: grantId },
+  ]);
+  if (row === null) return denied(config, "invalid_token");
+  if (
+    holder !== undefined &&
+    !(
+      row.userId === holder.userId &&
+      row.clientId === holder.clientId &&
+      row.resource === holder.resource &&
+      row.purpose === holder.purpose
+    )
+  )
+    return denied(config, "invalid_token");
+  return useRow(config, row, { ...input, units: input.units ?? 1 });
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+/**
+ * `auth.api.agents.use`: the use check of the caller of `auth.caller`.
+ * A caller of another kind, an oauth caller with no `agent`, and a wrong
+ * field answer `invalid_body`, with no storage call.
+ *
+ * The app can pass an object that it built by hand, so the check takes no
+ * field of the caller as a fact. It reads the grant by `agent.grantId` and
+ * then needs the row to agree with the caller: the user, the client, the
+ * resource, and the purpose. A caller past the `exp` of its token answers
+ * `invalid_token`: the exp of an agent token is never after the grant's
+ * `expiresAt`, and the caller can be minutes old. So a hand-built caller
+ * can only name a grant whose facts it already holds, as app code that
+ * reads storage can.
+ */
+export async function useOfCaller(
+  config: ResolvedConfig,
+  input: UseInput & { caller: Caller },
+): Promise<Result<UseAnswer>> {
+  const c: unknown = input.caller;
+  if (!isObject(c) || c.kind !== "oauth") return fail("invalid_body");
+  const { agent, user, clientId, resource, expiresAt } = c;
+  if (!isObject(agent) || typeof agent.grantId !== "string" || agent.grantId.length === 0)
+    return fail("invalid_body");
+  if (typeof agent.purpose !== "string" || !isObject(user) || typeof user.id !== "string")
+    return fail("invalid_body");
+  if (typeof clientId !== "string" || typeof resource !== "string") return fail("invalid_body");
+  if (!(expiresAt instanceof Date)) return fail("invalid_body");
+  const use = checkedUse(input);
+  if (use === null) return fail("invalid_body");
+  if (expiresAt.getTime() <= config.clock.now().getTime())
+    return ok(denied(config, "invalid_token"));
+  const holder = { userId: user.id, clientId, resource, purpose: agent.purpose };
+  return ok(await useGrant(config, agent.grantId, use, holder));
+}
+
+/**
+ * The form of `units` at the use route: a whole number in its one decimal
+ * form. No sign, no space, no leading 0, no point, and no exponent. The
+ * bound 2147483647 is the check of `checkedUse`.
+ */
+export const USE_UNITS_RE = /^(?:0|[1-9][0-9]{0,9})$/;
+
+/** The fields of a use route form: the token and the use, or null for a missing or wrong field. */
+export function useFieldsOf(form: URLSearchParams): { token: string; use: CheckedUse } | null {
+  const token = form.get("token");
+  if (token === null || token.length === 0) return null;
+  const units = form.get("units");
+  if (units !== null && !USE_UNITS_RE.test(units)) return null;
+  const use = checkedUse({
+    tool: form.get("tool"),
+    effect: form.get("effect"),
+    ...(units === null ? {} : { units: Number(units) }),
+  });
+  return use === null ? null : { token, use };
+}
+
+/**
+ * The use check of `POST /oauth/agents/use` for the resource server
+ * `clientId`. A token that does not resolve, a token of a resource outside
+ * `visibleResources` of the caller, and a token with no grant answer the one
+ * deny `invalid_token` (ruling R13). So no answer tells which tokens exist.
+ * `resolveAccessToken` read the grant row and found it live and in
+ * agreement with the token, so the rules run on that row with no second
+ * read. The resource server checks a DPoP proof itself (RFC 9449 section 7,
+ * read 2026-11-27).
+ */
+export async function useOfToken(
+  config: ResolvedConfig,
+  clientId: string,
+  token: string,
+  use: CheckedUse,
+): Promise<UseAnswer> {
+  const resolved = await resolveAccessToken(config, token);
+  if (
+    resolved === null ||
+    resolved.kind !== "oauth" ||
+    resolved.grant === null ||
+    !visibleResources(oauthOf(config), clientId).includes(resolved.access.resource)
+  )
+    return denied(config, "invalid_token");
+  return useRow(config, resolved.grant, use);
+}

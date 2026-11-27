@@ -101,6 +101,11 @@ export const LIMIT_FAMILIES = Object.freeze([
   "oauth-introspect:client",
   "oauth-end-session:ip",
   "oauth-credentials:client",
+  // Plan 14a Task 9: the use route, by IP and by resource server, and the
+  // `perMinute` cap of one agent grant, whose window comes from the grant.
+  "agents-use:ip",
+  "agents-use:client",
+  "agents-rate:grant",
   // Plan 12d: the SSO manager routes, the domain proof, the sign-in, and the SCIM server.
   "sso-manage:user",
   // Ruling 69 of the 12j lane: the large body reads of one person at the SSO connection writes.

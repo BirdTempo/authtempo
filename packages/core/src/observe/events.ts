@@ -59,6 +59,7 @@ import {
   AUDIT_ACTOR_KINDS,
   EXPIRY_KINDS,
   type SecondFactorMethod,
+  USE_DENY_REASONS,
 } from "../schema.js";
 import type { AuthEvent } from "./port.js";
 
@@ -848,6 +849,14 @@ export const EVENTS = {
     fields: { ...CLIENT_EVENT, depth: { kind: "count", optional: true } },
   },
   "agents.end": { level: "info", fields: { reason: enumOf(AGENT_END_REASONS), count: COUNT } },
+  // Plan 14a Task 9: one answer of the use check. A deny has `reason`. No tool name, no token.
+  "agents.use": {
+    level: "info",
+    fields: {
+      decision: enumOf(["allow", "deny"]),
+      reason: { ...enumOf(USE_DENY_REASONS), optional: true },
+    },
+  },
   // A refused create of `api.oauth.clients` names no client.
   "oauth.client_register": {
     level: "info",

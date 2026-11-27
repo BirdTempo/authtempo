@@ -107,7 +107,7 @@ async function readObject(request: Request): Promise<Record<string, unknown> | n
  * The read stops at the cap of the route. A form of more than
  * `FORM_PAIRS_MAX` pairs is null before the parse (ruling 51 of the 12j lane).
  */
-async function formParams(request: Request): Promise<URLSearchParams | null> {
+export async function formParams(request: Request): Promise<URLSearchParams | null> {
   const type = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (type !== "application/x-www-form-urlencoded") return null;
   const params = parseBodyForm(await readBodyText(request));
@@ -128,6 +128,33 @@ function fieldsOnce(params: URLSearchParams): boolean {
     seen.add(key);
   }
   return true;
+}
+
+/** RFC 6749 section 5.1: an answer with a token carries no-store and no-cache. */
+export function noCache(res: Response): Response {
+  res.headers.set("pragma", "no-cache");
+  return res;
+}
+
+/**
+ * A refusal of a route with client auth. RFC 6749 section 5.2: after an
+ * `Authorization` header, `invalid_client` is 401 with the Basic challenge,
+ * which RFC 7235 section 3.1 asks of every 401. With no header it is 400
+ * with no challenge, so no browser shows a sign-in dialog. The use route of
+ * plan 14a takes this rule too.
+ */
+export function clientRefused(
+  scoped: ResolvedConfig,
+  request: Request,
+  r: { ok: false; error: OAuthErrorCode; status: number },
+): Response {
+  if (r.error !== "invalid_client") return json({ error: r.error }, r.status);
+  if (request.headers.has("authorization"))
+    return json({ error: r.error }, r.status, {
+      // The issuer of the request's entry of baseURL (plan 12i Task 18).
+      "www-authenticate": `Basic realm="${issuerOf(scoped)}"`,
+    });
+  return json({ error: r.error }, INVALID_CLIENT_NO_HEADER);
 }
 
 /**
@@ -249,11 +276,6 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
       },
     },
   );
-  /** RFC 6749 section 5.1: an answer with a token carries no-store and no-cache. */
-  const noCache = (res: Response): Response => {
-    res.headers.set("pragma", "no-cache");
-    return res;
-  };
   const tokenAnswer = (r: OAuthResult<TokenAnswer>): Response => noCache(oauthJson(r));
   /** CORS for a client's own web origin (plan 11d): the exact origin, no credentials, and Vary for every cache. */
   const clientCors = (res: Response, origin: string): Response => {
@@ -272,25 +294,6 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
   // The config of the request, so a limit.hit keeps the trace of its request (plan 12h Task 7).
   const originChecked = async (scoped: ResolvedConfig, ip: string | null) =>
     limit(scoped, "oauth-token-origin:ip", ipKey(ip), ORIGIN_CHECK_PER_IP);
-  /**
-   * A refusal of the token or the revoke route. RFC 6749 section 5.2: after
-   * an `Authorization` header, `invalid_client` is 401 with the Basic
-   * challenge, which RFC 7235 section 3.1 asks of every 401. With no header
-   * it is 400 with no challenge, so no browser shows a sign-in dialog.
-   */
-  const clientRefused = (
-    scoped: ResolvedConfig,
-    request: Request,
-    r: { ok: false; error: OAuthErrorCode; status: number },
-  ) => {
-    if (r.error !== "invalid_client") return json({ error: r.error }, r.status);
-    if (request.headers.has("authorization"))
-      return json({ error: r.error }, r.status, {
-        // The issuer of the request's entry of baseURL (plan 12i Task 18).
-        "www-authenticate": `Basic realm="${issuerOf(scoped)}"`,
-      });
-    return json({ error: r.error }, INVALID_CLIENT_NO_HEADER);
-  };
   // The metadata documents read the same list (Task 17 of plan 12e).
   const GRANTS = new Set(tokenGrantTypes(config));
   /**

@@ -106,7 +106,8 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 13a Task 0 adds the 13 routes of the enterprise setup.
     // Plan 13b Task 0 adds GET /organizations/audit.
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
-    expect(keys.length).toBe(224);
+    // Plan 14a Task 9 adds POST /oauth/agents/use.
+    expect(keys.length).toBe(225);
     const firstSeen = [...new Set(ROUTES.map((r) => r.path.replace(/:([A-Za-z]+)/g, "{$1}")))];
     expect(Object.keys(doc.paths)).toEqual(firstSeen);
   });
@@ -216,8 +217,9 @@ describe("openApiDocument (plan 11g)", () => {
     // adds the bodies of the operator update and delete: 119. Plan 12f2
     // Task 3 adds the body of the invitation confirm: 120. Plan 12f2 Task 5
     // adds the body of the operator create: 121. Plan 13a Task 0 adds the
-    // seven bodies of the enterprise setup: 128.
-    expect(bodies.length).toBe(128);
+    // seven bodies of the enterprise setup: 128. Plan 14a Task 9 adds the
+    // form of the use route: 129.
+    expect(bodies.length).toBe(129);
   });
 
   it("gives the operator route its own scheme and the default off", () => {
@@ -310,6 +312,10 @@ describe("openApiDocument (plan 11g)", () => {
       { clientSecretBasic: [] },
     ]);
     expect(reference().paths["/oauth/introspect"]?.post?.security).toEqual([
+      {},
+      { clientSecretBasic: [] },
+    ]);
+    expect(reference().paths["/oauth/agents/use"]?.post?.security).toEqual([
       {},
       { clientSecretBasic: [] },
     ]);
@@ -475,7 +481,8 @@ describe("openApiDocument (plan 11g)", () => {
     // enterprise setup (the run of the status page is the fifth). GET /sso/setup answers a page.
     // Plan 13b Task 0 adds the answer and the query of GET /organizations/audit.
     // POST /sessions/revoke-all adds one JSON answer.
-    expect([answers, bodies, queries]).toEqual([172, 128, 41]);
+    // Plan 14a Task 9 adds the answer and the form of POST /oauth/agents/use.
+    expect([answers, bodies, queries]).toEqual([173, 129, 41]);
   });
 
   it("lists the not_found of the related origins document, which it answers on another host (final fix wave item 29)", () => {
@@ -514,7 +521,13 @@ describe("openApiDocument (plan 11g)", () => {
     expect(header("/oauth/userinfo", "post", "403")?.required).toBe(false);
     expect(header("/oauth/userinfo", "post", "403")?.description).toContain("`insufficient_scope`");
     // Plan 12e, ruling 17: each invalid_client 401 carries the Basic challenge (RFC 7235 section 3.1).
-    for (const path of ["/oauth/token", "/oauth/revoke", "/oauth/introspect"]) {
+    // Plan 14a Task 9: the use route takes the client auth of introspection.
+    for (const path of [
+      "/oauth/token",
+      "/oauth/revoke",
+      "/oauth/introspect",
+      "/oauth/agents/use",
+    ]) {
       expect(header(path, "post", "401")?.required, path).toBe(true);
       expect(header(path, "post", "401")?.description, path).toContain("Basic challenge");
       // Ruling 19: with no Authorization header, invalid_client is a 400 with no challenge.

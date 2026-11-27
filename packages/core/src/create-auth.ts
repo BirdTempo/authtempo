@@ -17,6 +17,7 @@ import {
   confirmAccountDelete,
   startAccountDelete,
 } from "./engine/account-delete.js";
+import { type UseAnswer, type UseInput, useOfCaller } from "./engine/agent-use.js";
 import {
   type AnonymousDelete,
   type AnonymousSession,
@@ -617,6 +618,25 @@ export interface OAuthApi {
 }
 
 /**
+ * The use check of agent grants (plan 14a Task 9, ruling R11). Present
+ * while `agents` is on. A resource calls `use` at each tool call of an
+ * agent token, and the answer decides the call.
+ */
+export interface AgentsApi {
+  /**
+   * One tool call of the caller that `auth.caller` answered for the request
+   * (ruling R12: the caller, not the DPoP proof). It reads the grant by
+   * `caller.agent.grantId`, and the row must agree with the caller. The
+   * answer is allow, or deny with a reason. A caller with no `agent`, a
+   * caller of another kind, and a wrong field fail with `invalid_body`.
+   * `tool` is 1 to 128 UTF-16 units with no control character. `units` is a
+   * whole number from 0 to 2147483647, default 1. A failed storage call
+   * rejects: treat it as a deny.
+   */
+  use(input: UseInput & { caller: Caller }): Promise<Result<UseAnswer>>;
+}
+
+/**
  * The client API of the provider (plan 12e). Each call answers an OAuth
  * result: `{ ok: false, error, status }` with a code of `OAUTH_ERRORS`. An
  * unknown client id answers `invalid_client`. A secret leaves core once: in
@@ -1098,6 +1118,8 @@ export interface AuthApi {
   totp?: TotpApi;
   jwt?: JwtApi;
   oauth?: OAuthApi;
+  /** The use check of agent grants (plan 14a). Present while `agents` is on, and so `oauth`. */
+  agents?: AgentsApi;
   sso?: SsoApi;
   scim?: ScimApi;
 }
@@ -1864,6 +1886,9 @@ export function createAuth(input: AuthConfig): Auth {
               },
             } satisfies OAuthApi,
           }
+        : {}),
+      ...(config.agents
+        ? { agents: { use: (i) => useOfCaller(config, i) } satisfies AgentsApi }
         : {}),
     },
     errors: ERRORS,

@@ -31,6 +31,8 @@ export const FEATURE_INFO: Record<RouteFeature, { configKey: string; default: "o
   oauth: { configKey: "oauth", default: "off" },
   oauthRegistration: { configKey: "oauth.registration.dynamic", default: "off" },
   oauthDevice: { configKey: "oauth.device", default: "off" },
+  // On with `oauth` (ruling R1 of plan 14a); `oauth` is off by default.
+  agents: { configKey: "agents", default: "off" },
   sso: { configKey: "sso", default: "off" },
   ssoSetup: { configKey: "sso.setup", default: "off" },
   scim: { configKey: "scim", default: "off" },

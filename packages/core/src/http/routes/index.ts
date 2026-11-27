@@ -1,6 +1,7 @@
 import type { ResolvedConfig } from "../../config.js";
 import { healthRoutes } from "../health.js";
 import type { Route } from "../router.js";
+import { agentRoutes } from "./agents.js";
 import { anonymousRoutes } from "./anonymous.js";
 import { emailOtpRoutes } from "./email-otp.js";
 import { handoffRoutes } from "./handoff.js";
@@ -59,6 +60,7 @@ export type RouteModule =
   | "operator"
   | "user-invite"
   | "oauth"
+  | "agents"
   | "sso"
   | "sso-setup"
   | "scim"
@@ -97,6 +99,7 @@ export function coreRouteModules(
     { module: "operator", routes: operatorRoutes(config) },
     { module: "user-invite", routes: userInviteRoutes(config) },
     { module: "oauth", routes: oauthRoutes(config) },
+    { module: "agents", routes: agentRoutes(config) },
     { module: "sso", routes: ssoRoutes(config) },
     { module: "sso-setup", routes: ssoSetupRoutes(config) },
     { module: "scim", routes: scimRoutes(config) },

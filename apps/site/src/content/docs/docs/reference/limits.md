@@ -114,6 +114,9 @@ The first two parts of a key are its family, such as `magic-link:email`. A refus
 | `oauth-introspect:ip:<ip>` | 1 minute | 600 | OAuth introspection, before the client auth, so a failed auth counts too |
 | `oauth-introspect:client:<clientId>` | 1 minute | 600 | OAuth introspection by one resource server, after its client auth |
 | `oauth-end-session:ip:<ip>` | 15 minutes | 60 | OIDC end-session, GET and POST together, before the hint check |
+| `agents-use:ip:<ip>` | 1 minute | 600 | The use check of agent grants, `POST /oauth/agents/use`, before the client auth, so a failed auth counts too |
+| `agents-use:client:<clientId>` | 1 minute | 600 | The use check by one resource server, after its client auth |
+| `agents-rate:grant:<grantId>` | 1 minute | The `per_minute` of the grant budget | Each use of one agent grant with `per_minute`, in process and over HTTP. A use counts once, whatever its `units`. Over the cap the use check answers deny `rate_limited` and spends no unit. The default limiter counts for each isolate, so the cap is exact only with a shared limiter |
 | `oauth-credentials:client:<clientId>` | 1 minute | 120 | The `client_credentials` grant of one client, after its client auth. `oauth-token:ip` counts each request first, so a service on one IP gets 60 tokens per 15 minutes. Keep the token until its `expires_in` ends, and ask for a new one only then |
 | `sso-discover:ip:<ip>` | 15 minutes | 30 | SSO discovery, JSON or form |
 | `sso-start:ip:<ip>` | 15 minutes | 30 | SSO start of an OIDC or a SAML connection, before the connection read |
@@ -172,7 +175,7 @@ The stored key of an owned limiter is the key, the seconds, and the maximum, joi
 Warning: a higher `max` or a shorter window lets a caller try more. The numbers of the table are the reviewed numbers. Raise a limit that guards a guess, such as `otp-verify:email` or `totp-code:user`, only after you size the guess rate that it permits.
 :::
 
-Six families take their window from another setting, and `limits.windows` refuses each one. Change that setting.
+Seven families take their window from another setting, and `limits.windows` refuses each one. Change that setting.
 
 | Family | The setting of its window |
 | --- | --- |
@@ -181,6 +184,7 @@ Six families take their window from another setting, and `limits.windows` refuse
 | `phone-otp:all-day` | `phone.dailyCap` |
 | `anonymous:all-day` | `anonymous.dailyCap` |
 | `passkey-sign-up:all-day` | `passkey.signUp.dailyCap` |
+| `agents-rate:grant` | The `per_minute` of the grant budget, set at the delegation. The cap is what the grant gives, so no config replaces it |
 
 ## A request with no client IP
 

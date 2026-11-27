@@ -59,6 +59,7 @@ export {
   isAppScheme,
 } from "./config.js";
 export {
+  type AgentsApi,
   type AnonymousApi,
   type Auth,
   type AuthApi,
@@ -84,6 +85,7 @@ export {
 } from "./create-auth.js";
 export type { AccountDelete } from "./engine/account-delete.js";
 export { type AccountMailInput, defaultAccountMail } from "./engine/account-mail.js";
+export type { UseAnswer, UseDenyReason, UseInput } from "./engine/agent-use.js";
 export {
   ANONYMOUS_REFUSED,
   type AnonymousDelete,

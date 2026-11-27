@@ -44,6 +44,8 @@ const INTERNAL_ANSWERED: readonly RouteKey[] = [
   "POST /magic-link/request",
   // A family delete that throws after the end mark (ruling 43 of plan 12e).
   "POST /oauth/token",
+  // A spend of an agent grant that throws (plan 14a Task 9, agent-use-route.test.ts).
+  "POST /oauth/agents/use",
   "POST /password/sign-up",
   "POST /reauth/email",
   // An outbox write that throws (plan 12e Task 16).
@@ -91,6 +93,8 @@ const NOT_FOUND_ANSWERED: readonly RouteKey[] = [
   // Plan 12i Task 10: the ID-token paths of a provider that has no such route.
   "POST /social/:provider/id-token/nonce",
   "POST /social/:provider/id-token",
+  // Plan 14a Task 9: the use route with agents off (agent-use-route.test.ts).
+  "POST /oauth/agents/use",
   "POST /oauth/device",
   "POST /oauth/device_authorization",
   "POST /oauth/grants/revoke",
@@ -231,6 +235,8 @@ const ORIGIN_ANSWERED: readonly RouteKey[] = [
   "POST /identities/unlink",
   "POST /magic-link/request",
   "POST /magic-link/verify",
+  // Plan 14a Task 9: the use route, by the router sweep.
+  "POST /oauth/agents/use",
   "POST /oauth/authorize",
   "POST /oauth/device",
   "POST /oauth/device_authorization",
