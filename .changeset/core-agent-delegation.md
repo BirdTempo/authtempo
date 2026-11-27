@@ -8,7 +8,7 @@ A grant below a user token can outlive that token only while a refresh family of
 
 A public client delegates only from a DPoP-bound access token with a proof of that key, and a bearer token answers `invalid_dpop_proof`.
 
-A refresh token of an agent grant answers `invalid_grant` until core serves the refresh of an agent grant.
+A refresh token of an agent grant refreshes while the grant is live, and its tokens never outlive the grant. Its revoke ends the grant and each grant below it. `auth.caller` of an agent token answers `agent` with the grant id and the purpose. Introspection of an agent token also answers `gid`, `purpose`, and `act`. A token of an ended grant passes neither.
 
 A form body of the routes can now hold 256 pairs, not 128, because the token route reads 19 fields.
 

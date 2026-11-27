@@ -198,7 +198,9 @@ export const deviceBody = z.object({
 
 /**
  * The answer of RFC 7662 section 2.2, as `introspect` answers it. An
- * inactive token answers `active` alone (plan 12e).
+ * inactive token answers `active` alone (plan 12e). An access token of an
+ * agent grant also answers `gid`, `purpose`, and `act` (plan 14a). `act` is
+ * the actor of RFC 8693 section 4.1, with the chain above it nested in it.
  */
 export const IntrospectAnswerJson = z.union([
   z.strictObject({ active: z.literal(false) }),
@@ -214,6 +216,9 @@ export const IntrospectAnswerJson = z.union([
     jti: z.string(),
     token_type: z.enum(["Bearer", "DPoP"]),
     cnf: z.strictObject({ jkt: z.string() }).optional(),
+    gid: z.string().optional(),
+    purpose: z.string().optional(),
+    act: z.looseObject({ sub: z.string(), client_id: z.string() }).optional(),
   }),
 ]);
 

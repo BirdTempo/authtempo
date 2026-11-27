@@ -1087,25 +1087,6 @@ describe("the delegation for the same client (plan 14a Task 5)", () => {
     expect(await grants(h)).toHaveLength(1);
   });
 
-  it("a refresh token of an agent grant gives no plain token before Task 8; the row stays unspent", async () => {
-    const { h, c, u } = await rootWorld();
-    const t = await tokens(await h.auth.handle(delegatePost(c, u.access_token)));
-    expect(
-      await answer(
-        await h.auth.handle(
-          tokenPost(
-            { grant_type: "refresh_token", refresh_token: t.refresh_token ?? "" },
-            { authorization: c.auth },
-          ),
-        ),
-      ),
-    ).toEqual(refused("invalid_grant"));
-    const [row] = await h.storage.findMany("oauthToken", [
-      { field: "grantId", op: "eq", value: gidOf(t) },
-    ]);
-    expect(row?.usedAt).toBeNull();
-  });
-
   it("a bound subject token with no proof of its key answers invalid_dpop_proof (D4: a bound parent gives no unbound child)", async () => {
     const { dpopKey } = await import("./support/dpop-key.js");
     const h = world();
@@ -1294,7 +1275,8 @@ describe("the storage calls of the token endpoint (a plain token pays nothing)",
       "update:agentGrant",
       "delete:oauthToken",
     ]);
-    expect(calls.length).toBe(49);
+    // 50 since plan 14a Task 8: resolveAccessToken reads the grant of the subject token.
+    expect(calls.length).toBe(50);
     expect(calls.length).toBeLessThanOrEqual(50);
     const ended = (await grants(h)).find((r) => r.parentId === parentId);
     expect(ended?.endReason).toBe("user");
@@ -1759,6 +1741,8 @@ const CHILD_CALLS = [
   "findOne:oauthClient",
   "findOne:jwk",
   "findOne:user",
+  // The grant of the subject token in resolveAccessToken (plan 14a Task 8).
+  "findOne:agentGrant",
   // The parent, revokedFor at the parent's start, and the refresh family of the root (R21).
   "findOne:agentGrant",
   "findMany:verification",

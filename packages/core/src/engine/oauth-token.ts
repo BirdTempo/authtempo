@@ -23,7 +23,9 @@ import type {
   VerificationRow,
 } from "../schema.js";
 import { hasAddress, provedAccount } from "./address.js";
-import type { ActClaim } from "./agent-delegate.js";
+// A cycle of modules: agent-delegate.ts imports this file too. Each side reads the other only inside a function.
+import { type ActClaim, actOf } from "./agent-delegate.js";
+import { endGrants, grantLive } from "./agent-grants.js";
 import {
   entryOfIssuer,
   issuerOf,
@@ -88,6 +90,12 @@ export interface OAuthAccess {
   expiresAt: Date;
   /** The `cnf.jkt` of a DPoP-bound token (RFC 9449 section 6.1), or null. */
   dpopJkt: string | null;
+  /**
+   * The agent grant of a token with `gid` (plan 14a): its id and its
+   * purpose. Null for each other token. `resolveAccessToken` gives it only
+   * while the grant is live.
+   */
+  agent: { grantId: string; purpose: string } | null;
 }
 
 interface Grant {
@@ -262,6 +270,32 @@ export async function refreshRowOf(
   return row;
 }
 
+/**
+ * The live agent grant of a refresh row with `grantId` (plan 14a Task 8), or
+ * null. One read. A grant that is gone, ended, or past its `expiresAt` gives
+ * null, and so does a grant whose user, client, or resource is not the row's:
+ * core never writes such a row, so it serves nothing. With `agents` off, no
+ * grant serves. The refresh grant, introspection, and `stillGranted` read it.
+ */
+export async function grantOfRefresh(
+  config: ResolvedConfig,
+  row: Pick<OAuthTokenRow, "grantId" | "userId" | "clientId" | "resource">,
+): Promise<AgentGrantRow | null> {
+  if (config.agents === null || row.grantId === null) return null;
+  const grant = await config.storage.findOne("agentGrant", [
+    { field: "id", op: "eq", value: row.grantId },
+  ]);
+  if (
+    !grant ||
+    !grantLive(grant, config.clock.now()) ||
+    grant.userId !== row.userId ||
+    grant.clientId !== row.clientId ||
+    grant.resource !== row.resource
+  )
+    return null;
+  return grant;
+}
+
 async function writeRefresh(
   config: ResolvedConfig,
   g: Grant,
@@ -303,17 +337,19 @@ async function writeRefresh(
  * device row and the consent exist. A grant revoke deletes the consent, the
  * refresh rows, and the device rows (`revokeGrant`). A reset or a password
  * change deletes the refresh rows, the code rows, and the device rows
- * (`deleteOAuthTokens`).
+ * (`deleteOAuthTokens`). At the refresh of an agent grant, the grant is
+ * still live too (plan 14a Task 8): an end of the grant that ran during the
+ * refresh reaches the new row here.
  */
 async function stillGranted(config: ResolvedConfig, g: Grant): Promise<boolean> {
   // This read runs after the write of the new row. See revokeFamily for why it closes the race.
   if (await familyEnded(config, g.familyId)) return false;
-  if (g.spentId !== null)
-    return (
-      (await config.storage.findOne("oauthToken", [
-        { field: "id", op: "eq", value: g.spentId },
-      ])) !== null
-    );
+  if (g.spentId !== null) {
+    const spent = await config.storage.findOne("oauthToken", [
+      { field: "id", op: "eq", value: g.spentId },
+    ]);
+    return spent !== null && (g.agent === null || (await grantOfRefresh(config, spent)) !== null);
+  }
   if (g.deviceId !== null) {
     // The device row stays after its spend, as a code row does. A reset, a
     // change, or a grant revoke that ran during this poll deleted it.
@@ -418,7 +454,8 @@ async function issueTokens(config: ResolvedConfig, g: Grant): Promise<OAuthResul
   });
   const answer: TokenAnswer = {
     access_token: access,
-    ...(g.agent !== null ? { issued_token_type: ACCESS_TOKEN_URN } : {}),
+    // RFC 8693 section 2.2.1: the answer of the exchange. A refresh of a grant answers as a refresh.
+    ...(g.agent !== null && g.spentId === null ? { issued_token_type: ACCESS_TOKEN_URN } : {}),
     token_type: g.dpop !== null ? "DPoP" : "Bearer",
     expires_in: exp - iat,
     scope,
@@ -432,7 +469,8 @@ async function issueTokens(config: ResolvedConfig, g: Grant): Promise<OAuthResul
     // exchange, a grant revoke deleted the consent. The new row goes too,
     // and the request fails. A delegation is a new family that no other
     // request knows; it checks its parent itself after this call (plan 14a).
-    if (g.agent === null && !(await stillGranted(config, g))) {
+    // The refresh of an agent grant (spentId set) runs the check (Task 8).
+    if ((g.agent === null || g.spentId !== null) && !(await stillGranted(config, g))) {
       try {
         await config.storage.delete("oauthToken", [{ field: "id", op: "eq", value: fresh.id }]);
       } catch (e) {
@@ -702,10 +740,6 @@ export async function refreshGrant(
   if (!client.grantTypes.includes("refresh_token")) return oauthFail("unauthorized_client");
   const row = await refreshRowOf(config, input.refreshToken);
   if (!row || row.clientId !== client.id) return oauthFail("invalid_grant");
-  // A refresh row of an agent grant gives no plain token: that token would
-  // carry no `gid`, and so no end and no budget of the grant. The refresh of
-  // an agent grant comes with plan 14a Task 8. The check reads no storage.
-  if (row.grantId !== null) return oauthFail("invalid_grant");
   // RFC 9449 section 5: a bound token needs a proof of its key. This runs
   // before the reuse check: a copy without the key cannot end the family.
   if (row.dpopJkt !== null && input.dpop?.jkt !== row.dpopJkt)
@@ -713,9 +747,22 @@ export async function refreshGrant(
   const now = config.clock.now();
   if (row.usedAt !== null && !inReuseWindow(config, row.usedAt, now)) return reuse(config, row);
   if (row.expiresAt.getTime() <= now.getTime()) return oauthFail("invalid_grant");
+  // A refresh row of an agent grant (plan 14a Task 8) needs its grant live.
+  // A plain row reads nothing here. A grant that is gone or not live
+  // answers `invalid_grant`, and the row stays unspent.
+  const grant = row.grantId === null ? null : await grantOfRefresh(config, row);
+  if (row.grantId !== null && grant === null) return oauthFail("invalid_grant");
+  // Narrow only: a bound grant gives no unbound token and no token of another
+  // key, also when the refresh row of a confidential client is unbound.
+  if (grant?.dpopJkt != null && input.dpop?.jkt !== grant.dpopJkt)
+    return oauthFail("invalid_dpop_proof");
   // A deploy can drop a scope. The new token gets the served scopes only,
-  // because resolveAccessToken refuses any other scope.
-  const served = servedGrantScopes(config, row.scopes);
+  // because resolveAccessToken refuses any other scope. A grant also serves
+  // only its own scopes.
+  const served = servedGrantScopes(
+    config,
+    grant === null ? row.scopes : row.scopes.filter((s) => grant.scopes.includes(s)),
+  );
   if (!served) return oauthFail("invalid_grant");
   let scopes = served;
   if (input.scope !== null) {
@@ -731,6 +778,17 @@ export async function refreshGrant(
   // family from before the ban stays refused after the unban.
   const user = await liveUser(config, row.userId, familyStart(row));
   if (!user || (await familyRevoked(config, user, row))) return reuse(config, row);
+  // The new token of a grant keeps `gid`, `purpose`, and the chain of actors.
+  // Its `sub` is the subject of the grant's client, which is this client (the check above).
+  const agent =
+    grant === null
+      ? null
+      : {
+          row: grant,
+          act: await actOf(config, grant),
+          refresh: true,
+          sub: await subjectFor(config, user.id, client),
+        };
   const spent =
     row.usedAt !== null
       ? await spendChild(config, row, now)
@@ -758,7 +816,9 @@ export async function refreshGrant(
     deviceId: null,
     dpop: input.dpop,
     bindRefresh: !input.client.confidential,
-    agent: null,
+    // The access token takes `agents.accessTtlMinutes` and the cap at the grant's
+    // `expiresAt`; the new refresh row keeps the cap (`agentExp`, `writeRefresh`).
+    agent,
   });
 }
 
@@ -773,6 +833,12 @@ export async function refreshGrant(
  * issued to the client; plan 9h, owner decision 1a). An unknown token
  * answers the same 200 as a revoked one (section 2.2). An access token
  * cannot be revoked: it is a JWT that lives at most `oauth.accessTtlMinutes`.
+ *
+ * The refresh token of an agent grant (plan 14a Task 8) also ends the grant
+ * and each grant below it, with reason `holder` and `endedBy` the grant's
+ * client. The refresh row's client is the grant's client, so the check
+ * above is the right of the holder. The end runs again after the family
+ * delete (R18), and one `agents.end` holds the count of both runs.
  */
 export async function revokeToken(
   config: ResolvedConfig,
@@ -786,21 +852,88 @@ export async function revokeToken(
       ]);
       if (owner !== null && owner.authMethod !== "none") return oauthFail("invalid_client");
     } else if (input.client.client.id !== row.clientId) return oauthFail("unauthorized_client");
+    // A plain row reads no grant. A grant of another client than the row's is no grant of this holder.
+    const grant =
+      row.grantId === null
+        ? null
+        : await config.storage.findOne("agentGrant", [
+            { field: "id", op: "eq", value: row.grantId },
+          ]);
+    const holder = grant !== null && grant.clientId === row.clientId ? grant : null;
+    const end = () =>
+      holder === null
+        ? Promise.resolve(0)
+        : endGrants(
+            config.storage,
+            { rootId: holder.rootId, path: holder.path },
+            { reason: "holder", by: holder.clientId, at: config.clock.now() },
+          );
+    let count = await end();
     await revokeFamily(config, row.familyId);
+    count += await end();
     config.observe.emit({
       name: "oauth.revoke",
       clientRef: await clientRef(row.clientId),
       outcome: "success",
     });
+    if (count > 0) config.observe.emit({ name: "agents.end", reason: "holder", count });
   }
   return oauthOk({ revoked: true });
 }
 
 /** A valid access token: of a user (`oauth`), or of a client that acts for no user (`oauth-client`, plan 12e). */
 export type ResolvedAccess =
-  /** `subject`: the token's `sub`, a pairwise subject for a pairwise client (plan 12e). */
-  | { kind: "oauth"; access: OAuthAccess; subject: string }
+  /**
+   * `subject`: the token's `sub`, a pairwise subject for a pairwise client (plan 12e).
+   * `grant`: the live agent grant of a token with `gid`, as the resolve read it (plan 14a), else null.
+   */
+  | { kind: "oauth"; access: OAuthAccess; subject: string; grant: AgentGrantRow | null }
   | { kind: "oauth-client"; access: OAuthClientAccess };
+
+/**
+ * The agent claims of a verified access token (plan 14a): null with no
+ * `gid`, undefined for claims of another shape. `gid` is a string that is not
+ * empty, `purpose` is a string, and the outer actor of `act` is the grant
+ * and the token's client (RFC 8693 section 4.1, read 2026-11-27). The claims
+ * are signed, so another shape never comes from core: it is no token.
+ */
+function agentClaims(
+  p: Record<string, unknown>,
+): { gid: string; purpose: string } | null | undefined {
+  if (p.gid === undefined) return null;
+  const { gid, purpose, act } = p;
+  if (typeof gid !== "string" || gid.length === 0 || typeof purpose !== "string") return undefined;
+  if (typeof act !== "object" || act === null) return undefined;
+  const actor = act as Record<string, unknown>;
+  return actor.sub === gid && actor.client_id === p.client_id ? { gid, purpose } : undefined;
+}
+
+/**
+ * The live grant of an agent token, or null: one read by its id. The row
+ * must agree with each claim: the user, the client, the resource, the
+ * purpose, each scope, and the key of a bound grant. Core never signs a
+ * token that disagrees, so a mismatch answers as no token. The client is
+ * the grant's own client (`clientId`), not the client of the root's consent.
+ */
+async function grantOfToken(
+  config: ResolvedConfig,
+  claims: { gid: string; purpose: string },
+  token: { userId: string; clientId: string; resource: string; scopes: string[] },
+  dpopJkt: string | null,
+): Promise<AgentGrantRow | null> {
+  const row = await config.storage.findOne("agentGrant", [
+    { field: "id", op: "eq", value: claims.gid },
+  ]);
+  if (!row || !grantLive(row, config.clock.now())) return null;
+  const agrees =
+    row.userId === token.userId &&
+    row.clientId === token.clientId &&
+    row.resource === token.resource &&
+    row.purpose === claims.purpose &&
+    token.scopes.every((s) => row.scopes.includes(s)) &&
+    (row.dpopJkt === null || row.dpopJkt === dpopJkt);
+  return agrees ? row : null;
+}
 
 /**
  * The caller of an access token, or null. The token is a JWT that verifies
@@ -809,7 +942,9 @@ export type ResolvedAccess =
  * a user that exists, with no ban window over `iat`, and each scope still
  * in `oauth.scopes`. For a `client_credentials` token, a client
  * that still holds the grant and each scope. A session JWT of `GET /token`
- * and an ID token have `typ: "JWT"` and never pass.
+ * and an ID token have `typ: "JWT"` and never pass. A token with `gid`
+ * also needs its agent grant live and in agreement with its claims (plan
+ * 14a Task 8); a gid with no grant row answers null.
  */
 export async function resolveAccessToken(
   config: ResolvedConfig,
@@ -846,6 +981,14 @@ export async function resolveAccessToken(
   // RFC 9449 section 6.1: a bound token names the thumbprint of its key.
   const dpopJkt = cnfJkt(p.cnf);
   if (dpopJkt === undefined) return null;
+  // Plan 14a: a token of an agent grant has `gid`. A client token never has one.
+  // With `agents` off, no agent token passes. This check reads no storage.
+  const claimed = agentClaims(p);
+  if (
+    claimed === undefined ||
+    (claimed !== null && (config.agents === null || p.sub === p.client_id))
+  )
+    return null;
   const scopes = p.scope.split(" ").filter((s) => s.length > 0);
   // Core makes a user id as a ULID and a client id as a `cl_` token or an https URL, so core's ids never collide.
   // A compat app can bring its own user ids, and one can equal a client id: the compat docs name that case (ruling 27).
@@ -878,9 +1021,15 @@ export async function resolveAccessToken(
   // unban or the end. A resource server that verifies the JWT alone accepts
   // it to its exp.
   if (!user || bannedFor(user, new Date(p.iat * 1000))) return null;
+  // One read of the grant, only for a token with `gid`: a plain token pays nothing (plan 14a).
+  // An end of the grant or of a grant above it ends this token here at once.
+  const of = { userId: user.id, clientId: p.client_id, resource: p.aud, scopes };
+  const grant = claimed === null ? null : await grantOfToken(config, claimed, of, dpopJkt);
+  if (claimed !== null && grant === null) return null;
   return {
     kind: "oauth",
     subject: p.sub,
+    grant,
     access: {
       user,
       clientId: p.client_id,
@@ -889,6 +1038,7 @@ export async function resolveAccessToken(
       tokenId: p.jti,
       expiresAt: new Date(p.exp * 1000),
       dpopJkt,
+      agent: grant === null ? null : { grantId: grant.id, purpose: grant.purpose },
     },
   };
 }
