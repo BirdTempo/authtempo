@@ -32,18 +32,29 @@ import { COUNT_MAX } from "./token-use.js";
  *   user, and the grant;
  * - the limit `agents-rate:grant`.
  *
+ * Ruling T15-R1 of plan 14a: the bound is of the D1 queries of one
+ * invocation. So it also counts +1 schema check of a cold adapter (`SELECT
+ * ta_meta`, one for each new adapter): 12 outside the spend.
+ *
  * A spend of k tries that loses each try sends 2k calls, and one that wins
- * at the last try sends 2k - 1. So 11 + 2k <= 50 gives k = 19, and 49
- * queries. At 20 the call sends 51, and the 51st query throws. The in-process
- * use sends 1 read and the spend: 39. The D1 limits page (updated
- * 2026-04-21) was read on 2026-10-20 for token-use.ts, not again here.
+ * at the last try sends 2k - 1. So 12 + 2k <= 50 gives k = 19, and 50
+ * queries. adapter-d1/test/agent-grants-budget.test.ts measures 50 on a cold
+ * adapter and holds the bound of 50; the core pin holds 11 + 2k <= 49. At 20
+ * the call sends 52, and the 51st query throws. The in-process use sends the
+ * schema check, 1 read, 1 limit, and the spend: 41.
+ *
+ * The Cloudflare page "D1 limits" (last updated 2026-11-20, read 2026-11-28)
+ * gives 50 queries for each Worker invocation on Workers Free and 1000 on
+ * Workers Paid. It says that one `db.batch()` counts as one query. The
+ * counting views of this repo count each statement of a batch, so they never
+ * count less than D1 does.
  */
 export const BUDGET_TRIES = 19;
 
 /**
- * The most tries of one reserve (ruling T5-R1 of plan 14a): one delegation
- * never sends more than 50 storage calls, the queries of one Workers Free
- * invocation. The worst child delegation has each optional part on: a
+ * The most tries of one reserve (ruling T5-R1 of plan 14a, tightened by
+ * T15-R1): one delegation never sends more than 50 D1 queries, the queries of
+ * one Workers Free invocation. The worst child delegation has each optional part on: a
  * pairwise `private_key_jwt` client, its lastSeenAt write, a DPoP proof, the
  * depth at the maximum, and a parent end after the insert. Its calls outside
  * the reserve (the pin "the worst child delegation" of
@@ -64,12 +75,16 @@ export const BUDGET_TRIES = 19;
  * worst delegation to another client" of test/agent-delegate-other.test.ts
  * holds that list. So 14 before and 7 after.
  *
- * A reserve of k tries that wins at the last try sends 2k - 1 calls. So
- * 21 + 2k - 1 <= 50 gives k = 15, and 50 calls; the same client then sends
- * 16 + 29 = 45. A reserve that loses each try sends 2k calls and stops
- * before the insert: 14 + 30 = 44.
+ * On D1 two queries come on top of these port calls: +1 limiter upsert of
+ * the token route (`oauth-token:ip`), +1 schema check of a cold adapter
+ * (`SELECT ta_meta`). A reserve of k tries that wins at the last try sends
+ * 2k - 1 calls. So 21 + 2k - 1 + 2 <= 50 gives k = 14: 48 port calls and 50
+ * D1 queries. The same client then sends 16 + 27 = 43 calls, 45 queries. A
+ * reserve that loses each try sends 2k calls and stops before the insert:
+ * 14 + 28 = 42 calls, 44 queries. The core pins hold at most 48 calls;
+ * adapter-d1/test/agent-grants-budget.test.ts holds the 50 queries.
  */
-export const RESERVE_TRIES = 15;
+export const RESERVE_TRIES = 14;
 
 /** True for a whole number from `min` to `COUNT_MAX`, the top of the Postgres `integer` column. */
 function whole(n: unknown, min: number): n is number {

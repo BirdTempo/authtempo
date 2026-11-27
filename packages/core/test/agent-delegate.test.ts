@@ -1307,9 +1307,31 @@ describe("the storage calls of the token endpoint (a plain token pays nothing)",
     ]);
     // resolveAccessToken reads the grant of the subject token, and subjectOf takes
     // that row, so the parent is read one time before the reserve (plan 14a Task 8).
-    // RESERVE_TRIES is 15 since Task 7, so 16 + 29 calls (agent-budget.ts).
-    expect(calls.length).toBe(45);
-    expect(calls.length).toBeLessThanOrEqual(50);
+    // RESERVE_TRIES is 14 since ruling T15-R1, so 16 + 27 calls (agent-budget.ts).
+    expect(calls).toEqual([
+      // The client auth of private_key_jwt, the jti of the DPoP proof, and the resolve.
+      "findOne:oauthClient",
+      "update:oauthClient",
+      "create:verification",
+      "create:verification",
+      "findOne:jwk",
+      "findOne:oauthSubject",
+      "findOne:user",
+      "findOne:agentGrant",
+      // revokedFor at the parent's start, and the refresh family of the root.
+      "findMany:verification",
+      "findOne:oauthToken",
+      ...Array.from({ length: RESERVE_TRIES - 1 }, () => [
+        "update:agentGrant",
+        "findOne:agentGrant",
+      ]).flat(),
+      "update:agentGrant",
+      ...calls.slice(calls.indexOf("create:agentGrant")),
+    ]);
+    expect(calls.length).toBe(43);
+    // At most 48: D1 adds the limit of the token route and the schema check of a cold
+    // adapter. adapter-d1/test/agent-grants-budget.test.ts holds the bound of 50 queries.
+    expect(calls.length).toBeLessThanOrEqual(48);
     const ended = (await grants(h)).find((r) => r.parentId === parentId);
     expect(ended?.endReason).toBe("user");
     expect(ended?.depth).toBe(AGENT_DEPTH_MAX);

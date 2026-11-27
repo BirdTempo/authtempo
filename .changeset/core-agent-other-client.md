@@ -6,6 +6,6 @@ A delegation at `POST /oauth/token` can give the agent grant to another client. 
 
 The consent page shows `delegate` as its own line: "Give a part of this access to another app". A client scope of `api.oauth.clients` cannot hold `delegate`. A client row from the time of `agents: false` keeps its stored `delegate`, but the `client_credentials` grant no longer serves it. The caller receives the tokens of the other client, so the two clients can link their subjects of the user, also with pairwise subjects.
 
-A reserve of units now tries at most 15 times, not 17. So the worst delegation to another client sends at most 50 storage calls.
+A reserve of units now tries at most 14 times, not 17. So the worst delegation to another client sends at most 48 storage calls. On D1 it sends at most 50 queries, with the limiter upsert of the token route and the schema check of a new adapter.
 
 Breaking: `delegate` is a built-in scope while `agents` is on, and `scopes_supported` lists it. An app scope of that name in `oauth.scopes` now throws a `ConfigError`. Set `agents: false` to keep an app scope `delegate`.

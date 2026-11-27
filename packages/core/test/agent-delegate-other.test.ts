@@ -1000,9 +1000,11 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
       "delete:oauthToken",
       "delete:agentGrant",
     ]);
-    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 7 after it.
-    expect(calls.length).toBe(14 + 2 * RESERVE_TRIES - 1 + 7);
-    expect(calls.length).toBeLessThanOrEqual(50);
+    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 7 after it: 48 (ruling T15-R1).
+    expect(calls.length).toBe(48);
+    // At most 48: D1 adds the limit of the token route and the schema check of a cold
+    // adapter. adapter-d1/test/agent-grants-budget.test.ts holds the bound of 50 queries.
+    expect(calls.length).toBeLessThanOrEqual(48);
     expect((await grants(h)).filter((r) => r.parentId === parentId)).toEqual([]);
     expect(
       await h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: b.id }]),

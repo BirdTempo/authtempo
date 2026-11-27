@@ -293,8 +293,9 @@ describe("reserveUnits (plan 14a Task 4)", () => {
     const w = world(around);
     const p = await seed(w, { unitsLeft: 1000 });
     expect(await reserveUnits(w.storage, p, 1)).toBe("busy");
-    // Ruling T5-R1: the reserve has its own count, 15 (plan 14a Task 7); the spend keeps 20 (R22).
-    expect(RESERVE_TRIES).toBe(15);
+    // Ruling T5-R1: the reserve has its own count, 14 since ruling T15-R1 (plan 14a Task 15: the
+    // D1 limit and the schema check count too); the spend has BUDGET_TRIES (R22).
+    expect(RESERVE_TRIES).toBe(14);
     expect(seen.updates).toBe(RESERVE_TRIES);
     // The rivals spent one unit for each lost try; this reserve took none and counted no child.
     expect(await stored(w, p.id)).toMatchObject({ unitsLeft: 1000 - RESERVE_TRIES, children: 0 });

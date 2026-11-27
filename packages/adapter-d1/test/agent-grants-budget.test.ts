@@ -81,7 +81,8 @@ const MEASURED_FAILED_AUTH = { queries: 3, list: [LIMIT, SCHEMA, ...BASIC_AUTH] 
 
 /**
  * The worst use route call. The core pin (agent-use-route.test.ts) is 11 + 2 * BUDGET_TRIES = 49
- * calls with the 3 limits; D1 adds the schema check: 50, at the limit. A win at the last try: 49.
+ * calls with the 3 limits; D1 adds the schema check of a cold adapter: 50, the bound. A win at
+ * the last try: 49. So BUDGET_TRIES 19 holds under ruling T15-R1.
  */
 const MEASURED_WORST_USE = {
   lost: {
@@ -171,13 +172,13 @@ const WORST_HEAD = [
   "SELECT ta_verification",
 ];
 
-/** The core pin is 45 calls (RESERVE_TRIES 15); D1 adds the limit and the schema check: 47. */
+/** The core pin is 43 calls (RESERVE_TRIES 14); D1 adds the limit and the schema check: 45. */
 const MEASURED_WORST_SAME = {
-  queries: 47,
+  queries: 45,
   list: [
     ...WORST_HEAD,
     "SELECT ta_oauth_token",
-    ...lostTries(14),
+    ...lostTries(13),
     SPEND,
     "INSERT ta_agent_grant",
     "SELECT ta_jwk",
@@ -190,12 +191,12 @@ const MEASURED_WORST_SAME = {
 };
 
 /**
- * The core pin is 50 calls (agent-delegate-other.test.ts). D1 adds the limit `oauth-token:ip`
- * and the schema check: 52, 2 above the 50 of Workers Free. Finding of plan 14a Task 15, open
- * with the controller: the rule of RESERVE_TRIES counts no limiter call and no schema check.
+ * The core pin is 48 calls (agent-delegate-other.test.ts). D1 adds the limit `oauth-token:ip`
+ * and the schema check of a cold adapter: 50, the bound. With RESERVE_TRIES 15 it was 52; so
+ * ruling T15-R1 set RESERVE_TRIES to 14.
  */
 const MEASURED_WORST_OTHER = {
-  queries: 52,
+  queries: 50,
   list: [
     ...WORST_HEAD,
     // The client B, the consent of the user and C, the refresh family, the pairwise subject of B.
@@ -204,7 +205,7 @@ const MEASURED_WORST_OTHER = {
     "SELECT ta_oauth_token",
     "SELECT ta_oauth_subject",
     "INSERT ta_oauth_subject",
-    ...lostTries(14),
+    ...lostTries(13),
     SPEND,
     "INSERT ta_agent_grant",
     "SELECT ta_jwk",
@@ -408,7 +409,7 @@ describe("the delegation on D1 (plan 14a Task 15)", () => {
     return { opts, setup, kc, u, proofKey: await esKey() };
   }
 
-  it("the worst child delegation of the same client: DPoP, private_key_jwt, pairwise, depth 5, 14 lost tries, a parent end after the insert", async () => {
+  it("the worst child delegation of the same client: DPoP, private_key_jwt, pairwise, depth 5, 13 lost tries, a parent end after the insert", async () => {
     const { opts, setup, kc, u, proofKey } = await keyClientWorld("read write offline_access");
     let child = await tokens(
       await setup.handle(await delegation(kc, u.access_token, { budget: '{"units":1000}' })),
@@ -427,9 +428,10 @@ describe("the delegation on D1 (plan 14a Task 15)", () => {
       { budget: '{"units":1}' },
       await proofKey.proof(TOKEN_URL),
     );
-    // RESERVE_TRIES is 15 (agent-budget.ts): 14 lost tries, then a win.
+    // RESERVE_TRIES is 14 (agent-budget.ts, ruling T15-R1): 13 lost tries, then a win. The
+    // invocation has a new adapter, so it is cold: its list holds the schema check.
     const r = await invocation((auth) => auth.handle(req), opts, {
-      ...rivals(parentId, (n) => n < 14),
+      ...rivals(parentId, (n) => n < 13),
       afterCreate: async (model) => {
         if (model !== "agentGrant") return;
         await raw().update("agentGrant", [{ field: "id", op: "eq", value: parentId }], {
@@ -474,17 +476,17 @@ describe("the delegation on D1 (plan 14a Task 15)", () => {
       target_client_id: b.id,
       dpop_jkt: k.jkt,
     });
+    // 13 lost tries, then a win, on a cold adapter, as above.
     const r = await invocation((auth) => auth.handle(req), opts, {
-      ...rivals(parentId, (n) => n < 14),
+      ...rivals(parentId, (n) => n < 13),
       afterCreate: async (model) => {
         if (model !== "agentGrant") return;
         await raw().delete("oauthClient", [{ field: "id", op: "eq", value: b.id }]);
       },
     });
     expect([r.value.status, await r.value.json()]).toEqual([400, { error: "invalid_request" }]);
-    // The measured count, above the limit: see MEASURED_WORST_OTHER. No check at most 50 here
-    // until the controller rules, so this pin moves with any change of the path.
     expect(summary(r.count)).toEqual(MEASURED_WORST_OTHER);
+    expect(r.count.queries).toBeLessThanOrEqual(50);
   });
 });
 

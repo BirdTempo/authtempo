@@ -506,7 +506,9 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     ]).flat();
     expect(r.calls).toEqual([...WORST_BEFORE_SPEND, ...spend]);
     expect(r.calls.length).toBe(11 + 2 * BUDGET_TRIES);
-    expect(r.calls.length).toBeLessThanOrEqual(50);
+    // At most 49: D1 adds the schema check of a cold adapter (ruling T15-R1).
+    // adapter-d1/test/agent-grants-budget.test.ts holds the bound of 50 queries.
+    expect(r.calls.length).toBeLessThanOrEqual(49);
   });
 
   it("a spend that wins at the last try allows in at most 50 queries", async () => {
@@ -516,7 +518,7 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     expect(r.body).toEqual(ALLOW);
     expect(r.calls.slice(0, WORST_BEFORE_SPEND.length)).toEqual(WORST_BEFORE_SPEND);
     expect(r.calls.length).toBe(11 + 2 * BUDGET_TRIES - 1);
-    expect(r.calls.length).toBeLessThanOrEqual(50);
+    expect(r.calls.length).toBeLessThanOrEqual(49);
   });
 });
 
