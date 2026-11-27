@@ -248,6 +248,23 @@ describe("the use route (plan 14a Task 9)", () => {
     expect((await grantOf(h, gidOf(outside.access_token))).unitsLeft).toBe(10);
   });
 
+  it("route token: a token whose client row is gone answers 200 deny invalid_token, and spends no unit", async () => {
+    const { h, c, rs, t, gid } = await grantWorld();
+    const gone = await h.auth.api.oauth?.clients.delete({ clientId: c.id });
+    expect(gone?.ok).toBe(true);
+    expect(await h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: c.id }])).toBe(
+      null,
+    );
+    // The resolve reads the client of the token, so the grant row decides nothing here.
+    const r = await answerOf(
+      await h.auth.handle(usePost(asked(t.access_token), { authorization: rs.auth })),
+    );
+    expect([r.status, r.body]).toEqual([200, deny("invalid_token")]);
+    // Task 10 deletes the grants of a deleted client. Until it lands, the row stays unspent.
+    const row = await h.storage.findOne("agentGrant", [{ field: "id", op: "eq", value: gid }]);
+    if (row) expect(row.unitsLeft).toBe(10);
+  });
+
   it("two uses at one time on one unit through the route: one allow, one budget_exhausted", async () => {
     const { h, rs, t, gid } = await grantWorld({ units: 1 });
     const ask = () => h.auth.handle(usePost(asked(t.access_token), { authorization: rs.auth }));

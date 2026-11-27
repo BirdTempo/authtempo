@@ -376,6 +376,38 @@ describe("the use check in process (plan 14a Task 9)", () => {
     });
   });
 
+  it("useGrant checks its input before the first rule: a wrong input throws, reads nothing, and counts no use", async () => {
+    const { h, gid } = await grantWorld();
+    const wrong: Partial<Record<keyof UseInput, unknown>>[] = [
+      { units: -1 },
+      { units: 1.5 },
+      { units: 2_147_483_648 },
+      { tool: "" },
+      { tool: "a".repeat(129) },
+      { tool: "a\u0007" },
+      { effect: "delete" },
+    ];
+    for (const extra of wrong) {
+      const input = { tool: "search", effect: "read", ...extra } as UseInput;
+      h.meter.limits = true;
+      const r = await callsOf(h, () => useGrant(h.config, gid, input).catch((e: unknown) => e));
+      h.meter.limits = false;
+      expect(r.value, JSON.stringify(extra)).toBeInstanceOf(RangeError);
+      // No storage call and no limiter call: the rate rule did not run.
+      expect(r.calls, JSON.stringify(extra)).toEqual([]);
+    }
+    // The cap of 2 per minute is whole: two uses allow, and the third is the first deny.
+    const ok = { tool: "search", effect: "read" as const };
+    expect([await useGrant(h.config, gid, ok), await useGrant(h.config, gid, ok)]).toEqual([
+      { decision: "allow" },
+      { decision: "allow" },
+    ]);
+    expect(await useGrant(h.config, gid, ok)).toEqual({
+      decision: "deny",
+      reason: "rate_limited",
+    });
+  });
+
   it("off: with agents false, auth.api.agents is undefined", async () => {
     const h = world({ agents: false });
     expect(h.auth.api.agents).toBeUndefined();

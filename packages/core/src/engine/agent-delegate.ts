@@ -2,7 +2,7 @@ import type { ResolvedAgents, ResolvedConfig } from "../config.js";
 import type { DpopBinding } from "../primitives/dpop.js";
 import { decodeJws } from "../primitives/jwk.js";
 import { namedResource } from "../primitives/resource.js";
-import { hasRefusedChar } from "../primitives/text.js";
+import { agentText } from "../primitives/text.js";
 import { clientRef } from "../redact.js";
 import {
   AGENT_CHILDREN_MAX,
@@ -138,12 +138,9 @@ function actClaim(value: unknown, levels = AGENT_DEPTH_MAX): ActClaim | null {
   return inner === null ? null : { sub, client_id, act: inner };
 }
 
-/** 1 to `max` UTF-16 units, with no character of `hasRefusedChar`, and no U+FFFD. */
+/** The value when `agentText` takes it (the one text rule of plan 14a), else null. */
 function text(value: string | null, max: number): string | null {
-  if (value === null || value.length < 1 || value.length > max) return null;
-  // A lone surrogate and a bad UTF-8 byte reach a form as U+FFFD (URLSearchParams), so it is refused too.
-  if (hasRefusedChar(value) || value.includes("�")) return null;
-  return value;
+  return agentText(value, max) ? value : null;
 }
 
 /** The budget of R17, or null for a value of another form. */

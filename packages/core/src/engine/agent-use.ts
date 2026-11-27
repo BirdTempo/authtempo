@@ -1,6 +1,6 @@
 import type { ResolvedConfig } from "../config.js";
 import { limit } from "../limiter/limit.js";
-import { hasRefusedChar } from "../primitives/text.js";
+import { agentText } from "../primitives/text.js";
 import { fail, ok, type Result } from "../result.js";
 import {
   AGENT_TOOL_MAX,
@@ -119,18 +119,12 @@ async function useRow(
   return { decision: "allow" };
 }
 
-/** True for 1 to `AGENT_TOOL_MAX` UTF-16 units with no character of `hasRefusedChar` and no U+FFFD. */
-function toolName(value: unknown): value is string {
-  if (typeof value !== "string" || value.length < 1 || value.length > AGENT_TOOL_MAX) return false;
-  // The rule of `purpose` at the delegation (Task 5): a lone surrogate and a bad UTF-8 byte reach a form as U+FFFD.
-  return !hasRefusedChar(value) && !value.includes("�");
-}
-
 /** The use of `input` with each field checked, or null for a wrong field. `units` absent is 1. */
 function checkedUse(input: { tool: unknown; effect: unknown; units?: unknown }): CheckedUse | null {
   const { tool, effect } = input;
   const units = input.units === undefined ? 1 : input.units;
-  if (!toolName(tool)) return null;
+  // The text rule of `purpose` at the delegation: 1 to 128 UTF-16 units.
+  if (!agentText(tool, AGENT_TOOL_MAX)) return null;
   if (typeof effect !== "string" || !(USE_EFFECTS as readonly string[]).includes(effect))
     return null;
   if (typeof units !== "number" || !Number.isSafeInteger(units) || units < 0 || units > COUNT_MAX)
@@ -149,8 +143,17 @@ interface Holder {
 /**
  * The use check of the grant `grantId`: one read of the row by its id,
  * then the rules. An unknown id is a deny `invalid_token`, and so is a row
- * that disagrees with `holder`, the token that the caller holds. `input`
- * must be checked: a bad `units` throws a `RangeError` of `spendUnits`.
+ * that disagrees with `holder`, the token that the caller holds.
+ *
+ * It checks `input` first, as `checkedUse` does. A wrong `tool`, `effect`,
+ * or `units` throws a `RangeError` with no storage call and no rule. It is
+ * a fault of the caller, and no `UseAnswer` may stand for it. So a refused
+ * input never counts a use for the rate. The api answers `invalid_body` and
+ * the route answers 400 before they call here.
+ *
+ * It reads no client row (ruling T9-R1 of plan 14a). A delete of a client
+ * row ends each grant of that client and of its trees (Task 10), so the
+ * rule `live` then denies `grant_ended`. This function trusts the row.
  */
 export async function useGrant(
   config: ResolvedConfig,
@@ -158,6 +161,11 @@ export async function useGrant(
   input: UseInput,
   holder?: Holder,
 ): Promise<UseAnswer> {
+  const use = checkedUse(input);
+  if (use === null)
+    throw new RangeError(
+      "useGrant takes a tool of 1 to 128 units, an effect of read or write, and whole units from 0 to 2147483647",
+    );
   const row = await config.storage.findOne("agentGrant", [
     { field: "id", op: "eq", value: grantId },
   ]);
@@ -172,7 +180,7 @@ export async function useGrant(
     )
   )
     return denied(config, "invalid_token");
-  return useRow(config, row, { ...input, units: input.units ?? 1 });
+  return useRow(config, row, use);
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
