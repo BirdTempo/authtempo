@@ -479,7 +479,10 @@ for (const server of MYSQL_SERVERS) {
         ["0006_schema_v18", "b33605e324dafa9de464c6640a91181f5e0bf5bab94858cc7cc05069e6cec47b"],
         // Plan 14a Task 1 (2026-11-27): the agent grants and the grant id of a refresh row. Task
         // 1b (ruling T10-R2, 2026-11-27) added the key on root_client_id before 0007 left the
-        // plan branch. No database outside the tests ran the old text.
+        // plan branch. No runner records the text of a migration, only its name and step. So a
+        // database that ran the old text of a version 19 file skips the new line and has no key
+        // on root_client_id. `authtempo check --schema` reports the missing key. Such a database
+        // exists only where this branch ran before the change, and it needs a reset.
         ["0007_schema_v19", "c91f6e7c4014fb56afbbfa463659658195e92ed4019714ee90199fcbabe9a952"],
       ]);
     });
