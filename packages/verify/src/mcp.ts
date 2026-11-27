@@ -235,13 +235,15 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
  * the first byte above the cap, so a chunked body is never held whole.
  */
 async function bodyBytes(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
+  // The one raw read of a request body in this package (core's test/body-reads.test.ts).
+  const body = request.body;
   const length = request.headers.get("content-length");
   if (length !== null && /^[0-9]+$/.test(length) && Number(length) > AGENT_BODY_MAX_BYTES) {
-    await request.body?.cancel().catch(() => {});
+    await body?.cancel().catch(() => {});
     return null;
   }
   try {
-    return await cappedBytes(request.body, AGENT_BODY_MAX_BYTES);
+    return await cappedBytes(body, AGENT_BODY_MAX_BYTES);
   } catch {
     return null;
   }

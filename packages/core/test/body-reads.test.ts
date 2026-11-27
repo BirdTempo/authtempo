@@ -70,6 +70,13 @@ const OTHER_ALLOWED: readonly {
     count: 2,
     why: "readCapped: the one read of the MCP worker, with its own cap of LIMITS.bodyBytes",
   },
+  {
+    pkg: "verify",
+    file: "src/mcp.ts",
+    read: "request.body",
+    count: 1,
+    why: "bodyBytes: the guard reads the JSON-RPC body of an agent token one time, with the cap AGENT_BODY_MAX_BYTES (plan 14a)",
+  },
 ];
 
 const compilerApi = async (): Promise<unknown> =>
