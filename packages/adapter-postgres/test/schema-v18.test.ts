@@ -60,7 +60,10 @@ describe("schema version 18 on Postgres (plan 13b)", () => {
     const { a, close } = await freshSchema();
     try {
       for (const m of MIGRATIONS) await a.unsafe(m.sql);
-      expect(await versionOf(a)).toBe("18");
+      // The later files move the version on (0019 since plan 14a), so read what 0018 writes.
+      expect(MIGRATIONS.find((m) => m.name === "0018_schema_v18")?.sql).toContain(
+        "UPDATE ta_meta SET value = '18' WHERE key = 'schema_version'",
+      );
       for (const [table, added] of Object.entries(NEW_COLUMNS))
         expect({ table, added: (await columnsOf(a, table)).slice(-added.length) }).toEqual({
           table,
@@ -90,6 +93,8 @@ describe("schema version 18 on Postgres (plan 13b)", () => {
       for (const q of ROWS_OF_VERSION_17) await a.unsafe(q);
       await a.unsafe(MIGRATIONS[i0018]?.sql ?? "");
       expect(await versionOf(a)).toBe("18");
+      // The gate asks for the current version, so the later files go on first (0019 since plan 14a).
+      for (const m of MIGRATIONS.slice(i0018 + 1)) await a.unsafe(m.sql);
       const db = createPostgresAdapter(a);
       const at = (day: string) => new Date(`2026-01-${day}T00:00:00Z`);
       expect(await db.findOne("operatorAudit", [{ field: "id", op: "eq", value: "a17" }])).toEqual({

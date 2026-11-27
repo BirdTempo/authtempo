@@ -55,8 +55,13 @@ const rowsOfVersion17 = (db: D1Database) =>
 
 describe("schema version 18 on D1 (plan 13b)", () => {
   it("makes the new columns and the four indexes on a fresh database", async () => {
-    // test/setup.ts applies every shipped file to env.DB.
-    expect(await version(env.DB)).toBe("18");
+    // test/setup.ts applies every shipped file to env.DB. The 0018 file writes version 18.
+    const m0018 = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0018_"));
+    expect(
+      m0018?.queries.some((q) =>
+        q.includes("UPDATE ta_meta SET value = '18' WHERE key = 'schema_version'"),
+      ),
+    ).toBe(true);
     for (const [table, added] of Object.entries(NEW_COLUMNS))
       expect({ table, added: (await columns(env.DB, table)).slice(-added.length) }).toEqual({
         table,
@@ -78,6 +83,8 @@ describe("schema version 18 on D1 (plan 13b)", () => {
     await env.STAGED.batch(rowsOfVersion17(env.STAGED));
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS.slice(0, i0018 + 1));
     expect(await version(env.STAGED)).toBe("18");
+    // The gate asks for the current version, so the later files go on first (0019 since plan 14a).
+    await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS);
     const db = createD1Adapter(env.STAGED);
     expect(await db.findOne("operatorAudit", [{ field: "id", op: "eq", value: "a17" }])).toEqual({
       id: "a17",

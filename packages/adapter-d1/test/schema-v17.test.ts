@@ -68,7 +68,7 @@ describe("schema version 17 on D1 (plan 13a)", () => {
       { name: "pending", type: "INTEGER", notnull: 1, dflt_value: "0" },
       { name: "setup_link_id", type: "TEXT", notnull: 0, dflt_value: null },
     ]);
-    // The gate asks for the current version, so the later files go on first (0018 since plan 13b).
+    // The gate asks for the current version, so the later files go on first (0019 since plan 14a).
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS);
     // The gate passes. Each row keeps its values and reads the defaults.
     const db = createD1Adapter(env.STAGED);
