@@ -135,7 +135,26 @@ export interface OAuthRequestData {
    * of an older core: the primary holds it.
    */
   issuer: string | null;
+  /**
+   * True when the consent page of this request showed the built-in text of
+   * `delegate` (`DELEGATE_SCOPE_TEXT`, review M3 of Task 19). The instance
+   * that shows the page writes it, so an approve writes `delegateAt` only
+   * after that text. In a rolling deploy an instance with `agents` off can
+   * show the app text and an instance with `agents` on can take the post.
+   * Absent: no such page, or a row of an older core. Then the approve writes
+   * no date, and the next authorize shows the page again. The key is stored
+   * only when true, so each other row keeps the stored form of before.
+   */
+  delegateText?: true;
 }
+
+/** The key `delegateText` of the data of a held request: stored only when true. */
+const delegateMark = (text: boolean): { delegateText?: true } =>
+  text ? { delegateText: true } : {};
+
+/** True when a consent page of `scopes` shows the built-in text of `delegate`. */
+const showsDelegateText = (config: ResolvedConfig, scopes: readonly string[]) =>
+  config.agents !== null && scopes.includes(DELEGATE_SCOPE);
 
 /**
  * The time of the session's last sign-in, in epoch milliseconds: `freshAt`,
@@ -345,9 +364,10 @@ export async function consentCovers(
  * Adds `scopes` to the user's consent for the client. Not in a transaction:
  * the unique error is caught here (plan 3 rule). The authorize approve and
  * the device approve call it, after a page that showed the text of each
- * scope. While `agents` is on, the text of `delegate` is the built-in one,
- * so an approve that holds `delegate` writes `delegateAt` (ruling T17-R1):
- * in the create, and in the merge when the row has no date. The merge only
+ * scope. `delegateText` is true when that page showed the built-in text of
+ * `delegate`. Then, while `agents` is on, an approve that holds `delegate`
+ * writes `delegateAt` (ruling T17-R1, review M3 of Task 19): in the create,
+ * and in the merge when the row has no date. The merge only
  * adds scopes, and its patch names `delegateAt` only then, so an approve
  * without `delegate` keeps the date. No path removes `delegate` from a row:
  * a revoke deletes the row, and the date goes with it. With `agents` off, no
@@ -358,13 +378,14 @@ export async function grantConsent(
   userId: string,
   clientId: string,
   scopes: readonly string[],
+  delegateText: boolean,
 ): Promise<void> {
   const where = [
     { field: "userId" as const, op: "eq" as const, value: userId },
     { field: "clientId" as const, op: "eq" as const, value: clientId },
   ];
   const now = config.clock.now();
-  const delegates = config.agents !== null && scopes.includes(DELEGATE_SCOPE);
+  const delegates = delegateText && showsDelegateText(config, scopes);
   const merge = async () => {
     const row = await config.storage.findOne("oauthConsent", where);
     if (!row) return false;
@@ -489,6 +510,7 @@ async function holdRequest(
   params: URLSearchParams,
   userId: string | null,
   minAuthTime: number | null,
+  delegateText = false,
 ): Promise<string> {
   const now = config.clock.now();
   const id = randomToken(REQUEST_PREFIX);
@@ -497,6 +519,7 @@ async function holdRequest(
     userId,
     minAuthTime,
     issuer: issuerOf(config),
+    ...delegateMark(delegateText),
   };
   await config.storage.create("verification", {
     id: newId(now),
@@ -536,9 +559,12 @@ async function readHeld(config: ResolvedConfig, id: string): Promise<HeldRequest
   // RFC 8414: the request belongs to the issuer of the entry that held it.
   if ((issuer ?? primaryIssuer(config)) !== issuerOf(config)) return null;
   const minAuthTime = min as number | null;
-  if (userId === null) return { id, row, data: { params, userId: null, minAuthTime, issuer } };
+  // A row of a core before review M3 of Task 19 has no mark: no date at its approve.
+  const mark = delegateMark(row.data?.delegateText === true);
+  if (userId === null)
+    return { id, row, data: { params, userId: null, minAuthTime, issuer, ...mark } };
   if (typeof userId !== "string") return null;
-  return { id, row, data: { params, userId, minAuthTime, issuer } };
+  return { id, row, data: { params, userId, minAuthTime, issuer, ...mark } };
 }
 
 /** Spends the held request in one conditional update: one request, one final answer, also for two parallel ones. */
@@ -563,11 +589,18 @@ async function spendHeld(config: ResolvedConfig, held: HeldRequest): Promise<boo
  * matches the read's `updatedAt`, and the bind moves `updatedAt` at least
  * 1 ms on, so of two parallel GETs on a row with no user one binds. False:
  * another user holds the row, or it was spent or bound since the read.
+ *
+ * The bind writes `delegateText`, the mark of the page that this instance
+ * shows, in the same update. A row bound before keeps its mark, so a page
+ * that a later GET shows again writes no mark. When the first page showed
+ * the app text, the approve writes no date, and the next authorize shows the
+ * page again.
  */
 async function bindHeld(
   config: ResolvedConfig,
   held: HeldRequest,
   userId: string,
+  delegateText: boolean,
 ): Promise<boolean> {
   if (held.data.userId === userId) return true;
   if (held.data.userId !== null) return false;
@@ -581,7 +614,16 @@ async function bindHeld(
       { field: "consumedAt", op: "eq", value: null },
       { field: "updatedAt", op: "eq", value: held.row.updatedAt },
     ],
-    { data: { ...held.data, userId }, updatedAt: at },
+    {
+      data: {
+        params: held.data.params,
+        userId,
+        minAuthTime: held.data.minAuthTime,
+        issuer: held.data.issuer,
+        ...delegateMark(delegateText),
+      },
+      updatedAt: at,
+    },
   );
   return n === 1;
 }
@@ -699,11 +741,13 @@ async function sessionStep(
     return settle(config, held, () => codeRedirect(config, request, session));
   if (request.prompt === "none")
     return settle(config, held, () => Promise.resolve(denied(config, request, "consent_required")));
-  if (held && !(await bindHeld(config, held, session.user.id)))
+  // The page that this instance shows: the mark of review M3 of Task 19.
+  const text = showsDelegateText(config, request.scopes);
+  if (held && !(await bindHeld(config, held, session.user.id, text)))
     return { kind: "error", error: "invalid_request" };
   const requestId = held
     ? held.id
-    : await holdRequest(config, request.clientId, params, session.user.id, null);
+    : await holdRequest(config, request.clientId, params, session.user.id, null, text);
   return { kind: "consent", request, client, user: session.user, requestId };
 }
 
@@ -816,6 +860,12 @@ export async function decideAuthorize(
   if (!c.ok) return c.step;
   if (input.decision !== "allow" || !provedAccount(input.session))
     return denied(config, c.request, "access_denied");
-  await grantConsent(config, input.session.user.id, c.request.clientId, c.request.scopes);
+  await grantConsent(
+    config,
+    input.session.user.id,
+    c.request.clientId,
+    c.request.scopes,
+    held.data.delegateText === true,
+  );
   return codeRedirect(config, c.request, input.session);
 }

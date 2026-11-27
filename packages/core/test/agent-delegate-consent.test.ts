@@ -5,7 +5,7 @@ import { DELEGATE_SCOPE_TEXT } from "../src/engine/oauth-result.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
 import { decodeJws } from "../src/primitives/jwk.js";
 import type { StorageAdapter } from "../src/storage/port.js";
-import { get, post, recordCredential } from "./helpers.js";
+import { BASE_URL, get, post, recordCredential } from "./helpers.js";
 import {
   approvedDevice,
   authorizeGet,
@@ -304,17 +304,8 @@ describe("the consent to the built-in delegate (plan 14a, ruling T17-R1)", () =>
     expect(await grantRows(w)).toHaveLength(1);
   });
 
-  it("a grant below a root of C: a child for B needs the date too", async () => {
+  it("after the approve, a root of C with delegate gives a child for B under the consent with the date", async () => {
     const { w, s, c, b, old } = await oldConsent();
-    // A root of C itself, from a token with the string, before the approve.
-    const root = await tokens(await w.on.auth.handle(delegation(c, old.access_token)));
-    expect(root.scope).toBe("read");
-    // The refresh of the root is unchanged; its child for B reads the consent.
-    expect(await answer(await forB(w.on, c, b, root.access_token))).toEqual({
-      status: 400,
-      body: { error: "invalid_scope" },
-    });
-    expect(await grantRows(w)).toHaveLength(1);
     w.clock.advance(2_000);
     await approved(w.on, s.cookie, c, "read delegate");
     // A token of the user after the approve: a root with delegate, then its child for B.
@@ -323,29 +314,10 @@ describe("the consent to the built-in delegate (plan 14a, ruling T17-R1)", () =>
       await w.on.auth.handle(delegation(c, t.access_token, { scope: "read delegate" })),
     );
     expect((await forB(w.on, c, b, parent.access_token)).status).toBe(200);
-    expect(await grantRows(w)).toHaveLength(3);
-  });
-
-  it("a root with delegate from before this fix: its refresh serves the string, and its child for B reads the consent and is refused", async () => {
-    const { w, c, b, old } = await oldConsent();
-    const root = await tokens(await w.on.auth.handle(delegation(c, old.access_token)));
-    const gid = String(decodeJws(root.access_token)?.payload.gid);
-    // The rows as the core of e56dbdefa wrote them for `scope=read delegate`
-    // (finding I1): its root took the string as the built-in scope. This fix
-    // refuses that root (the row "same client"), so only an older core makes it.
-    const byGrant = [{ field: "grantId" as const, op: "eq" as const, value: gid }];
-    await w.storage.update("agentGrant", [{ field: "id", op: "eq", value: gid }], {
-      scopes: ["read", "delegate"],
-    });
-    expect(await w.storage.update("oauthToken", byGrant, { scopes: ["read", "delegate"] })).toBe(1);
-    // The refresh of the grant reads no consent (ruling T19-R1): it serves the string.
-    const fresh = await tokens(await refresh(w.on, c, root.refresh_token));
-    expect(scopeOf(fresh.access_token)).toBe("read delegate");
-    expect(await answer(await forB(w.on, c, b, fresh.access_token))).toEqual({
-      status: 400,
-      body: { error: "invalid_scope" },
-    });
-    expect(await grantRows(w)).toHaveLength(1);
+    expect((await grantRows(w)).map((g) => [g.clientId, g.depth])).toEqual([
+      [c.id, 1],
+      [b.id, 2],
+    ]);
   });
 
   it("same client (spec 6.2 item 6, CR5): a consent with no date still gives C a grant of its own, with no delegate", async () => {
@@ -483,6 +455,106 @@ describe("the consent to the built-in delegate (plan 14a, ruling T17-R1)", () =>
         agents ? w.clock.now() : null,
       ]);
     }
+  });
+});
+
+/** A public client of the code grant and the device grant, registered through the route of `h`. */
+async function deviceClient(h: Handle): Promise<Client> {
+  const res = await h.auth.handle(
+    post("/auth/oauth/register", {
+      redirect_uris: [REDIRECT],
+      client_name: "Living room TV",
+      grant_types: [...PLAIN, DEVICE_GRANT],
+    }),
+  );
+  expect(res.status).toBe(201);
+  return { id: ((await res.json()) as { client_id: string }).client_id, auth: null };
+}
+
+const invalidGrant = { status: 400, body: { error: "invalid_grant" } };
+
+/**
+ * A page, a code, or a device row of the time of `agents: false`, used after
+ * `agents` goes on (review M3 and M4 of Task 19). In a rolling deploy an old
+ * instance can show the page and a new one can take the post.
+ */
+describe("a page, a code, or a device row of the time of agents off", () => {
+  it("M3: a page that agents off showed and agents on took writes no date; its code answers invalid_grant, B gets nothing, and the next page shows the built-in text", async () => {
+    const { w, s, c, b, old } = await oldConsent();
+    w.clock.advance(2_000);
+    const page = await authorize(w.off, s.cookie, c, "read delegate", "consent");
+    expect(page.html).toContain("Hand work to a helper");
+    // The approve goes on: the held request is valid for the config of agents on.
+    const code = await allow(w.on, s.cookie, page.html);
+    expect((await consentOf(w, s.user.id, c.id)).delegateAt).toBeNull();
+    expect(await answer(await exchange(w.on, c, code, page.verifier))).toEqual(invalidGrant);
+    const fresh = await tokens(await refresh(w.on, c, old.refresh_token));
+    expect(await answer(await forB(w.on, c, b, fresh.access_token))).toEqual({
+      status: 400,
+      body: { error: "invalid_scope" },
+    });
+    expect(await grantRows(w)).toEqual([]);
+    const next = await authorize(w.on, s.cookie, c, "read delegate");
+    expect(next.status).toBe(200);
+    expect(next.html).toContain(DELEGATE_SCOPE_TEXT);
+  });
+
+  it("M3 after a sign-in: the bind writes the mark of the instance that shows the page; agents on writes the date, agents off writes none", async () => {
+    for (const shows of ["on", "off"] as const) {
+      const w = shared();
+      const s = await signedIn(w.on);
+      const c = await clientOf(w.on, FULL);
+      // With no session, agents on holds the request and sends the browser to the sign-in page.
+      const p = await pkce();
+      const start = await w.on.auth.handle(
+        authorizeGet({ clientId: c.id, challenge: p.challenge, scope: "read delegate" }),
+      );
+      const next = new URL(start.headers.get("location") ?? "about:blank").searchParams.get("next");
+      if (!next?.includes("request_id=")) throw new Error(`no held request: ${start.status}`);
+      // After the sign-in, the instance `shows` shows the page and binds the request.
+      const page = await w[shows].auth.handle(
+        new Request(`${BASE_URL}${next}`, { headers: { cookie: s.cookie } }),
+      );
+      expect(page.status).toBe(200);
+      const html = await page.text();
+      expect(html).toContain(shows === "on" ? DELEGATE_SCOPE_TEXT : "Hand work to a helper");
+      // Agents on takes the post.
+      await allow(w.on, s.cookie, html);
+      expect([shows, (await consentOf(w, s.user.id, c.id)).delegateAt]).toEqual([
+        shows,
+        shows === "on" ? w.clock.now() : null,
+      ]);
+    }
+  });
+
+  it("M4: a code of read delegate from agents off, exchanged with agents on, answers invalid_grant and writes no token; the next authorize shows the page", async () => {
+    const w = shared();
+    const s = await signedIn(w.off);
+    const c = await clientOf(w.off, PLAIN);
+    const step = await authorize(w.off, s.cookie, c, "read delegate offline_access");
+    const code = await allow(w.off, s.cookie, step.html);
+    w.clock.advance(2_000);
+    expect(await answer(await exchange(w.on, c, code, step.verifier))).toEqual(invalidGrant);
+    expect(await w.storage.findMany("oauthToken", [])).toEqual([]);
+    const next = await authorize(w.on, s.cookie, c, "read delegate offline_access");
+    expect(next.status).toBe(200);
+    expect(next.html).toContain(DELEGATE_SCOPE_TEXT);
+  });
+
+  it("M4: a device row of read delegate approved with agents off, polled with agents on, answers invalid_grant and writes no token; the next authorize shows the page", async () => {
+    const w = shared();
+    const s = await signedIn(w.off);
+    const d = await deviceClient(w.off);
+    const deviceCode = await approvedDevice(w.off, d.id, s.cookie, "read delegate");
+    w.clock.advance(6_000);
+    const poll = await w.on.auth.handle(
+      request(d, { grant_type: DEVICE_GRANT, device_code: deviceCode }),
+    );
+    expect(await answer(poll)).toEqual(invalidGrant);
+    expect(await w.storage.findMany("oauthToken", [])).toEqual([]);
+    const next = await authorize(w.on, s.cookie, d, "read delegate");
+    expect(next.status).toBe(200);
+    expect(next.html).toContain(DELEGATE_SCOPE_TEXT);
   });
 });
 

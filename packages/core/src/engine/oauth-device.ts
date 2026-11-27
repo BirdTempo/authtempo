@@ -348,7 +348,10 @@ export async function decideDevice(
   if (input.decision === null) return { kind: "consent", userCode, row, client };
   const approved = input.decision === "allow";
   // The consent first: a poll that sees `approved` then finds it.
-  if (approved) await grantConsent(config, user.id, client.id, row.scopes);
+  // The device row holds no mark of the page that showed the text of
+  // `delegate` (review M3 of Task 19): it has no field for it, and the
+  // controller rules on a column. Until then the approve takes this config.
+  if (approved) await grantConsent(config, user.id, client.id, row.scopes, true);
   const now = config.clock.now();
   const n = await config.storage.update(
     "oauthDevice",

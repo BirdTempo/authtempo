@@ -539,7 +539,13 @@ async function holderOf(
   const { parent } = subject;
   if (parent === null) return oauthOk(row);
   const given = await consentGives(config, subject.user.id, parent.rootClientId, [], subject.iat);
-  if (given === null || !given.includes(DELEGATE_SCOPE)) return oauthFail("invalid_scope");
+  if (given === null) return oauthFail("invalid_scope");
+  // A second guard that no request reaches today (review M1 of Task 19). The
+  // subject check drops a `delegate` with no date first, so a grant holds it
+  // only under a dated consent. A date never goes back to null, and a new
+  // consent is newer than each old `iat`. It stays at no cost: it reads the
+  // row above, and a later change of the subject check then gives B nothing.
+  if (!given.includes(DELEGATE_SCOPE)) return oauthFail("invalid_scope");
   return oauthOk(row);
 }
 

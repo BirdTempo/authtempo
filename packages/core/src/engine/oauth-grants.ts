@@ -146,8 +146,11 @@ export async function listGrants(
     consents.map((c) => ({
       clientId: c.clientId,
       clientName: names.get(c.clientId) ?? null,
-      // The scopes that the consent gives (ruling T17-R1): while `agents` is on, a
-      // `delegate` with no `delegateAt` is an app scope of the past, not the built-in one.
+      // The scopes that the consent gives (rulings T17-R1 and T19-R2). While `agents`
+      // is on, the name `delegate` means the built-in scope, so the page would show
+      // the built-in text, which the person did not approve. So a `delegate` with no
+      // `delegateAt` does not show. The gap: the tokens of the client can still list
+      // the name until the person approves the built-in text or revokes the client.
       scopes: consentScopes(config, c),
       createdAt: c.createdAt,
       refreshTokens: counts.get(c.clientId) ?? 0,
