@@ -945,7 +945,7 @@ async function writeCimdRow(
  * client auth too, and a grant with no refresh row still delegates. The end
  * of `endGrantsOfClient` runs after the refresh rows, for the lock order
  * (CR16), and again after the commit (R18), with reason `operator` and one
- * `agents.end` for both runs. With `agents` off it sends nothing.
+ * `agents.end` for both runs. The end runs also with `agents` off (ruling T10-R5).
  *
  * A drop takes the lock of the client row before the refresh delete
  * (`lockInOrder`, Postgres and MySQL). A client delete deletes the client
@@ -973,13 +973,12 @@ async function refreshCimdRow(
       await deleteFamilies(tx, [{ field: "clientId", op: "eq", value: url }], ends);
       // Each device row began under the client auth, decided or not (ruling 48 of plan 12e).
       await tx.delete("oauthDevice", [{ field: "clientId", op: "eq", value: url }]);
-      if (config.agents !== null) ended = await endGrantsOfClient(tx, { clientId: url }, end);
+      ended = await endGrantsOfClient(tx, { clientId: url }, end);
     }
     await tx.update("oauthClient", where, data);
     return { row: { ...current, ...data }, from: drops ? current.authMethod : null };
   });
-  if (done?.from && config.agents !== null)
-    ended += await endGrantsOfClient(config.storage, { clientId: url }, end);
+  if (done?.from) ended += await endGrantsOfClient(config.storage, { clientId: url }, end);
   if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
   await endFamilies(config, ends);
   if (done?.from)

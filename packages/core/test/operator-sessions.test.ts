@@ -985,8 +985,10 @@ describe("the end of sessions by an operator (plan 12f Task 7)", () => {
     // The reserve of 12 leaves the work 37 calls; the whole call makes 39. The reserve
     // holds the session read of the router's impersonation step, which this call skips. It
     // also holds the session-cap read of a due refresh with sso.saml on (ruling 51 of plan 12d).
-    // The 9 before hold the pending-end read of ruling 50 of plan 12d.
-    expect([before, total, done.value.ended, done.value.more]).toEqual([9, 39, 19, true]);
+    // The 9 before hold the pending-end read of ruling 50 of plan 12d. Plan 14a ruling T10-R5:
+    // the end of the agent trees keeps 3 calls also with no `oauth`. So the page ends 16 (19
+    // before), and the whole call makes 38 (measured 2026-11-27).
+    expect([before, total, done.value.ended, done.value.more]).toEqual([9, 38, 16, true]);
   });
 
   it("ends 60 sessions with a hook in two pages, with no session lost or ended twice", async () => {

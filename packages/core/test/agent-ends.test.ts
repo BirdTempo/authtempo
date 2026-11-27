@@ -102,10 +102,18 @@ function counted(base: StorageAdapter, meter: Meter) {
   return wrap(base, null);
 }
 
-/** The engine and the routes over a counted memory storage, with OAuth, agents, passwords, and the operator tools. */
-async function world(extra: Partial<AuthConfig> = {}) {
+/**
+ * The engine and the routes over a counted memory storage, with OAuth, agents, passwords, and the
+ * operator tools. With `from`, a second core on the storage and the clock of another world: one
+ * app that a deploy moves from one config to the other (ruling T10-R5).
+ */
+async function world(
+  extra: Partial<AuthConfig> = {},
+  from?: { storage: StorageAdapter; clock: Handle["clock"] },
+) {
   for (const secret of Object.values(OPERATOR_SECRETS)) recordCredential(secret);
-  const outer = oauthHandle();
+  const made = oauthHandle();
+  const outer = from ?? made;
   const base = outer.storage;
   const meter: Meter = { calls: null, txs: [], afterTreeCommit: null };
   const batches: AuthEvent[][] = [];
@@ -140,7 +148,7 @@ async function world(extra: Partial<AuthConfig> = {}) {
     await inner.config.observe.flush();
     return batches.flat().filter((e) => e.name === "agents.end");
   };
-  await seedPlatformOrganization(base, outer.clock.now());
+  if (!from) await seedPlatformOrganization(base, outer.clock.now());
   return { ...inner, storage: base, clock: outer.clock, meter, mails, ends };
 }
 type World = Awaited<ReturnType<typeof world>>;
@@ -938,7 +946,7 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
    * grants of the client in 2 updates and 1 read of the held rows (T10-R1,
    * T10-R4), then its page loop reads by `rootClientId` and then by
    * `clientId` and finds no row (CR19, I2). With `agents: false` each end
-   * makes none.
+   * makes the same calls (ruling T10-R5).
    */
   const ZERO_GRANT_CALLS: Record<string, string[]> = {
     consent: ["update:agentGrant", "update:agentGrant"],
@@ -969,15 +977,119 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
       expect(await s.h.ends()).toEqual([]);
     });
 
-    it(`${name}: with agents false the end makes no agentGrant call`, async () => {
-      const s = await scene({ agents: false }, false);
-      s.h.meter.calls = [];
-      await FLOWS[name]?.(s.h, s);
-      const calls = s.h.meter.calls;
-      s.h.meter.calls = null;
-      expect(calls.filter((c) => c.endsWith(":agentGrant"))).toEqual([]);
+    it(`${name}: with agents false the end makes the same calls as with agents on (T10-R5)`, async () => {
+      const calls: Record<string, string[]> = {};
+      for (const [mode, extra] of [
+        ["on", {}],
+        ["off", { agents: false }],
+      ] as const) {
+        const s = await scene(extra, false);
+        s.h.meter.calls = [];
+        await FLOWS[name]?.(s.h, s);
+        calls[mode] = s.h.meter.calls;
+        s.h.meter.calls = null;
+      }
+      expect(calls.off?.filter((c) => c.endsWith(":agentGrant"))).toEqual(ZERO_GRANT_CALLS[name]);
+      expect(calls.off).toEqual(calls.on);
     });
   }
+});
+
+describe("an end while agents is off ends the trees for a later core with agents on (ruling T10-R5)", () => {
+  /** A refresh row of `grant` with a known token value, as `writeRefresh` writes it. */
+  async function refreshOf(h: World, grant: AgentGrantRow): Promise<string> {
+    // The form of a refresh token: `or_` and 43 characters.
+    const token = recordCredential(`or_${randomBase64Url(32)}`);
+    const now = h.clock.now();
+    await h.storage.create("oauthToken", {
+      id: `t2-${grant.id}`,
+      tokenHash: await sha256Hex(token),
+      familyId: `f2-${grant.id}`,
+      userId: grant.userId,
+      clientId: grant.clientId,
+      scopes: ["read"],
+      resource: RESOURCE,
+      expiresAt: grant.expiresAt,
+      usedAt: null,
+      parentId: null,
+      dpopJkt: null,
+      grantId: grant.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+    return token;
+  }
+
+  /** D holds a root under the consent of U and C (Task 7), and a live token pair of it from the core with agents on. */
+  async function heldByD(s: Scene) {
+    const root = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: s.d.id,
+      consent: s.c.id,
+      refresh: false,
+    });
+    const pair = await tokens(await s.h.auth.handle(refreshPost(s.d, await refreshOf(s.h, root))));
+    expect(await s.h.auth.caller(atResource(pair.access_token))).not.toBeNull();
+    return { root, pair };
+  }
+
+  /** The checks of the core with agents on after the end: each reader refuses the grant. */
+  async function refused(s: Scene, root: AgentGrantRow, pair: Tokens) {
+    expect(await answer(await s.h.auth.handle(refreshPost(s.d, pair.refresh_token ?? "")))).toEqual(
+      {
+        status: 400,
+        body: { error: "invalid_grant" },
+      },
+    );
+    expect(await s.h.auth.caller(atResource(pair.access_token))).toBeNull();
+    expect(await spendUnits(s.h.config, await grantOf(s.h.storage, root.id), 1)).toBe("ended");
+  }
+
+  it("M10: a consent revoke of U and C by a core with agents false ends the root of D; the core with agents on refuses it", async () => {
+    const s = await scene({}, false);
+    const { root, pair } = await heldByD(s);
+    const off = await world({ agents: false }, { storage: s.h.storage, clock: s.h.clock });
+    const res = await off.auth.handle(
+      post("/auth/oauth/grants/revoke", { clientId: s.c.id }, { cookie: s.u.cookie }),
+    );
+    expect(res.status).toBe(200);
+    expect((await grantOf(s.h.storage, root.id)).endReason).toBe("consent");
+    await refused(s, root, pair);
+  });
+
+  it("M10: a delete of client C by a core with agents false ends the root of D; the core with agents on refuses it", async () => {
+    const s = await scene({}, false);
+    const { root, pair } = await heldByD(s);
+    const off = await world({ agents: false }, { storage: s.h.storage, clock: s.h.clock });
+    const done = await off.auth.api.oauth?.clients.delete({ clientId: s.c.id });
+    expect(done?.ok).toBe(true);
+    // The tree delete took the root of the consent of C, with its refresh rows.
+    expect(
+      await s.h.storage.findMany("agentGrant", [{ field: "id", op: "eq", value: root.id }]),
+    ).toEqual([]);
+    expect(await answer(await s.h.auth.handle(refreshPost(s.d, pair.refresh_token ?? "")))).toEqual(
+      {
+        status: 400,
+        body: { error: "invalid_grant" },
+      },
+    );
+    expect(await s.h.auth.caller(atResource(pair.access_token))).toBeNull();
+  });
+
+  it("a delete of client C by a core with agents false removes the subtree that C holds below the D root; the D root stays live", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    const off = await world({ agents: false }, { storage: s.h.storage, clock: s.h.clock });
+    const done = await off.auth.api.oauth?.clients.delete({ clientId: s.c.id });
+    expect(done?.ok).toBe(true);
+    // C held a subtree below the D root: the end and the page loop took it, and the D root stays.
+    expect(
+      await s.h.storage.findMany("agentGrant", [{ field: "id", op: "eq", value: g.held.id }]),
+    ).toEqual([]);
+    expect((await grantOf(s.h.storage, gidOf(g.dRoot))).endReason).toBeNull();
+    expect(await s.h.auth.caller(atResource(g.dRoot.access_token))).not.toBeNull();
+  });
 });
 
 describe("a SCIM deactivate ends each tree of the user with deprovision (plan 14a Task 10, R19)", () => {
@@ -1173,6 +1285,35 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
     for (const row of rows) expect((await grantOf(s.h.storage, row.id)).endReason).toBe("operator");
     expect((await grantOf(s.h.storage, gidOf((s.g as Grants).dRoot))).endReason).toBeNull();
     expect(await s.h.ends()).toMatchObject([{ reason: "operator", count: 3 }]);
+  });
+
+  it("T10-R5: the sweep of a core with agents false ends each grant of the idle client too", async () => {
+    const s = await scene();
+    const { b, rows } = await idleHolder(s);
+    const off = await world({ agents: false }, { storage: s.h.storage, clock: s.h.clock });
+    const storage = off.config.storage;
+    const n = await sweepClients(off.config, storage, off.clock.now(), meterOf(storage, 0), 50);
+    expect(n).toBe(1);
+    expect(
+      await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
+    ).toBeNull();
+    for (const row of rows) expect((await grantOf(s.h.storage, row.id)).endReason).toBe("operator");
+  });
+
+  it("T10-R5: an idle client with only ended grant rows goes with the plain delete, also in a whole sweep", async () => {
+    const s = await scene();
+    const { b, rows } = await idleHolder(s);
+    const at = s.h.clock.now();
+    for (const row of rows)
+      await s.h.storage.update("agentGrant", [{ field: "id", op: "eq", value: row.id }], {
+        endedAt: at,
+        endReason: "operator",
+      });
+    const swept = await sweepExpired(s.h.config);
+    expect(swept.oauthClients).toBe(1);
+    expect(
+      await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
+    ).toBeNull();
   });
 
   it("T10-R2: a whole sweep with no room for the end keeps the client row and its grants, as a kept client", async () => {

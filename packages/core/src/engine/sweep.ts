@@ -183,12 +183,12 @@ const LINK_SHARE = 8;
 export const RECHECK_SHARE = 7;
 
 /**
- * The most calls of one idle client with `agents` off: the consent read, the
- * token read, and the update or the delete. With `agents` on (rulings T10-R2
- * and T10-R4 of plan 14a), the D1 count of one idle client:
+ * The most calls of one idle client before plan 14a: the consent read, the
+ * token read, and the update or the delete. With plan 14a (rulings T10-R2,
+ * T10-R4, and T10-R5: with `agents` on or off), the D1 count of one idle client:
  * - 1 consent read, 1 token read (the kept check);
- * - 2 reads at most: one grant row by `clientId`, then one by `rootClientId`;
- * - no grant row: 1 delete of the client row. So 5 (7 before this rule);
+ * - 2 reads at most: one live grant row by `clientId`, then one by `rootClientId`;
+ * - no live grant row: 1 delete of the client row. So 5 (7 before this rule);
  * - a grant row: in one transaction 1 delete (RETURNING), 2 updates of the
  *   end, each an undo read and the update (4), and 1 read of the held rows;
  *   after the commit the second run (R18): 2 updates and 1 read. So 13, and 3
@@ -201,9 +201,8 @@ export const RECHECK_SHARE = 7;
  */
 const CLIENT_CALLS = 3;
 
-/** The calls of one idle client with no grant row: 5 with `agents` on, 3 with it off. */
-const clientCalls = (config: ResolvedConfig): number =>
-  config.agents === null ? CLIENT_CALLS : CLIENT_CALLS + 2;
+/** The calls of one idle client with no live grant row: 5, with `agents` on or off (T10-R5). */
+const CLIENT_STEP_CALLS = CLIENT_CALLS + 2;
 
 /** The calls that an idle client with a grant row adds: the end in its transaction and its second run. */
 const GRANT_END_CALLS = CLIENT_END_CALLS + 3;
@@ -240,7 +239,7 @@ export async function sweepClients(
   limit: number,
 ): Promise<number> {
   const before = new Date(now.getTime() - CLIENT_IDLE_MS);
-  const calls = clientCalls(config);
+  const calls = CLIENT_STEP_CALLS;
   let n = 0;
   if (meter.used + 1 + calls > limit) return 0;
   const idle = await storage.findMany(
@@ -280,11 +279,21 @@ export async function sweepClients(
       { field: "id", op: "eq", value: c.id },
       { field: "lastSeenAt", op: "lt", value: before },
     ];
+    // A live grant row only: a child never outlives its parent, so a client with no live row
+    // of its own and no live tree has no grant to end. With `agents` off the grant step does
+    // not remove old rows (T13-R3), so a read of any row would keep such a client for ever.
+    const live = [
+      { field: "endedAt" as const, op: "eq" as const, value: null },
+      { field: "expiresAt" as const, op: "gt" as const, value: now },
+    ];
     const holds =
-      config.agents !== null &&
-      ((await storage.findOne("agentGrant", [{ field: "clientId", op: "eq", value: c.id }])) ??
+      ((await storage.findOne("agentGrant", [
+        { field: "clientId", op: "eq", value: c.id },
+        ...live,
+      ])) ??
         (await storage.findOne("agentGrant", [
           { field: "rootClientId", op: "eq", value: c.id },
+          ...live,
         ]))) !== null;
     if (!holds) {
       n += await storage.delete("oauthClient", guard);

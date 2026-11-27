@@ -686,7 +686,7 @@ async function revokeReusedCode(
   const data = codeData(row);
   const at = { reason: "reuse" as const, at: config.clock.now() };
   const end = () =>
-    config.agents === null || data === null || data.clientId !== clientId
+    data === null || data.clientId !== clientId
       ? Promise.resolve(0)
       : endTreesOf(config.storage, { userId: data.userId, rootClientId: data.clientId }, at);
   let count = await end();
@@ -722,7 +722,7 @@ async function reuse(
 }
 
 /**
- * The tree end of a reuse of `row`: none with `agents` off. A row of a grant
+ * The tree end of a reuse of `row`, also with `agents` off (ruling T10-R5). A row of a grant
  * reads its grant (one read). A grant of another user or client than the
  * row's is no grant of this family: core never writes such a row. A grant
  * past its `expiresAt` ended by its life, and each grant below it too, so
@@ -733,7 +733,6 @@ async function reuseEnd(
   row: OAuthTokenRow,
 ): Promise<() => Promise<number>> {
   const none = () => Promise.resolve(0);
-  if (config.agents === null) return none;
   const at = { reason: "reuse" as const, at: config.clock.now() };
   if (row.grantId === null)
     return () => endTreesOf(config.storage, { userId: row.userId, rootClientId: row.clientId }, at);

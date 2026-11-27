@@ -1214,6 +1214,8 @@ describe("changePassword", () => {
       "delete:verification",
       // The device codes that the user decided (plan 12e Task 14).
       "delete:oauthDevice",
+      // The end of the agent trees of the user, also with no `oauth` (plan 14a ruling T10-R5).
+      "update:agentGrant",
       // The pending reset links of the address (plan 8 final review M-3).
       "delete:verification",
     ]);

@@ -280,8 +280,8 @@ export async function updateClient(
  * one delete of each refresh row of the client that a request in flight
  * wrote, and then the tree delete, one page in each transaction
  * (`deleteTreesOf`). The page loop runs until no row is left, so it also
- * takes a row that commits after the first transaction (R18). With `agents`
- * off the grant steps send nothing.
+ * takes a row that commits after the first transaction (R18). The grant
+ * steps run also with `agents` off (ruling T10-R5).
  *
  * D1 can stop a call at its 51st query. The two updates of the end come
  * before each step that grows, so a stop leaves the client gone and no grant
@@ -302,10 +302,8 @@ export async function deleteClient(
   input: { clientId: string },
 ): Promise<OAuthResult<{ ok: true }>> {
   const row = await clientRow(config, input?.clientId);
-  const agents = config.agents !== null;
   if (!row) {
-    if (agents && typeof input?.clientId === "string")
-      await deleteGrantsOf(config, input.clientId, true);
+    if (typeof input?.clientId === "string") await deleteGrantsOf(config, input.clientId, true);
     return oauthFail("invalid_client");
   }
   const byClient = [{ field: "clientId" as const, op: "eq" as const, value: row.id }];
@@ -319,11 +317,11 @@ export async function deleteClient(
     await tx.delete("oauthDevice", byClient);
     await tx.delete("oauthSessionClient", byClient);
     await tx.delete("oauthLogout", byClient);
-    if (agents) ended = await endGrantsOfClient(tx, { clientId: row.id }, grantEnd(config));
+    ended = await endGrantsOfClient(tx, { clientId: row.id }, grantEnd(config));
   });
   if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
   await endFamilies(config, ends);
-  if (agents) await deleteGrantsOf(config, row.id, false);
+  await deleteGrantsOf(config, row.id, false);
   return oauthOk({ ok: true });
 }
 

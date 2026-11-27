@@ -267,22 +267,28 @@ async function auditOf(userId: string): Promise<string[]> {
 // Since decision 15 of plan 12n (run of 2026-11-03), the act of a user actor reads the platform
 // role again after the ban fields. That read costs 2 queries. So its act ends 2 sessions fewer,
 // and the sweep ends them.
+// Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): these runs have no `oauth`, and each act
+// keeps 3 queries for the end of the agent trees also there. So each act ends 3 sessions fewer,
+// and the sweep ends them.
 const BAN_COUNTS: Record<string, [number, number, number[]]> = {
-  "secret 45": [50, 31, [36]],
-  "user 45": [47, 18, [49]],
-  "secret 60": [50, 31, [48, 24]],
-  "user 60": [47, 18, [48, 37]],
+  "secret 45": [50, 28, [39]],
+  "user 45": [47, 15, [48, 25]],
+  "secret 60": [50, 28, [48, 27]],
+  "user 60": [47, 15, [48, 40]],
 };
 // The revoke ends 3 sessions fewer in the act since ruling 16 of plan 12k: it deletes the team
 // rows of the member row it deletes, and so the sweep and a retry end more. The retry of a
 // user ends 1 session fewer since the rebase of plan 12d Task 10 onto Task 8 (run of 2026-10-22).
 // The retry of a user sends 1 query fewer since ruling 78 of plan 12d (run of 2026-10-24): the
 // handler takes the session row of the router.
+// Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): the end of the agent trees runs with no
+// `oauth` too, 3 queries in each call. So the revoke and each retry end 3 sessions fewer, and
+// the sweep ends them.
 const REVOKE_COUNTS: Record<string, [number, number, number, number, number[]]> = {
-  "secret 45": [50, 46, 21, 24, [21]],
-  "user 45": [50, 47, 21, 17, [31]],
-  "secret 60": [50, 50, 21, 28, [35]],
-  "user 60": [50, 47, 21, 17, [46]],
+  "secret 45": [50, 50, 18, 25, [26]],
+  "user 45": [50, 47, 18, 14, [37]],
+  "secret 60": [50, 50, 18, 25, [41]],
+  "user 60": [50, 47, 18, 14, [48, 25]],
 };
 
 const asSecret = { authorization: `Operator ${SECRET}` };
@@ -450,8 +456,10 @@ describe("the ban and the revoke on D1 (rulings 44 and 45 of plan 12f)", () => {
     // The run of 2026-10-21: with the tool on, the act reads the audit table for
     // the user's own impersonations, so it ends 30, not 31. The sweep ends 15
     // sessions and writes 3 stop rows in 43 queries, inside SWEEP_CALL_BUDGET. It was 42
-    // before the delete of the organization tokens (plan 12k).
-    expect([r.queries, inAct, sweeps]).toEqual([50, 30, [43]]);
+    // before the delete of the organization tokens (plan 12k). Plan 14a Task 10 (ruling T10-R5,
+    // run of 2026-11-27): this run has no `oauth`, and the act keeps 3 queries for the end of the
+    // agent trees also there, so it ends 27 and the sweep sends 46.
+    expect([r.queries, inAct, sweeps]).toEqual([50, 27, [46]]);
     expect(Math.max(r.queries, ...sweeps)).toBeLessThanOrEqual(50);
   });
 
@@ -504,7 +512,9 @@ describe("the ban and the revoke on D1 (rulings 44 and 45 of plan 12f)", () => {
     // with its stop row. With the operator's own sessions, it ends 12 in 46 queries. It keeps
     // calls for the own page. Three sweeps end the rest, at 47 queries or fewer each. A sweep
     // page holds one session fewer since the delete of the organization tokens (plan 12k).
-    expect([r.queries, inAct, sweeps]).toEqual([46, 12, [47, 47, 28]]);
+    // Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): the end of the agent trees runs with
+    // no `oauth` too, so the act sends 47 and ends 11, and the last sweep sends 30.
+    expect([r.queries, inAct, sweeps]).toEqual([47, 11, [47, 47, 30]]);
     expect(Math.max(r.queries, ...sweeps)).toBeLessThanOrEqual(50);
   });
 

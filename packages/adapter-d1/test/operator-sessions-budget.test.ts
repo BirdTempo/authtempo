@@ -208,8 +208,10 @@ describe("the operator session calls on D1 (plan 12f Task 7)", () => {
     });
     if (!done.ok) throw new Error(done.code);
     // A page keeps calls for the last page, so a page with a hook ends 31 sessions in 42
-    // queries. The call sends no logout, so it reads no outbox row (ruling 37).
-    expect([done.value.ended, done.value.more, count.queries]).toEqual([31, true, 42]);
+    // queries. The call sends no logout, so it reads no outbox row (ruling 37). Plan 14a Task 10
+    // (ruling T10-R5, run of 2026-11-27): the end of the agent trees runs with no `oauth` too and
+    // keeps 3 queries, so the page ends 28.
+    expect([done.value.ended, done.value.more, count.queries]).toEqual([28, true, 42]);
     expect(invocation.storage.statementsSent?.()).toBe(42);
   });
 
@@ -280,7 +282,8 @@ describe("the operator session calls on D1 (plan 12f Task 7)", () => {
       userAgent: null,
     });
     if (!done.ok) throw new Error(done.code);
-    expect([done.value.ended, done.value.more, count.queries]).toEqual([28, true, 42]);
+    // Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): 25 with the 3 queries of the tree end (28 before).
+    expect([done.value.ended, done.value.more, count.queries]).toEqual([25, true, 42]);
     expect(invocation.storage.statementsSent?.()).toBe(42);
     expect(await stopRows()).toBe(3);
   });
@@ -291,13 +294,15 @@ describe("the operator session calls on D1 (plan 12f Task 7)", () => {
    * the queries, and the counter of the adapter. With `sso.saml` on, the due
    * refresh reads the session-cap row (ruling 44 of plan 12d), so 11 calls
    * come before the act. `OPERATOR_CALLS_BEFORE.user` is 11 for it, so a
-   * page ends 1 session fewer with saml on or off.
+   * page ends 1 session fewer with saml on or off. Plan 14a Task 10 (ruling
+   * T10-R5, run of 2026-11-27): `endUser` keeps 3 queries for the end of the
+   * agent trees also with no `oauth`, so its page ends 15 (18 before).
    */
   const USER_ACTOR_COUNTS: Record<string, [number, number, number]> = {
     "endAll off": [34, 47, 45],
     "endAll on": [34, 48, 46],
-    "endUser off": [18, 40, 38],
-    "endUser on": [18, 41, 39],
+    "endUser off": [15, 40, 38],
+    "endUser on": [15, 41, 39],
   };
 
   for (const call of ["endAll", "endUser"] as const)

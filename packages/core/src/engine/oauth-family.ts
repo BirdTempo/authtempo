@@ -116,13 +116,14 @@ export const familyEnds = (): FamilyEnds => ({ scopes: [], ids: new Set(), trees
 /**
  * The worst calls of one end of the agent trees, in D1 statements. In the
  * transaction: 2, the undo read and the update. After the commit, the
- * second run of `endFamilies`: 1. So a call budget keeps 3. With `agents`
- * off: 0 and 0, so a deployment with no agents keeps the pages and the
- * budgets of before plan 14a. Measured on the D1 binding, 2026-11-27: a ban
+ * second run of `endFamilies`: 1. So a call budget keeps 3, also with
+ * `agents` off (ruling T10-R5). Measured on the D1 binding, 2026-11-27: a ban
  * with a reserve of 2 ended the request at query 51.
  */
-export const treeEndCalls = (config: ResolvedConfig): { inTx: number; after: number } =>
-  config.agents === null ? { inTx: 0, after: 0 } : { inTx: 2, after: 1 };
+export const treeEndCalls = (_config: ResolvedConfig): { inTx: number; after: number } => ({
+  inTx: 2,
+  after: 1,
+});
 
 /** The calls that a budget keeps for one end of the agent trees: both runs. */
 export const treeEndReserve = (config: ResolvedConfig): number => {
@@ -135,7 +136,9 @@ export const treeEndReserve = (config: ResolvedConfig): number => {
  * agent trees of `where` in one update (`endTreesOf`), and notes the end in
  * `ends` for its second run after the commit. The refresh rows come first,
  * because the lock order of plan 14a is `oauthToken` before `agentGrant`
- * (CR16). With `agents` off the call sends nothing: no grant serves then.
+ * (CR16). The end runs also with `agents` off (ruling T10-R5 of plan 14a):
+ * a setting must not be the only thing that keeps a promise, so a grant that
+ * an end met while `agents` was off does not work again when `agents` goes on.
  */
 export async function endTreesIn(
   tx: StorageAdapter,
@@ -144,7 +147,6 @@ export async function endTreesIn(
   where: TreeEnd["where"],
   reason: AgentEndReason,
 ): Promise<void> {
-  if (config.agents === null) return;
   const count = await endTreesOf(tx, where, { reason, at: config.clock.now() });
   ends.trees.push({ where, reason, count });
 }

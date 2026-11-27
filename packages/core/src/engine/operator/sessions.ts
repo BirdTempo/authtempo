@@ -143,7 +143,7 @@ export async function endUserSessions(
   const reason = reasonOf(config, input);
   if (!reason.ok) return reason;
   const fixed = TARGET_CALLS[input.actor.kind];
-  // The two runs of the end of the agent trees (plan 14a Task 10, ruling S-R4): 0 with agents off.
+  // The two runs of the end of the agent trees (plan 14a Task 10, ruling S-R4), also with agents off (T10-R5).
   const trees = treeEndReserve(config);
   // The least call. The target, the hold, and the challenges cost 3. The lock, the expired
   // rows (3 at most), the read, and the handoff codes cost 6. A page of one session costs 2

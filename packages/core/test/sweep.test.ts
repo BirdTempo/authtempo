@@ -348,7 +348,9 @@ describe("sweepExpired", () => {
       // 102 idle clients, 4 of them in each sweep: the deletable one goes in sweep 26. The
       // single-statement steps run before the client step, so it gets fewer calls (review m1).
       // Plan 12k adds one such step, the delete of the organization tokens: 5 became 4.
-      expect([counts.length, counts.reduce((a, b) => a + b, 0)]).toEqual([26, 1]);
+      // Plan 14a ruling T10-R5: each idle client keeps 5 calls, the two reads of a live agent
+      // grant too, also with no `oauth`. So 3 go in each sweep, and the deletable one in sweep 34.
+      expect([counts.length, counts.reduce((a, b) => a + b, 0)]).toEqual([34, 1]);
       const left = await storage.findMany("oauthClient", []);
       expect(left.map((r) => r.id).sort()).toEqual(kept);
       // A kept client counts as seen by the sweep.

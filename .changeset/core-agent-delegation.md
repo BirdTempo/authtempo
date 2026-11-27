@@ -10,7 +10,9 @@ A public client delegates only from a DPoP-bound access token with a proof of th
 
 A refresh token of an agent grant refreshes while the grant is live, and its tokens never outlive the grant. Its revoke ends the grant and each grant below it. `auth.caller` of an agent token answers `agent` with the grant id and the purpose. Introspection of an agent token also answers `gid`, `purpose`, and `act`. A token of an ended grant passes neither.
 
-The sweep deletes agent grants 30 days after their expiry, ended or not, counts them in `agentGrants`, and writes `sweep.agent_grants_stopped` on a fault. `SweepResult.agentGrantsLeft` is true when old grants can wait: then run the sweep again. The event field kind `flag` holds it. With `agents` on, a D1 sweep sends 1 more query, and 3 more when old grants wait. With `agents` on, a raced SCIM deactivate on D1 answers 409 one lost round sooner, because each round keeps 3 queries for the agent trees.
+The sweep deletes agent grants 30 days after their expiry, ended or not, counts them in `agentGrants`, and writes `sweep.agent_grants_stopped` on a fault. `SweepResult.agentGrantsLeft` is true when old grants can wait: then run the sweep again. The event field kind `flag` holds it. With `agents` on, a D1 sweep sends 1 more query, and 3 more when old grants wait. A raced SCIM deactivate on D1 answers 409 one lost round sooner, with `agents` on or off. Each round keeps 3 queries for the agent trees.
+
+From this version, each end of a user grant and each client delete sends more statements on D1, with `agents` on or off. The SCIM race counts move too. An end while `agents` is off also ends the agent grants, so they do not work again when `agents` goes on. The routes reference (`/docs/reference/routes/`) gives the new SCIM counts.
 
 A form body of the routes can now hold 256 pairs, not 128, because the token route reads 19 fields.
 

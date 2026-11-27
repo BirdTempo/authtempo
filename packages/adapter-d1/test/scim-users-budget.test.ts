@@ -289,12 +289,15 @@ describe("the SCIM Users on D1 (plan 12d Task 10, ruling 25 N1)", () => {
  *
  * Plan 13b Task 10 (run of 2026-11-23, 22:46, load 16.3 8.9 8.3): the expiry step of the sweep
  * reads the due SAML rows and the due SCIM tokens, 1 query each, so the sweeps are 50 and 33.
+ * Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): this run has no `oauth`, and the
+ * deactivate keeps 3 queries for the end of the agent trees also there. So its page ends 7
+ * sessions (10 before), and the second sweep sends 36 (33 before).
  */
 const MEASURED = {
   create: 20,
   update: 16,
   deactivate: 49,
-  ended: 10,
+  ended: 7,
   doors: {
     fresh: [3, 0],
     older: [4, 1],
@@ -302,7 +305,7 @@ const MEASURED = {
     mint: [4, 1],
     read: [6, 1],
   },
-  sweeps: [50, 33],
+  sweeps: [50, 36],
   get: 5,
   list: 5,
   delete: 13,
