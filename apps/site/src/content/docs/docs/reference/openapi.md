@@ -112,7 +112,7 @@ With `openapi: true`, core serves [`GET <basePath>/openapi.json`](/docs/referenc
 
 ## The token exchange
 
-The feature `agents` owns the parts of the token exchange (RFC 8693) in the document. The file on this site holds all of them.
+The feature `agents` owns the parts of the token exchange (RFC 8693) in the document. The reference document of this site, [`/docs/reference/openapi.json`](/docs/reference/openapi.json), has each feature on, so it holds all of them.
 
 - While `agents` is on, `POST /oauth/token` lists the grant type `urn:ietf:params:oauth:grant-type:token-exchange`. Each field of the exchange has its rule in its `description`.
 - The fields of the exchange are `subject_token`, `subject_token_type`, `requested_token_type`, `purpose`, `agent_name`, `expires_in`, `budget`, `target_client_id`, and `dpop_jkt`. `scope` and `resource` also have a rule of the exchange.

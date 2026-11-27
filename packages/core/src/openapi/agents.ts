@@ -1,5 +1,8 @@
+import { LIFE_MIN_S, PER_MINUTE_MAX, type READ_FIELDS } from "../engine/agent-delegate.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../engine/oauth-grant-types.js";
+import { COUNT_MAX } from "../engine/token-use.js";
 import type { RouteKey } from "../http/route-list.js";
+import { AGENT_NAME_MAX, AGENT_PURPOSE_MAX } from "../schema.js";
 
 /** One property of a JSON Schema object, as the generator writes it. */
 type Property = { description?: string; enum?: string[]; items?: Property } & Record<
@@ -16,10 +19,12 @@ type ObjectSchema = { properties?: Record<string, Property>; required?: string[]
 /**
  * The rule of each field of the token form that the token exchange reads:
  * the delegation request of plan 14a, with `target_client_id` and `dpop_jkt`
- * of its Task 7. The feature `agents` owns these texts. Each key must be a
- * key of the contract's `tokenBody`, or the document throws.
+ * of its Task 7. The feature `agents` owns these texts. The keys are
+ * `grant_type` and `READ_FIELDS` of the engine, in its order; a test holds
+ * them equal. Each key must be a key of the contract's `tokenBody`, or the
+ * document throws. Each bound comes from the constant that the engine reads.
  */
-const FORM_RULES: Readonly<Record<string, string>> = {
+export const FORM_RULES: Readonly<Record<"grant_type" | (typeof READ_FIELDS)[number], string>> = {
   grant_type: `\`${EXCHANGE_GRANT}\` is the token exchange of RFC 8693. The client must hold this grant type, else the route answers \`unauthorized_client\`.`,
   subject_token:
     "The token exchange: a live access token of this issuer, of the client of the caller. For a token of an agent grant, that grant must be live.",
@@ -29,14 +34,10 @@ const FORM_RULES: Readonly<Record<string, string>> = {
     "The token exchange: required and not empty. Each scope must be in the scopes of the subject token, else the route answers `invalid_scope`.",
   resource:
     "The token exchange: absent, or equal to the `aud` of the subject token, else the route answers `invalid_target`.",
-  purpose:
-    "The token exchange: the purpose of the grant, 1 to 200 characters, with no control character. The access token holds it in `purpose`.",
-  agent_name:
-    "The token exchange: the name of the agent, 1 to 80 characters, with no control character.",
-  expires_in:
-    "The token exchange: the life of the grant in whole seconds, at least 60. Absent, the grant gets the largest life, at most `agents.maxLifeHours`. Below a grant, the largest life also ends with the parent grant. A value above the largest life answers `invalid_request`.",
-  budget:
-    "The token exchange: one JSON object as a string, with `units` from 1 to 2147483647 and an optional `per_minute` from 1 to 100000. Below a parent with units, `budget` is required, and `units` is at most the units left of the parent. `per_minute` is at most that of the parent, and an absent `per_minute` takes the value of the parent. While `agents.budget` is false, a `budget` answers `invalid_request`.",
+  purpose: `The token exchange: the purpose of the grant, 1 to ${AGENT_PURPOSE_MAX} characters, with no control character. The access token holds it in \`purpose\`.`,
+  agent_name: `The token exchange: the name of the agent, 1 to ${AGENT_NAME_MAX} characters, with no control character.`,
+  expires_in: `The token exchange: the life of the grant in whole seconds, at least ${LIFE_MIN_S}. Absent, the grant gets the largest life. Below a grant, the largest life is the rest of the life of the parent, at most \`agents.maxLifeHours\`. Below a user token, it is \`agents.maxLifeHours\` only with \`offline_access\`, the \`refresh_token\` grant type, and a live refresh family of the user and the client. Else it is the rest of the life of the subject token. A value above the largest life answers \`invalid_request\`.`,
+  budget: `The token exchange: one JSON object as a string, with \`units\` from 1 to ${COUNT_MAX} and an optional \`per_minute\` from 1 to ${PER_MINUTE_MAX}. Below a parent with units, \`budget\` is required, and \`units\` is at most the units left of the parent. \`per_minute\` is at most that of the parent, and an absent \`per_minute\` takes the value of the parent. While \`agents.budget\` is false, a \`budget\` answers \`invalid_request\`.`,
   target_client_id:
     "The token exchange: the id of another client that receives the grant and its tokens. It needs `dpop_jkt`. The subject token and the consent of the user need the scope `delegate`.",
   dpop_jkt:
@@ -76,7 +77,7 @@ function tokenForm(schema: ObjectSchema, on: boolean): ObjectSchema {
       throw new Error(`authtempo: the token form has no field ${name} of the token exchange`);
   const properties: Record<string, Property> = {};
   for (const [name, property] of Object.entries(all)) {
-    const rule = FORM_RULES[name];
+    const rule = (FORM_RULES as Readonly<Record<string, string | undefined>>)[name];
     if (rule === undefined) properties[name] = property;
     else if (on) properties[name] = { ...property, description: rule };
     else if (SHARED_FIELDS.has(name))

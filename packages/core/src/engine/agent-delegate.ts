@@ -51,9 +51,9 @@ import { COUNT_MAX } from "./token-use.js";
 export type ActClaim = { sub: string; client_id: string; act?: ActClaim };
 
 /** The top of `per_minute` in a budget (contract of plan 14a). */
-const PER_MINUTE_MAX = 100_000;
+export const PER_MINUTE_MAX = 100_000;
 /** The shortest life of a grant, in seconds. */
-const LIFE_MIN_S = 60;
+export const LIFE_MIN_S = 60;
 const HOUR_MS = 3_600_000;
 /**
  * Whole seconds: digits only, no sign, no fraction, no exponent, no leading
@@ -70,7 +70,7 @@ const BUDGET_RE =
   /^[ \t\n\r]*\{[ \t\n\r]*"(units|per_minute)"[ \t\n\r]*:[ \t\n\r]*(0|[1-9][0-9]{0,9})[ \t\n\r]*(?:,[ \t\n\r]*"(units|per_minute)"[ \t\n\r]*:[ \t\n\r]*(0|[1-9][0-9]{0,9})[ \t\n\r]*)?\}[ \t\n\r]*$/;
 
 /** The fields that the delegation reads. Each comes at most once. */
-const READ_FIELDS = [
+export const READ_FIELDS = [
   "subject_token",
   "subject_token_type",
   "requested_token_type",

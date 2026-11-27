@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { resolveConfig } from "../src/config.js";
+import { LIFE_MIN_S, PER_MINUTE_MAX, READ_FIELDS } from "../src/engine/agent-delegate.js";
+import { COUNT_MAX } from "../src/engine/token-use.js";
 import { ERRORS, OAUTH_ERRORS } from "../src/errors.js";
 import { DOCS_ORIGIN, routeAnchor } from "../src/http/anchors.js";
 import { ROUTE_CONTRACT } from "../src/http/contract/index.js";
+import { tokenBody } from "../src/http/contract/oauth.js";
 import { answerKinds, type RouteContract } from "../src/http/contract/types.js";
 import { routeKeyOf } from "../src/http/route-key.js";
 import { ROUTE_FEATURES, ROUTES, type RouteEntry, type RouteKey } from "../src/http/route-list.js";
 import { coreRoutes } from "../src/http/routes/index.js";
 import { VERSION } from "../src/index.js";
+import { FORM_RULES } from "../src/openapi/agents.js";
 import {
   FEATURE_INFO,
   featuresOf,
@@ -17,6 +21,7 @@ import {
   openApiOptionsFrom,
   openApiReferenceOptions,
 } from "../src/openapi/index.js";
+import { AGENT_NAME_MAX, AGENT_PURPOSE_MAX } from "../src/schema.js";
 import { base } from "./every-feature.js";
 
 interface Parameter {
@@ -411,18 +416,22 @@ describe("openApiDocument (plan 11g)", () => {
       return json;
     };
     /**
-     * A schema with no `description` on its properties. Plan 14a Task 14 gives the
-     * fields of the token exchange their rules; the rows of that task hold the texts.
+     * The schema of `key` with no rule text of the token exchange. Plan 14a Task 14
+     * gives each field of `FORM_RULES`, and `issued_token_type`, of `POST /oauth/token`
+     * its rule; the rows of that task hold the texts. Each other property and route
+     * is compared in full.
      */
-    const bare = (node: unknown): unknown => {
+    const ruled = new Set([...Object.keys(FORM_RULES), "issued_token_type"]);
+    const bare = (key: string, node: unknown): unknown => {
       const { properties } = (node ?? {}) as {
         properties?: Record<string, { description?: string }>;
       };
-      if (properties === undefined) return node;
-      const plain = Object.entries(properties).map(([k, { description: _rule, ...rest }]) => [
-        k,
-        rest,
-      ]);
+      if (key !== "POST /oauth/token" || properties === undefined) return node;
+      const plain = Object.entries(properties).map(([k, property]) => {
+        if (!ruled.has(k)) return [k, property];
+        const { description: _rule, ...rest } = property;
+        return [k, rest];
+      });
       return { ...(node as object), properties: Object.fromEntries(plain) };
     };
     const contracts: Record<string, RouteContract> = ROUTE_CONTRACT;
@@ -436,7 +445,7 @@ describe("openApiDocument (plan 11g)", () => {
         if (kind.kind !== "json") continue;
         const schema =
           op.responses[String(kind.status ?? 200)]?.content?.["application/json"]?.schema;
-        expect(bare(inline(schema)), key).toEqual(own(kind.schema, "output"));
+        expect(bare(key, inline(schema)), key).toEqual(own(kind.schema, "output"));
         answers++;
       }
       if (contract.body) {
@@ -446,7 +455,9 @@ describe("openApiDocument (plan 11g)", () => {
         );
         expect(Object.keys(content), key).toEqual(media);
         for (const m of media)
-          expect(bare(inline(content[m]?.schema)), key).toEqual(own(contract.body.schema, "input"));
+          expect(bare(key, inline(content[m]?.schema)), key).toEqual(
+            own(contract.body.schema, "input"),
+          );
         bodies++;
       }
       const params = (op.parameters ?? []).filter((p) => p.in === "query");
@@ -600,22 +611,34 @@ describe("openApiDocument (plan 11g)", () => {
 describe("the agent grant in the document (plan 14a Task 14)", () => {
   const EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
   const ACCESS = "urn:ietf:params:oauth:token-type:access_token";
-  /** Each delegation parameter of the contract table, with a fact of its rule. */
-  const RULES: Record<string, string> = {
-    subject_token: "live access token",
-    subject_token_type: ACCESS,
-    requested_token_type: ACCESS,
-    scope: "scopes of the subject token",
-    resource: "`aud`",
-    purpose: "1 to 200 characters",
-    agent_name: "1 to 80 characters",
-    expires_in: "at least 60",
-    budget: "`per_minute`",
-    target_client_id: "`dpop_jkt`",
-    dpop_jkt: "thumbprint",
+  /**
+   * Each delegation parameter of the contract table, with the facts of its rule.
+   * Each bound comes from the constant that the engine reads.
+   */
+  const RULES: Record<string, string[]> = {
+    subject_token: ["live access token"],
+    subject_token_type: [ACCESS],
+    requested_token_type: [ACCESS],
+    scope: ["scopes of the subject token"],
+    resource: ["`aud`"],
+    purpose: [`1 to ${AGENT_PURPOSE_MAX} characters`],
+    agent_name: [`1 to ${AGENT_NAME_MAX} characters`],
+    expires_in: [
+      `at least ${LIFE_MIN_S}`,
+      "only with `offline_access`, the `refresh_token` grant type, and a live refresh family of the user and the client",
+      "rest of the life of the subject token",
+    ],
+    budget: [`\`units\` from 1 to ${COUNT_MAX}`, `\`per_minute\` from 1 to ${PER_MINUTE_MAX}`],
+    target_client_id: ["`dpop_jkt`"],
+    dpop_jkt: ["thumbprint"],
   };
   /** The parameters that another grant also reads: they stay while agents is off. */
   const SHARED = ["scope", "resource"];
+
+  it("names the fields that the delegation reads, one list for the engine, the document, and this test", () => {
+    expect(Object.keys(FORM_RULES)).toEqual(["grant_type", ...READ_FIELDS]);
+    expect(Object.keys(RULES)).toEqual([...READ_FIELDS]);
+  });
   interface Property {
     description?: string;
     enum?: string[];
@@ -656,11 +679,13 @@ describe("the agent grant in the document (plan 14a Task 14)", () => {
     for (const doc of [docOf(), reference()]) {
       const form = tokenForm(doc);
       expect(form.properties.grant_type?.enum).toContain(EXCHANGE);
-      for (const [name, fact] of Object.entries(RULES))
-        expect({ name, rule: form.properties[name]?.description?.includes(fact) }).toEqual({
-          name,
-          rule: true,
-        });
+      for (const [name, facts] of Object.entries(RULES))
+        for (const fact of facts)
+          expect({ name, fact, rule: form.properties[name]?.description?.includes(fact) }).toEqual({
+            name,
+            fact,
+            rule: true,
+          });
       expect(tokenAnswer(doc).properties.issued_token_type?.description).toContain(ACCESS);
       expect(registerGrants(doc)).toContain(EXCHANGE);
     }
@@ -676,6 +701,11 @@ describe("the agent grant in the document (plan 14a Task 14)", () => {
         listed: SHARED.includes(name),
       });
     for (const name of SHARED) expect(form.properties[name]?.description, name).toBeUndefined();
+    // Each field of the plain grants stays: the contract keys without the exchange-only names.
+    const exchangeOnly = READ_FIELDS.filter((name) => !SHARED.includes(name)) as string[];
+    expect(Object.keys(form.properties)).toEqual(
+      Object.keys(tokenBody.shape).filter((name) => !exchangeOnly.includes(name)),
+    );
     expect(Object.keys(tokenAnswer(off).properties)).not.toContain("issued_token_type");
     expect(registerGrants(off)).not.toContain(EXCHANGE);
     expect(JSON.stringify(off)).not.toContain(EXCHANGE);
