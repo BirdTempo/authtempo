@@ -85,6 +85,44 @@ export function endTreesOf(
 }
 
 /**
+ * The D1 statements of `endGrantsOfClient` inside a transaction: 2 updates,
+ * each an undo read and the update. Outside a transaction: 2.
+ */
+export const CLIENT_END_CALLS = 4;
+
+/**
+ * Ends each live grant of the trees of a client and each live grant that the
+ * client holds, in a fixed count of statements (ruling T10-R1): one update by
+ * `rootClientId` and one by `clientId`, each with `endedAt` eq null, an end
+ * of core (`endedBy` null). Answers the count of rows that it ended.
+ *
+ * The client delete and the client sweep run it right after the delete of
+ * the client row, before any work that grows with the trees. So a call that
+ * D1 stops at its 51st query leaves no live grant of the client, and a later
+ * call finishes the delete. One kind of row stays live: a row of a third
+ * client below a subtree that the client holds in a tree of another client.
+ * The page work of `deleteTreesOf` deletes it.
+ */
+export async function endGrantsOfClient(
+  tx: StorageAdapter,
+  where: { clientId: string },
+  end: { reason: AgentEndReason; at: Date },
+): Promise<number> {
+  const data = { endedAt: end.at, endReason: end.reason, endedBy: null, updatedAt: end.at };
+  let n = 0;
+  for (const field of ["rootClientId", "clientId"] as const)
+    n += await tx.update(
+      "agentGrant",
+      [
+        { field, op: "eq", value: where.clientId },
+        { field: "endedAt", op: "eq", value: null },
+      ],
+      data,
+    );
+  return n;
+}
+
+/**
  * Deletes the grants of a client, in the caller's transaction (ruling R23):
  * each row whose `rootClientId` is the client, and each subtree whose top row
  * the client holds below a root of another client, with the refresh rows of

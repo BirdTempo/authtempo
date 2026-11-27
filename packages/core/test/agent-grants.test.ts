@@ -5,6 +5,7 @@ import {
   childPath,
   deleteTreesOf,
   endGrants,
+  endGrantsOfClient,
   endTreesOf,
   grantLive,
 } from "../src/engine/agent-grants.js";
@@ -267,6 +268,49 @@ describe("endTreesOf", () => {
     await seed(storage, [{ ...c1, ...first }, c2]);
     expect(await endTreesOf(storage, { userId: "U" }, { reason: "ban", at })).toBe(1);
     expect(await read(storage, "ag_C1")).toEqual({ ...c1, ...first });
+  });
+});
+
+describe("endGrantsOfClient (ruling T10-R1)", () => {
+  it("ends each live row of the trees of the client and each live row that it holds, in 2 updates", async () => {
+    const memory = createMemoryAdapter();
+    const cr = grant("ag_CR", null, { clientId: "cl_C" });
+    const cr1 = grant("ag_CR1", cr, { clientId: "cl_F" });
+    // A root that C gives to B (Task 7), a subtree of C below a root of E, and its row of G.
+    const br = grant("ag_BR", null, { clientId: "cl_B" }, "cl_C");
+    const er = grant("ag_ER", null, { clientId: "cl_E" });
+    const es = grant("ag_ES", er, { clientId: "cl_C" });
+    const es1 = grant("ag_ES1", es, { clientId: "cl_G" });
+    const first = { endedAt: now, endReason: "holder" as const, endedBy: "cl_C" };
+    const done = { ...grant("ag_CD", null, { clientId: "cl_C" }), ...first };
+    await seed(memory, [cr, cr1, br, er, es, es1, done]);
+    const { storage, calls } = recording(memory);
+
+    const n = await endGrantsOfClient(storage, { clientId: "cl_C" }, { reason: "operator", at });
+
+    expect(n).toBe(4);
+    const ended = { endedAt: at, endReason: "operator", endedBy: null, updatedAt: at };
+    for (const row of [cr, cr1, br, es])
+      expect(await read(memory, row.id)).toEqual({ ...row, ...ended });
+    // The row of G below the subtree of C stays live: the page work of deleteTreesOf deletes it.
+    for (const row of [er, es1]) expect(await read(memory, row.id)).toEqual(row);
+    expect(await read(memory, "ag_CD")).toEqual(done);
+    expect(calls.map((c) => [c.method, c.where])).toEqual([
+      [
+        "update",
+        [
+          { field: "rootClientId", op: "eq", value: "cl_C" },
+          { field: "endedAt", op: "eq", value: null },
+        ],
+      ],
+      [
+        "update",
+        [
+          { field: "clientId", op: "eq", value: "cl_C" },
+          { field: "endedAt", op: "eq", value: null },
+        ],
+      ],
+    ]);
   });
 });
 

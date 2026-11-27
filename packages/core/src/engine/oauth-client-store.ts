@@ -3,7 +3,7 @@ import { randomToken } from "../primitives/crypto.js";
 import { clientRef } from "../redact.js";
 import type { ClientAuthMethod, OAuthClientRow } from "../schema.js";
 import type { Where } from "../storage/port.js";
-import { deleteTreesOf } from "./agent-grants.js";
+import { deleteTreesOf, endGrantsOfClient } from "./agent-grants.js";
 import { newClientSecret } from "./oauth-client-secret.js";
 import { CLIENT_ID_PREFIX, type ClientFields, validClientMetadata } from "./oauth-clients.js";
 import { deleteFamilies, endFamilies, familyEnds } from "./oauth-family.js";
@@ -271,23 +271,42 @@ export async function updateClient(
  * request path. After the commit, each refresh family of the client ends
  * with its mark (`endFamilies`, ruling 43 of plan 12e).
  *
- * The agent grants of the client go too (plan 14a Task 10, ruling R23):
- * `deleteTreesOf` after the refresh rows, for the lock order (CR16). The
- * client row goes first, so a delegation that reads its client after its
- * insert finds none and removes its own row (CR1, CR3). After the commit,
- * `deleteTreesOf` runs again (R18), and then one delete takes each refresh
- * row of the client that a request in flight wrote. With `agents` off the
- * grant steps send nothing.
+ * The agent grants of the client go too (plan 14a Task 10, rulings R23 and
+ * T10-R1). The client row goes first, so a delegation that reads its client
+ * after its insert finds none and removes its own row (CR1, CR3). The last
+ * statements of the transaction end each live grant of the client in a fixed
+ * count (`endGrantsOfClient`), after the refresh rows for the lock order
+ * (CR16). Then a second transaction deletes the trees (`deleteTreesOf`), whose
+ * cost grows with them. After that commit, `deleteTreesOf` runs again (R18),
+ * and one delete takes each refresh row of the client that a request in
+ * flight wrote. With `agents` off the grant steps send nothing.
+ *
+ * D1 can stop a call at its 51st query. The fixed part comes first, so a
+ * stop leaves the client gone and no grant of it live. A delete of an id
+ * with no client row runs the grant steps again and answers `invalid_client`
+ * as before: that call finishes a delete that stopped half way.
+ *
+ * The D1 statements: 1 read of the client; 11 in the first transaction (6
+ * deletes, the read of `deleteFamilies`, and the 4 of `endGrantsOfClient`);
+ * T of `deleteTreesOf` (see its comment; 2 with no grant); after the commit
+ * 1 + 2F of `endFamilies` for F families, 2 for the second `deleteTreesOf`
+ * with no row left, and 1 delete. So 16 + 2F + T, and 18 + 2F with no grant
+ * (9 + 2F before plan 14a). A call for an id with no client row: 1 + 2 + T + 1.
  */
 export async function deleteClient(
   config: ResolvedConfig,
   input: { clientId: string },
 ): Promise<OAuthResult<{ ok: true }>> {
   const row = await clientRow(config, input?.clientId);
-  if (!row) return oauthFail("invalid_client");
+  const agents = config.agents !== null;
+  if (!row) {
+    if (agents && typeof input?.clientId === "string")
+      await deleteGrantsOf(config, input.clientId, true);
+    return oauthFail("invalid_client");
+  }
   const byClient = [{ field: "clientId" as const, op: "eq" as const, value: row.id }];
   const ends = familyEnds();
-  const agents = config.agents !== null;
+  let ended = 0;
   await config.storage.transaction(async (tx) => {
     await tx.delete("oauthClient", [{ field: "id", op: "eq", value: row.id }]);
     await tx.delete("oauthConsent", byClient);
@@ -295,15 +314,37 @@ export async function deleteClient(
     await tx.delete("oauthDevice", byClient);
     await tx.delete("oauthSessionClient", byClient);
     await tx.delete("oauthLogout", byClient);
-    if (agents) await deleteTreesOf(tx, { clientId: row.id });
+    if (agents) ended = await endGrantsOfClient(tx, { clientId: row.id }, grantEnd(config));
   });
+  if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
+  if (agents) await config.storage.transaction((tx) => deleteTreesOf(tx, { clientId: row.id }));
   await endFamilies(config, ends);
-  if (agents) {
-    // Outside a transaction: each statement commits alone, so no lock order applies.
-    await deleteTreesOf(config.storage, { clientId: row.id });
-    await config.storage.delete("oauthToken", byClient);
-  }
+  if (agents) await deleteGrantsOf(config, row.id, false);
   return oauthOk({ ok: true });
+}
+
+/** The end of the grants of a client that goes: an end of core, now. */
+const grantEnd = (config: ResolvedConfig) => ({
+  reason: "operator" as const,
+  at: config.clock.now(),
+});
+
+/**
+ * The grant steps of a client delete that run outside a transaction: the
+ * fixed end with `fixed` (a call for an id with no client row), then
+ * `deleteTreesOf`, then the delete of each refresh row of the client. Each
+ * statement commits alone, so no lock order applies. One `agents.end` holds
+ * the count of the fixed end, when it is above 0.
+ */
+async function deleteGrantsOf(
+  config: ResolvedConfig,
+  clientId: string,
+  fixed: boolean,
+): Promise<void> {
+  const count = fixed ? await endGrantsOfClient(config.storage, { clientId }, grantEnd(config)) : 0;
+  if (count > 0) config.observe.emit({ name: "agents.end", reason: "operator", count });
+  await deleteTreesOf(config.storage, { clientId });
+  await config.storage.delete("oauthToken", [{ field: "clientId", op: "eq", value: clientId }]);
 }
 
 /**
