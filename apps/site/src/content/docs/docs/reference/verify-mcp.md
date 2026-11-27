@@ -48,10 +48,39 @@ The name follows Better Auth 1.7.7. Its older name `withMcpAuth` is not an expor
 
 The 401 and the 403 come from `unauthorizedResponse` and `insufficientScopeResponse` of the [verify package](/docs/reference/verify/). The challenge then has one source.
 
+## An agent token
+
+A caller with `agent` not null holds a token of an agent grant. The rules above run first. Then the guard runs these rules, in this order:
+
+| The request | The answer |
+| --- | --- |
+| A route with no `tools` | 403 `tool_not_listed`. A route that does not know agents runs no tool for one. |
+| GET, HEAD, DELETE, or OPTIONS with no body, or with an empty body | The handler runs, with no use check. |
+| GET, HEAD, DELETE, or OPTIONS with a body that is not empty | 403 `unreadable_request`. |
+| Another method but POST | 403 `unreadable_request`. |
+| A POST body that is not one JSON object in UTF-8 with a string `method`, or that is above `AGENT_BODY_MAX_BYTES` | 403 `unreadable_request`. A batch array and a key two times in one object are refused too. |
+| A POST of a JSON-RPC response | 403 `unreadable_request`: a response has no `method`. A client of an MCP revision before 2026-07-28 sends one to answer a request of the server. |
+| An `Mcp-Method` or `Mcp-Name` header that differs from the body | 403 `unreadable_request`. An absent header changes nothing. A Base64 `Mcp-Name` is decoded before the compare. |
+| A `method` that reads as `tools/call` only after a Unicode normalization, a case change, or a trim | 403 `unreadable_request`. |
+| A `method` other than `tools/call` | The handler runs with the same body, and the guard asks no use check. |
+| A `tools/call` whose `params.name` is not a key of `tools` | 403 `tool_not_listed`. |
+| A `tools/call` of a listed tool | The use check decides, with the `effect` and the `units` of the entry. An allow runs the handler with the same body. |
+| A deny of the use check | 403 with its reason. |
+| A use check that gives no decision | 503 with no body. |
+
+- Each 403 of this table has the body `{"error":"agent_denied","reason":"<reason>"}`, `content-type: application/json`, and `cache-control: no-store`. It has no `WWW-Authenticate` header: a scope challenge makes a client start a new authorization, and that does not help.
+- Only `tools/call` asks the use check. A handler that runs a tool under another method name runs it with no check of the `tools` map.
+- The body read has a cap of size and no limit of time. A client that opens a body and sends nothing holds the request until the platform ends it.
+- `tools` is a map of a tool name to `{ effect, units? }`. `effect` is `read` or `write`, and `units` is a whole number from 1 to 2147483647, 1 by default.
+- A wrong name or entry of `tools` throws at construction. So does `tools` with a `Verifier` that has no `agentUse`, or with core's `auth` while `agents` is off.
+- A token of no grant reads no body and asks no use check.
+
+[Give an agent a narrow grant](/docs/guides/agent-grants/) tells which resource has which check.
+
 ## The two sources
 
-- A `Verifier` of `createVerifier`, for a server that is not the auth app. The wrapper uses it when the source has `verifyRequest`. A failure of `network` or `unexpected` gives 503.
-- The `auth` of core, for an MCP route in the same Worker or process as the auth app. The wrapper calls `auth.caller` and maps its `subject` to `userId`. A throw of `caller` gives 503.
+- A `Verifier` of `createVerifier`, for a server that is not the auth app. The wrapper uses it when the source has `verifyRequest`. A failure of `network` or `unexpected` gives 503. With `tools`, the wrapper asks `verifier.agentUse` at each tool call of an agent token.
+- The `auth` of core, for an MCP route in the same Worker or process as the auth app. The wrapper calls `auth.caller` and maps its `subject` to `userId`. A throw of `caller` gives 503. With `tools`, the wrapper asks `auth.api.agents.use` at each tool call of an agent token.
 
 `userId` is the token's subject at both sources: the user id for a public client, the pairwise subject for a pairwise client. So a server that moves from one source to the other keeps its data keys.
 

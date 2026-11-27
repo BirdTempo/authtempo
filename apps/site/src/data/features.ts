@@ -225,12 +225,12 @@ export const FEATURES: Readonly<Record<RouteFeature, Feature>> = {
     icon: "oauth",
     guide: "/docs/guides/oauth-provider/#the-device-flow",
   },
-  // Plan 14a Task 9. Until Task 16 writes its guide, `agents` points to the use route.
+  // Plan 14a Task 9; the guide of plan 14a Task 16.
   agents: {
     title: "Agent grants",
     line: "A client gives an agent a narrow part of the access of a person, and core checks each tool call.",
     icon: "oauth",
-    guide: "/docs/reference/routes/#post-oauth-agents-use",
+    guide: "/docs/guides/agent-grants/",
   },
   openapi: {
     title: "OpenAPI document",

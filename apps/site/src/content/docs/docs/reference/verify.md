@@ -10,6 +10,7 @@ sources:
   - packages/verify/src/index.ts
   - packages/verify/README.md "DPoP"
   - packages/verify/README.md "Introspection"
+  - packages/verify/src/agent-use.ts
 ---
 
 **For:** a developer of a server that is not the auth app and must know the caller of a request.
@@ -39,6 +40,7 @@ sources:
 | `clock` | the system clock | Tests inject one. |
 | `dpop` | none | Accept `Authorization: DPoP` with a proof of RFC 9449. See [DPoP](#dpop). |
 | `introspect` | none | `{ clientId, clientSecret }`: ask `POST /oauth/introspect` about each access token. See [Introspection](#introspection). |
+| `agentUse` | none | `{ clientId, clientSecret }` of a confidential client with `introspect: true`. It adds `verifier.agentUse`. Needs `oauth` in `accept`. See [The use check](#the-use-check). |
 
 `createVerifier` refuses a URL that is both an `audience` entry and a `resources` entry: one key signs both kinds of token.
 
@@ -51,7 +53,7 @@ sources:
 | Kind | The credential | The check | The fields |
 | --- | --- | --- | --- |
 | `session-jwt` | A session JWT, header `typ` `JWT` | Offline: the signature, `iss`, `sub`, `sid`, `aud`, and `exp` | `userId`, `sessionId`, `email`, `emailVerified`, `name`, `organizationId`, `claims`, `expiresAt` |
-| `oauth` | An access token of a person, header `typ` `at+jwt` | Offline: the signature, `iss`, `sub`, `client_id`, `scope`, `jti`, and `exp`. `aud` must be the resource that the request URL falls under | `userId`, `clientId`, `scopes`, `resource`, `tokenId`, `expiresAt`, `dpopJkt` |
+| `oauth` | An access token of a person, header `typ` `at+jwt` | Offline: the signature, `iss`, `sub`, `client_id`, `scope`, `jti`, and `exp`. `aud` must be the resource that the request URL falls under | `userId`, `clientId`, `scopes`, `resource`, `tokenId`, `expiresAt`, `dpopJkt`, `agent` |
 | `oauth-client` | An access token of the `client_credentials` grant: its `sub` is its `client_id` | The checks of `oauth`. The client acts for no person | `clientId`, `scopes`, `resource`, `tokenId`, `expiresAt`, `dpopJkt` |
 | `api-token` | A `tk_` bearer token, or a moved key with `movedKind` `"api-token"` | One call to `GET /tokens/current` | `user`, `apiToken` |
 | `organization-token` | A `to_` bearer token, or a moved key with `movedKind` `"organization-token"` | One call to `GET /organizations/tokens/current`. The answer is never kept. | `organization`, `apiToken` |
@@ -101,6 +103,18 @@ With `introspect`, each access token that passes the offline check costs one cal
 - An auth app with two or more `oauth.resources` must name this client in `oauth.introspection`. Without that entry, core answers `active: false`, and the verifier answers `null` for every token.
 - Core counts each call on `oauth-introspect:ip:<ip>` and `oauth-introspect:client:<clientId>`, 600 per 60 s each ([Limits](/docs/reference/limits/)). Each request costs one call. Above about 10 requests per second the verifier gets 429 and answers `unexpected`, and `requireMcpAuth` answers 503.
 - A call with no answer gives `network`. A status other than 200 gives `unexpected` with that status. A body over `INTROSPECT_MAX_BYTES` gives `unexpected` with status 200.
+
+## The use check
+
+An `oauth` caller has `agent`: `{ grantId, purpose }` for a token of an agent grant, from its claims `gid` and `purpose`. It is null for a token of no grant. The offline check cannot see the budget or the end of a grant. So ask `verifier.agentUse` at each tool call of such a caller. [Give an agent a narrow grant](/docs/guides/agent-grants/) tells the rules.
+
+- `verifier.agentUse({ token, tool, effect, units })` posts one tool call to `POST /oauth/agents/use`, with `client_secret_basic`.
+- The answer is `{ ok: true, value }` with `{ decision: "allow" }` or `{ decision: "deny", reason }`, or a failure.
+- A decision or a reason that the package does not know reads as deny `invalid_token`. An extra key of a known answer is ignored.
+- A 200 body that is not JSON, or longer than `USE_ANSWER_MAX_BYTES`, reads as deny `invalid_token`.
+- A status other than 200 gives `unexpected` with that status. A call with no answer gives `network`. Treat each failure as a deny.
+- The call sends the token only. Check a DPoP proof with the `dpop` option before the call.
+- A token of an ended grant passes the offline check until its `exp`. Add `introspect` to see the end at each request.
 
 ## The key set
 

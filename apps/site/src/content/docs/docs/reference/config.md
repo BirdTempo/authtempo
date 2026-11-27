@@ -348,7 +348,10 @@ Another key of `oauth` is refused.
 
 ## Agent grants
 
-Another key of `agents` is refused. While `agents` is on, a client of `api.oauth.clients` or of `POST /oauth/register` can take the token exchange grant of RFC 8693. A client metadata document cannot take it.
+Another key of `agents` is refused. While `agents` is on, a client of `api.oauth.clients` or of `POST /oauth/register` can take the token exchange grant of RFC 8693. A client metadata document cannot take it. [Give an agent a narrow grant](/docs/guides/agent-grants/) tells the steps.
+
+- With `agents: false`, the token route answers `unsupported_grant_type` to a delegation, and the sweep removes no grant row.
+- Each end of a user grant ends its agent trees also while `agents` is off. So a grant does not work again when `agents` goes on.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
@@ -356,7 +359,7 @@ Another key of `agents` is refused. While `agents` is on, a client of `api.oauth
 | `agents.maxDepth` | number | 3 | An integer from 1 to 5. The most levels of one tree of grants. A root is level 1. |
 | `agents.maxLifeHours` | number | 24 | An integer from 1 to 720. The longest life of one grant. |
 | `agents.dpop` | `"required"` \| `"when-offered"` | `"when-offered"` | `"required"`: each delegation needs a DPoP key. `"when-offered"`: a grant binds to the key of a proof that comes. |
-| `agents.budget` | boolean | true | True: a grant can hold a budget of units. |
+| `agents.budget` | boolean | true | True: a grant can hold a budget of units. False: a delegation with `budget` answers `invalid_request`. |
 
 ## Operator
 
