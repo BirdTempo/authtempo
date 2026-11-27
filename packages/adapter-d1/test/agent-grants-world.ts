@@ -47,6 +47,8 @@ export interface Count {
   rowsRead: number;
   rowsWritten: number;
   fetches: string[];
+  /** The rows that D1 read for each statement that returned, with its SQL. */
+  reads: { sql: string; rows: number }[];
 }
 
 interface Meta {
@@ -60,10 +62,18 @@ interface Meta {
  * `first` runs as `all`, so the view reads the rows of its meta too.
  */
 export function counting(db: D1Database): { db: D1Database; count: Count } {
-  const count: Count = { queries: 0, sql: [], rowsRead: 0, rowsWritten: 0, fetches: [] };
-  const add = (r: Meta) => {
+  const count: Count = {
+    queries: 0,
+    sql: [],
+    rowsRead: 0,
+    rowsWritten: 0,
+    fetches: [],
+    reads: [],
+  };
+  const add = (r: Meta, sql = "(batch)") => {
     count.rowsRead += r.meta?.rows_read ?? 0;
     count.rowsWritten += r.meta?.rows_written ?? 0;
+    count.reads.push({ sql, rows: r.meta?.rows_read ?? 0 });
   };
   const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement =>
     new Proxy(s, {
@@ -75,7 +85,7 @@ export function counting(db: D1Database): { db: D1Database; count: Count } {
             count.queries++;
             count.sql.push(sql);
             const r = await target[key]();
-            add(r);
+            add(r, sql);
             return r;
           };
         if (key === "first")
@@ -83,7 +93,7 @@ export function counting(db: D1Database): { db: D1Database; count: Count } {
             count.queries++;
             count.sql.push(sql);
             const r = await target.all<Record<string, unknown>>();
-            add(r);
+            add(r, sql);
             const row = r.results[0] ?? null;
             return column === undefined ? row : (row?.[column] ?? null);
           };

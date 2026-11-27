@@ -243,7 +243,7 @@ These counts live in their rows, so they hold under every limiter.
 | Members whose role one rename or delete of a mapped SCIM group computes | 1000 | SCIM 400 `invalidValue` |
 | Results of one SCIM list page | 100 | The page ends there |
 | Delegations that one agent grant makes in its life | 20. The count is in the grant row, so the cap costs no query. At the default depth 3 one root holds at most 421 grants | `invalid_request` |
-| Live root agent grants of one user for one client | 100. A root reads the live roots two times. On D1 the root at 99 live roots sends 16 queries | `invalid_request` |
+| Live root agent grants of one user for one client | 100. A root reads the live roots two times. On D1 the root at 99 live roots sends 16 queries. Each read takes only the roots of the user and the client that are not expired. These are the live roots and the roots that ended before their expiry. It reads no child grant and no expired root. On D1 a read takes 101 rows at the cap, and 301 rows with 200 ended roots that are not expired (measured 2026-11-28) | `invalid_request` |
 | Tries of one reserve of units at a delegation | 10. A try loses only when another call wrote the parent grant first. So the worst delegation stays inside 50 subrequests | 429 `rate_limited` |
 | Tries of one spend of units at the use check | 18. A try loses only when another call spent first. So the worst use route call stays inside 50 subrequests | deny `rate_limited` |
 | One request body of any other route | 65536 bytes, 262144 for `POST /social/apple/callback`, and 8388608 for the two SSO connection writes, by a stream read that stops at the cap. Each cap is the next power of two above the largest valid body of its route contract | 413 `body_too_large` |

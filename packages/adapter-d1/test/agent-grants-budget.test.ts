@@ -241,17 +241,31 @@ const MEASURED_WORST_OTHER = {
 };
 
 /**
- * AGENT_ROOTS_MAX 100. The root at 99 live roots reads the roots two times, and the refusal
- * past the cap one time. The rows read hold for roots with no children and no ended rows only.
- * The read filters `parentId`, `endedAt`, and `expiresAt` outside the index, so the rows read
- * have no bound from the cap yet (review I2; the wider index of Task 1c, then a new pin).
- * The two later calls send no revokedFor read:
- * their user token starts after the last change of the user row (operator/guards.ts).
+ * AGENT_ROOTS_MAX 100, in a table of live roots only: the queries and the rows read. The root
+ * at 99 live roots reads the roots two times, and the refusal past the cap one time. The two
+ * later calls send no revokedFor read: their user token starts after the last change of the
+ * user row (operator/guards.ts). Measured again 2026-11-28 on the index of 7f2b1a5cb: the
+ * first root reads 19 rows, 1 more than on the old index. MEASURED_FULL_TABLE holds the bound.
  */
 const MEASURED_ROOTS = {
-  first: [18, 18],
+  first: [18, 19],
   at99: [16, 212],
   past: [8, 108],
+};
+
+/**
+ * The rows that D1 read (`meta.rows_read`) in a full table of one user and one root client, on
+ * the index `[userId, rootClientId, depth, expiresAt]` of 7f2b1a5cb, measured 2026-11-28 on
+ * Miniflare. Each entry is the rows of the whole invocation, then the rows of each live root
+ * count. The table holds 99 live roots with 396 children and 200 expired roots, and in `ended`
+ * also 200 roots that the user ended before their expiry. The count reads no child and no
+ * expired root: 100 and 101 rows at 99 live roots, 101 past the cap. The ended roots that are
+ * not expired are in the index range, so the refusal then reads 301. So a count reads the
+ * roots that are not expired, live or ended, and 1 row more; the rows have no other bound.
+ */
+const MEASURED_FULL_TABLE = {
+  live: { at99: [217, [100, 101]], past: [110, [101]] },
+  ended: [310, [301]],
 };
 
 /** Measured on 18908a197 (main at the start of plan 14a) by this test in a detached worktree: the same. */
@@ -604,6 +618,110 @@ describe("the caps of ruling R15 on D1 (plan 14a Task 15)", () => {
     const noRevoked = MEASURED_DELEGATION.root.list.filter((s) => s !== "SELECT ta_verification");
     expect(listOf(at99.count)).toEqual(noRevoked);
   });
+
+  /** The rows that D1 read for each live root count (agent-delegate.ts `liveRoots`) of `c`. */
+  const rootReads = (c: Count) =>
+    c.reads.filter((r) => /FROM ta_agent_grant WHERE user_id = \?/.test(r.sql)).map((r) => r.rows);
+
+  /** `req` from the IP `n`, so a long seed stays inside `oauth-token:ip` (60 for each 15 minutes). */
+  function fromIp(req: Request, n: number): Request {
+    const headers = new Headers(req.headers);
+    headers.set("cf-connecting-ip", `203.0.${Math.floor(n / 250)}.${n % 250}`);
+    return new Request(req, { headers });
+  }
+
+  /**
+   * A full table for one user and one root client, each row from a delegation at the token
+   * route: 200 expired roots (two days of 100), with `ended` 200 roots that the user ended
+   * before their expiry, then 99 live roots with 4 children each (396 child rows).
+   */
+  async function fullTable(ended: boolean) {
+    const setup = engineOn(env.DB);
+    const c = await clientOf(setup, {
+      name: "Mail app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: FULL,
+    });
+    const cookie = await signIn(setup);
+    let ip = 0;
+    const root = async (subject: string) =>
+      tokens(await setup.handle(fromIp(await delegation(c, subject), ip++)));
+    // The expired roots: a root lives 24 hours (agents.maxLifeHours), so each day of 100 roots
+    // is past its expiry at START.
+    for (const hoursBefore of [50, 25]) {
+      clock.set(new Date(START.getTime() - hoursBefore * 3_600_000));
+      const u = await userToken(setup, c, cookie);
+      for (let i = 0; i < 100; i++) await root(u.access_token);
+    }
+    clock.set(START);
+    const u = await userToken(setup, c, cookie);
+    const store = raw();
+    const live = [
+      { field: "depth", op: "eq", value: 1 },
+      { field: "endedAt", op: "eq", value: null },
+      { field: "expiresAt", op: "gt", value: START },
+    ] as const;
+    if (ended)
+      for (let round = 0; round < 2; round++) {
+        for (let i = 0; i < 100; i++) await root(u.access_token);
+        // An end of the user, as `endGrants` writes it, before the expiry.
+        await store.update("agentGrant", [...live], {
+          endedAt: START,
+          endReason: "user",
+          endedBy: null,
+        });
+      }
+    for (let i = 0; i < 99; i++) {
+      const r = await root(u.access_token);
+      for (let k = 0; k < 4; k++)
+        await tokens(await setup.handle(fromIp(await delegation(c, r.access_token), ip++)));
+    }
+    const all = await store.findMany("agentGrant", []);
+    const roots = all.filter((g) => g.depth === 1);
+    expect({
+      rows: all.length,
+      children: all.length - roots.length,
+      live: roots.filter((g) => g.endedAt === null && g.expiresAt > START).length,
+      ended: roots.filter((g) => g.endedAt !== null).length,
+      expired: roots.filter((g) => g.expiresAt <= START).length,
+    }).toEqual({
+      rows: (ended ? 499 : 299) + 396,
+      children: 396,
+      live: 99,
+      ended: ended ? 200 : 0,
+      expired: 200,
+    });
+    const ask = async () =>
+      invocation(async (auth) => auth.handle(fromIp(await delegation(c, u.access_token), ip++)));
+    return { ask };
+  }
+
+  it("roots: the rows that the live root count reads in a full table, at 99 live roots and past the cap", async () => {
+    const { ask } = await fullTable(false);
+    const at99 = await ask();
+    await tokens(at99.value);
+    const past = await ask();
+    expect([past.value.status, await past.value.json()]).toEqual([
+      400,
+      { error: "invalid_request" },
+    ]);
+    expect({
+      at99: [at99.count.rowsRead, rootReads(at99.count)],
+      past: [past.count.rowsRead, rootReads(past.count)],
+    }).toEqual(MEASURED_FULL_TABLE.live);
+  }, 120_000);
+
+  it("roots: the refusal past the cap reads the 200 ended roots that are not expired too", async () => {
+    const { ask } = await fullTable(true);
+    await tokens((await ask()).value);
+    const past = await ask();
+    expect([past.value.status, await past.value.json()]).toEqual([
+      400,
+      { error: "invalid_request" },
+    ]);
+    expect([past.count.rowsRead, rootReads(past.count)]).toEqual(MEASURED_FULL_TABLE.ended);
+  }, 120_000);
 });
 
 describe("a plain token on D1 (plan 14a Task 15)", () => {

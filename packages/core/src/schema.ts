@@ -581,8 +581,12 @@ export const AGENT_CHILDREN_MAX = 20;
 /**
  * The live root grants of one user for one client (ruling R15). Plan 14a Task 15 measured it on
  * D1 on 2026-11-28 and kept it. A root reads the live roots two times. The root at 99 live
- * roots sends 16 queries. The read filters `parentId`, `endedAt`, and `expiresAt` outside the
- * index `[userId, rootClientId]`, so the rows that it reads have no bound from this cap yet.
+ * roots sends 16 queries. The index `[userId, rootClientId, depth, expiresAt]` gives the read
+ * only the roots of the user and the client that are not expired: the live ones, at most 100,
+ * and the ones that ended before their expiry. It reads no child and no expired root. On D1
+ * (adapter-d1/test/agent-grants-budget.test.ts) one count reads 100 or 101 rows at 99 or 100
+ * live roots, with 396 children and 200 expired roots in the table. With 200 ended roots that
+ * are not expired, it reads 301.
  */
 export const AGENT_ROOTS_MAX = 100;
 /**
