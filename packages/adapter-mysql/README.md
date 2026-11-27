@@ -84,8 +84,8 @@ version 17 reads null in each. No step changes an audit row. `0007_schema_v19`
 adds `grant_id` and its key to `ta_oauth_token`, and the table
 `ta_agent_grant` with a unique key on `path` and five other keys. `grant_id` is
 nullable with no default, so a refresh row of version 18 reads null in it. No
-column of `ta_agent_grant` has a default. `path` is `VARCHAR(150)` ascii, the
-width of five grant ids. No step changes a row.
+column of `ta_agent_grant` has a default. `path` is `VARCHAR(150)` ascii: five
+path parts of 30 characters (a grant id and a slash). No step changes a row.
 
 Rule for a column and a key: add them in two statements. A key has no
 INSTANT algorithm, so one ALTER with both runs INPLACE, and InnoDB rebuilds

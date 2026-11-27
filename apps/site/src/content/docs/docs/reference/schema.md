@@ -167,7 +167,7 @@ Version 19 comes from the `0019_schema_v19` migration of D1 and Postgres, from `
 
 | Field | Column | Type | What it holds |
 | --- | --- | --- | --- |
-| `agentGrant` | `ta_agent_grant` | table | One agent grant of a consent tree. A unique index on `path`, and indexes on `root_id`, `parent_id`, (`user_id`, `root_client_id`), `client_id`, and `expires_at`. No column has a default: core writes each field. On MySQL, `path` is `VARCHAR(150)` ascii, the width of five grant ids. |
+| `agentGrant` | `ta_agent_grant` | table | One agent grant of a consent tree. A unique index on `path`, and indexes on `root_id`, `parent_id`, (`user_id`, `root_client_id`), `client_id`, and `expires_at`. No column has a default: core writes each field. On MySQL, `path` is `VARCHAR(150)` ascii: five path parts of 30 characters (a grant id and a slash). |
 | `oauthToken.grantId` | `ta_oauth_token.grant_id` | string, nullable | The agent grant of a refresh row, with an index. Null on a plain grant and on each row from before version 19. |
 
 The counts are `integer` on Postgres, as every count of core is, except the passkey `counter` and the TOTP `lastStep`.
