@@ -3851,6 +3851,29 @@ export function runAdapterConformance(
         expect(await db.update("agentGrant", end("ag_R/"), ended)).toBe(2);
         expect(await db.findOne("agentGrant", byId("ag_CX"))).toEqual({ ...sibling, ...ended });
       });
+
+      // Plan 14a Task 1, fix round 1 (CR8): the reserve of a parent with no budget is an update
+      // whose where holds an integer field eq null. The where must match null, and only null.
+      it("updates a grant whose integer field is null by eq null, and one with a value by eq", async () => {
+        await db.create("agentGrant", { ...root, unitsLeft: 5 });
+        await db.create("agentGrant", child);
+        const units = (id: string, value: number | null) => [
+          ...byId(id),
+          { field: "unitsLeft" as const, op: "eq" as const, value },
+        ];
+        // eq null leaves the row with 5 units, and changes the row with none.
+        expect(await db.update("agentGrant", units("ag_R", null), { children: 7 })).toBe(0);
+        expect(await db.update("agentGrant", units("ag_C", null), { children: 7 })).toBe(1);
+        // eq 5 changes the other row only.
+        expect(await db.update("agentGrant", units("ag_C", 5), { children: 9 })).toBe(0);
+        expect(await db.update("agentGrant", units("ag_R", 5), { children: 9 })).toBe(1);
+        expect(await db.findOne("agentGrant", byId("ag_C"))).toEqual({ ...child, children: 7 });
+        expect(await db.findOne("agentGrant", byId("ag_R"))).toEqual({
+          ...root,
+          unitsLeft: 5,
+          children: 9,
+        });
+      });
     });
   });
 }
