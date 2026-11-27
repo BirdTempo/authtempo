@@ -177,8 +177,8 @@ Every operation answers a `ClientResult`. A success is `{ ok: true, value }`. A 
 | `client.tokens.update({ id, name?, permissions?, expiresAt? })` | `POST /tokens/update` | `ApiTokenSummaryJSON`, after a narrow-only change |
 | `client.tokens.current()` | `GET /tokens/current` | `{ user, apiToken }` |
 | `client.jwt.token()` | `GET /token` | `{ token }` |
-| `client.oauth.grants()` | `GET /oauth/grants` | `OAuthGrantJSON[]` |
-| `client.oauth.revoke({ clientId })` | `POST /oauth/grants/revoke` | `{ ok: true }` |
+| `client.oauth.grants()` | `GET /oauth/grants` | `OAuthGrantJSON[]`, each with its agent trees in `agents` (`AgentGrantNodeJSON[]`) and `agentsTruncated`. Each date of a node is an ISO string |
+| `client.oauth.revoke({ clientId \| grantId })` | `POST /oauth/grants/revoke` | `{ ok: true }`. Exactly one key. `grantId` ends one agent grant and each grant below it |
 | `client.sso.discover({ email, next? })` | `POST /sso/discover` | `{ sso: true, connectionId, start }` or `{ sso: false }`. `start` is an absolute URL on the origin of `baseURL`, with `next` as its query. It takes no session |
 | `client.sso.startURL({ connectionId, next? })` | `GET /sso/:connectionId/start` | The URL of the start, with no request. `invalid_body` with status 0 for an id outside the segment rule |
 | `client.sso.signIn({ connectionId, next? })` | `GET /sso/:connectionId/start` | `{ url }`, after it sends the browser to the start through `navigate` |
@@ -311,7 +311,7 @@ The types of the package:
 | The client | `Client`, `ClientOptions`, `ClientResult`, `ClientFailure`, `ClientCode`, `OAuthClientCode`, `OAuthFailure`, `OAuthResult`, `SdkCode`, `ErrorTable`, `ErrorCode`, `Call`, `Query`, `TransportOptions`, `ClientCall`, `ClientOperation`, `Statements`, `ClientSessionState`, `SessionState`, `SessionStore`, `Locale`, `ErrorTexts` |
 | Passkeys | `BrowserWebAuthn`, `CredentialsContainerLike`, `PublicKeyCredentialLike`, `PasskeySummaryJSON`, `CeremonyOptions`, `PasskeyExtensionResults` |
 | Sign-in additions | `PasswordIdentifier`, `IdTokenNonceJSON`, `BrowserSessionJSON`, `SocialStateData` |
-| Answers | `ApiTokenSummaryJSON`, `OrganizationTokenSummaryJSON`, `InvitationJSON`, `MemberJSON`, `RoleJSON`, `TeamJSON`, `TeamMemberJSON`, `OrganizationAuditView`, `OrganizationAuditQuery`, `OAuthGrantJSON`, `OrganizationJSON`, `TotpStatusJSON`, `ChallengeMethodJSON`, `SecondFactorEnableJSON`, `TwoFactorChallengeJSON`, `TwoFactorSessionJSON`, `PasswordSignIn` |
+| Answers | `ApiTokenSummaryJSON`, `OrganizationTokenSummaryJSON`, `InvitationJSON`, `MemberJSON`, `RoleJSON`, `TeamJSON`, `TeamMemberJSON`, `OrganizationAuditView`, `OrganizationAuditQuery`, `OAuthGrantJSON`, `AgentGrantNodeJSON`, `OrganizationJSON`, `TotpStatusJSON`, `ChallengeMethodJSON`, `SecondFactorEnableJSON`, `TwoFactorChallengeJSON`, `TwoFactorSessionJSON`, `PasswordSignIn` |
 | Account settings | `SessionSummaryJSON`, `FreshJSON`, `PublicUserJSON`, `IdentityEntryJSON`, `IdentityListJSON` |
 | Enterprise SSO and SCIM | `SsoDomainJSON`, `SsoConnectionJSON`, `SsoConnectionListedJSON`, `SsoConnectionInput`, `ScimTokenJSON`, `SetupLinkJSON`, `SetupLinkInput`, `SetupPreviewJSON`, `SetupConnectionInput`, `SetupStatusJSON` |
 

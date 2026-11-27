@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { LAST_METHODS } from "../../engine/last-method.js";
 import { PASSKEY_HINTS } from "../../primitives/passkey-hints.js";
+import { AGENT_END_REASONS } from "../../schema.js";
 import { PROVIDER_NAME_RE } from "../../social/provider.js";
 
 /**
@@ -100,6 +101,36 @@ export const OkAnswer = z.strictObject({ ok: z.literal(true) });
 
 /** `{ sent: true }`: the uniform answer of a request that mails, for every address. */
 export const SentAnswer = z.strictObject({ sent: z.literal(true) });
+
+/**
+ * One agent grant of the tree view, as `AgentGrantNode` answers it (plan 14a
+ * Task 11). One route answers it, but it holds itself in `children`: the
+ * cycle needs one name in the document, and this registry gives that name.
+ */
+export const AgentGrantNodeJson = z.strictObject({
+  id: z.string(),
+  parentId: z.string().nullable(),
+  clientId: z.string(),
+  clientName: z.string().nullable(),
+  agentName: z.string(),
+  purpose: z.string(),
+  scopes: z.array(z.string()),
+  resource: z.string(),
+  createdAt: z.iso.datetime(),
+  expiresAt: z.iso.datetime(),
+  endedAt: z.iso.datetime().nullable(),
+  endReason: z.enum(AGENT_END_REASONS).nullable(),
+  budget: z
+    .strictObject({
+      units: z.number().int().min(1),
+      left: z.number().int().min(0),
+      perMinute: z.number().int().min(1).nullable(),
+    })
+    .nullable(),
+  get children() {
+    return z.array(AgentGrantNodeJson);
+  },
+});
 
 /** One passkey of the user, as the engine's `summary` answers it. Never the public key. */
 export const PasskeySummary = z.strictObject({

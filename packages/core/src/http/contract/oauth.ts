@@ -3,11 +3,23 @@ import { CHALLENGE_RE, DPOP_JKT_RE, MAX_AGE_RE } from "../../engine/oauth-author
 import { DEVICE_GRANT } from "../../engine/oauth-clients.js";
 import { EXCHANGE_GRANT } from "../../engine/oauth-grant-types.js";
 import type { RouteKey } from "../route-list.js";
-import { OkAnswer } from "./shapes.js";
+import { AgentGrantNodeJson, OkAnswer } from "./shapes.js";
 import type { RouteContract } from "./types.js";
 
-/** A client id of either kind: a `cl_` id or a metadata document URL of at most 2048 characters. */
-export const revokeGrantBody = z.object({ clientId: z.string().min(1).max(2048) });
+/**
+ * The revoke of the signed-in person: exactly one of the two keys (plan 14a
+ * Task 11). `clientId` is a client id of either kind: a `cl_` id or a
+ * metadata document URL of at most 2048 characters. `grantId` is the id of
+ * one agent grant. The schema and the engine both hold the rule of one key.
+ * The engine answers `{ ok: true }` with no read for a grant id of another
+ * form. The body cap of the route bounds its length.
+ */
+export const revokeGrantBody = z
+  .object({
+    clientId: z.string().min(1).max(2048).optional(),
+    grantId: z.string().optional(),
+  })
+  .refine((b) => (b.clientId === undefined) !== (b.grantId === undefined), "exactly one key");
 
 /** A JWK Set of the client: 1 to 10 keys. The engine rules on each key. */
 const ClientKeySet = z.strictObject({
@@ -275,13 +287,15 @@ export const UserinfoJson = z.strictObject({
   picture: z.string().nullable().optional(),
 });
 
-/** One consent of the signed-in person, as `listGrants` answers it. */
+/** One consent of the signed-in person, as `listGrants` answers it, with its agent trees (plan 14a Task 11). */
 export const GrantJson = z.strictObject({
   clientId: z.string(),
   clientName: z.string().nullable(),
   scopes: z.array(z.string()),
   createdAt: z.iso.datetime(),
   refreshTokens: z.number().int().min(0),
+  agents: z.array(AgentGrantNodeJson),
+  agentsTruncated: z.boolean(),
 });
 
 /**

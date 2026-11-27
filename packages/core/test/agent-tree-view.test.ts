@@ -1,0 +1,723 @@
+import { describe, expect, it } from "vitest";
+import type { AuthConfig } from "../src/config.js";
+import { agentGrantId, childPath } from "../src/engine/agent-grants.js";
+import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
+import type { AgentGrantNode, OAuthGrantSummary } from "../src/engine/oauth-grants.js";
+import type { TokenAnswer } from "../src/engine/oauth-token.js";
+import { createRouter } from "../src/http/router.js";
+import { coreRoutes } from "../src/http/routes/index.js";
+import { sha256Hex } from "../src/primitives/crypto.js";
+import { AGENT_TREE_LIST_MAX, type AgentGrantRow, type ModelName, schema } from "../src/schema.js";
+import {
+  type Client,
+  callsOf,
+  delegator,
+  gidOf,
+  grantOf,
+  made,
+  type World,
+  world,
+} from "./agent-use-world.js";
+import { get, post, recordCredential } from "./helpers.js";
+import {
+  authorized,
+  type Handle,
+  oauthHandle,
+  pkce,
+  REDIRECT,
+  RESOURCE,
+  signedIn,
+  tokenPost,
+} from "./oauth-helpers.js";
+import { OPERATOR_SECRETS, operatorFixture } from "./operator-helpers.js";
+import { dpopKey } from "./support/dpop-key.js";
+import { verifiedSession } from "./totp-helpers.js";
+
+/**
+ * The tree view of the agent grants and the revoke of one grant (plan 14a
+ * Task 11, review focus line 10). User U holds root R (child A, grandchild
+ * A1) and root S under the consent of client C. Each grant comes from a
+ * delegation of the engine, past the route limiter, so no row is one that
+ * the product cannot make. The clock moves 1 ms after each delegation, so
+ * the order by `createdAt` is fixed.
+ */
+
+const SCOPES = { read: "Read your mail", write: "Change your mail" };
+const CONSENT = "read write delegate offline_access";
+const OAUTH = {
+  resources: [RESOURCE],
+  scopes: SCOPES,
+  registration: { cimd: false, dynamic: true },
+};
+const DAY_MS = 86_400_000;
+
+/** The fields of a node of the contract, in order. No token, no key thumbprint, no path. */
+const NODE_KEYS = [
+  "id",
+  "parentId",
+  "clientId",
+  "clientName",
+  "agentName",
+  "purpose",
+  "scopes",
+  "resource",
+  "createdAt",
+  "expiresAt",
+  "endedAt",
+  "endReason",
+  "budget",
+  "children",
+];
+
+/** The wire form of a node: each date is a string. */
+interface NodeJson {
+  id: string;
+  parentId: string | null;
+  clientId: string;
+  clientName: string | null;
+  createdAt: string;
+  expiresAt: string;
+  endedAt: string | null;
+  endReason: string | null;
+  budget: { units: number; left: number; perMinute: number | null } | null;
+  children: NodeJson[];
+  [key: string]: unknown;
+}
+interface GrantJson {
+  clientId: string;
+  agents: NodeJson[];
+  agentsTruncated: boolean;
+  [key: string]: unknown;
+}
+
+async function tokensOf(res: Response): Promise<TokenAnswer> {
+  if (res.status !== 200) throw new Error(`token answered ${res.status}: ${await res.text()}`);
+  const t = (await res.json()) as TokenAnswer;
+  recordCredential(t.access_token);
+  if (t.refresh_token) recordCredential(t.refresh_token);
+  return t;
+}
+
+/** The user token of `c` with the consent `CONSENT`, through the authorize step and the code exchange. */
+async function userTokenOf(h: Handle, c: Client, cookie: string): Promise<TokenAnswer> {
+  const p = await pkce();
+  const { code } = await authorized(h, cookie, {
+    clientId: c.id,
+    challenge: p.challenge,
+    scope: CONSENT,
+  });
+  return tokensOf(
+    await h.auth.handle(
+      tokenPost(
+        {
+          grant_type: "authorization_code",
+          code,
+          code_verifier: p.verifier,
+          redirect_uri: REDIRECT,
+          resource: RESOURCE,
+        },
+        { authorization: c.auth },
+      ),
+    ),
+  );
+}
+
+/** A delegation of `c` from `subject` through the engine, past the route limiter; then the clock moves 1 ms. */
+async function give(
+  h: World,
+  c: Client,
+  subject: string,
+  extra: Record<string, string> = {},
+): Promise<TokenAnswer> {
+  const row = await h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: c.id }]);
+  if (!row) throw new Error("no client");
+  const { delegate } = await import("../src/engine/agent-delegate.js");
+  const r = await delegate(h.config, {
+    client: { client: row, method: "client_secret_basic", confidential: true },
+    form: new URLSearchParams({
+      grant_type: EXCHANGE_GRANT,
+      subject_token: subject,
+      subject_token_type: "urn:ietf:params:oauth:token-type:access_token",
+      scope: "read",
+      purpose: "sort mail",
+      agent_name: "sorter",
+      ...extra,
+    }),
+    dpop: null,
+  });
+  if (!r.ok) throw new Error(`the delegation answered ${r.error}`);
+  recordCredential(r.value.access_token);
+  if (r.value.refresh_token) recordCredential(r.value.refresh_token);
+  h.clock.advance(1);
+  return r.value;
+}
+
+/** C, user U with its user token, and the tree of the cases: S, then R with A and A1. */
+async function treeWorld(extra: Partial<AuthConfig> = {}) {
+  const h = world(extra);
+  const c = await delegator(h);
+  const u = await signedIn(h);
+  const ut = await userTokenOf(h, c, u.cookie);
+  const s = await give(h, c, ut.access_token);
+  const r = await give(h, c, ut.access_token, { budget: '{"units":10,"per_minute":2}' });
+  const a = await give(h, c, r.access_token, { budget: '{"units":4}' });
+  const a1 = await give(h, c, a.access_token, { budget: '{"units":1}' });
+  const ids = {
+    S: gidOf(s.access_token),
+    R: gidOf(r.access_token),
+    A: gidOf(a.access_token),
+    A1: gidOf(a1.access_token),
+  };
+  return { h, c, u, ut, ids, tokens: [ut, s, r, a, a1] };
+}
+
+/** The answer of `GET /oauth/grants` for the cookie. */
+async function viewOf(h: Handle, cookie: string): Promise<{ status: number; grants: GrantJson[] }> {
+  const res = await h.auth.handle(get("/auth/oauth/grants", { cookie }));
+  const body = (await res.json()) as { grants: GrantJson[] };
+  return { status: res.status, grants: body.grants };
+}
+
+const revokePost = (body: unknown, cookie: string) =>
+  post("/auth/oauth/grants/revoke", body, { cookie });
+
+async function answerOf(res: Response) {
+  return { status: res.status, body: (await res.json()) as unknown };
+}
+
+/** Each node of a tree, depth first. */
+function allNodes<T extends { children: T[] }>(nodes: readonly T[]): T[] {
+  return nodes.flatMap((n) => [n, ...allNodes(n.children)]);
+}
+
+/** The ids of a tree, with the children of each node. */
+type Shape = { id: string; children: Shape[] };
+const shapeOf = (n: {
+  id: string;
+  children: readonly { id: string; children: unknown }[];
+}): Shape => ({
+  id: n.id,
+  children: (n.children as NodeJson[]).map(shapeOf),
+});
+
+/** The end state of a grant row: null while it is live. */
+async function endOf(h: { storage: World["storage"] }, id: string) {
+  const row = await grantOf(h, id);
+  return { endReason: row.endReason, endedBy: row.endedBy, live: row.endedAt === null };
+}
+
+/** The `agents.end` events of the world. */
+async function treeEnds(h: World) {
+  return (await h.events()).filter((e) => e.name === "agents.end");
+}
+
+/** A grant id of the form of `agentGrantId` that no row holds. */
+const unknownId = () => agentGrantId(new Date(0));
+
+describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
+  it("tree: the C grant has agents [R, S] by createdAt desc; R.children [A]; A.children [A1]; agentsTruncated false", async () => {
+    const { h, c, u, ids } = await treeWorld();
+    const { status, grants } = await viewOf(h, u.cookie);
+    expect(status).toBe(200);
+    expect(grants.map((g) => g.clientId)).toEqual([c.id]);
+    const [grant] = grants;
+    expect(grant?.agentsTruncated).toBe(false);
+    expect(grant?.agents.map(shapeOf)).toEqual([
+      { id: ids.R, children: [{ id: ids.A, children: [{ id: ids.A1, children: [] }] }] },
+      { id: ids.S, children: [] },
+    ]);
+  });
+
+  it("fields: node A has its budget, no end, and the name of its client; S has budget null; no field holds a token or a path", async () => {
+    const { h, c, u, ids, tokens } = await treeWorld();
+    const { grants } = await viewOf(h, u.cookie);
+    const nodes = allNodes(grants[0]?.agents ?? []);
+    const a = nodes.find((n) => n.id === ids.A);
+    const row = await grantOf(h, ids.A);
+    expect(a).toEqual({
+      id: ids.A,
+      parentId: ids.R,
+      clientId: c.id,
+      clientName: "Mail app",
+      agentName: "sorter",
+      purpose: "sort mail",
+      scopes: ["read"],
+      resource: RESOURCE,
+      createdAt: row.createdAt.toISOString(),
+      expiresAt: row.expiresAt.toISOString(),
+      endedAt: null,
+      endReason: null,
+      // A gave 1 unit to A1, so 3 are left. per_minute comes from R.
+      budget: { units: 4, left: 3, perMinute: 2 },
+      children: [expect.objectContaining({ id: ids.A1, parentId: ids.A })],
+    });
+    expect(nodes.find((n) => n.id === ids.R)?.budget).toEqual({
+      units: 10,
+      left: 6,
+      perMinute: 2,
+    });
+    expect(nodes.find((n) => n.id === ids.S)?.budget).toBeNull();
+    for (const n of nodes) expect(Object.keys(n)).toEqual(NODE_KEYS);
+    const text = JSON.stringify(grants);
+    for (const t of tokens) {
+      expect(text).not.toContain(t.access_token);
+      if (t.refresh_token) expect(text).not.toContain(t.refresh_token);
+    }
+    expect(text).not.toContain(row.path);
+    expect(text).not.toContain(u.user.id);
+  });
+
+  it("ended and expired shown: A1 ended has endedAt and endReason; an expired node has endedAt null and expiresAt in the past", async () => {
+    const { h, u, ids } = await treeWorld();
+    const ended = await h.auth.handle(revokePost({ grantId: ids.A1 }, u.cookie));
+    expect(await answerOf(ended)).toEqual({ status: 200, body: { ok: true } });
+    const at = (await grantOf(h, ids.A1)).endedAt?.toISOString();
+    let nodes = allNodes((await viewOf(h, u.cookie)).grants[0]?.agents ?? []);
+    expect(nodes.find((n) => n.id === ids.A1)).toMatchObject({ endedAt: at, endReason: "user" });
+    expect(nodes.find((n) => n.id === ids.A)).toMatchObject({ endedAt: null, endReason: null });
+    h.clock.advance(2 * DAY_MS);
+    const now = h.clock.now().getTime();
+    const s = await viewOf(h, u.cookie);
+    nodes = allNodes(s.grants[0]?.agents ?? []);
+    const expired = nodes.find((n) => n.id === ids.S);
+    expect(expired).toMatchObject({ endedAt: null, endReason: null });
+    expect(Date.parse(expired?.expiresAt ?? "")).toBeLessThan(now);
+    expect(nodes.map((n) => n.id).sort()).toEqual(Object.values(ids).sort());
+  });
+
+  it("cap: 201 rows under C give 200 rows and agentsTruncated true; the oldest row goes, and its children stay at the top with parentId set", async () => {
+    const h = world();
+    const c = await delegator(h);
+    const u = await signedIn(h);
+    const ut = await userTokenOf(h, c, u.cookie);
+    const roots: TokenAnswer[] = [];
+    for (let i = 0; i < 10; i++) roots.push(await give(h, c, ut.access_token));
+    const view = async () => {
+      const grant = (await viewOf(h, u.cookie)).grants[0];
+      return { grant, nodes: allNodes(grant?.agents ?? []) };
+    };
+    let rows = 10;
+    for (const [i, root] of roots.entries())
+      for (let j = 0; j < (i < 9 ? 20 : 10); j++, rows++) await give(h, c, root.access_token);
+    expect(rows).toBe(AGENT_TREE_LIST_MAX);
+    const full = await view();
+    expect(full.nodes).toHaveLength(AGENT_TREE_LIST_MAX);
+    expect(full.grant?.agentsTruncated).toBe(false);
+    expect(full.grant?.agents).toHaveLength(10);
+    // The 201st row, below the last root.
+    await give(h, c, roots[9]?.access_token ?? "");
+    expect(await h.storage.findMany("agentGrant", [])).toHaveLength(AGENT_TREE_LIST_MAX + 1);
+    const cut = await view();
+    expect(cut.nodes).toHaveLength(AGENT_TREE_LIST_MAX);
+    expect(cut.grant?.agentsTruncated).toBe(true);
+    const oldest = gidOf(roots[0]?.access_token ?? "");
+    expect(cut.nodes.map((n) => n.id)).not.toContain(oldest);
+    // The top: the 20 children of the oldest root, newest first, then the other 9 roots.
+    const top = cut.grant?.agents ?? [];
+    expect(top).toHaveLength(29);
+    expect(top.slice(0, 20).every((n) => n.parentId === oldest && n.children.length === 0)).toBe(
+      true,
+    );
+    expect(top.slice(20).map((n) => n.id)).toEqual(
+      roots
+        .slice(1)
+        .map((r) => gidOf(r.access_token))
+        .reverse(),
+    );
+    const times = top.map((n) => Date.parse(n.createdAt));
+    expect(times).toEqual([...times].sort((x, y) => y - x));
+  });
+
+  it("CR22 and T3-R2: a root that C gives B shows under C with the id and the name of B; a subtree that C holds below a root of D shows under D", async () => {
+    const { h, c, u, ut, ids } = await treeWorld();
+    // B registers with no name, so its node has clientName null.
+    const reg = await h.auth.handle(post("/auth/oauth/register", { redirect_uris: [REDIRECT] }));
+    const b = ((await reg.json()) as { client_id: string }).client_id;
+    const key = await dpopKey();
+    const forB = await give(h, c, ut.access_token, {
+      target_client_id: b,
+      dpop_jkt: key.jkt,
+      budget: '{"units":5}',
+    });
+    const d = await made(h, {
+      name: "Files app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+    });
+    // A holder with a name and no consent of the user: its name comes from the names read too.
+    const named = await made(h, {
+      name: "Agent box",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token"],
+    });
+    const forNamed = await give(h, c, ut.access_token, {
+      target_client_id: named.id,
+      dpop_jkt: key.jkt,
+    });
+    const ud = await userTokenOf(h, d, u.cookie);
+    const dRoot = await give(h, d, ud.access_token, { scope: "read delegate" });
+    const held = await give(h, d, dRoot.access_token, {
+      target_client_id: c.id,
+      dpop_jkt: key.jkt,
+    });
+    const { grants } = await viewOf(h, u.cookie);
+    expect(grants.map((g) => g.clientId)).toEqual([d.id, c.id]);
+    const [ofD, ofC] = grants;
+    expect(ofC?.agents.map((n) => n.id)).toEqual([
+      gidOf(forNamed.access_token),
+      gidOf(forB.access_token),
+      ids.R,
+      ids.S,
+    ]);
+    expect(ofC?.agents[0]).toMatchObject({ clientId: named.id, clientName: "Agent box" });
+    expect(ofC?.agents[1]).toMatchObject({
+      clientId: b,
+      clientName: null,
+      parentId: null,
+      budget: { units: 5, left: 5, perMinute: null },
+    });
+    expect(ofD?.agents.map(shapeOf)).toEqual([
+      { id: gidOf(dRoot.access_token), children: [{ id: gidOf(held.access_token), children: [] }] },
+    ]);
+    expect(ofD?.agents[0]?.children[0]).toMatchObject({ clientId: c.id, clientName: "Mail app" });
+    expect(ofD?.agents[0]).toMatchObject({ clientId: d.id, clientName: "Files app" });
+    expect(allNodes(ofC?.agents ?? []).map((n) => n.id)).not.toContain(gidOf(held.access_token));
+    expect(JSON.stringify(grants)).not.toContain(key.jkt);
+    // The user revokes the B node and the subtree that C holds.
+    for (const id of [gidOf(forB.access_token), gidOf(held.access_token)])
+      expect(await answerOf(await h.auth.handle(revokePost({ grantId: id }, u.cookie)))).toEqual({
+        status: 200,
+        body: { ok: true },
+      });
+    expect(await endOf(h, gidOf(forB.access_token))).toEqual({
+      endReason: "user",
+      endedBy: u.user.id,
+      live: false,
+    });
+    expect(await endOf(h, gidOf(held.access_token))).toMatchObject({ endReason: "user" });
+    expect(await endOf(h, gidOf(dRoot.access_token))).toMatchObject({ live: true });
+    expect(await endOf(h, ids.R)).toMatchObject({ live: true });
+  });
+
+  it("two users never mix: each view holds the rows of its own user only (the read has userId eq)", async () => {
+    const { h, c, u, ids } = await treeWorld();
+    const v = await signedIn(h, "bob@example.com");
+    const vt = await userTokenOf(h, c, v.cookie);
+    const vRoot = gidOf((await give(h, c, vt.access_token)).access_token);
+    const ofU = (await viewOf(h, u.cookie)).grants;
+    const ofV = (await viewOf(h, v.cookie)).grants;
+    expect(allNodes(ofU[0]?.agents ?? []).map((n) => n.id)).toEqual([ids.R, ids.A, ids.A1, ids.S]);
+    expect(allNodes(ofV[0]?.agents ?? []).map((n) => n.id)).toEqual([vRoot]);
+  });
+
+  it("agents off: the view answers agents [] and agentsTruncated false, and reads no grant row", async () => {
+    const { h, c, u } = await treeWorld();
+    const off = oauthHandle({
+      oauth: OAUTH,
+      agents: false,
+      storage: h.config.storage,
+      clock: h.clock,
+    });
+    const { value, calls } = await callsOf(h, async () =>
+      off.auth.api.oauth?.grants({ userId: u.user.id }),
+    );
+    expect(value?.ok && value.value.map((g) => [g.clientId, g.agents, g.agentsTruncated])).toEqual([
+      [c.id, [], false],
+    ]);
+    expect(calls.filter((x) => x.endsWith(":agentGrant"))).toEqual([]);
+  });
+
+  it("the storage calls of api.oauth.grants: 1 with no consent; 3 with agents off; 3 and one read of each consent with agents on", async () => {
+    const h = world();
+    const off = oauthHandle({
+      oauth: OAUTH,
+      agents: false,
+      storage: h.config.storage,
+      clock: h.clock,
+    });
+    const u = await signedIn(h);
+    const counts: Record<string, [number, number]> = {};
+    const count = async (label: string) => {
+      const on = await callsOf(h, async () => h.auth.api.oauth?.grants({ userId: u.user.id }));
+      const offCalls = await callsOf(h, async () =>
+        off.auth.api.oauth?.grants({ userId: u.user.id }),
+      );
+      counts[label] = [on.calls.length, offCalls.calls.length];
+      return on.calls;
+    };
+    await count("0");
+    const clients: Client[] = [];
+    for (let i = 0; i < 5; i++) {
+      const c = await made(h, {
+        name: `App ${i}`,
+        authMethod: "client_secret_basic",
+        redirectUris: [REDIRECT],
+        grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+      });
+      clients.push(c);
+      await userTokenOf(h, c, u.cookie);
+      if (i === 0) await count("1");
+    }
+    const five = await count("5");
+    expect(counts).toEqual({ "0": [1, 1], "1": [4, 3], "5": [8, 3] });
+    expect(five.filter((x) => x === "findMany:agentGrant")).toHaveLength(5);
+  });
+});
+
+describe("the revoke of one grant (plan 14a Task 11, review focus line 10)", () => {
+  it("revoke one: POST {grantId: A} as U ends A and A1 with user by U; R and S stay live; one agents.end", async () => {
+    const { h, u, ids } = await treeWorld();
+    const before = (await treeEnds(h)).length;
+    const res = await h.auth.handle(revokePost({ grantId: ids.A }, u.cookie));
+    expect(await answerOf(res)).toEqual({ status: 200, body: { ok: true } });
+    const userEnd = { endReason: "user", endedBy: u.user.id, live: false };
+    expect(await endOf(h, ids.A)).toEqual(userEnd);
+    expect(await endOf(h, ids.A1)).toEqual(userEnd);
+    expect(await endOf(h, ids.R)).toEqual({ endReason: null, endedBy: null, live: true });
+    expect(await endOf(h, ids.S)).toEqual({ endReason: null, endedBy: null, live: true });
+    expect((await treeEnds(h)).slice(before)).toMatchObject([{ reason: "user", count: 2 }]);
+    // A second revoke of the same grant ends nothing and emits no event.
+    expect(await answerOf(await h.auth.handle(revokePost({ grantId: ids.A }, u.cookie)))).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    expect((await treeEnds(h)).slice(before)).toHaveLength(1);
+  });
+
+  it("R18: a child of A that commits while the first end runs ends at the second run, and the event counts both runs", async () => {
+    const { h, u, ids } = await treeWorld();
+    const a = await grantOf(h, ids.A);
+    let updates = 0;
+    let late: AgentGrantRow | null = null;
+    h.meter.before = async (call) => {
+      if (call !== "update:agentGrant" || ++updates !== 2) return;
+      // A delegation that passed its parent check before the first end commits now.
+      const id = agentGrantId(h.clock.now());
+      late = {
+        ...a,
+        id,
+        parentId: a.id,
+        path: childPath(a, id),
+        depth: a.depth + 1,
+        unitsTotal: null,
+        unitsLeft: null,
+        perMinute: null,
+        children: 0,
+        endedAt: null,
+        endReason: null,
+        endedBy: null,
+        createdAt: h.clock.now(),
+        updatedAt: h.clock.now(),
+      };
+      await h.storage.create("agentGrant", late);
+    };
+    const before = (await treeEnds(h)).length;
+    expect(await answerOf(await h.auth.handle(revokePost({ grantId: ids.A }, u.cookie)))).toEqual({
+      status: 200,
+      body: { ok: true },
+    });
+    h.meter.before = undefined;
+    expect(updates).toBe(2);
+    expect(await endOf(h, (late as AgentGrantRow | null)?.id ?? "")).toEqual({
+      endReason: "user",
+      endedBy: u.user.id,
+      live: false,
+    });
+    expect((await treeEnds(h)).slice(before)).toMatchObject([{ reason: "user", count: 3 }]);
+  });
+
+  it("cross user (review line 10): V sends the grant id of A, then reads its grants: ok, A live, no row of U, no event, one read", async () => {
+    const { h, c, u, ids } = await treeWorld();
+    const v = await signedIn(h, "bob@example.com");
+    const vt = await userTokenOf(h, c, v.cookie);
+    const vRoot = gidOf((await give(h, c, vt.access_token)).access_token);
+    const eventsBefore = (await h.events()).length;
+    const cross = await callsOf(h, () => h.auth.handle(revokePost({ grantId: ids.A }, v.cookie)));
+    expect(await answerOf(cross.value)).toEqual({ status: 200, body: { ok: true } });
+    const unknown = await callsOf(h, () =>
+      h.auth.handle(revokePost({ grantId: unknownId() }, v.cookie)),
+    );
+    expect(await answerOf(unknown.value)).toEqual({ status: 200, body: { ok: true } });
+    // The same storage calls for a grant of another user and for an unknown id: one read by id.
+    expect(cross.calls).toEqual(unknown.calls);
+    expect(cross.calls.filter((x) => x.endsWith(":agentGrant"))).toEqual(["findOne:agentGrant"]);
+    expect(cross.calls.filter((x) => /^(create|update|delete|transaction)/.test(x))).toEqual(
+      unknown.calls.filter((x) => /^(create|update|delete|transaction)/.test(x)),
+    );
+    for (const id of [ids.A, ids.A1, ids.R])
+      expect(await endOf(h, id)).toEqual({ endReason: null, endedBy: null, live: true });
+    // The two requests emit their request events only, and no event names U or a grant of U.
+    const emitted = (await h.events()).slice(eventsBefore);
+    expect(emitted.map((e) => e.name)).toEqual(["request", "request"]);
+    for (const id of [u.user.id, ids.A]) expect(JSON.stringify(emitted)).not.toContain(id);
+    const { grants } = await viewOf(h, v.cookie);
+    expect(allNodes(grants[0]?.agents ?? []).map((n) => n.id)).toEqual([vRoot]);
+    const text = JSON.stringify(grants);
+    for (const id of [u.user.id, ids.A, ids.A1, ids.R, ids.S]) expect(text).not.toContain(id);
+  });
+
+  it("unknown and malformed: ag_x, an unknown id, a control character, and 10 000 characters answer ok and end nothing; a malformed id reads no row", async () => {
+    const { h, u, ids } = await treeWorld();
+    const cases = [
+      { grantId: "ag_x", reads: 0 },
+      { grantId: unknownId(), reads: 1 },
+      { grantId: `${ids.A}\u0001`, reads: 0 },
+      { grantId: `\u0007${ids.A}`, reads: 0 },
+      { grantId: `ag_${"A".repeat(9997)}`, reads: 0 },
+      { grantId: "", reads: 0 },
+    ];
+    for (const { grantId, reads } of cases) {
+      const r = await callsOf(h, () => h.auth.handle(revokePost({ grantId }, u.cookie)));
+      expect({ grantId: grantId.slice(0, 40), answer: await answerOf(r.value) }).toEqual({
+        grantId: grantId.slice(0, 40),
+        answer: { status: 200, body: { ok: true } },
+      });
+      expect(r.calls.filter((x) => x.endsWith(":agentGrant"))).toHaveLength(reads);
+    }
+    for (const id of Object.values(ids))
+      expect(await endOf(h, id)).toEqual({ endReason: null, endedBy: null, live: true });
+  });
+
+  it("both, neither, a wrong type, and a NUL: 400 invalid_body each, and nothing ends", async () => {
+    const { h, c, u, ids } = await treeWorld();
+    const bodies = [
+      { clientId: c.id, grantId: ids.A },
+      {},
+      { grantId: 7 },
+      { grantId: null },
+      { grantId: [ids.A] },
+      { grantId: `${ids.A}\u0000` },
+    ];
+    for (const body of bodies)
+      expect(await answerOf(await h.auth.handle(revokePost(body, u.cookie)))).toEqual({
+        status: 400,
+        body: { error: "invalid_body" },
+      });
+    const api = h.auth.api.oauth;
+    const loose = api?.revoke as unknown as (i: unknown) => Promise<unknown>;
+    for (const input of [
+      { userId: u.user.id, clientId: c.id, grantId: ids.A },
+      { userId: u.user.id },
+      { userId: u.user.id, grantId: 7 },
+      { userId: 7, grantId: ids.A },
+    ])
+      expect(await loose(input)).toMatchObject({ ok: false, code: "invalid_body" });
+    for (const id of Object.values(ids))
+      expect(await endOf(h, id)).toEqual({ endReason: null, endedBy: null, live: true });
+    expect(await h.storage.findMany("oauthConsent", [])).toHaveLength(1);
+  });
+
+  it("no session: both routes answer 401 unauthorized", async () => {
+    const { h, ids } = await treeWorld();
+    expect(await answerOf(await h.auth.handle(get("/auth/oauth/grants")))).toEqual({
+      status: 401,
+      body: { error: "unauthorized" },
+    });
+    expect(
+      await answerOf(await h.auth.handle(post("/auth/oauth/grants/revoke", { grantId: ids.A }))),
+    ).toEqual({ status: 401, body: { error: "unauthorized" } });
+    expect(await endOf(h, ids.A)).toMatchObject({ live: true });
+  });
+
+  it("api: api.oauth.revoke({ userId: U, grantId: A }) does the same as the route; api.oauth.grants answers dates", async () => {
+    const { h, u, ids } = await treeWorld();
+    const before = (await treeEnds(h)).length;
+    expect(await h.auth.api.oauth?.revoke({ userId: u.user.id, grantId: ids.A })).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
+    const userEnd = { endReason: "user", endedBy: u.user.id, live: false };
+    expect(await endOf(h, ids.A)).toEqual(userEnd);
+    expect(await endOf(h, ids.A1)).toEqual(userEnd);
+    expect(await endOf(h, ids.R)).toMatchObject({ live: true });
+    expect((await treeEnds(h)).slice(before)).toMatchObject([{ reason: "user", count: 2 }]);
+    const listed = await h.auth.api.oauth?.grants({ userId: u.user.id });
+    const grant: OAuthGrantSummary | undefined = listed?.ok ? listed.value[0] : undefined;
+    const a: AgentGrantNode | undefined = grant?.agents[0]?.children[0];
+    expect(a?.createdAt).toBeInstanceOf(Date);
+    expect(a?.endedAt).toBeInstanceOf(Date);
+    expect(a?.endReason).toBe("user");
+    // Another user's id ends nothing through the api either.
+    const v = await signedIn(h, "bob@example.com");
+    expect(await h.auth.api.oauth?.revoke({ userId: v.user.id, grantId: ids.R })).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
+    expect(await endOf(h, ids.R)).toMatchObject({ live: true });
+  });
+
+  it("T10-R5: the revoke by grantId ends the grant also on a core with agents off", async () => {
+    const { h, u, ids } = await treeWorld();
+    const off = oauthHandle({
+      oauth: OAUTH,
+      agents: false,
+      storage: h.config.storage,
+      clock: h.clock,
+    });
+    expect(await off.auth.api.oauth?.revoke({ userId: u.user.id, grantId: ids.R })).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
+    for (const id of [ids.R, ids.A, ids.A1])
+      expect(await endOf(h, id)).toEqual({ endReason: "user", endedBy: u.user.id, live: false });
+    expect(await endOf(h, ids.S)).toMatchObject({ live: true });
+  });
+
+  it("the consent revoke by clientId stays as before: it ends the trees of the consent with consent", async () => {
+    const { h, c, u, ids } = await treeWorld();
+    const res = await h.auth.handle(revokePost({ clientId: c.id }, u.cookie));
+    expect(await answerOf(res)).toEqual({ status: 200, body: { ok: true } });
+    for (const id of Object.values(ids))
+      expect(await endOf(h, id)).toMatchObject({ endReason: "consent", live: false });
+    expect(await h.storage.findMany("oauthConsent", [])).toEqual([]);
+  });
+});
+
+describe("an impersonation session at the two routes (plan 14a Task 11)", () => {
+  it("impersonation: POST /oauth/grants/revoke answers 403 impersonation_session and writes nothing; GET /oauth/grants stays a read", async () => {
+    const f = await operatorFixture({
+      config: {
+        oauth: OAUTH,
+        operator: {
+          secrets: [
+            {
+              name: "support",
+              secretHash: await sha256Hex(OPERATOR_SECRETS.support),
+              scopes: ["users", "sessions", "audit"],
+            },
+          ],
+          users: true,
+          impersonation: {},
+        },
+      },
+    });
+    const target = await verifiedSession(f.auth, "ada@example.com");
+    const handle = createRouter(f.auth.config, coreRoutes(f.auth.config));
+    const started = await handle(
+      post(
+        "/auth/operator/impersonate",
+        { userId: target.user.id, reason: "Ticket 9: a support call" },
+        { cookie: `__Host-tempo_session=${f.operator.token}` },
+      ),
+    );
+    expect(started.status).toBe(200);
+    const line = started.headers.getSetCookie().find((s) => s.startsWith("__Host-tempo_session="));
+    const cookie = line?.split(";")[0] ?? "";
+    const dump = async () => {
+      const out: Record<string, unknown[]> = {};
+      for (const model of Object.keys(schema) as ModelName[])
+        out[model] = await f.auth.storage.findMany(model, []);
+      return out;
+    };
+    const before = await dump();
+    for (const body of [{ grantId: unknownId() }, { clientId: "cl_x" }])
+      expect(
+        await answerOf(await handle(post("/auth/oauth/grants/revoke", body, { cookie }))),
+      ).toEqual({ status: 403, body: { error: "impersonation_session" } });
+    expect(await dump()).toEqual(before);
+    const read = await handle(get("/auth/oauth/grants", { cookie }));
+    expect(await answerOf(read)).toEqual({ status: 200, body: { grants: [] } });
+  });
+});

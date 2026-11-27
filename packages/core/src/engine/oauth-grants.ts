@@ -1,8 +1,16 @@
 import type { ResolvedConfig } from "../config.js";
 import { clientRef } from "../redact.js";
 import { fail, ok, type Result } from "../result.js";
+import {
+  AGENT_GRANT_PREFIX,
+  AGENT_TREE_LIST_MAX,
+  type AgentEndReason,
+  type AgentGrantRow,
+  type OAuthConsentRow,
+} from "../schema.js";
 import { findManyIn } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
+import { endGrants } from "./agent-grants.js";
 import {
   deleteFamilies,
   endFamilies,
@@ -28,9 +36,60 @@ export interface OAuthGrantSummary {
   createdAt: Date;
   /** The refresh tokens of the grant that are not spent and not expired. */
   refreshTokens: number;
+  /**
+   * The agent trees that hang on the consent (plan 14a Task 11): each grant
+   * of the user whose `rootClientId` is the client, also a grant that another
+   * client holds (Task 7). A subtree that this client holds below a root of
+   * another client shows under the consent of that client. The roots come
+   * newest first, and so do the children of each node. Empty while `agents`
+   * is off: the rows are then inert.
+   */
+  agents: AgentGrantNode[];
+  /**
+   * True when the consent has more than `AGENT_TREE_LIST_MAX` grant rows.
+   * The view then holds the newest 200. A node whose parent is older than
+   * the 200 stays at the top of `agents`, with its `parentId` set.
+   */
+  agentsTruncated: boolean;
 }
 
-/** Every consent of the user, newest first, with the client name and the count of live refresh tokens. */
+/**
+ * One agent grant of the tree view (plan 14a Task 11). It holds no token, no
+ * key thumbprint, and no path. `clientId` is the client that holds the
+ * grant, and `clientName` is the claimed name of that client, so the user
+ * sees who holds it. An expired grant has `endedAt` null and `expiresAt` in
+ * the past. `budget` is null for a grant with no units.
+ */
+export interface AgentGrantNode {
+  id: string;
+  /** The grant that made this one. Null: a root. */
+  parentId: string | null;
+  clientId: string;
+  clientName: string | null;
+  agentName: string;
+  purpose: string;
+  scopes: string[];
+  resource: string;
+  createdAt: Date;
+  expiresAt: Date;
+  endedAt: Date | null;
+  endReason: AgentEndReason | null;
+  /** The units at the start, the units left, and the most uses in one minute (null: no cap). */
+  budget: { units: number; left: number; perMinute: number | null } | null;
+  children: AgentGrantNode[];
+}
+
+/**
+ * Every consent of the user, newest first, with the client name, the count
+ * of live refresh tokens, and the agent trees of the consent.
+ *
+ * The storage calls: 1 for a user with no consent. Else 3 while `agents` is
+ * off: the consents, the live refresh rows, and the client names, in chunks
+ * of 50 ids. While `agents` is on, 1 more for each consent: the grant rows of
+ * the user and the client by the index `[userId, rootClientId]`, newest
+ * first, at most `AGENT_TREE_LIST_MAX` plus 1. A user with no grant pays
+ * these reads too. The names read also takes each client that holds a grant.
+ */
 export async function listGrants(
   config: ResolvedConfig,
   input: { userId: string },
@@ -54,23 +113,167 @@ export async function listGrants(
   ]);
   const counts = new Map<string, number>();
   for (const t of live) counts.set(t.clientId, (counts.get(t.clientId) ?? 0) + 1);
+  const trees = config.agents === null ? null : await treeRowsOf(storage, input.userId, consents);
+  const ids = new Set(consents.map((c) => c.clientId));
+  for (const rows of trees ?? []) for (const row of rows) ids.add(row.clientId);
   // In chunks: D1 binds at most 100 parameters per statement.
-  const clients = await findManyIn(
-    storage,
-    "oauthClient",
-    "id",
-    consents.map((c) => c.clientId),
-  );
+  const clients = await findManyIn(storage, "oauthClient", "id", [...ids]);
   const names = new Map(clients.map((c) => [c.id, c.name]));
   return ok(
-    consents.map((c) => ({
+    consents.map((c, i) => ({
       clientId: c.clientId,
       clientName: names.get(c.clientId) ?? null,
       scopes: [...c.scopes],
       createdAt: c.createdAt,
       refreshTokens: counts.get(c.clientId) ?? 0,
+      ...treeOf(trees?.[i] ?? [], names),
     })),
   );
+}
+
+/**
+ * The grant rows of each consent, in the order of `consents`: one read for
+ * each, with the term `userId` eq, so a tree never holds a row of another
+ * user. At most `AGENT_TREE_LIST_MAX` plus 1 rows, newest first: the one more
+ * row tells that the view is cut.
+ */
+async function treeRowsOf(
+  storage: StorageAdapter,
+  userId: string,
+  consents: readonly OAuthConsentRow[],
+): Promise<AgentGrantRow[][]> {
+  const out: AgentGrantRow[][] = [];
+  for (const c of consents)
+    out.push(
+      await storage.findMany(
+        "agentGrant",
+        [
+          { field: "userId", op: "eq", value: userId },
+          { field: "rootClientId", op: "eq", value: c.clientId },
+        ],
+        {
+          sort: [
+            { field: "createdAt", dir: "desc" },
+            { field: "id", dir: "desc" },
+          ],
+          limit: AGENT_TREE_LIST_MAX + 1,
+        },
+      ),
+    );
+  return out;
+}
+
+/**
+ * The tree of the newest `AGENT_TREE_LIST_MAX` rows. Each node goes below its
+ * parent when the parent is in the page, else at the top. So a node whose
+ * parent is past the cap stays in the view with its `parentId` set, and the
+ * reader sees that a parent is missing. The order of the rows stays: newest first.
+ */
+function treeOf(
+  rows: readonly AgentGrantRow[],
+  names: ReadonlyMap<string, string | null>,
+): { agents: AgentGrantNode[]; agentsTruncated: boolean } {
+  const page = rows.slice(0, AGENT_TREE_LIST_MAX).map((row) => nodeOf(row, names));
+  const byId = new Map(page.map((node) => [node.id, node]));
+  const agents: AgentGrantNode[] = [];
+  for (const node of page) {
+    const parent = node.parentId === null ? undefined : byId.get(node.parentId);
+    (parent?.children ?? agents).push(node);
+  }
+  return { agents, agentsTruncated: rows.length > AGENT_TREE_LIST_MAX };
+}
+
+function nodeOf(row: AgentGrantRow, names: ReadonlyMap<string, string | null>): AgentGrantNode {
+  return {
+    id: row.id,
+    parentId: row.parentId,
+    clientId: row.clientId,
+    clientName: names.get(row.clientId) ?? null,
+    agentName: row.agentName,
+    purpose: row.purpose,
+    scopes: [...row.scopes],
+    resource: row.resource,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+    endedAt: row.endedAt,
+    endReason: row.endReason,
+    budget:
+      row.unitsTotal === null || row.unitsLeft === null
+        ? null
+        : { units: row.unitsTotal, left: row.unitsLeft, perMinute: row.perMinute },
+    children: [],
+  };
+}
+
+/** The input of `revokeUserGrant`: exactly one of `clientId` and `grantId`. */
+export interface RevokeInput {
+  userId: string;
+  clientId?: string | undefined;
+  grantId?: string | undefined;
+}
+
+/**
+ * The revoke of a user (plan 14a Task 11): `clientId` ends the consent of one
+ * client (`revokeGrant`), and `grantId` ends one agent grant with each grant
+ * below it (`revokeAgentGrant`). Exactly one of the two, else `invalid_body`
+ * and no write. A user id or an id that is not a string answers
+ * `invalid_body` too. `api.oauth.revoke` and `POST /oauth/grants/revoke` call it.
+ */
+export async function revokeUserGrant(
+  config: ResolvedConfig,
+  input: RevokeInput,
+): Promise<Result<{ ok: true }>> {
+  if (typeof input?.userId !== "string") return fail("invalid_body");
+  const { clientId, grantId } = input;
+  if (grantId === undefined)
+    return clientId === undefined
+      ? fail("invalid_body")
+      : revokeGrant(config, { userId: input.userId, clientId });
+  if (clientId !== undefined || typeof grantId !== "string") return fail("invalid_body");
+  return revokeAgentGrant(config, { userId: input.userId, grantId });
+}
+
+/** The form of a grant id: `ag_` and an id of `newId` (`agentGrantId`). */
+const GRANT_ID_RE = new RegExp(`^${AGENT_GRANT_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`);
+
+/**
+ * Ends one agent grant of the user and each grant below it, with the reason
+ * `user` and `endedBy` the user id (plan 14a Task 11). The answer is
+ * `{ ok: true }` for each string: a grant of the user, a grant of another
+ * user, an unknown id, and an id of another form. So the answer tells no
+ * caller that a grant of another user exists. An id of the grant id form
+ * costs one read by id in each case, and the code compares `userId`. Only a
+ * grant of the user then writes. An id of another form reads nothing: no row
+ * can hold it, and its form alone shows that.
+ *
+ * The end runs two times (ruling R18): on Postgres one update does not see a
+ * child that commits while it runs. A child that passed its parent check
+ * committed before the first end, so the second run sees it. One
+ * `agents.end` holds the count of both runs, none at 0. Each update commits
+ * alone and writes `agentGrant` rows only, so no lock order applies (CR16).
+ * The refresh rows of the grants stay until the sweep: a refresh of an ended
+ * grant answers `invalid_grant`, and each reader refuses its access token.
+ * The end does not read `config.agents` (ruling T10-R5).
+ */
+export async function revokeAgentGrant(
+  config: ResolvedConfig,
+  input: { userId: string; grantId: string },
+): Promise<Result<{ ok: true }>> {
+  if (!GRANT_ID_RE.test(input.grantId)) return ok({ ok: true });
+  const row = await config.storage.findOne("agentGrant", [
+    { field: "id", op: "eq", value: input.grantId },
+  ]);
+  if (row === null || row.userId !== input.userId) return ok({ ok: true });
+  const where = { rootId: row.rootId, path: row.path };
+  const end = () =>
+    endGrants(config.storage, where, {
+      reason: "user",
+      by: input.userId,
+      at: config.clock.now(),
+    });
+  const count = (await end()) + (await end());
+  if (count > 0) config.observe.emit({ name: "agents.end", reason: "user", count });
+  return ok({ ok: true });
 }
 
 /**

@@ -67,13 +67,32 @@ describe("the shape walk of the answer check (plan 11g)", () => {
     });
   });
 
-  it("blocks each node that can hold keys and that the walk does not enter", () => {
+  it("puts each ref to $defs in place, and lists each key of a cycle one time (plan 14a Task 11)", () => {
+    // A shared def: the walk enters it at each use, with the path of that use.
     const shared = z.strictObject({ at: z.string().optional() }).meta({ id: "AnswerShapeShared" });
-    expect(shapePaths(z.strictObject({ one: shared, two: shared })).blocked).toEqual([
-      "the walk cannot enter $defs at the answer",
-      "the walk cannot enter $ref at one",
-      "the walk cannot enter $ref at two",
-    ]);
+    expect(shapePaths(z.strictObject({ one: shared, two: shared }))).toEqual({
+      paths: ["one.at absent", "two.at absent"],
+      blocked: [],
+    });
+    // A node that holds itself: its keys at the first visit, then the walk stops at the cycle.
+    const Tree = z.strictObject({
+      at: z.string().nullable(),
+      get kids() {
+        return z.array(Tree);
+      },
+    });
+    const top = z.strictObject({ top: z.array(Tree) });
+    expect(shapePaths(top)).toEqual({ paths: ["top[].at null"], blocked: [] });
+    // The walk of a body goes down the cycle as far as the body goes.
+    expect(shapeOf(top, { top: [{ at: "x", kids: [{ at: null, kids: [] }] }] })).toEqual({
+      absent: [],
+      nulls: ["top[].kids[].at"],
+      twoBranches: [],
+    });
+    expect(shapeOf(top, { top: [{ at: null, kids: [] }] }).nulls).toEqual(["top[].at"]);
+  });
+
+  it("blocks each node that can hold keys and that the walk does not enter", () => {
     // Zod writes an intersection of two objects as one object, so a tuple stands in for allOf here.
     const pair = z.tuple([z.strictObject({ a: z.string().optional() })]);
     expect(shapePaths(pair).blocked).toEqual(["the walk cannot enter prefixItems at the answer"]);

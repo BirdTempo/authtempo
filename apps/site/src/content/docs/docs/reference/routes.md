@@ -1586,7 +1586,7 @@ These routes exist when the config sets `oauth`. They answer the codes of the OA
 | --- | --- |
 | Needs | A session cookie, or a `ts_` bearer token. A token of another form answers 401 |
 | Input | None |
-| Answer | `{ grants }`: `clientId`, `clientName`, `scopes`, `createdAt`, `refreshTokens` |
+| Answer | `{ grants }`: `clientId`, `clientName`, `scopes`, `createdAt`, `refreshTokens`, `agents`, and `agentsTruncated`. `agents` holds the agent grant trees of the consent, roots and children newest first. A node has `id`, `parentId`, `clientId`, `clientName`, `agentName`, `purpose`, `scopes`, `resource`, `createdAt`, `expiresAt`, `endedAt`, `endReason`, `budget`, and `children`. `clientId` and `clientName` name the client that holds the grant. It can be another client than the one of the consent. A subtree that the client holds below a root of another client shows under the consent of that client. `budget` is null, or `{ units, left, perMinute }`. An expired node has `endedAt` null and `expiresAt` in the past. No node holds a token, a key thumbprint, or a path. A consent with more than 200 grant rows shows the newest 200, and `agentsTruncated` is true. A node whose parent is not in the 200 stays at the top of `agents`, with its `parentId` set. While `agents` is off, `agents` is empty. Each consent costs one more storage read while `agents` is on |
 | Errors | [`unauthorized`](/docs/reference/errors/#unauthorized) |
 
 <h3 id="post-oauth-grants-revoke"><code>POST /oauth/grants/revoke</code></h3>
@@ -1594,8 +1594,8 @@ These routes exist when the config sets `oauth`. They answer the codes of the OA
 | Field | Value |
 | --- | --- |
 | Needs | A session cookie, or a `ts_` bearer token. A token of another form answers 401 |
-| Input | JSON `{ clientId }` |
-| Answer | `{ ok: true }`, also when nothing existed |
+| Input | JSON `{ clientId?, grantId? }`. Exactly one of `clientId` and `grantId`. Both keys, or neither, answer `invalid_body` |
+| Answer | `{ ok: true }`, also when nothing existed. `clientId` ends the consent of the client, its refresh tokens, and its agent trees. `grantId` ends one agent grant of the person and each grant below it, with the end reason `user`. A grant id of another user, an unknown id, and an id of another form answer `{ ok: true }` and end nothing |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`unauthorized`](/docs/reference/errors/#unauthorized), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
 <h3 id="get-oauth-end-session"><code>GET /oauth/end-session</code></h3>

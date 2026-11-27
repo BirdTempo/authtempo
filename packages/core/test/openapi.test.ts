@@ -396,24 +396,48 @@ describe("openApiDocument (plan 11g)", () => {
 
   it("holds each schema to its contract", () => {
     const doc = reference();
-    /** A schema with each `components.schemas` reference put back in place. */
-    const inline = (node: unknown): unknown => {
-      if (Array.isArray(node)) return node.map(inline);
-      if (node === null || typeof node !== "object") return node;
-      const ref = (node as { $ref?: unknown }).$ref;
-      if (typeof ref === "string" && Object.keys(node).length === 1)
-        return inline(doc.components.schemas[ref.replace("#/components/schemas/", "")]);
-      return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, inline(v)]));
+    /**
+     * A schema with each reference that `lookup` knows put back in place. A
+     * schema that holds itself (the agent tree node, plan 14a Task 11) becomes
+     * a cycle of objects, and `toEqual` compares two cycles.
+     */
+    const placed = (node: unknown, lookup: (ref: string) => unknown): unknown => {
+      const done = new Map<string, Record<string, unknown>>();
+      const walk = (n: unknown): unknown => {
+        if (Array.isArray(n)) return n.map(walk);
+        if (n === null || typeof n !== "object") return n;
+        const ref = (n as { $ref?: unknown }).$ref;
+        const target =
+          typeof ref === "string" && Object.keys(n).length === 1 ? lookup(ref) : undefined;
+        if (typeof ref !== "string" || target === undefined)
+          return Object.fromEntries(Object.entries(n).map(([k, v]) => [k, walk(v)]));
+        const seen = done.get(ref);
+        if (seen) return seen;
+        const out: Record<string, unknown> = {};
+        done.set(ref, out);
+        return Object.assign(out, walk(target));
+      };
+      return walk(node);
     };
-    /** The conversion of a contract schema, with no shared shape. */
+    /** A schema with each `components.schemas` reference put back in place. */
+    const inline = (node: unknown): unknown =>
+      placed(node, (ref) => doc.components.schemas[ref.replace("#/components/schemas/", "")]);
+    /** The conversion of a contract schema, with no shared shape. A cycle comes back as a cycle. */
     const own = (schema: z.ZodType, io: "input" | "output") => {
-      const { $schema: _dialect, ...json } = z.toJSONSchema(schema, {
+      const {
+        $schema: _dialect,
+        $defs,
+        ...json
+      } = z.toJSONSchema(schema, {
         target: "draft-2020-12",
         io,
         unrepresentable: "throw",
         reused: "inline",
       }) as Record<string, unknown>;
-      return json;
+      const defs = ($defs ?? {}) as Record<string, unknown>;
+      return placed(json, (ref) =>
+        ref.startsWith("#/$defs/") ? defs[ref.slice("#/$defs/".length)] : undefined,
+      ) as Record<string, unknown>;
     };
     /**
      * The schema of `key` with no rule text of the token exchange. Plan 14a Task 14

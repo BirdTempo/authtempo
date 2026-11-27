@@ -271,7 +271,8 @@ describe("the call table of the client (plan 11d)", () => {
     // Task 20 adds password.verifyCode. Task 15 adds the multi-session switch and sign-out.
     // Plan 12l moves the two SSO connection writes to QUERY_AND_BODY_AS_INPUT.
     // Plan 13a Task 11 adds six: revoke, activate, open, domains add and verify, connection.
-    expect(BODY_AS_INPUT).toHaveLength(73);
+    // Plan 14a Task 11 takes out oauth.revoke: its input is a union of two forms.
+    expect(BODY_AS_INPUT).toHaveLength(72);
     for (const op of BODY_AS_INPUT) expect(COMPARED, op).toContain(op);
     // A row that sends its id in the query is a compared row and no body row (plan 12l).
     // The two SSO connection writes and the mint of a setup link are these rows.

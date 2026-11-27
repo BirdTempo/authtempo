@@ -83,6 +83,8 @@ describe("oauth grants (plan 9g final fix wave)", () => {
           scopes: ["openid", "offline_access"],
           createdAt: now.toISOString(),
           refreshTokens: 1,
+          agents: [],
+          agentsTruncated: false,
         },
       ],
     });
@@ -94,6 +96,82 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       ok: true,
       value: { ok: true },
     });
+  });
+
+  it("lists the agent tree of a grant with string dates, and revokes one agent grant (plan 14a Task 11)", async () => {
+    const { server, browser, clientId, now, userId } = await grantedBrowser();
+    // A root grant of the client, with the fields that a delegation writes.
+    const id = `ag_${"0".repeat(10)}${"A".repeat(16)}`;
+    const expiresAt = new Date(now.getTime() + 3_600_000);
+    await server.storage.create("agentGrant", {
+      id,
+      rootId: id,
+      parentId: null,
+      path: `${id}/`,
+      depth: 1,
+      userId,
+      clientId,
+      rootClientId: clientId,
+      agentName: "sorter",
+      purpose: "sort mail",
+      scopes: ["openid"],
+      resource: RESOURCE,
+      expiresAt,
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: 5,
+      unitsLeft: 5,
+      perMinute: null,
+      children: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const listed = await browser.oauth.grants();
+    if (!listed.ok) throw new Error(listed.code);
+    const [grant] = listed.value;
+    expect(grant?.agentsTruncated).toBe(false);
+    const node = grant?.agents[0];
+    // The type of each date of a node is a string, as the wire holds it.
+    const dates: [string, string, string | null] | undefined = node && [
+      node.createdAt,
+      node.expiresAt,
+      node.endedAt,
+    ];
+    expect(dates).toEqual([now.toISOString(), expiresAt.toISOString(), null]);
+    expect(node).toEqual({
+      id,
+      parentId: null,
+      clientId,
+      clientName: "Agent",
+      agentName: "sorter",
+      purpose: "sort mail",
+      scopes: ["openid"],
+      resource: RESOURCE,
+      createdAt: now.toISOString(),
+      expiresAt: expiresAt.toISOString(),
+      endedAt: null,
+      endReason: null,
+      budget: { units: 5, left: 5, perMinute: null },
+      children: [],
+    });
+    expect(await browser.oauth.revoke({ grantId: id })).toEqual({ ok: true, value: { ok: true } });
+    const after = await browser.oauth.grants();
+    expect(after.ok && after.value[0]?.agents[0]).toMatchObject({
+      endedAt: now.toISOString(),
+      endReason: "user",
+    });
+    // An unknown id answers the same, and the consent stays.
+    expect(await browser.oauth.revoke({ grantId: "ag_x" })).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
+    expect(await server.storage.findMany("oauthConsent", [])).toHaveLength(1);
+    // Both keys, or neither: the type refuses them, and the server answers invalid_body.
+    const loose = browser.oauth.revoke as unknown as (i: unknown) => Promise<unknown>;
+    for (const input of [{ clientId, grantId: id }, {}])
+      expect(await loose(input)).toEqual({ ok: false, code: "invalid_body", status: 400 });
   });
 
   it("answers unauthorized with no session and for a tk_ token, and not_found without oauth", async () => {

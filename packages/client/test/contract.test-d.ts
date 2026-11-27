@@ -419,7 +419,6 @@ export const BODY_AS_INPUT = [
   "organizations.tokens.revoke",
   "tokens.revoke",
   "tokens.update",
-  "oauth.revoke",
   "totp.setup",
   "totp.enable",
   "totp.disable",
@@ -497,7 +496,6 @@ export const BODY_ROWS: { readonly [O in BodyAsInput]: BodyEqual<O> } = {
   "organizations.tokens.revoke": true,
   "tokens.revoke": true,
   "tokens.update": true,
-  "oauth.revoke": true,
   "totp.setup": true,
   "totp.enable": true,
   "totp.disable": true,
@@ -530,6 +528,16 @@ export const BODY_ROWS: { readonly [O in BodyAsInput]: BodyEqual<O> } = {
 };
 type FailingBody = { [O in BodyAsInput]: BodyEqual<O> extends true ? never : O }[BodyAsInput];
 export const noFailingBody: [FailingBody] extends [never] ? true : FailingBody = true;
+
+/**
+ * `oauth.revoke` takes one of two forms (plan 14a Task 11): `{ clientId }` or
+ * `{ grantId }`. Its input is a union, so it is not a row of `BODY_AS_INPUT`.
+ * Each form is a body of the route, and the two have the keys of the body.
+ */
+type RevokeInput = Input<Method<"oauth.revoke">>;
+type RevokeBody = BodyOf<KeyOf<"oauth.revoke">>;
+export type _revokeFormsAreBodies = Expect<RevokeInput extends RevokeBody ? true : false>;
+export type _revokeKeys = Expect<Equal<keyof RevokeInput, keyof RevokeBody>>;
 
 /**
  * The rows whose method sends the id in the query and the other fields in

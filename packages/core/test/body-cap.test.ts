@@ -210,6 +210,8 @@ const OPEN_NODES: Readonly<Record<string, string>> = {
     "validLogoutUri: URI_MAX units (engine/oauth-clients.ts)",
   "POST /oauth/register.id_token_signed_response_alg":
     "equal to the alg of jwtMint (engine/oauth-clients.ts)",
+  "POST /oauth/grants/revoke.grantId":
+    "GRANT_ID_RE of revokeAgentGrant: an id of another form answers ok with no read (engine/oauth-grants.ts, plan 14a Task 11)",
   "POST /operator/impersonate.reason": "operatorReason: REASON_MAX, 500 units (engine/operator)",
   "POST /operator/impersonate/stop.reason":
     "operatorReason: REASON_MAX, 500 units, in operatorAct before any write (engine/operator/audit.ts)",

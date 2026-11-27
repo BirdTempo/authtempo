@@ -46,7 +46,7 @@ import {
   tokenDpop,
 } from "../../engine/oauth-dpop.js";
 import { EXCHANGE_GRANT } from "../../engine/oauth-grant-types.js";
-import { listGrants, revokeGrant } from "../../engine/oauth-grants.js";
+import { listGrants, revokeUserGrant } from "../../engine/oauth-grants.js";
 import { introspect, introspectLimited } from "../../engine/oauth-introspect.js";
 import {
   checkIdTokenHint,
@@ -558,10 +558,9 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
         if (!s) return json({ error: "unauthorized" }, 401);
         const body = await readJson(ctx.request, revokeGrantBody);
         if (!body.ok) return send(respond(body), s.renewed);
+        // Exactly one of clientId and grantId: the schema and the engine hold the rule (plan 14a Task 11).
         return send(
-          respond(
-            await revokeGrant(ctx.config, { userId: s.user.id, clientId: body.value.clientId }),
-          ),
+          respond(await revokeUserGrant(ctx.config, { ...body.value, userId: s.user.id })),
           s.renewed,
         );
       },

@@ -3,6 +3,7 @@ export { roleHasPermission, type Statements } from "@authtempo/core/access";
 export { ERRORS, type ErrorCode } from "@authtempo/core/errors";
 export { CLIENT_CALLS, type ClientCall, type ClientOperation } from "./calls.js";
 export {
+  type AgentGrantNodeJSON,
   type ApiTokenSummaryJSON,
   type BrowserSessionJSON,
   type ChallengeMethodJSON,

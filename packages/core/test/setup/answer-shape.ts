@@ -79,13 +79,45 @@ export const NO_KEYS: ReadonlySet<string> = new Set([
 
 const SCHEMAS = new WeakMap<z.ZodType, Node>();
 
-/** The JSON schema of `schema`, as the generator writes it; cached per schema. */
+/** The JSON schema of `schema`, as the generator writes it, with its refs in place; cached per schema. */
 function nodeOf(schema: z.ZodType): Node {
   const known = SCHEMAS.get(schema);
   if (known) return known;
-  const node = z.toJSONSchema(schema, { io: "output", unrepresentable: "any" }) as Node;
+  const node = inPlace(z.toJSONSchema(schema, { io: "output", unrepresentable: "any" }) as Node);
   SCHEMAS.set(schema, node);
   return node;
+}
+
+/**
+ * The root with each `{ $ref: "#/$defs/<name>" }` replaced by the node of its
+ * def, and with no `$defs` (plan 14a Task 11). Each def becomes one object,
+ * so a schema that holds itself (the agent tree node) becomes a cycle of
+ * objects. The walk of the paths stops where a cycle comes back, and lists
+ * each key of the cycle at its first visit, so no key hides. The walk of a
+ * body ends with the body. A `$ref` of another form stays, and the walk blocks it.
+ */
+function inPlace(root: Node): Node {
+  const { $defs, ...rest } = root;
+  const defs = ($defs ?? {}) as Record<string, Node>;
+  const done = new Map<object, Node>();
+  const swap = (value: unknown): unknown => {
+    if (Array.isArray(value)) return value.map(swap);
+    if (value === null || typeof value !== "object") return value;
+    const ref = (value as Node).$ref;
+    const def =
+      typeof ref === "string" && ref.startsWith("#/$defs/") && Object.keys(value).length === 1
+        ? defs[ref.slice("#/$defs/".length)]
+        : undefined;
+    const source = def ?? value;
+    const seen = done.get(source);
+    if (seen) return seen;
+    const out: Node = {};
+    done.set(source, out);
+    for (const [key, child] of Object.entries(source)) out[key] = swap(child);
+    return out;
+  };
+  // A root with no def keeps its form, so its keywords reach the walk as the generator wrote them.
+  return $defs === undefined ? root : (swap(rest) as Node);
 }
 
 /**
@@ -128,14 +160,22 @@ function flatValue(node: Node): boolean {
   );
 }
 
-function walkPaths(node: Node, prefix: string, out: Paths): void {
+/** `open` holds each node on the way from the root: a node in it is a cycle, walked already. */
+function walkPaths(node: Node, prefix: string, out: Paths, open = new Set<Node>()): void {
+  if (open.has(node)) return;
+  open.add(node);
+  walkNode(node, prefix, out, open);
+  open.delete(node);
+}
+
+function walkNode(node: Node, prefix: string, out: Paths, open: Set<Node>): void {
   const where = prefix || "the answer";
   for (const keyword of Object.keys(node))
     if (!ENTERED.has(keyword) && !NO_KEYS.has(keyword))
       out.blocked.push(`the walk cannot enter ${keyword} at ${where}`);
   const { branches } = branchesOf(node);
   if (node.anyOf) {
-    for (const branch of branches) walkPaths(branch, prefix, out);
+    for (const branch of branches) walkPaths(branch, prefix, out, open);
     return;
   }
   const record = node.additionalProperties;
@@ -148,10 +188,10 @@ function walkPaths(node: Node, prefix: string, out: Paths): void {
       const path = prefix ? `${prefix}.${key}` : key;
       if (!required.has(key)) out.paths.push(`${path} absent`);
       if (branchesOf(child).nullable) out.paths.push(`${path} null`);
-      walkPaths(child, path, out);
+      walkPaths(child, path, out, open);
     }
   }
-  if (node.items) walkPaths(node.items, `${prefix}[]`, out);
+  if (node.items) walkPaths(node.items, `${prefix}[]`, out, open);
 }
 
 /**
