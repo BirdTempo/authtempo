@@ -168,10 +168,13 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       value: { ok: true },
     });
     expect(await server.storage.findMany("oauthConsent", [])).toHaveLength(1);
-    // Both keys, or neither: the type refuses them, and the server answers invalid_body.
-    const loose = browser.oauth.revoke as unknown as (i: unknown) => Promise<unknown>;
-    for (const input of [{ clientId, grantId: id }, {}])
-      expect(await loose(input)).toEqual({ ok: false, code: "invalid_body", status: 400 });
+    // Both keys, or neither: the type refuses them (review M2), and the server answers invalid_body.
+    // @ts-expect-error both keys
+    const both = browser.oauth.revoke({ clientId, grantId: id });
+    // @ts-expect-error neither key
+    const neither = browser.oauth.revoke({});
+    for (const r of [both, neither])
+      expect(await r).toEqual({ ok: false, code: "invalid_body", status: 400 });
   });
 
   it("answers unauthorized with no session and for a tk_ token, and not_found without oauth", async () => {

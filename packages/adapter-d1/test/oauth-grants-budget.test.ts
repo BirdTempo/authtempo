@@ -23,7 +23,12 @@ const NOW = new Date("2026-11-28T00:00:00.000Z");
  * [consents, agents on, agents off]. "45+" has 45 consents and a tree of 2 grant rows.
  * With a consent: the session reads (3), the consents, the live refresh rows, the one grant
  * read (agents on only), and the names (1 chunk). With none: the session and the consents.
- * The agents-off engine answers its first request, the "0" row, with 1 more query than later.
+ * The agents-off engine answers its first request, the "0" row, with 1 more query than later:
+ * `SELECT value FROM ta_meta WHERE key = ?`, the schema check of a new adapter, one time for
+ * each adapter (measured 2026-11-28 with a SQL log; a new agents-on engine pays it too). The
+ * agents-on engine paid it at the sign-in. An app that makes the adapter in each request pays
+ * it in each request. "45+6": 6 holders with no consent make 51 ids, so the names read takes 2
+ * chunks of 50: 1 more query, with agents on only. Each 50 more holder ids add 1 more.
  * The same count with agents on at an old core: 51 at 45 consents, query 51 refused (500).
  */
 const MEASURED: [string, number, number][] = [
@@ -32,6 +37,7 @@ const MEASURED: [string, number, number][] = [
   ["5", 7, 6],
   ["45", 7, 6],
   ["45+", 7, 6],
+  ["45+6", 8, 6],
 ];
 
 /** A view of `db` that counts each statement, and each statement of a batch. Query `BUDGET + 1` throws. */
@@ -111,6 +117,20 @@ const store = () => createD1Adapter(env.DB);
 
 /** A client and the consent of the user for it, as the consent step writes them. */
 async function consent(userId: string, i: number): Promise<string> {
+  const id = await client(i);
+  await store().create("oauthConsent", {
+    id: `consent-${i}`,
+    userId,
+    clientId: id,
+    scopes: ["read"],
+    createdAt: new Date(NOW.getTime() - i * 1000),
+    updatedAt: NOW,
+  });
+  return id;
+}
+
+/** A client row of the register route. */
+async function client(i: number): Promise<string> {
   const id = `cl_${String(i).padStart(43, "0")}`;
   await store().create("oauthClient", {
     id,
@@ -136,31 +156,23 @@ async function consent(userId: string, i: number): Promise<string> {
     subjectType: "public",
     dpopBound: false,
   });
-  await store().create("oauthConsent", {
-    id: `consent-${i}`,
-    userId,
-    clientId: id,
-    scopes: ["read"],
-    createdAt: new Date(NOW.getTime() - i * 1000),
-    updatedAt: NOW,
-  });
   return id;
 }
 
-/** A root grant of `clientId` and its child, with the fields of a delegation. */
-async function tree(userId: string, clientId: string) {
+/**
+ * A root grant of `clientId` and its child, with the fields of a delegation. With `holder`,
+ * one root that `holder` holds under the consent of `clientId` (Task 7), of the id `ag_<k>`.
+ */
+async function tree(userId: string, clientId: string, holder?: { id: string; k: number }) {
   const row = (id: string, parentId: string | null, depth: number) =>
     store().create("agentGrant", {
       id,
-      rootId: "ag_0000000000AAAAAAAAAAAAAAAA",
+      rootId: parentId === null ? id : "ag_0000000000AAAAAAAAAAAAAAAA",
       parentId,
-      path:
-        parentId === null
-          ? "ag_0000000000AAAAAAAAAAAAAAAA/"
-          : "ag_0000000000AAAAAAAAAAAAAAAA/ag_0000000000BBBBBBBBBBBBBBBB/",
+      path: parentId === null ? `${id}/` : `ag_0000000000AAAAAAAAAAAAAAAA/${id}/`,
       depth,
       userId,
-      clientId,
+      clientId: holder?.id ?? clientId,
       rootClientId: clientId,
       agentName: "sorter",
       purpose: "sort mail",
@@ -178,6 +190,7 @@ async function tree(userId: string, clientId: string) {
       createdAt: NOW,
       updatedAt: NOW,
     });
+  if (holder) return row(`ag_0000000001${String(holder.k).padStart(16, "0")}`, null, 1);
   await row("ag_0000000000AAAAAAAAAAAAAAAA", null, 1);
   await row("ag_0000000000BBBBBBBBBBBBBBBB", "ag_0000000000AAAAAAAAAAAAAAAA", 2);
 }
@@ -224,6 +237,10 @@ describe("GET /oauth/grants on D1 (plan 14a Task 11, ruling T11-R1)", () => {
     await step("45", 45, 0);
     await tree(userId, first);
     await step("45+", 45, 1);
+    // Review M3: 6 roots under the first consent, each held by a client with no consent of the
+    // user (Task 7). The names read then takes 45 + 6 = 51 ids: 2 chunks of 50.
+    for (let k = 0; k < 6; k++) await tree(userId, first, { id: await client(100 + k), k });
+    await step("45+6", 45, 7);
     for (const [, queries] of rows) expect(queries).toBeLessThanOrEqual(BUDGET);
     expect(rows).toEqual(MEASURED);
   });

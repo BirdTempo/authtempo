@@ -560,6 +560,137 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
     expect(none.value).toEqual({ ok: true, value: [] });
     expect(none.calls).toEqual(["findMany:oauthConsent"]);
   });
+
+  it("M1 and T11-R2: 210 rows of a gone consent take no place in the cap: the 3 rows of a live consent show, and agentsTruncated is false", async () => {
+    const h = world();
+    const c = await delegator(h);
+    const x = await made(h, {
+      name: "Busy app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+    });
+    const u = await signedIn(h);
+    const uc = await userTokenOf(h, c, u.cookie);
+    h.clock.advance(1);
+    const ux = await userTokenOf(h, x, u.cookie);
+    // The 3 rows of C are the oldest; then X makes 10 roots with 20 children each.
+    const root = await give(h, c, uc.access_token);
+    const kids = [await give(h, c, root.access_token), await give(h, c, root.access_token)];
+    for (let i = 0; i < 10; i++) {
+      const r = await give(h, x, ux.access_token);
+      for (let j = 0; j < 20; j++) await give(h, x, r.access_token);
+    }
+    expect(await h.storage.findMany("agentGrant", [])).toHaveLength(213);
+    expect(
+      (await h.auth.handle(revokePost({ clientId: x.id }, u.cookie))).status,
+      "the consent revoke of X",
+    ).toBe(200);
+    const { grants } = await viewOf(h, u.cookie);
+    expect(grants.map((g) => [g.clientId, g.agentsTruncated])).toEqual([[c.id, false]]);
+    expect(allNodes(grants[0]?.agents ?? []).map((n) => n.id)).toEqual([
+      gidOf(root.access_token),
+      ...kids.map((k) => gidOf(k.access_token)).reverse(),
+    ]);
+  });
+
+  it("T11-R2: the order is by id: two grants of one millisecond come id first, with the clock held", async () => {
+    const { h, c, u, ut } = await treeWorld();
+    const at = h.clock.now().getTime();
+    const one = await give(h, c, ut.access_token);
+    h.clock.advance(-1);
+    const two = await give(h, c, ut.access_token);
+    h.clock.advance(-1);
+    const pair = [gidOf(one.access_token), gidOf(two.access_token)];
+    for (const id of pair) expect((await grantOf(h, id)).createdAt.getTime()).toBe(at);
+    const top = (await viewOf(h, u.cookie)).grants[0]?.agents.map((n) => n.id) ?? [];
+    expect(top.slice(0, 2)).toEqual([...pair].sort().reverse());
+  });
+
+  it("T11-R2: consent ids past one list of the port (90 000 bytes) take one read for each chunk, merged by id", async () => {
+    const h = world();
+    const u = await signedIn(h);
+    const now = h.clock.now();
+    // 46 metadata document clients with ids of 2000 characters: about 92 000 bytes of JSON.
+    const url = (i: number) => `https://agent${i}.example.com/${"m".repeat(1960)}/client.json`;
+    for (let i = 0; i < 46; i++) {
+      await h.storage.create("oauthClient", {
+        id: url(i),
+        kind: "cimd",
+        name: `Agent ${i}`,
+        redirectUris: [REDIRECT],
+        lastSeenAt: now,
+        createdAt: now,
+        updatedAt: now,
+        authMethod: "none",
+        secretHash: null,
+        secretExpiresAt: null,
+        previousSecretHash: null,
+        previousSecretUntil: null,
+        jwks: null,
+        jwksUri: null,
+        grantTypes: ["authorization_code", "refresh_token"],
+        credentialsScopes: [],
+        introspect: false,
+        postLogoutRedirectUris: [],
+        backchannelLogoutUri: null,
+        backchannelLogoutSessionRequired: false,
+        subjectType: "public",
+        dpopBound: false,
+      });
+      await h.storage.create("oauthConsent", {
+        id: `consent-${i}`,
+        userId: u.user.id,
+        clientId: url(i),
+        scopes: ["read"],
+        createdAt: new Date(now.getTime() - i),
+        updatedAt: now,
+      });
+    }
+    // A root of the first and of the last client: they fall in two chunks of the list.
+    const root = (i: number, at: number) => {
+      const id = agentGrantId(new Date(at));
+      return h.storage
+        .create("agentGrant", {
+          id,
+          rootId: id,
+          parentId: null,
+          path: `${id}/`,
+          depth: 1,
+          userId: u.user.id,
+          clientId: url(i),
+          rootClientId: url(i),
+          agentName: "sorter",
+          purpose: "sort mail",
+          scopes: ["read"],
+          resource: RESOURCE,
+          expiresAt: new Date(at + DAY_MS),
+          endedAt: null,
+          endReason: null,
+          endedBy: null,
+          dpopJkt: null,
+          unitsTotal: null,
+          unitsLeft: null,
+          perMinute: null,
+          children: 0,
+          createdAt: new Date(at),
+          updatedAt: new Date(at),
+        })
+        .then(() => id);
+    };
+    const old = await root(0, now.getTime() - 10);
+    const recent = await root(45, now.getTime() - 5);
+    const r = await callsOf(h, async () => h.auth.api.oauth?.grants({ userId: u.user.id }));
+    expect(r.calls.filter((x) => x === "findMany:agentGrant")).toHaveLength(2);
+    const grants = r.value?.ok ? r.value.value : [];
+    expect(grants).toHaveLength(46);
+    const shown = grants.flatMap((g) => g.agents.map((n) => [g.clientId, n.id]));
+    expect(shown).toEqual([
+      [url(0), old],
+      [url(45), recent],
+    ]);
+    expect(grants.every((g) => !g.agentsTruncated)).toBe(true);
+  });
 });
 
 describe("the revoke of one grant (plan 14a Task 11, review focus line 10)", () => {
@@ -692,10 +823,16 @@ describe("the revoke of one grant (plan 14a Task 11, review focus line 10)", () 
         body: { error: "invalid_body" },
       });
     const api = h.auth.api.oauth;
+    // M2: the input type takes one form, so both keys and neither key fail the type check.
+    const user = { userId: u.user.id };
+    // @ts-expect-error both keys
+    const both = api?.revoke({ ...user, clientId: c.id, grantId: ids.A });
+    // @ts-expect-error neither key
+    const neither = api?.revoke(user);
+    for (const r of [both, neither])
+      expect(await r).toMatchObject({ ok: false, code: "invalid_body" });
     const loose = api?.revoke as unknown as (i: unknown) => Promise<unknown>;
     for (const input of [
-      { userId: u.user.id, clientId: c.id, grantId: ids.A },
-      { userId: u.user.id },
       { userId: u.user.id, grantId: 7 },
       { userId: 7, grantId: ids.A },
     ])

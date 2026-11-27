@@ -7,7 +7,7 @@ import {
   type AgentEndReason,
   type AgentGrantRow,
 } from "../schema.js";
-import { findManyIn } from "../storage/batch.js";
+import { findManyIn, listChunks } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { endGrants } from "./agent-grants.js";
 import {
@@ -86,12 +86,14 @@ export interface AgentGrantNode {
  *
  * The storage calls (ruling T11-R1): 1 for a user with no consent. Else 3
  * while `agents` is off: the consents, the live refresh rows, and the client
- * names, in chunks of 50 ids. While `agents` is on, 1 more for any count of
- * consents: the grant rows of the user (`userId` eq, the prefix of the index
- * `[userId, rootClientId]`), newest first, at most `AGENT_TREE_LIST_MAX`
- * plus 1. A user with no grant pays that one read. The names read also takes
- * each client that holds a shown grant. One read for each consent made the
- * route stop at the D1 limit of 50 queries at 45 consents.
+ * names, in chunks of 50 ids. While `agents` is on, 1 more (`treeRowsOf`,
+ * rulings T11-R1 and T11-R2): the grant rows of the consents of the answer,
+ * newest first, at most `AGENT_TREE_LIST_MAX` plus 1. A user with no grant
+ * pays that one read. The names read takes 1 statement for each 50 ids: the
+ * consent clients, and each client with no consent that holds a shown grant.
+ * The holders add at most 4 statements, because at most 200 nodes show.
+ * One read for each consent made the route stop at the D1 limit of 50
+ * queries at 45 consents.
  */
 export async function listGrants(
   config: ResolvedConfig,
@@ -116,11 +118,18 @@ export async function listGrants(
   ]);
   const counts = new Map<string, number>();
   for (const t of live) counts.set(t.clientId, (counts.get(t.clientId) ?? 0) + 1);
-  const rows = config.agents === null ? [] : await treeRowsOf(storage, input.userId);
+  const rows =
+    config.agents === null
+      ? []
+      : await treeRowsOf(
+          storage,
+          input.userId,
+          consents.map((c) => c.clientId),
+        );
   const truncated = rows.length > AGENT_TREE_LIST_MAX;
-  // The newest rows of the cap, by the consent that each hangs on. A row whose
-  // consent is not in the answer is not shown: its consent is gone, and the end
-  // of the consent ended it. It stays in the read until the sweep.
+  // The newest rows of the cap, by the consent that each hangs on. The read
+  // takes only the rows of the consents of the answer (review M1): a row of a
+  // gone consent, which the end of that consent ended, takes no place in the cap.
   const byConsent = new Map<string, AgentGrantRow[]>(consents.map((c) => [c.clientId, []]));
   for (const row of rows.slice(0, AGENT_TREE_LIST_MAX)) byConsent.get(row.rootClientId)?.push(row);
   const ids = new Set(consents.map((c) => c.clientId));
@@ -142,18 +151,45 @@ export async function listGrants(
 }
 
 /**
- * The grant rows of the user in one read, with the term `userId` eq, so a
- * tree never holds a row of another user. At most `AGENT_TREE_LIST_MAX` plus
- * 1 rows, newest first: the one more row tells that the answer is cut.
+ * The grant rows of the consents of the answer (ruling T11-R2): `userId` eq,
+ * so a tree never holds a row of another user, and `rootClientId` in the
+ * client ids of the consents. At most `AGENT_TREE_LIST_MAX` plus 1 rows,
+ * newest first: the one more row tells that the answer is cut.
+ *
+ * The order is `id` desc alone. A delegation makes the id (`ag_` and a ULID,
+ * which sorts by time) and `createdAt` from the same clock value
+ * (`agent-delegate.ts:671` and `:695`), so the order is newest first. Two
+ * grants of one millisecond come in the order of their ids. The index
+ * `[userId, id]` of the version 19 files gives this order with no sort.
+ *
+ * One statement while the JSON list of the consent ids fits one list of the
+ * port: at most `LIST_MAX` (2000) ids and `LIST_BYTES_MAX` (90 000) bytes,
+ * about 1800 `cl_` ids or 40 metadata URLs of 2048 characters. A user with
+ * more consents pays one statement for each such chunk. The code then merges
+ * the chunks, sorts them by `id` desc, and keeps the newest 201 rows.
  */
-function treeRowsOf(storage: StorageAdapter, userId: string): Promise<AgentGrantRow[]> {
-  return storage.findMany("agentGrant", [{ field: "userId", op: "eq", value: userId }], {
-    sort: [
-      { field: "createdAt", dir: "desc" },
-      { field: "id", dir: "desc" },
-    ],
-    limit: AGENT_TREE_LIST_MAX + 1,
-  });
+async function treeRowsOf(
+  storage: StorageAdapter,
+  userId: string,
+  clientIds: readonly string[],
+): Promise<AgentGrantRow[]> {
+  const chunks = listChunks(clientIds);
+  const out: AgentGrantRow[] = [];
+  for (const chunk of chunks)
+    out.push(
+      ...(await storage.findMany(
+        "agentGrant",
+        [
+          { field: "userId", op: "eq", value: userId },
+          { field: "rootClientId", op: "in", value: chunk },
+        ],
+        { sort: { field: "id", dir: "desc", notNull: true }, limit: AGENT_TREE_LIST_MAX + 1 },
+      )),
+    );
+  if (chunks.length < 2) return out;
+  return out
+    .sort((x, y) => (x.id < y.id ? 1 : x.id > y.id ? -1 : 0))
+    .slice(0, AGENT_TREE_LIST_MAX + 1);
 }
 
 /**
