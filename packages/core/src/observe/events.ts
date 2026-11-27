@@ -836,7 +836,11 @@ export const EVENTS = {
   },
   "oauth.revoke": { level: "info", fields: CLIENT_EVENT },
   // Plan 14a: a delegation, and an end of agent grants. No event holds a purpose, an agent name, or a token.
-  "agents.delegate": { level: "info", fields: { ...CLIENT_EVENT, depth: COUNT } },
+  // `depth` is there once the subject token is known; a refusal before that has none.
+  "agents.delegate": {
+    level: "info",
+    fields: { ...CLIENT_EVENT, depth: { kind: "count", optional: true } },
+  },
   "agents.end": { level: "info", fields: { reason: enumOf(AGENT_END_REASONS), count: COUNT } },
   // A refused create of `api.oauth.clients` names no client.
   "oauth.client_register": {

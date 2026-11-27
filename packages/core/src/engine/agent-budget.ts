@@ -12,20 +12,40 @@ import { COUNT_MAX } from "./token-use.js";
  */
 
 /**
- * The most tries of one reserve or one spend. A try loses only when another
- * call wrote the row first. So in a burst of k writes on one grant, each call
- * needs at most k tries. 20 is `AGENT_CHILDREN_MAX`, so a burst of all the
- * delegations of one grant can finish.
+ * The most tries of one spend. A try loses only when another call wrote the
+ * row first. So in a burst of k writes on one grant, each call needs at most
+ * k tries. A spend that loses each try answers `"busy"` (R22).
  *
  * It is not `SPEND_TRIES` of token-use.ts. The two share a value, not a
- * reason: that value fits the D1 sum of a token resolve. The worst call here
- * is 40 statements: 20 updates and 20 reads. The delegation (Task 5) and the
- * use route (Task 9) add their own statements to these 40. Each of those
- * tasks must hold its worst sum under the 50 queries of one Workers Free
- * invocation, or lower this value. The D1 limits page (updated 2026-04-21)
- * was read on 2026-10-20 for token-use.ts. This task did not read it again.
+ * reason: that value fits the D1 sum of a token resolve. The worst spend is
+ * 40 statements: 20 updates and 20 reads. The use route (Task 9) adds its own
+ * statements to these 40. It must hold its worst sum under the 50 queries of
+ * one Workers Free invocation, or lower this value. The D1 limits page
+ * (updated 2026-04-21) was read on 2026-10-20 for token-use.ts. This task did
+ * not read it again.
  */
 const BUDGET_TRIES = 20;
+
+/**
+ * The most tries of one reserve (ruling T5-R1 of plan 14a): one delegation
+ * never sends more than 50 storage calls, the queries of one Workers Free
+ * invocation. The worst child delegation has each optional part on: a
+ * pairwise `private_key_jwt` client, its lastSeenAt write, a DPoP proof, the
+ * depth at the maximum, and a parent end after the insert. Its calls outside
+ * the reserve (the pin "the worst child delegation" of
+ * test/agent-delegate.test.ts holds the list):
+ *
+ * - before, 10: the client read, its lastSeenAt write, the assertion `jti`
+ *   row, the proof `jti` row, the key of the subject token, the pairwise
+ *   subject, the user, the parent, revokedFor, and the root's refresh family;
+ * - after, 6: the insert, the signing key, the refresh row, the parent again,
+ *   the end of the own row, and the delete of its refresh rows.
+ *
+ * A reserve of k tries that wins at the last try sends 2k - 1 calls. So
+ * 16 + 2k - 1 <= 50 gives k = 17, and 49 calls. A reserve that loses each
+ * try sends 2k calls and stops before the insert: 10 + 34 = 44.
+ */
+export const RESERVE_TRIES = 17;
 
 /** True for a whole number from `min` to `COUNT_MAX`, the top of the Postgres `integer` column. */
 function whole(n: unknown, min: number): n is number {
@@ -44,7 +64,7 @@ function whole(n: unknown, min: number): n is number {
  *
  * Each try is one `update` with `where` on `id`, `unitsLeft` and `children`
  * as read, and `endedAt` null. Zero rows means that the row changed: read it
- * again and try again with the new row. After `BUDGET_TRIES` lost tries, or a
+ * again and try again with the new row. After `RESERVE_TRIES` lost tries, or a
  * loss with no change of the row, it answers `"busy"`. So a lost update never
  * gives a child, and the count never goes below 0.
  */
@@ -55,7 +75,7 @@ export async function reserveUnits(
 ): Promise<AgentGrantRow | "busy" | null> {
   if (units !== null && !whole(units, 1)) return null;
   let current = parent;
-  for (let tries = 0; tries < BUDGET_TRIES; tries++) {
+  for (let tries = 0; tries < RESERVE_TRIES; tries++) {
     if (current.endedAt !== null) return null;
     if (current.children >= AGENT_CHILDREN_MAX) return null;
     const left = current.unitsLeft;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { reserveUnits, spendUnits } from "../src/engine/agent-budget.js";
+import { RESERVE_TRIES, reserveUnits, spendUnits } from "../src/engine/agent-budget.js";
 import { newId } from "../src/primitives/ids.js";
 import { AGENT_CHILDREN_MAX, AGENT_GRANT_PREFIX, type AgentGrantRow } from "../src/schema.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
@@ -283,14 +283,16 @@ describe("reserveUnits (plan 14a Task 4)", () => {
     expect(await reserveUnits(w.storage, p, TOP)).toMatchObject({ unitsLeft: 0, children: 1 });
   });
 
-  it("busy: answers busy after 20 lost tries, and counts no child", async () => {
+  it("busy: answers busy after RESERVE_TRIES lost tries, and counts no child", async () => {
     const { seen, around } = rivals();
     const w = world(around);
     const p = await seed(w, { unitsLeft: 1000 });
     expect(await reserveUnits(w.storage, p, 1)).toBe("busy");
-    expect(seen.updates).toBe(20);
-    // The rivals spent 20 units; this reserve took none and counted no child.
-    expect(await stored(w, p.id)).toMatchObject({ unitsLeft: 980, children: 0 });
+    // Ruling T5-R1: the reserve has its own count, 17; the spend keeps 20 (R22).
+    expect(RESERVE_TRIES).toBe(17);
+    expect(seen.updates).toBe(RESERVE_TRIES);
+    // The rivals spent one unit for each lost try; this reserve took none and counted no child.
+    expect(await stored(w, p.id)).toMatchObject({ unitsLeft: 1000 - RESERVE_TRIES, children: 0 });
   });
 
   it("answers busy at once when a try loses and the row shows no change", async () => {

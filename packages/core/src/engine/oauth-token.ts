@@ -116,8 +116,10 @@ interface Grant {
   /**
    * The agent grant of a delegation (plan 14a), or null for a grant of a
    * consent. `refresh` is the rule of R21, which the delegation decides.
+   * `sub` is the `sub` of the subject token: the user id, or the pairwise
+   * subject of the same client.
    */
-  agent: { row: AgentGrantRow; act: ActClaim; refresh: boolean } | null;
+  agent: { row: AgentGrantRow; act: ActClaim; refresh: boolean; sub: string } | null;
 }
 
 const strings = (v: unknown): v is string[] =>
@@ -359,6 +361,8 @@ export function issueGrantTokens(
     row: AgentGrantRow;
     act: ActClaim;
     refresh: boolean;
+    /** The `sub` of the subject token, of the same client. */
+    sub: string;
     dpop: DpopBinding | null;
   },
 ): Promise<OAuthResult<TokenAnswer>> {
@@ -377,7 +381,7 @@ export function issueGrantTokens(
     deviceId: null,
     dpop: input.dpop,
     bindRefresh: !input.client.confidential,
-    agent: { row, act: input.act, refresh: input.refresh },
+    agent: { row, act: input.act, refresh: input.refresh, sub: input.sub },
   });
 }
 
@@ -394,8 +398,9 @@ async function issueTokens(config: ResolvedConfig, g: Grant): Promise<OAuthResul
   const refreshes = g.client.grantTypes.includes("refresh_token");
   const scope = (refreshes ? g.scopes : g.scopes.filter((s) => s !== "offline_access")).join(" ");
   const issuer = issuerOf(config);
-  // The user id, or the pairwise subject of the client's sector (plan 12e).
-  const sub = await subjectFor(config, g.user.id, g.client);
+  // The user id, or the pairwise subject of the client's sector (plan 12e). A
+  // delegation keeps the `sub` of its subject token, of the same client (T5-R1).
+  const sub = g.agent !== null ? g.agent.sub : await subjectFor(config, g.user.id, g.client);
   const access = await signToken(config, ACCESS_TOKEN_TYPE, {
     iss: issuer,
     sub,
@@ -809,6 +814,12 @@ export type ResolvedAccess =
 export async function resolveAccessToken(
   config: ResolvedConfig,
   token: string,
+  /**
+   * The client row that this request read already, or undefined. The
+   * delegation passes the row of its client auth, so the resolve does not
+   * read it again (ruling T5-R1 of plan 14a). Each other caller passes none.
+   */
+  known?: OAuthClientRow,
 ): Promise<ResolvedAccess | null> {
   const oauth = config.oauth;
   if (!oauth) return null;
@@ -852,9 +863,12 @@ export async function resolveAccessToken(
   // Each scope must still be a scope of this config, as for a client token (ruling 29 of plan 12e).
   if (!scopes.every((s) => oauth.scopes.has(s))) return null;
   // The map back of a pairwise sub needs the client's sector (plan 12e Task 11).
-  const client = await config.storage.findOne("oauthClient", [
-    { field: "id", op: "eq", value: p.client_id },
-  ]);
+  const client =
+    known?.id === p.client_id
+      ? known
+      : await config.storage.findOne("oauthClient", [
+          { field: "id", op: "eq", value: p.client_id },
+        ]);
   if (!client) return null;
   const userId = await userOfSubject(config, p.sub, client);
   if (userId === null) return null;

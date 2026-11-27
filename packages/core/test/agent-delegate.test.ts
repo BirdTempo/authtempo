@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
+import { RESERVE_TRIES } from "../src/engine/agent-budget.js";
 import { endGrants } from "../src/engine/agent-grants.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { OAuthResult } from "../src/engine/oauth-result.js";
@@ -18,6 +19,7 @@ import {
   codeFor,
   exchange,
   type Handle,
+  ISSUER,
   OTHER_RESOURCE,
   oauthHandle,
   pkce,
@@ -26,6 +28,7 @@ import {
   signedIn,
   tokenPost,
 } from "./oauth-helpers.js";
+import { dpopKey } from "./support/dpop-key.js";
 
 /**
  * The delegation for the same client (plan 14a Task 5). A client changes its
@@ -1230,6 +1233,162 @@ describe("the storage calls of the token endpoint (a plain token pays nothing)",
     expect(child.status).toBe(200);
     expect(child.calls).toEqual(CHILD_CALLS);
   });
+
+  it("the worst child delegation sends at most 50 storage calls, the check after the insert inside them (ruling T5-R1)", async () => {
+    const h = world({ agents: { maxDepth: 3 } });
+    const clientKey = await dpopKey();
+    const proofKey = await dpopKey();
+    const made = await h.auth.api.oauth?.clients.create({
+      name: "Key client",
+      authMethod: "private_key_jwt",
+      redirectUris: [REDIRECT],
+      grantTypes: FULL,
+      subjectType: "pairwise",
+      jwks: { keys: [{ ...clientKey.jwk, kid: "k1", alg: "ES256", use: "sig" }] },
+    });
+    if (!made?.ok) throw new Error("no key client");
+    const id = made.value.client.id;
+    const nowS = () => Math.floor(h.clock.now().getTime() / 1000);
+    const auth = async () => ({
+      client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      client_assertion: await clientKey.sign(
+        { alg: "ES256", kid: "k1", typ: "client-authentication+jwt" },
+        {
+          iss: id,
+          sub: id,
+          aud: ISSUER,
+          exp: nowS() + 60,
+          iat: nowS(),
+          jti: crypto.randomUUID(),
+        },
+      ),
+    });
+    const s = await signedIn(h);
+    const p = await pkce();
+    const { code } = await authorized(h, s.cookie, {
+      clientId: id,
+      challenge: p.challenge,
+      scope: "read write offline_access",
+    });
+    const u = await tokens(
+      await h.auth.handle(
+        tokenPost({
+          grant_type: "authorization_code",
+          code,
+          code_verifier: p.verifier,
+          redirect_uri: REDIRECT,
+          resource: RESOURCE,
+          ...(await auth()),
+        }),
+      ),
+    );
+    const step = async (subject: string, budget: string, proof: boolean) =>
+      h.auth.handle(
+        tokenPost(
+          { ...Object.fromEntries(exchangeFields(subject, { budget })), ...(await auth()) },
+          proof
+            ? {
+                dpop: await proofKey.proof({ htu: `${BASE_URL}/auth/oauth/token`, iat: nowS() }),
+              }
+            : {},
+        ),
+      );
+    const root = await tokens(await step(u.access_token, '{"units":1000}', false));
+    const child = await tokens(await step(root.access_token, '{"units":500}', false));
+    const parentId = gidOf(child);
+    // Each lost try but the last: a rival spends one unit of the parent first.
+    let lost = 0;
+    h.hooks.beforeUpdate = async (model) => {
+      if (model !== "agentGrant" || lost >= RESERVE_TRIES - 1) return;
+      lost++;
+      const now = await grantOf(h, parentId);
+      await h.storage.update("agentGrant", [{ field: "id", op: "eq", value: parentId }], {
+        unitsLeft: (now.unitsLeft ?? 0) - 1,
+      });
+    };
+    // An end of the parent that missed the new row (R18): the check after the insert ends it.
+    h.hooks.afterCreate = async (model) => {
+      if (model !== "agentGrant") return;
+      await h.storage.update("agentGrant", [{ field: "id", op: "eq", value: parentId }], {
+        endedAt: h.clock.now(),
+        endReason: "user",
+        endedBy: "u",
+      });
+    };
+    // The client was last seen a day ago, so the auth writes lastSeenAt once more.
+    await h.storage.update("oauthClient", [{ field: "id", op: "eq", value: id }], {
+      lastSeenAt: new Date(h.clock.now().getTime() - 86_400_000),
+    });
+    h.hooks.calls = [];
+    const res = await step(child.access_token, '{"units":1}', true);
+    const calls = h.hooks.calls;
+    h.hooks.calls = null;
+    expect(lost).toBe(RESERVE_TRIES - 1);
+    expect({ status: res.status, body: await res.json() }).toEqual(refused("invalid_request"));
+    const reserves = calls.filter((c) => c === "update:agentGrant").length;
+    // The tries of the reserve, then the end of the own row after the insert.
+    expect(reserves).toBe(RESERVE_TRIES + 1);
+    expect(calls.slice(calls.indexOf("create:agentGrant"))).toEqual([
+      "create:agentGrant",
+      "findOne:jwk",
+      "create:oauthToken",
+      "findOne:agentGrant",
+      "update:agentGrant",
+      "delete:oauthToken",
+    ]);
+    expect(calls.length).toBe(49);
+    expect(calls.length).toBeLessThanOrEqual(50);
+    const ended = (await grants(h)).find((r) => r.parentId === parentId);
+    expect(ended?.endReason).toBe("user");
+  });
+});
+
+describe("the agents.delegate event of a refusal, and the act claim (plan 14a Task 5 fix round 1)", () => {
+  it("a refused delegation emits one agents.delegate with outcome failure and its code, and no purpose, name, or token", async () => {
+    const { h, c, u } = await rootWorld();
+    const root = await tokens(
+      await h.auth.handle(delegatePost(c, u.access_token, { budget: '{"units":5}' })),
+    );
+    await h.auth.handle(
+      delegatePost(c, u.access_token, {
+        scope: "admin",
+        purpose: "file taxes",
+        agent_name: "taxbot",
+      }),
+    );
+    await h.auth.handle(
+      delegatePost(c, root.access_token, { budget: '{"units":6}', purpose: "file taxes" }),
+    );
+    await h.auth.handle(delegatePost(c, "x"));
+    const events = await h.events();
+    const failures = events
+      .filter((e) => e.name === "agents.delegate" && e.outcome === "failure")
+      .map(({ clientRef, depth, outcome, code }) => ({ clientRef, depth, outcome, code }));
+    expect(failures).toEqual([
+      { clientRef: c.id, depth: 1, outcome: "failure", code: "invalid_scope" },
+      { clientRef: c.id, depth: 2, outcome: "failure", code: "invalid_request" },
+      { clientRef: c.id, depth: undefined, outcome: "failure", code: "invalid_request" },
+    ]);
+    for (const e of events.filter((x) => x.name === "agents.delegate"))
+      expect(e.rejected).toBeUndefined();
+    const text = JSON.stringify(events);
+    for (const secret of ["file taxes", "taxbot", u.access_token, root.access_token])
+      expect(text).not.toContain(secret);
+  });
+
+  it("actOf reads the chain of a grant as the token of the grant states it", async () => {
+    const { h, c, u } = await rootWorld();
+    const one = await delegated(h, c, u.access_token);
+    const two = await delegated(h, c, one.access_token);
+    const three = await delegated(h, c, two.access_token);
+    const { actOf } = await engine();
+    const row = await grantOf(h, gidOf(three));
+    expect(await actOf(h.config, row)).toEqual(claimsOf(three.access_token).act);
+    expect(await actOf(h.config, await grantOf(h, gidOf(one)))).toEqual({
+      sub: gidOf(one),
+      client_id: c.id,
+    });
+  });
 });
 
 // The lists of the base commit c56b3cd1c, measured by this test before the change (plan 14a Task 5).
@@ -1273,10 +1432,9 @@ const PLAIN_DEVICE_CALLS = [
   "findOne:jwk",
 ];
 const ROOT_CALLS = [
-  // The client auth, then resolveAccessToken: the key, the client, the user.
+  // The client auth, then resolveAccessToken: the key and the user. The client row of the auth serves it (T5-R1).
   "findOne:oauthClient",
   "findOne:jwk",
-  "findOne:oauthClient",
   "findOne:user",
   // revokedFor at iat, the consent, and the count of the live roots.
   "findMany:verification",
@@ -1295,13 +1453,12 @@ const ROOT_CALLS = [
 const CHILD_CALLS = [
   "findOne:oauthClient",
   "findOne:jwk",
-  "findOne:oauthClient",
   "findOne:user",
   // The parent, revokedFor at the parent's start, and the refresh family of the root (R21).
   "findOne:agentGrant",
   "findMany:verification",
   "findOne:oauthToken",
-  // One reserve try that wins. 20 lost tries are 40 calls here (agent-budget.ts).
+  // One reserve try that wins. Each lost try adds 2 calls (RESERVE_TRIES, agent-budget.ts).
   "update:agentGrant",
   "create:agentGrant",
   "findOne:jwk",

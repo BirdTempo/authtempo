@@ -6,6 +6,7 @@ import { hasRefusedChar } from "../primitives/text.js";
 import { clientRef } from "../redact.js";
 import {
   AGENT_CHILDREN_MAX,
+  AGENT_DEPTH_MAX,
   AGENT_NAME_MAX,
   AGENT_PURPOSE_MAX,
   AGENT_ROOTS_MAX,
@@ -114,7 +115,25 @@ interface Subject {
   /** The scopes that a new grant may take. */
   scopes: string[];
   iat: Date;
+  /** The `sub` of the token: the user id, or the pairwise subject of this client. */
+  sub: string;
   parent: AgentGrantRow | null;
+  /** The verified `act` claim of a grant token: the chain of `parent`. Null for a user token. */
+  act: ActClaim | null;
+}
+
+/**
+ * The `act` claim of a verified token, or null for a value of another shape.
+ * Each level is `{ sub, client_id }` and an optional nested `act`, at most
+ * `AGENT_DEPTH_MAX` levels.
+ */
+function actClaim(value: unknown, levels = AGENT_DEPTH_MAX): ActClaim | null {
+  if (levels < 1 || typeof value !== "object" || value === null) return null;
+  const { sub, client_id, act } = value as Record<string, unknown>;
+  if (typeof sub !== "string" || typeof client_id !== "string") return null;
+  if (act === undefined) return { sub, client_id };
+  const inner = actClaim(act, levels - 1);
+  return inner === null ? null : { sub, client_id, act: inner };
 }
 
 /** 1 to `max` UTF-16 units, with no character of `hasRefusedChar`, and no U+FFFD. */
@@ -215,7 +234,8 @@ async function subjectOf(
   client: AuthedClient,
   token: string,
 ): Promise<Subject | null> {
-  const r = await resolveAccessToken(config, token);
+  // The client row of the auth serves the resolve, so it is not read again (T5-R1).
+  const r = await resolveAccessToken(config, token, client.client);
   if (r?.kind !== "oauth" || r.access.clientId !== client.client.id) return null;
   // The payload of the token that verified above: the same bytes, so no second check of the signature.
   const p = decodeJws(token)?.payload;
@@ -227,7 +247,7 @@ async function subjectOf(
   if (p.gid === undefined) {
     if (await revokedFor(config, user, { createdAt: iat })) return null;
     if (!(await consentStands(config, user.id, client.client.id, access.scopes, iat))) return null;
-    return { user, access, scopes: access.scopes, iat, parent: null };
+    return { user, access, scopes: access.scopes, iat, sub: r.subject, parent: null, act: null };
   }
   if (typeof p.gid !== "string") return null;
   const parent = await config.storage.findOne("agentGrant", [
@@ -241,6 +261,10 @@ async function subjectOf(
     !grantLive(parent, config.clock.now())
   )
     return null;
+  // The verified `act` of the token is the chain of the parent, as `actOf` reads it.
+  // It serves in place of that read (T5-R1). The outer actor must be the parent.
+  const act = actClaim(p.act);
+  if (act === null || act.sub !== parent.id || act.client_id !== parent.clientId) return null;
   // The grant began at its row. A deactivate after that ended the whole tree.
   if (await revokedFor(config, user, { createdAt: parent.createdAt })) return null;
   return {
@@ -248,7 +272,9 @@ async function subjectOf(
     access,
     scopes: access.scopes.filter((s) => parent.scopes.includes(s)),
     iat,
+    sub: r.subject,
     parent,
+    act,
   };
 }
 
@@ -257,7 +283,9 @@ async function subjectOf(
  * actor, with the chain of the grants above it nested inside, the root
  * innermost. One read of the rows of `path` above the row; none for a root.
  * A row that the read does not find leaves its link out: a deleted grant
- * took each grant below it with it.
+ * took each grant below it with it. The delegation reads the chain from the
+ * verified token of the parent in place of this read (T5-R1); the refresh of
+ * a grant (Task 8) has no such token and reads it here.
  */
 export async function actOf(config: ResolvedConfig, row: AgentGrantRow): Promise<ActClaim> {
   const above = row.path.split("/").filter((id) => id.length > 0 && id !== row.id);
@@ -366,10 +394,34 @@ async function standsAfterInsert(
  * key. A bound subject token, or a bound parent, gives no unbound grant and
  * no grant of another key: the proof must be of that key, else
  * `invalid_dpop_proof`. The rules D1 to D3 come with Task 6.
+ *
+ * Each answer emits one `agents.delegate`: `outcome` `success`, or `failure`
+ * with the `code` of the refusal. `depth` is there once the subject is known.
+ * No event holds a purpose, an agent name, or a token. An error of a store
+ * call emits none; the `request` event holds it.
  */
 export async function delegate(
   config: ResolvedConfig,
   input: { client: AuthedClient; form: URLSearchParams; dpop: DpopBinding | null },
+): Promise<OAuthResult<TokenAnswer>> {
+  if (config.agents === null) return oauthFail("unsupported_grant_type");
+  const note: { depth: number | null } = { depth: null };
+  const r = await delegateSteps(config, input, note);
+  config.observe.emit({
+    name: "agents.delegate",
+    clientRef: await clientRef(input.client.client.id),
+    ...(note.depth !== null ? { depth: note.depth } : {}),
+    outcome: r.ok ? "success" : "failure",
+    ...(r.ok ? {} : { code: r.error }),
+  });
+  return r;
+}
+
+/** The steps of `delegate`. `note.depth` gets the depth of the new grant once the subject is known. */
+async function delegateSteps(
+  config: ResolvedConfig,
+  input: { client: AuthedClient; form: URLSearchParams; dpop: DpopBinding | null },
+  note: { depth: number | null },
 ): Promise<OAuthResult<TokenAnswer>> {
   const agents = config.agents;
   if (agents === null) return oauthFail("unsupported_grant_type");
@@ -383,6 +435,8 @@ export async function delegate(
   if (subject === null) return oauthFail("invalid_request");
   const { parent, access } = subject;
   const now = config.clock.now();
+  const depth = parent === null ? 1 : parent.depth + 1;
+  note.depth = depth;
 
   if (a.scopes.some((s) => !subject.scopes.includes(s))) return oauthFail("invalid_scope");
   if (a.resource !== null && a.resource !== access.resource) return oauthFail("invalid_target");
@@ -411,7 +465,6 @@ export async function delegate(
   const units = a.budget?.units ?? null;
 
   // The caps (review line 5).
-  const depth = parent === null ? 1 : parent.depth + 1;
   if (depth > agents.maxDepth) return oauthFail("invalid_request");
   if (parent !== null && parent.children >= AGENT_CHILDREN_MAX) return oauthFail("invalid_request");
   if (
@@ -424,7 +477,7 @@ export async function delegate(
   for (const bound of [access.dpopJkt, parent?.dpopJkt ?? null])
     if (bound !== null && input.dpop?.jkt !== bound) return oauthFail("invalid_dpop_proof");
 
-  const parentAct = parent === null ? null : await actOf(config, parent);
+  const parentAct = subject.act;
   // R21: a refresh token only when the client refreshes and the root had offline_access.
   // A root had it when it got a refresh family; a root of a short life has none.
   const refresh =
@@ -481,15 +534,10 @@ export async function delegate(
     row,
     act,
     refresh,
+    sub: subject.sub,
     dpop: input.dpop,
   });
   if (!issued.ok) return issued;
   if (!(await standsAfterInsert(config, row, subject, now))) return oauthFail("invalid_request");
-  config.observe.emit({
-    name: "agents.delegate",
-    clientRef: await clientRef(client.id),
-    depth,
-    outcome: "success",
-  });
   return issued;
 }

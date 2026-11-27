@@ -68,7 +68,7 @@ Each event has these fields too:
 | `oauth.authorize` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code` | An authorization request gives a code, or is refused. |
 | `oauth.token` | info | `grant: enum`, `clientRef: clientRef`, `outcome: enum`, `code?: code` | The token endpoint gives tokens for a grant, or refuses it. |
 | `oauth.revoke` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code` | A token of a client is revoked. |
-| `agents.delegate` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code`, `depth: count` | A client changes its access into a narrower agent grant at the token endpoint. `depth` is 1 for a grant below the user grant. The event holds no purpose, no agent name, and no token. |
+| `agents.delegate` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code`, `depth?: count` | A client asks for a narrower agent grant at the token endpoint, and gets it or a refusal. A refusal has `code`. `depth` is 1 for a grant below the user grant, and a refusal before the read of the subject token has no `depth`. The event holds no purpose, no agent name, and no token. |
 | `agents.end` | info | `reason: enum`, `count: count` | Agent grants end. `count` is the count of grants that the update ended. |
 | `oauth.client_register` | info | `clientRef?: clientRef`, `outcome: enum`, `code?: code` | An OAuth client is registered, or its registration is refused. |
 | `organization.change` | info | `action: enum`, `organizationId: id` | An `after` hook point of the organizations runs. `action` is the point without `after`. |
