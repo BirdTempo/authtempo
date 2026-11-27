@@ -1,6 +1,6 @@
 import { newId } from "../primitives/ids.js";
 import { AGENT_GRANT_PREFIX, type AgentEndReason, type AgentGrantRow } from "../schema.js";
-import { IN_CHUNK } from "../storage/batch.js";
+import { IN_CHUNK, listChunks } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
 
 /**
@@ -13,9 +13,9 @@ import type { StorageAdapter } from "../storage/port.js";
 export type { AgentEndReason };
 
 /**
- * The most rows of one read of `deleteTreesOf`. The root ids of one page
- * bind as one `in` list, so the page is `IN_CHUNK`: the D1 bound of
- * parameters per query.
+ * The most rows of one read of `deleteTreesOf`: 50, as `IN_CHUNK`. The page
+ * keeps one read small. The bound of an `in` list does not set it: the port
+ * takes a list of up to `LIST_MAX` values in one statement (port.ts, list rule).
  */
 export const AGENT_DELETE_PAGE = IN_CHUNK;
 
@@ -96,10 +96,10 @@ export function endTreesOf(
  *
  * The reads are pages of `AGENT_DELETE_PAGE` rows by `id`. A page costs one
  * read, one delete of its trees, one delete for each subtree top, and one
- * delete of refresh rows for each `IN_CHUNK` deleted grants. A page with
- * fewer rows than the page size is the last. So a client with N trees of
- * one row and no subtree costs 3 * (floor(N / 50) + 1) calls, less 2 when
- * N is a multiple of 50.
+ * delete of refresh rows for each `LIST_MAX` deleted grants. A page with
+ * fewer rows than the page size is the last. So a client with N trees, no
+ * subtree, and at most 2000 deleted grants per page costs
+ * 3 * (floor(N / 50) + 1) calls, less 2 when N is a multiple of 50.
  */
 export async function deleteTreesOf(
   tx: StorageAdapter,
@@ -144,10 +144,10 @@ export async function deleteTreesOf(
         { field: "path", op: "startsWith", value: top.path },
       ]))
         ids.push(row.id);
-    for (let i = 0; i < ids.length; i += IN_CHUNK)
-      await tx.delete("oauthToken", [
-        { field: "grantId", op: "in", value: ids.slice(i, i + IN_CHUNK) },
-      ]);
+    // The lists of `listChunks`: at most `LIST_MAX` ids and `LIST_BYTES_MAX`
+    // bytes each, so each list is one statement on every store (port.ts, list rule).
+    for (const list of listChunks(ids))
+      await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: list }]);
 
     if (page.length < AGENT_DELETE_PAGE) return;
   }

@@ -9,8 +9,8 @@ import {
   grantLive,
 } from "../src/engine/agent-grants.js";
 import { idTime } from "../src/primitives/ids.js";
-import type { AgentGrantRow } from "../src/schema.js";
-import { IN_CHUNK } from "../src/storage/batch.js";
+import { AGENT_CHILDREN_MAX, type AgentGrantRow } from "../src/schema.js";
+import { IN_CHUNK, LIST_MAX } from "../src/storage/batch.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 
@@ -28,7 +28,7 @@ function grant(
   over: Partial<Omit<AgentGrantRow, "rootClientId">> = {},
 ): AgentGrantRow {
   const clientId = over.clientId ?? parent?.clientId ?? "cl_C";
-  return {
+  const row: AgentGrantRow = {
     id,
     rootId: parent?.rootId ?? id,
     parentId: parent?.id ?? null,
@@ -55,6 +55,34 @@ function grant(
     updatedAt: now,
     ...over,
   };
+  // A delegation counts in its parent, as `reserveUnits` counts it.
+  if (parent !== null) parent.children += 1;
+  return row;
+}
+
+/**
+ * A tree of three levels, in the limits of the product: at most
+ * `AGENT_CHILDREN_MAX` children per grant. The root id is `ag_0<tag>`, and
+ * the other ids start with `ag_1`, so the roots of many trees sort first.
+ */
+function tree(rootId: string, kids: number, grandkids: number): AgentGrantRow[] {
+  expect(Math.max(kids, grandkids)).toBeLessThanOrEqual(AGENT_CHILDREN_MAX);
+  const tag = rootId.slice("ag_0".length);
+  const root = grant(rootId, null);
+  const rows = [root];
+  for (let k = 0; k < kids; k++) {
+    const kid = grant(`ag_1${tag}_${k}`, root);
+    rows.push(kid);
+    for (let g = 0; g < grandkids; g++) rows.push(grant(`ag_1${tag}_${k}_${g}`, kid));
+  }
+  return rows;
+}
+
+/** The length of the id list of each refresh delete. */
+function refreshLists(calls: { method: string; model: unknown; where: unknown }[]): number[] {
+  return calls
+    .filter((c) => c.method === "delete" && c.model === "oauthToken")
+    .map((c) => (c.where as { value: string[] }[])[0]?.value.length ?? 0);
 }
 
 async function seed(storage: StorageAdapter, rows: AgentGrantRow[]): Promise<void> {
@@ -65,21 +93,24 @@ async function read(storage: StorageAdapter, id: string): Promise<AgentGrantRow 
   return storage.findOne("agentGrant", [{ field: "id", op: "eq", value: id }]);
 }
 
-/** A refresh row of one grant, as `writeRefresh` writes it. */
-async function refresh(storage: StorageAdapter, id: string, grantId: string | null) {
+/**
+ * A refresh row, as `writeRefresh` writes it. The row of a grant has the
+ * user and the client of the grant. Null: a refresh row of a user's consent.
+ */
+async function refresh(storage: StorageAdapter, id: string, of: AgentGrantRow | null) {
   await storage.create("oauthToken", {
     id,
     tokenHash: `r-${id}`,
     familyId: `f-${id}`,
-    userId: "u1",
-    clientId: "cl_C",
+    userId: of?.userId ?? "u1",
+    clientId: of?.clientId ?? "cl_C",
     scopes: ["offline_access"],
     resource: "https://api.example.com/mcp",
     expiresAt: later,
     usedAt: null,
     parentId: null,
     dpopJkt: null,
-    grantId,
+    grantId: of?.id ?? null,
     createdAt: now,
     updatedAt: now,
   });
@@ -250,10 +281,10 @@ describe("deleteTreesOf", () => {
     const es = grant("ag_ES", er, { clientId: "cl_C" });
     const es1 = grant("ag_ES1", es, { clientId: "cl_G" });
     await seed(storage, [cr, cr1, cr2, er, eb, es, es1]);
-    await refresh(storage, "t_CR", "ag_CR");
-    await refresh(storage, "t_CR2", "ag_CR2");
-    await refresh(storage, "t_ES1", "ag_ES1");
-    await refresh(storage, "t_ER", "ag_ER");
+    await refresh(storage, "t_CR", cr);
+    await refresh(storage, "t_CR2", cr2);
+    await refresh(storage, "t_ES1", es1);
+    await refresh(storage, "t_ER", er);
     await refresh(storage, "t_plain", null);
 
     await storage.transaction((tx) => deleteTreesOf(tx, { clientId: "cl_C" }));
@@ -271,8 +302,8 @@ describe("deleteTreesOf", () => {
     );
     const other = grant("ag_OTHER", null, { clientId: "cl_E" });
     await seed(storage, [...roots, other]);
-    for (const root of roots) await refresh(storage, `t_${root.id}`, root.id);
-    await refresh(storage, "t_other", other.id);
+    for (const root of roots) await refresh(storage, `t_${root.id}`, root);
+    await refresh(storage, "t_other", other);
 
     const sent = await storage.transaction(async (tx) => {
       const before = tx.statementsSent?.() ?? 0;
@@ -288,30 +319,35 @@ describe("deleteTreesOf", () => {
     expect(tokens.map((t) => t.id)).toEqual(["t_other"]);
   });
 
-  it("deletes the refresh rows in chunks of IN_CHUNK ids", async () => {
+  it("deletes the refresh rows of a page with more grants than IN_CHUNK in one call", async () => {
     const memory = createMemoryAdapter();
-    const root = grant("ag_R", null);
-    const kids = Array.from({ length: IN_CHUNK }, (_, i) =>
-      grant(`ag_K${String(i).padStart(3, "0")}`, root),
-    );
-    await seed(memory, [root, ...kids]);
-    for (const row of [root, ...kids]) await refresh(memory, `t_${row.id}`, row.id);
+    const rows = tree("ag_0T", 3, 19);
+    expect(rows.length).toBeGreaterThan(IN_CHUNK);
+    await seed(memory, rows);
+    for (const row of rows) await refresh(memory, `t_${row.id}`, row);
     const { storage, calls } = recording(memory);
 
     await deleteTreesOf(storage, { clientId: "cl_C" });
 
-    const lists = calls
-      .filter((c) => c.method === "delete" && c.model === "oauthToken")
-      .map((c) => (c.where as { value: string[] }[])[0]?.value.length);
-    expect(lists).toEqual([IN_CHUNK, 1]);
+    expect(refreshLists(calls)).toEqual([rows.length]);
     // The first page is full, so one more read finds the end.
-    expect(calls.map((c) => c.method)).toEqual([
-      "findMany",
-      "deleteRows",
-      "delete",
-      "delete",
-      "findMany",
-    ]);
+    expect(calls.map((c) => c.method)).toEqual(["findMany", "deleteRows", "delete", "findMany"]);
+    expect(await memory.findMany("oauthToken", [])).toEqual([]);
+    expect(await memory.findMany("agentGrant", [])).toEqual([]);
+  });
+
+  it("splits the refresh delete of a page at LIST_MAX ids", async () => {
+    const memory = createMemoryAdapter();
+    // Five trees of 421 rows. The five roots sort first, so the first page holds them all.
+    const rows = ["A", "B", "C", "D", "E"].flatMap((t) => tree(`ag_0${t}`, 20, 20));
+    expect(rows.length).toBeGreaterThan(LIST_MAX);
+    await seed(memory, rows);
+    for (const row of rows) await refresh(memory, `t_${row.id}`, row);
+    const { storage, calls } = recording(memory);
+
+    await deleteTreesOf(storage, { clientId: "cl_C" });
+
+    expect(refreshLists(calls)).toEqual([LIST_MAX, rows.length - LIST_MAX]);
     expect(await memory.findMany("oauthToken", [])).toEqual([]);
     expect(await memory.findMany("agentGrant", [])).toEqual([]);
   });
