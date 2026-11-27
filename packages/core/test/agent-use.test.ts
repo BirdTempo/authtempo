@@ -387,6 +387,8 @@ describe("the use check in process (plan 14a Task 9)", () => {
       { units: -1 },
       { units: 1.5 },
       { units: 2_147_483_648 },
+      { units: Number.NaN },
+      { units: "1" },
       { tool: "" },
       { tool: "a".repeat(129) },
       { tool: "a\u0007" },

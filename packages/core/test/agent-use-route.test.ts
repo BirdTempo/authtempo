@@ -177,6 +177,8 @@ describe("the use route (plan 14a Task 9)", () => {
       asked(token, { units: "" }),
       asked(token, { units: "-1" }),
       asked(token, { units: "2147483648" }),
+      asked(token, { units: "NaN" }),
+      asked(token, { units: "Infinity" }),
       `${new URLSearchParams(asked(token)).toString()}&units=1&units=2`,
       `${new URLSearchParams(asked(token)).toString()}&tool=other`,
     ];
@@ -260,9 +262,11 @@ describe("the use route (plan 14a Task 9)", () => {
       await h.auth.handle(usePost(asked(t.access_token), { authorization: rs.auth })),
     );
     expect([r.status, r.body]).toEqual([200, deny("invalid_token")]);
-    // Task 10 deletes the grants of a deleted client. Until it lands, the row stays unspent.
-    const row = await h.storage.findOne("agentGrant", [{ field: "id", op: "eq", value: gid }]);
-    if (row) expect(row.unitsLeft).toBe(10);
+    // The delete took the tree of C (plan 14a Task 10), so no row is left that a use could spend.
+    // agent-grants-adversarial.test.ts holds a delete that stops with the row ended and unspent.
+    expect(
+      await h.storage.findOne("agentGrant", [{ field: "id", op: "eq", value: gid }]),
+    ).toBeNull();
   });
 
   it("two uses at one time on one unit through the route: one allow, one budget_exhausted", async () => {

@@ -920,12 +920,16 @@ describe("the built-in scope delegate (plan 14a Task 7)", () => {
 });
 
 describe("the storage calls of a grant for another client (ruling T5-R1)", () => {
-  it("the worst delegation to another client sends at most 50 storage calls, the check after the insert inside them", async () => {
-    // The deepest child: maxDepth at its top, a subject at maxDepth minus 1, a
-    // pairwise private_key_jwt caller that writes lastSeenAt, a DPoP proof, a
-    // pairwise target B with no subject row yet, RESERVE_TRIES - 1 lost tries,
-    // and a delete of B after the insert (fix round 1, M1). A parent end after
-    // the insert costs one call less: the end of the parent stops the check first.
+  /**
+   * The deepest child: maxDepth at its top, a subject at maxDepth minus 1, a
+   * pairwise private_key_jwt caller that writes lastSeenAt, a DPoP proof, a
+   * pairwise target B with no subject row yet, and RESERVE_TRIES - 1 lost
+   * tries. `afterInsert` runs after the insert of the grant row. Answers the
+   * response, each storage call, and the count of lost tries.
+   */
+  async function worstOther(
+    afterInsert: (w: { h: World; b: Client; parentId: string }) => Promise<void>,
+  ) {
     const h = world({ agents: { maxDepth: AGENT_DEPTH_MAX } });
     const { u, step } = await keyClientWorld(h);
     const b = await clientOf(h, {
@@ -949,8 +953,7 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
       });
     };
     h.hooks.afterCreate = async (model) => {
-      if (model !== "agentGrant") return;
-      await h.storage.delete("oauthClient", [{ field: "id", op: "eq", value: b.id }]);
+      if (model === "agentGrant") await afterInsert({ h, b, parentId });
     };
     h.hooks.calls = [];
     const res = await step(child.access_token, '{"units":1}', {
@@ -959,6 +962,79 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
     });
     const calls = h.hooks.calls;
     h.hooks.calls = null;
+    return { h, b, parentId, res, calls, lost };
+  }
+
+  /** The calls before the insert of the worst delegation: 14, then the reserve of RESERVE_TRIES tries. */
+  const BEFORE_INSERT = () => [
+    // The client auth of private_key_jwt: the client, its lastSeenAt, and the jti of the assertion.
+    "findOne:oauthClient",
+    "update:oauthClient",
+    "create:verification",
+    // The jti of the DPoP proof, spent at the route.
+    "create:verification",
+    // resolveAccessToken: the key, the pairwise subject of C, the user, and the grant of the token.
+    "findOne:jwk",
+    "findOne:oauthSubject",
+    "findOne:user",
+    "findOne:agentGrant",
+    // revokedFor at the parent's start.
+    "findMany:verification",
+    // Task 7: the client B and the consent of the user and C for delegate.
+    "findOne:oauthClient",
+    "findOne:oauthConsent",
+    // The refresh family of the root (R21).
+    "findOne:oauthToken",
+    // Task 7: the pairwise subject of B, new.
+    "findOne:oauthSubject",
+    "create:oauthSubject",
+    // RESERVE_TRIES - 1 lost tries (an update and a read again each), then a try that wins.
+    ...Array.from({ length: RESERVE_TRIES - 1 }, () => [
+      "update:agentGrant",
+      "findOne:agentGrant",
+    ]).flat(),
+    "update:agentGrant",
+  ];
+
+  it("P7: the worst delegation to another client with a parent end after the insert sends 39 calls: the end of the parent stops the check before the read of B", async () => {
+    const { h, b, parentId, res, calls, lost } = await worstOther(async ({ h, parentId }) => {
+      await h.storage.update("agentGrant", [{ field: "id", op: "eq", value: parentId }], {
+        endedAt: h.clock.now(),
+        endReason: "user",
+        endedBy: "u",
+      });
+    });
+    expect(lost).toBe(RESERVE_TRIES - 1);
+    expect(await answer(res)).toEqual(refused("invalid_request"));
+    expect(calls).toEqual([
+      ...BEFORE_INSERT(),
+      // The insert, the signing key, the refresh row of B.
+      "create:agentGrant",
+      "findOne:jwk",
+      "create:oauthToken",
+      // The parent again (ended), the end of the own row, and the delete of its refresh rows.
+      "findOne:agentGrant",
+      "update:agentGrant",
+      "delete:oauthToken",
+    ]);
+    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 6 after it: 39, one less than the
+    // delete of B (ruling T15-R5). The bound of 40 holds both branches.
+    expect(calls.length).toBe(39);
+    expect(calls.length).toBeLessThanOrEqual(40);
+    // The own row ends with the reason of the parent, and no refresh row of B stays.
+    const [own] = (await grants(h)).filter((r) => r.parentId === parentId);
+    expect(own).toMatchObject({ clientId: b.id, endReason: "user", endedBy: "u" });
+    expect(
+      await h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: b.id }]),
+    ).toEqual([]);
+  });
+
+  it("the worst delegation to another client sends at most 50 storage calls, the check after the insert inside them", async () => {
+    // The deepest child of `worstOther`, and a delete of B after the insert (fix round 1, M1).
+    // A parent end after the insert costs one call less (the row P7 above).
+    const { h, b, parentId, res, calls, lost } = await worstOther(async ({ h, b }) => {
+      await h.storage.delete("oauthClient", [{ field: "id", op: "eq", value: b.id }]);
+    });
     expect(lost).toBe(RESERVE_TRIES - 1);
     expect(await answer(res)).toEqual(refused("invalid_request"));
     const reserve = Array.from({ length: RESERVE_TRIES - 1 }, () => [

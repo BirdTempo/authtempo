@@ -1856,6 +1856,146 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
   });
 });
 
+describe("the steps of a client delete around its transaction (P10)", () => {
+  /**
+   * A view of `storage` for one client delete. `inTx` runs one time at the
+   * client row delete in the transaction, before it: a rival write inside
+   * the transaction. After that transaction commits, `atCleanup` runs one
+   * time before the first grant step of `deleteGrantsOf`: its refresh row
+   * delete by `clientId` or its held read, whichever comes first. So it runs
+   * after `endFamilies`, which reads the refresh rows of the client again.
+   * Each call `stop` after the commit throws, as D1 at its query limit.
+   */
+  function deleteView(
+    storage: StorageAdapter,
+    hooks: {
+      inTx?: (() => Promise<unknown>) | undefined;
+      atCleanup?: (() => Promise<unknown>) | undefined;
+      stop?: string;
+    },
+  ): StorageAdapter {
+    let committed = false;
+    const view = (st: StorageAdapter, inTransaction: boolean): StorageAdapter =>
+      new Proxy(st, {
+        get(target, key, receiver) {
+          const value = Reflect.get(target, key, receiver) as unknown;
+          if (typeof value !== "function") return value;
+          if (key === "transaction")
+            return async (fn: (tx: StorageAdapter) => Promise<unknown>) => {
+              let held = false;
+              const out = await (value as (f: typeof fn) => Promise<unknown>).call(target, (tx) =>
+                fn(
+                  new Proxy(view(tx, true), {
+                    get(t, k, r) {
+                      const v = Reflect.get(t, k, r) as unknown;
+                      if (k !== "delete" || typeof v !== "function") return v;
+                      return async (model: string, ...rest: unknown[]) => {
+                        if (model === "oauthClient") {
+                          held = true;
+                          const run = hooks.inTx;
+                          hooks.inTx = undefined;
+                          await run?.();
+                        }
+                        return (v as (...a: unknown[]) => unknown).call(t, model, ...rest);
+                      };
+                    },
+                  }),
+                ),
+              );
+              if (held) committed = true;
+              return out;
+            };
+          return async (...args: unknown[]) => {
+            const call = `${String(key)}:${String(args[0])}`;
+            if (committed && !inTransaction) {
+              const where = (args[1] ?? []) as { field: string }[];
+              const cleanup =
+                call === "findMany:agentGrant" ||
+                (call === "delete:oauthToken" && where.some((w) => w.field === "clientId"));
+              if (cleanup && hooks.atCleanup) {
+                const run = hooks.atCleanup;
+                hooks.atCleanup = undefined;
+                await run();
+              }
+              if (call === hooks.stop)
+                throw new Error("D1: too many API requests by single worker invocation");
+            }
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      }) as StorageAdapter;
+    return view(storage, false);
+  }
+
+  it("P10: a root of C that a rival writes inside the delete transaction ends there, with its own agents.end", async () => {
+    const s = await scene();
+    let late: AgentGrantRow | null = null;
+    const storage = deleteView(s.h.storage, {
+      inTx: async () => {
+        late = await seedGrant(s.h.storage, s.h.clock.now(), {
+          parent: null,
+          userId: s.v.user.id,
+          clientId: s.c.id,
+          refresh: false,
+        });
+      },
+    });
+    expect(await deleteClient({ ...s.h.config, storage }, { clientId: s.c.id })).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
+    expect(late).not.toBeNull();
+    // The tree update before the transaction (3), the held page (1), and the transaction (1).
+    expect((await s.h.ends()).map((e) => [e.reason, e.count])).toEqual([
+      ["operator", 3],
+      ["operator", 1],
+      ["operator", 1],
+    ]);
+    expect(
+      await s.h.storage.findMany("agentGrant", [
+        { field: "rootClientId", op: "eq", value: s.c.id },
+      ]),
+    ).toEqual([]);
+  });
+
+  it("P10: the refresh row delete comes before the second held loop: a stop at the held read leaves no refresh row of C that a request in flight wrote", async () => {
+    const s = await scene();
+    const storage = deleteView(s.h.storage, {
+      // A code exchange in flight: it read the consent before the delete, and its
+      // refresh row of a new family commits after endFamilies read the client again.
+      atCleanup: async () => {
+        const now = s.h.clock.now();
+        await s.h.storage.create("oauthToken", {
+          id: "t-in-flight",
+          tokenHash: await sha256Hex(randomBase64Url(32)),
+          familyId: "f-in-flight",
+          userId: s.v.user.id,
+          clientId: s.c.id,
+          scopes: ["read"],
+          resource: RESOURCE,
+          expiresAt: new Date(now.getTime() + DAY_MS),
+          usedAt: null,
+          parentId: null,
+          dpopJkt: null,
+          grantId: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+      },
+      stop: "findMany:agentGrant",
+    });
+    await expect(deleteClient({ ...s.h.config, storage }, { clientId: s.c.id })).rejects.toThrow(
+      "D1",
+    );
+    expect(
+      await s.h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: s.c.id }]),
+    ).toEqual([]);
+    expect(
+      await s.h.storage.findMany("oauthClient", [{ field: "id", op: "eq", value: s.c.id }]),
+    ).toEqual([]);
+  });
+});
+
 /** A view of `storage` that throws at its call `n + 1`, as D1 at its query limit, with no undo of what committed. */
 function stopAt(storage: StorageAdapter, n: number): StorageAdapter {
   let sent = 0;
