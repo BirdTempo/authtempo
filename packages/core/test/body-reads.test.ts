@@ -75,7 +75,7 @@ const OTHER_ALLOWED: readonly {
     file: "src/mcp.ts",
     read: "request.body",
     count: 1,
-    why: "bodyBytes: the guard reads the JSON-RPC body of an agent token one time, with the cap AGENT_BODY_MAX_BYTES (plan 14a)",
+    why: "the agent gate of requireMcpAuth: it reads the body of an agent token one time, and bodyBytes caps it at AGENT_BODY_MAX_BYTES (plan 14a)",
   },
 ];
 

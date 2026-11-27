@@ -229,15 +229,16 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
 }
 
 /**
- * The body bytes of a request, or null for a body above
+ * The bytes of the request body `body`, or null for a body above
  * `AGENT_BODY_MAX_BYTES` or a read that failed. A `content-length` above
  * the cap refuses before the read. The read counts each chunk and stops at
  * the first byte above the cap, so a chunked body is never held whole.
  */
-async function bodyBytes(request: Request): Promise<Uint8Array<ArrayBuffer> | null> {
-  // The one raw read of a request body in this package (core's test/body-reads.test.ts).
-  const body = request.body;
-  const length = request.headers.get("content-length");
+async function bodyBytes(
+  headers: Headers,
+  body: ReadableStream<Uint8Array> | null,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const length = headers.get("content-length");
   if (length !== null && /^[0-9]+$/.test(length) && Number(length) > AGENT_BODY_MAX_BYTES) {
     await body?.cancel().catch(() => {});
     return null;
@@ -321,7 +322,9 @@ function readMessage(bytes: Uint8Array): { method: string; name: unknown } | nul
  * The HTTP methods of an agent token that carry no tool call, so the
  * handler runs with no use check (ruling T12-R3). POST takes the body rule.
  * Each other method is a deny: a handler that ignores the HTTP method must
- * not run a tool call of a PUT body with no use check.
+ * not run a tool call of a PUT body with no use check. For the same reason,
+ * one of these methods with a body that is not empty is a deny too (ruling
+ * T12-R6): a Fetch `Request` can carry a body on DELETE and OPTIONS.
  */
 const NO_CALL_METHODS: readonly string[] = ["GET", "HEAD", "DELETE", "OPTIONS"];
 
@@ -331,14 +334,17 @@ const NO_CALL_METHODS: readonly string[] = ["GET", "HEAD", "DELETE", "OPTIONS"];
  * 2026-07-28, "Streamable HTTP", "Value Encoding" (read 2026-11-27): a name
  * that is not plain ASCII, or that has a space at an end, comes as
  * `=?base64?<Base64 of UTF-8>?=`, and a server MUST decode it before the
- * compare. The markers are case-sensitive.
+ * compare. The markers are case-sensitive. The decode keeps a leading BOM
+ * (`ignoreBOM`), so the value is the exact text of the bytes. A value
+ * shorter than the two markers holds no encoded text, so it is the literal
+ * name.
  */
 function headerName(value: string): string | null {
   if (!(value.startsWith("=?base64?") && value.endsWith("?=") && value.length >= 11)) return value;
   try {
     const binary = atob(value.slice(9, -2));
     const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
-    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
     return null;
   }
@@ -364,10 +370,15 @@ function headerName(value: string): string | null {
  * guard checks no name and asks no use check, and `Mcp-Method` must still
  * agree with the body. So a router that reads both headers sees the method
  * of the body.
+ *
+ * `Headers` joins two field lines of one name with ", ". No MCP method name
+ * holds a comma, so an `Mcp-Method` with a comma is a mismatch: a router
+ * that reads one of the lines could see `tools/call` where the guard saw
+ * another method.
  */
 function headersDiffer(request: Request, message: { method: string; name: unknown }): boolean {
   const method = request.headers.get("mcp-method");
-  if (method !== null && method !== message.method) return true;
+  if (method !== null && (method.includes(",") || method !== message.method)) return true;
   const name = request.headers.get("mcp-name");
   if (name === null || message.method !== "tools/call") return false;
   return headerName(name) !== message.name;
@@ -375,11 +386,16 @@ function headersDiffer(request: Request, message: { method: string; name: unknow
 
 /**
  * True for a body `method` that is not `tools/call` but reads as it after a
- * trim and a lower case (ruling T12-R3). A handler that folds the name would
- * run a tool call that the guard did not check.
+ * Unicode NFKC normalize, a trim, and a case change in either direction
+ * (ruling T12-R3). So `"Tools/Call"`, `"toolſ/call"` (U+017F), and
+ * `"ｔools/call"` (U+FF54) are near. A handler that folds the name would run
+ * a tool call that the guard did not check.
  */
-const nearToolCall = (method: string): boolean =>
-  method !== "tools/call" && method.trim().toLowerCase() === "tools/call";
+const nearToolCall = (method: string): boolean => {
+  if (method === "tools/call") return false;
+  const folded = method.normalize("NFKC").trim();
+  return folded.toLowerCase() === "tools/call" || folded.toUpperCase() === "TOOLS/CALL";
+};
 
 /**
  * The 403 of an agent token that the guard refuses. No `WWW-Authenticate`:
@@ -508,9 +524,19 @@ export function requireMcpAuth(
   const agentGate = async (request: Request, raw: unknown): Promise<Request | Response> => {
     // Rule 1 (R9): a route that lists no tool lists none for this token.
     if (tools === null) return agentDenied("tool_not_listed");
-    if (NO_CALL_METHODS.includes(request.method)) return request;
+    // The one raw read of a request body in this package (core's test/body-reads.test.ts).
+    const body = request.body;
+    if (NO_CALL_METHODS.includes(request.method)) {
+      if (body === null) return request;
+      // T12-R6: a body on such a method is a deny. A server adapter can give an empty
+      // stream to each DELETE, so an empty body is no body.
+      const empty = await bodyBytes(request.headers, body);
+      return empty?.byteLength === 0
+        ? new Request(request, { body: empty })
+        : agentDenied("unreadable_request");
+    }
     if (request.method !== "POST") return agentDenied("unreadable_request");
-    const bytes = await bodyBytes(request);
+    const bytes = await bodyBytes(request.headers, body);
     const message = bytes === null ? null : readMessage(bytes);
     if (bytes === null || message === null) return agentDenied("unreadable_request");
     if (nearToolCall(message.method) || headersDiffer(request, message))

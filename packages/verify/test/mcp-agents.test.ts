@@ -359,9 +359,11 @@ describe.each(["core", "verifier"] as const)(
         [callBody("search"), { "mcp-name": "drop" }],
         [callBody("search"), { "mcp-name": "Search" }],
         [callBody("search"), { "mcp-name": b64("drop") }],
-        // A sentinel that does not decode as Base64 of UTF-8.
-        [callBody("search"), { "mcp-name": "=?base64?!!?=" }],
-        [callBody("search"), { "mcp-name": "=?base64?/w==?=" }],
+        // A sentinel that does not decode as Base64 of UTF-8. Each body name equals what a
+        // weaker read gives: the literal text, or U+FFFD of a decode that is not fatal. That
+        // read would answer tool_not_listed after a match; the guard answers unreadable_request.
+        [callBody("=?base64?!!?="), { "mcp-name": "=?base64?!!?=" }],
+        [callBody("�"), { "mcp-name": "=?base64?/w==?=" }],
       ];
       for (const [body, headers] of mismatches)
         await expectDenied(await route(post(w.agent.token, body, headers)), "unreadable_request");
@@ -382,6 +384,90 @@ describe.each(["core", "verifier"] as const)(
         expect((await route(post(w.agent.token, body, headers))).status).toBe(200);
       expect(uses).toHaveLength(3);
       expect(r.seen).toHaveLength(6);
+    });
+
+    /** The guard with TOOLS, its use checks, and its handler record, for one source. */
+    const guarded = async () => {
+      const w = await world();
+      const { source, uses } = sourceOf(name, w);
+      const r = recorder();
+      const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+      return { t: w.agent.token, route, uses, r };
+    };
+
+    it("N1: two Mcp-Method lines that Headers joins with a comma answer 403", async () => {
+      const { t, route, uses, r } = await guarded();
+      const joined = new Headers({
+        authorization: `Bearer ${t}`,
+        "content-type": "application/json",
+      });
+      joined.append("mcp-method", "tools/list");
+      joined.append("mcp-method", "tools/call");
+      joined.set("mcp-name", "drop");
+      // The body method equals the joined text, so a compare of the joined value passes.
+      const body =
+        '{"jsonrpc":"2.0","id":1,"method":"tools/list, tools/call","params":{"name":"drop"}}';
+      await expectDenied(
+        await route(new Request(MCP, { method: "POST", headers: joined, body })),
+        "unreadable_request",
+      );
+      expect([r.seen, uses]).toEqual([[], []]);
+    });
+
+    it("N2: a sentinel Mcp-Name of a BOM and search is not the name search", async () => {
+      const { t, route, uses, r } = await guarded();
+      await expectDenied(
+        await route(post(t, callBody("search"), { "mcp-name": "=?base64?77u/c2VhcmNo?=" })),
+        "unreadable_request",
+      );
+      expect([r.seen, uses]).toEqual([[], []]);
+    });
+
+    it("N3 (T12-R6): a DELETE with a body answers 403; with no body or an empty stream it runs", async () => {
+      const { t, route, uses, r } = await guarded();
+      const del = (b?: BodyInit) =>
+        new Request(MCP, {
+          method: "DELETE",
+          headers: { authorization: `Bearer ${t}` },
+          ...(b === undefined ? {} : { body: b, duplex: "half" }),
+        } as RequestInit);
+      await expectDenied(await route(del(callBody("drop"))), "unreadable_request");
+      expect(r.seen).toEqual([]);
+      // A server adapter can give an empty stream to each DELETE: that is no body.
+      const empty = new ReadableStream<Uint8Array>({ start: (c) => c.close() });
+      expect((await route(del())).status).toBe(200);
+      expect((await route(del(empty))).status).toBe(200);
+      expect(r.seen.map((x) => [x.method, x.bytes.byteLength])).toEqual([
+        ["DELETE", 0],
+        ["DELETE", 0],
+      ]);
+      expect(uses).toEqual([]);
+    });
+
+    it("N4: a method that is tools/call after NFKC and a case change answers 403", async () => {
+      const { t, route, uses, r } = await guarded();
+      for (const method of ["toolſ/call", "ｔools/call", "TOOLſ/CALL"])
+        await expectDenied(
+          await route(post(t, JSON.stringify({ method, params: { name: "drop" } }))),
+          "unreadable_request",
+        );
+      expect([r.seen, uses]).toEqual([[], []]);
+    });
+
+    it("fix round 2: a value shorter than both sentinel markers is the literal name", async () => {
+      const w = await world();
+      const { source, uses } = sourceOf(name, w);
+      const r = recorder();
+      // A name that a client of the spec would Base64-encode; sent as is, it is still that name.
+      const short = "=?base64?=";
+      const route = requireMcpAuth(source, r.handler, {
+        resource: MCP,
+        tools: { [short]: { effect: "read" } },
+      });
+      expect(
+        (await route(post(w.agent.token, callBody(short), { "mcp-name": short }))).status,
+      ).toBe(200);
+      expect(uses).toEqual([{ tool: short, effect: "read", units: 1 }]);
     });
 
     it("M1: a plain token at a guard with tools: the guard reads no byte of the body", async () => {
