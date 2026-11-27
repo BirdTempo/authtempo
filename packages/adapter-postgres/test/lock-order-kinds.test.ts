@@ -1295,6 +1295,9 @@ const SITES: Record<string, readonly string[] | string> = {
   // and the Postgres schema has no foreign key, so its insert locks no other row.
   "invitations revokeInvitation": "one kind: the delete of the invitation row, then its audit row",
   "oauth-client-store deleteClient": "no kind: oauth rows only",
+  // Plan 14a Task 10 (ruling T10-R1): the tree deletes of the client after the commit of the
+  // client row and the fixed end. Refresh rows, then grant rows (CR16).
+  "oauth-client-store deleteClient #2": "no kind: the refresh rows of the trees, then the grants",
   "oauth-clients refreshCimdRow": "no kind: oauth rows only",
   "oauth-grants revokeGrant": "no kind: oauth rows only",
   "organization-tokens mintOrganizationToken": ["an organization token create"],
@@ -1370,6 +1373,8 @@ const SITES: Record<string, readonly string[] | string> = {
   "sweep sweepExpired": "one kind: ended session rows",
   // Plan 14a Task 13: the old agent grants. Their rows are of no kind of user-hold.ts.
   "sweep sweepAgentGrants": "no kind: the refresh rows of old agent grants, then the grant rows",
+  // Plan 14a Task 10 (ruling T10-R2): an idle client row, then the fixed end of its grants.
+  "sweep sweepClients": "no kind: the delete of an idle client row, then the end of its grants",
   // Ruling 78 of plan 12d: the rows of the solo organizations of an account delete. The test
   // "the sweep of the rest of a solo organization" below checks its kinds.
   "organization-rest sweepOrganizationRest":
@@ -1519,7 +1524,9 @@ describe("the transaction sites of the engine (ruling 51 of plan 12k)", () => {
     // organization token (revokeOrganizationToken) and the update of a role (updateRole):
     // 98 (2026-11-24). The revoke of all sessions (revokeAllSessions): 99 (2026-11-25).
     // Plan 14a Task 13 adds the sweep of old agent grants (sweepAgentGrants): 100 (2026-11-27).
-    expect(found.length).toBe(100);
+    // Plan 14a Task 10 adds the tree delete of a client (deleteClient #2) and the end of the
+    // grants of an idle client (sweepClients): 102 (2026-11-27).
+    expect(found.length).toBe(102);
     expect([...found].sort()).toEqual(Object.keys(SITES).sort());
     for (const [key, pin] of Object.entries(SITES))
       if (typeof pin !== "string") {

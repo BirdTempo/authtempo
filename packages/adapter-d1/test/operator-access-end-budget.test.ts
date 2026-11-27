@@ -701,9 +701,9 @@ async function familyMarks(): Promise<number> {
  * page ends 3 sessions fewer, or 2 families fewer, and the sweep does the rest.
  */
 const BAN_FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [50, 28, 0, [39]],
-  7: [50, 14, 7, [48, 26]],
-  20: [50, 2, 13, [48, 50, 23]],
+  0: [50, 28, 0, [40]],
+  7: [50, 14, 7, [48, 27]],
+  20: [50, 2, 13, [48, 50, 24]],
 };
 
 describe("the OAuth families of a ban on D1 (ruling 55 of plan 12d)", () => {

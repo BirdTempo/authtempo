@@ -664,13 +664,28 @@ async function verifierMatches(verifier: string | null, challenge: string | null
  * goes. An expired, unspent code gave none. The detection ends when the
  * sweep deletes the consumed code row after its `expiresAt`: a later reuse
  * finds no row and deletes nothing.
+ *
+ * The agent trees of the user and the client of the code end with `reuse`,
+ * as at a reuse of a plain refresh row (ruling T10-R3 of plan 14a): a copy
+ * of the code gave a token that can delegate. The end runs before and again
+ * after the family end, with one `agents.end` for both runs.
  */
 async function revokeReusedCode(config: ResolvedConfig, valueHash: string): Promise<void> {
   const row = await config.storage.findOne("verification", [
     { field: "valueHash", op: "eq", value: valueHash },
     { field: "purpose", op: "eq", value: "oauth-code" },
   ]);
-  if (row && row.consumedAt !== null) await revokeFamily(config, row.id);
+  if (!row || row.consumedAt === null) return;
+  const data = codeData(row);
+  const at = { reason: "reuse" as const, at: config.clock.now() };
+  const end = () =>
+    config.agents === null || data === null
+      ? Promise.resolve(0)
+      : endTreesOf(config.storage, { userId: data.userId, rootClientId: data.clientId }, at);
+  let count = await end();
+  await revokeFamily(config, row.id);
+  count += await end();
+  if (count > 0) config.observe.emit({ name: "agents.end", reason: "reuse", count });
 }
 
 /**

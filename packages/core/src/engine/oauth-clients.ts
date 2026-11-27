@@ -11,6 +11,7 @@ import { hasControlChar } from "../primitives/text.js";
 import { clientRef } from "../redact.js";
 import type { ClientAuthMethod, OAuthClientRow } from "../schema.js";
 import { StorageError } from "../storage/port.js";
+import { endGrantsOfClient } from "./agent-grants.js";
 import { newClientSecret } from "./oauth-client-secret.js";
 import { deleteFamilies, endFamilies, familyEnds } from "./oauth-family.js";
 import {
@@ -938,6 +939,12 @@ async function writeCimdRow(
  * refresh it (-02 section 8.2). After the commit, each family of the
  * client ends with its mark (`endFamilies`, ruling 43 of plan 12e). The log
  * names the client and the two methods, never a token.
+ *
+ * The drop also ends each grant of the client (ruling T10-R3 of plan 14a):
+ * its grants rest on the client auth too, and a grant with no refresh row
+ * still delegates. The fixed end of `endGrantsOfClient` runs after the
+ * refresh rows, for the lock order (CR16), with reason `operator` and one
+ * `agents.end`. With `agents` off it sends nothing.
  */
 async function refreshCimdRow(
   config: ResolvedConfig,
@@ -946,7 +953,9 @@ async function refreshCimdRow(
 ): Promise<OAuthClientRow | null> {
   const where = [{ field: "id" as const, op: "eq" as const, value: url }];
   const ends = familyEnds();
+  let ended = 0;
   const done = await config.storage.transaction(async (tx) => {
+    ended = 0;
     const current = await tx.findOne("oauthClient", where);
     if (!current) return null;
     const drops = current.authMethod !== "none" && data.authMethod === "none";
@@ -957,10 +966,17 @@ async function refreshCimdRow(
       await deleteFamilies(tx, [{ field: "clientId", op: "eq", value: url }], ends);
       // Each device row began under the client auth, decided or not (ruling 48 of plan 12e).
       await tx.delete("oauthDevice", [{ field: "clientId", op: "eq", value: url }]);
+      if (config.agents !== null)
+        ended = await endGrantsOfClient(
+          tx,
+          { clientId: url },
+          { reason: "operator", at: config.clock.now() },
+        );
     }
     await tx.update("oauthClient", where, data);
     return { row: { ...current, ...data }, from: drops ? current.authMethod : null };
   });
+  if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
   await endFamilies(config, ends);
   if (done?.from)
     config.observe.emit({

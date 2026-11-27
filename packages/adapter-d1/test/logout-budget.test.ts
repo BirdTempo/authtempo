@@ -457,9 +457,12 @@ describe("the logouts of the operator acts and the sweep on D1 with a cap of 50 
     // Measured 2026-10-21: 7 link rows and 3 idle clients a sweep, at most 46 calls, and the last row
     // at sweep 24. Before the change, sweeps 1 to 6 made no link row, and the last row went out at
     // sweep 27 (review m1, probe N2). On d791dbe0 (2026-10-21), sweeps 1 to 10 make 6 link rows
-    // each, and the last row goes out at sweep 26 in each run.
-    expect(sweeps.length).toBe(26);
-    expect(sweeps.length).toBeLessThanOrEqual(30);
+    // each, and the last row goes out at sweep 26 in each run. Plan 14a Task 10 (ruling T10-R2,
+    // run of 2026-11-27): an idle client takes 7 calls, the delete and the end of its grants in
+    // one transaction (3 before). So the idle clients go over more sweeps, and the last row goes
+    // out at sweep 31. The margin moves from 30 to 35 with it.
+    expect(sweeps.length).toBe(31);
+    expect(sweeps.length).toBeLessThanOrEqual(35);
     const sent = posts.map((p) => `${p.aud}:${p.sid}`);
     expect(sent).toHaveLength(90);
     expect(new Set(sent).size).toBe(90);

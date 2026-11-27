@@ -595,6 +595,52 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
   const refresh = (token: string, auth: Record<string, string>) =>
     tokenPost({ grant_type: "refresh_token", refresh_token: token, ...auth });
 
+  it("ends the agent grants of a document that drops from private_key_jwt to none (ruling T10-R3 of plan 14a)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const { a, b } = pair(url, keyDoc, publicDoc);
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    if (!own) throw new Error("no refresh row");
+    const now = a.clock.now();
+    // A root of the document client, a root that another client gave it (Task 7), and a
+    // root of another client, each as a delegation writes it.
+    const root = (id: string, clientId: string, rootClientId: string) =>
+      a.storage.create("agentGrant", {
+        id,
+        rootId: id,
+        parentId: null,
+        path: `${id}/`,
+        depth: 1,
+        userId: own.userId,
+        clientId,
+        rootClientId,
+        agentName: "sorter",
+        purpose: "sort mail",
+        scopes: ["mcp:read"],
+        resource: RESOURCE,
+        expiresAt: new Date(now.getTime() + 3_600_000),
+        endedAt: null,
+        endReason: null,
+        endedBy: null,
+        dpopJkt: null,
+        unitsTotal: null,
+        unitsLeft: null,
+        perMinute: null,
+        children: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+    await root("ag_OWN", url, url);
+    await root("ag_GIVEN", url, "cl_other");
+    await root("ag_OTHER", "cl_other", "cl_other");
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    const reasons = Object.fromEntries(
+      (await b.storage.findMany("agentGrant", [])).map((g) => [g.id, g.endReason]),
+    );
+    expect(reasons).toEqual({ ag_OWN: "operator", ag_GIVEN: "operator", ag_OTHER: null });
+  });
+
   it("revokes the refresh tokens of a document that drops from private_key_jwt to none", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const { url, key, keyDoc, publicDoc } = await docs();

@@ -4,7 +4,7 @@ import { deleteAccount } from "../src/engine/account-delete.js";
 import { spendUnits } from "../src/engine/agent-budget.js";
 import { agentGrantId, childPath } from "../src/engine/agent-grants.js";
 import { confirmEmailChange, requestEmailChange } from "../src/engine/email-change.js";
-import { createClient } from "../src/engine/oauth-client-store.js";
+import { createClient, deleteClient } from "../src/engine/oauth-client-store.js";
 import { endFamilies, familyEnds } from "../src/engine/oauth-family.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
@@ -13,6 +13,7 @@ import { grantPlatformRole, revokePlatformRole } from "../src/engine/operator/pl
 import { changePassword, requestPasswordReset, resetPassword } from "../src/engine/password.js";
 import { createScimToken } from "../src/engine/scim/tokens.js";
 import { createSession, resolveSession } from "../src/engine/sessions.js";
+import { sweepExpired } from "../src/engine/sweep.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { randomBase64Url, sha256Hex } from "../src/primitives/crypto.js";
 import { decodeJws } from "../src/primitives/jwk.js";
@@ -28,6 +29,7 @@ import {
   pkce,
   REDIRECT,
   RESOURCE,
+  registered,
   signedIn,
   tokenPost,
 } from "./oauth-helpers.js";
@@ -301,6 +303,8 @@ async function seedGrant(
     clientId: string;
     /** For a root: the client of the consent, when it gave the root to `clientId` (Task 7). */
     consent?: string;
+    /** False: a grant with no refresh row, as a root with no live plain family gets (T5-R2). */
+    refresh?: boolean;
   },
 ): Promise<AgentGrantRow> {
   const id = agentGrantId(now);
@@ -335,6 +339,7 @@ async function seedGrant(
     await storage.update("agentGrant", [{ field: "id", op: "eq", value: parent.id }], {
       children: parent.children + 1,
     });
+  if (at.refresh === false) return row;
   const token = randomBase64Url(32);
   await storage.create("oauthToken", {
     id: `t-${id}`,
@@ -767,6 +772,77 @@ describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
     expect(
       await s.h.storage.findMany("oauthClient", [{ field: "id", op: "eq", value: s.c.id }]),
     ).toEqual([]);
+    // The fixed end (T10-R1): the 3 rows of the C trees and the subtree of C below the D root.
+    expect(await s.h.ends()).toMatchObject([{ reason: "operator", count: 4 }]);
+  });
+
+  /**
+   * The rows of the trees of C and the rows that C holds that are live. A row
+   * of a third client below the subtree of C is not one of them (T10-R1).
+   */
+  const liveOfC = async (s: Scene) => [
+    ...(await s.h.storage.findMany("agentGrant", [
+      { field: "rootClientId", op: "eq", value: s.c.id },
+      { field: "endedAt", op: "eq", value: null },
+    ])),
+    ...(await s.h.storage.findMany("agentGrant", [
+      { field: "clientId", op: "eq", value: s.c.id },
+      { field: "endedAt", op: "eq", value: null },
+    ])),
+  ];
+
+  it("T10-R1: a client delete that D1 stops at its first page delete leaves no live grant of C; a second call finishes it", async () => {
+    const s = await scene();
+    // As D1 at its 51st query: each statement before the stop stays, and no undo runs.
+    const stopAt = (st: StorageAdapter): StorageAdapter =>
+      new Proxy(st, {
+        get(target, key, receiver) {
+          const value = Reflect.get(target, key, receiver) as unknown;
+          if (key === "transaction")
+            return (fn: (tx: StorageAdapter) => Promise<unknown>) => fn(stopAt(target));
+          if (key !== "delete" || typeof value !== "function") return value;
+          return (model: string, where: { field: string }[]) => {
+            if (where.some((w) => w.field === "grantId"))
+              throw new Error("D1: too many API requests by single worker invocation");
+            return (value as (...a: unknown[]) => unknown).call(target, model, where);
+          };
+        },
+      }) as StorageAdapter;
+    const stopped = { ...s.h.config, storage: stopAt(s.h.storage) };
+    await expect(deleteClient(stopped, { clientId: s.c.id })).rejects.toThrow("D1");
+    expect(
+      await s.h.storage.findMany("oauthClient", [{ field: "id", op: "eq", value: s.c.id }]),
+    ).toEqual([]);
+    expect(await liveOfC(s)).toEqual([]);
+    // The rows stay, ended, until a call finishes the delete.
+    expect(
+      await s.h.storage.findMany("agentGrant", [
+        { field: "rootClientId", op: "eq", value: s.c.id },
+      ]),
+    ).toHaveLength(3);
+    const again = await s.h.auth.api.oauth?.clients.delete({ clientId: s.c.id });
+    expect(again).toEqual({ ok: false, error: "invalid_client", status: 401 });
+    for (const field of ["clientId", "rootClientId"] as const)
+      expect(
+        await s.h.storage.findMany("agentGrant", [{ field, op: "eq", value: s.c.id }]),
+      ).toEqual([]);
+    expect(
+      await s.h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: s.c.id }]),
+    ).toEqual([]);
+  });
+
+  it("T10-R1: a delete of an id that never existed writes nothing and answers invalid_client", async () => {
+    const s = await scene();
+    const rows = async () => ({
+      grants: await s.h.storage.findMany("agentGrant", []),
+      tokens: await s.h.storage.findMany("oauthToken", []),
+      clients: await s.h.storage.findMany("oauthClient", []),
+    });
+    const before = await rows();
+    const done = await s.h.auth.api.oauth?.clients.delete({ clientId: "cl_never" });
+    expect(done).toEqual({ ok: false, error: "invalid_client", status: 401 });
+    expect(await rows()).toEqual(before);
+    expect(await s.h.ends()).toEqual([]);
   });
 
   it("client delete: a grant row of C that a rival writes after the commit goes at the second run", async () => {
@@ -842,10 +918,10 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
 
   /**
    * The `agentGrant` calls of each end for a user with no grant: one end in
-   * the transaction and one after the commit. The client delete reads the
-   * grants of the client by `rootClientId` and by `clientId`, in the
-   * transaction and again after the commit (CR19). With `agents: false` each
-   * end makes none.
+   * the transaction and one after the commit. The client delete ends the
+   * grants of the client in 2 updates (T10-R1), then reads them by
+   * `rootClientId` and by `clientId`, in a transaction and again after the
+   * commit (CR19). With `agents: false` each end makes none.
    */
   const ZERO_GRANT_CALLS: Record<string, string[]> = {
     consent: ["update:agentGrant", "update:agentGrant"],
@@ -857,6 +933,8 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
     "end sessions": ["update:agentGrant", "update:agentGrant"],
     "user reuse": ["update:agentGrant", "update:agentGrant"],
     "client delete": [
+      "update:agentGrant",
+      "update:agentGrant",
       "findMany:agentGrant",
       "findMany:agentGrant",
       "findMany:agentGrant",
@@ -1036,6 +1114,67 @@ describe("a SCIM deactivate ends each tree of the user with deprovision (plan 14
   });
 });
 
+describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10-R3)", () => {
+  it("T10-R2: the sweep of an idle client ends each grant of it and deletes no grant row", async () => {
+    const s = await scene();
+    const b = await registered(s.h);
+    // C gives B a root (Task 7) with no refresh row, so no read of the sweep keeps B.
+    const root = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: b,
+      consent: s.c.id,
+      refresh: false,
+    });
+    await s.h.storage.update("oauthClient", [{ field: "id", op: "eq", value: b }], {
+      lastSeenAt: new Date(s.h.clock.now().getTime() - 91 * DAY_MS),
+    });
+    const swept = await sweepExpired(s.h.config);
+    expect(swept.oauthClients).toBe(1);
+    expect(
+      await s.h.storage.findMany("oauthClient", [{ field: "id", op: "eq", value: b }]),
+    ).toEqual([]);
+    expect((await grantOf(s.h.storage, root.id)).endReason).toBe("operator");
+    expect(await s.h.ends()).toMatchObject([{ reason: "operator", count: 1 }]);
+  });
+
+  it("T10-R3: a code presented again ends each C tree of U with reuse; the D rows stay live", async () => {
+    const s = await scene();
+    const p = await pkce();
+    const { code } = await authorized(s.h, s.u.cookie, {
+      clientId: s.c.id,
+      challenge: p.challenge,
+      scope: "read",
+    });
+    const exchange = () =>
+      s.h.auth.handle(
+        tokenPost(
+          {
+            grant_type: "authorization_code",
+            code,
+            code_verifier: p.verifier,
+            redirect_uri: REDIRECT,
+            resource: RESOURCE,
+          },
+          { authorization: s.c.auth },
+        ),
+      );
+    await tokens(await exchange());
+    expect(await answer(await exchange())).toEqual({
+      status: 400,
+      body: { error: "invalid_grant" },
+    });
+    expect(await reasons(s.h, s.g as Grants)).toEqual({
+      cRoot: "reuse",
+      cKid: "reuse",
+      dRoot: null,
+      held: null,
+      vRoot: null,
+    });
+    expect(await s.h.ends()).toMatchObject([{ reason: "reuse", count: 2 }]);
+  });
+});
+
 /**
  * Ruling R19 and S-R4: each user-scoped delete of the refresh rows names the
  * tree end beside it. The scan reads each call of `deleteFamilies` and each
@@ -1060,11 +1199,12 @@ const SITES: Record<string, { end: string } | { none: string }> = {
   "engine/oauth-client-store.ts deleteClient deleteFamilies": {
     none: "a client scope: deleteTreesOf deletes the trees of the client",
   },
-  "engine/oauth-client-store.ts deleteClient delete oauthToken": {
-    none: "a client scope, after the commit (CR3)",
+  "engine/oauth-client-store.ts deleteGrantsOf delete oauthToken": {
+    none: "a client scope, after the commit, and again at a later call for the id (CR3, T10-R1)",
   },
   "engine/oauth-clients.ts refreshCimdRow deleteFamilies": {
-    none: "a client scope: a client that becomes public loses its refresh rows",
+    // A client that becomes public loses its refresh rows and its grants (T10-R3).
+    end: 'endGrantsOfClient(tx, { clientId: url }, { reason: "operator", at: config.clock.now() })',
   },
   "engine/oauth-family.ts revokeFamily delete oauthToken": {
     none: "one family by its id: each caller ends its own trees",
@@ -1085,22 +1225,46 @@ const SITES: Record<string, { end: string } | { none: string }> = {
     none: "the rows of the deleted grants of a client",
   },
   "engine/sweep.ts sweepExpired delete oauthToken": { none: "the expired rows of every user" },
+  "engine/sweep.ts sweepAgentGrants delete oauthToken": {
+    none: "the refresh rows of the old grants that the sweep deletes (Task 13)",
+  },
   "storage/conformance.ts runAdapterConformance delete oauthToken": {
     none: "the conformance kit, not an end",
   },
 };
 
 /**
- * CR20: each delete of an `oauthClient` row deletes the trees of the client.
- * The same scan, for each `delete("oauthClient"` and `deleteRows("oauthClient"`.
- * An `open` entry is a known gap, named for the controller: no test holds it.
+ * CR20 and T10-R1: each delete of an `oauthClient` row ends the grants of the
+ * client in a fixed count of statements, in the same transaction. The same
+ * scan, for each `delete("oauthClient"` and `deleteRows("oauthClient"`.
  */
-const CLIENT_SITES: Record<string, { end: string } | { open: string }> = {
+const CLIENT_SITES: Record<string, { end: string }> = {
   "engine/oauth-client-store.ts deleteClient delete oauthClient": {
-    end: "deleteTreesOf(tx, { clientId: row.id })",
+    end: "endGrantsOfClient(tx, { clientId: row.id }, grantEnd(config))",
   },
+  // T10-R2: the sweep deletes no grant row; the grant sweep removes the ended rows later.
+  // The first delete is the path of `agents: false`, where no grant serves.
   "engine/sweep.ts sweepClients delete oauthClient": {
-    open: "the idle client sweep deletes the row with no tree delete; sweep.ts is in the Task 13 lane",
+    end: "endGrantsOfClient(tx, { clientId: c.id }, end)",
+  },
+  "engine/sweep.ts sweepClients delete oauthClient #2": {
+    end: "endGrantsOfClient(tx, { clientId: c.id }, end)",
+  },
+};
+
+/**
+ * T10-R3: each end of a refresh family by `revokeFamily` names the tree end
+ * of its caller. The same scan, for each call of `revokeFamily(`.
+ */
+const FAMILY_SITES: Record<string, { end: string } | { none: string }> = {
+  "engine/oauth-family.ts endFamilies revokeFamily": {
+    end: "for (const end of ends.trees.splice(0))",
+  },
+  "engine/oauth-token.ts revokeReusedCode revokeFamily": { end: "count += await end()" },
+  "engine/oauth-token.ts reuse revokeFamily": { end: "count += await end()" },
+  "engine/oauth-token.ts revokeToken revokeFamily": { end: "count += await end()" },
+  "engine/operator/access-end.ts endPendingFamilies revokeFamily": {
+    none: "the families of a pending-end row: the act that wrote the row ended the trees",
   },
 };
 
@@ -1145,13 +1309,20 @@ describe("the call sites of a refresh row delete (R19, S-R4) and of a client del
       if ("end" in entry) expect(squash(found.get(key) ?? ""), key).toContain(squash(entry.end));
   });
 
-  it("each client row delete has an entry, and each closed entry names the tree delete in its function", async () => {
+  it("each client row delete has an entry, and each entry names the fixed end after the delete", async () => {
     const found = await sitesOf(
       /\b(?:delete|deleteRows)\("oauthClient"/g,
       () => "delete oauthClient",
     );
     expect([...found.keys()].sort()).toEqual(Object.keys(CLIENT_SITES).sort());
     for (const [key, entry] of Object.entries(CLIENT_SITES))
+      expect(squash(found.get(key) ?? ""), key).toContain(squash(entry.end));
+  });
+
+  it("each family end has an entry, and each entry with an end names it after the call", async () => {
+    const found = await sitesOf(/(?<![\w.])(?<!function )revokeFamily\(/g, () => "revokeFamily");
+    expect([...found.keys()].sort()).toEqual(Object.keys(FAMILY_SITES).sort());
+    for (const [key, entry] of Object.entries(FAMILY_SITES))
       if ("end" in entry) expect(squash(found.get(key) ?? ""), key).toContain(squash(entry.end));
   });
 });

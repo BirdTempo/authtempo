@@ -5,6 +5,7 @@ import { AGENT_GRANT_KEEP_DAYS, type VerificationRow } from "../schema.js";
 import { listChunks } from "../storage/batch.js";
 import { type Meter, meterOf } from "../storage/meter.js";
 import type { StorageAdapter, Where } from "../storage/port.js";
+import { CLIENT_END_CALLS, endGrantsOfClient } from "./agent-grants.js";
 import { ANONYMOUS_PAGE_CALLS, sweepAnonymous } from "./anonymous.js";
 import { deliverDueLogouts } from "./oauth-logout.js";
 import { writeLogoutPage } from "./oauth-outbox.js";
@@ -180,20 +181,36 @@ export const RECHECK_SHARE = 7;
 const CLIENT_CALLS = 3;
 
 /**
+ * The calls of one idle client with `agents` on: the delete runs in one
+ * transaction with the fixed end of the grants of the client (ruling T10-R2
+ * of plan 14a), `CLIENT_END_CALLS` more on D1. So 7, and 3 with agents off.
+ */
+const clientCalls = (config: ResolvedConfig): number =>
+  CLIENT_CALLS + (config.agents === null ? 0 : CLIENT_END_CALLS);
+
+/**
  * The port has no join, so each idle client costs two reads. The delete
  * repeats the `lastSeenAt` guard: a client that an authorize saw since the
  * read stays. The lookups by client use the consent unique key, which starts
  * with clientId, and the refresh token index on clientId.
+ *
+ * A grant can outlive both reads: a root that another client gave this one
+ * holds no consent of it, and can hold no refresh row. So with `agents` on,
+ * the delete ends each grant of the client in the same transaction, with
+ * reason `operator` and one `agents.end`. It deletes no grant row: the grant
+ * step of the sweep removes the ended rows later (`sweepAgentGrants`).
  */
 async function sweepClients(
+  config: ResolvedConfig,
   storage: StorageAdapter,
   now: Date,
   meter: Meter,
   limit: number,
 ): Promise<number> {
   const before = new Date(now.getTime() - CLIENT_IDLE_MS);
+  const calls = clientCalls(config);
   let n = 0;
-  if (meter.used + 1 + CLIENT_CALLS > limit) return 0;
+  if (meter.used + 1 + calls > limit) return 0;
   const idle = await storage.findMany(
     "oauthClient",
     [
@@ -205,8 +222,8 @@ async function sweepClients(
   meter.step(1);
   for (const c of idle) {
     // A client that does not fit waits for the next sweep, with the rest.
-    if (meter.used + CLIENT_CALLS > limit) break;
-    meter.step(CLIENT_CALLS);
+    if (meter.used + calls > limit) break;
+    meter.step(calls);
     const kept =
       (await storage.findOne("oauthConsent", [{ field: "clientId", op: "eq", value: c.id }])) ??
       (await storage.findOne("oauthToken", [{ field: "clientId", op: "eq", value: c.id }]));
@@ -225,10 +242,22 @@ async function sweepClients(
       );
       continue;
     }
-    n += await storage.delete("oauthClient", [
+    const guard: Where<"oauthClient">[] = [
       { field: "id", op: "eq", value: c.id },
       { field: "lastSeenAt", op: "lt", value: before },
-    ]);
+    ];
+    if (config.agents === null) {
+      n += await storage.delete("oauthClient", guard);
+      continue;
+    }
+    const end = { reason: "operator" as const, at: now };
+    const done = await storage.transaction(async (tx) => {
+      const gone = await tx.delete("oauthClient", guard);
+      return { gone, ended: gone > 0 ? await endGrantsOfClient(tx, { clientId: c.id }, end) : 0 };
+    });
+    n += done.gone;
+    if (done.ended > 0)
+      config.observe.emit({ name: "agents.end", reason: "operator", count: done.ended });
   }
   return n;
 }
@@ -556,6 +585,7 @@ export async function sweepExpired(
   const pendingReserve =
     (ends.length > 0 ? PENDING_PAGE_RESERVE : 0) + (rests.length > 0 ? ORGANIZATION_REST_CALLS : 0);
   const oauthClients = await sweepClients(
+    config,
     storage,
     now,
     meter,

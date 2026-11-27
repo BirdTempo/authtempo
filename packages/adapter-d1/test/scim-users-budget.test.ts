@@ -550,7 +550,7 @@ describe("the OAuth families of a SCIM deactivate on D1 (ruling 55 of plan 12d)"
  * and one session fewer.
  */
 const FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [49, 7, 0, [50, 37]],
+  0: [49, 7, 0, [50, 38]],
   7: [49, 1, 3, [50, 48]],
   20: [49, 1, 3, [50, 50, 50]],
 };
