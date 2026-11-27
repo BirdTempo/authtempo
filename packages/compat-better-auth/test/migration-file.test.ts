@@ -150,10 +150,15 @@ const columnsBefore18 = (model: Parameters<typeof columnsOf>[0]) =>
 
 /**
  * The columns of a model before schema version 19. Migration 0016 (plan 14a)
- * adds grant_id last to ta_oauth_token.
+ * adds grant_id last to ta_oauth_token, and delegate_at last to
+ * ta_oauth_consent (ruling T17-R1).
  */
+const ADDED_IN_19: Readonly<Partial<Record<Parameters<typeof columnsOf>[0], readonly string[]>>> = {
+  oauthToken: ["grant_id"],
+  oauthConsent: ["delegate_at"],
+};
 const columnsBefore19 = (model: Parameters<typeof columnsOf>[0]) =>
-  model === "oauthToken" ? columnsOf(model).filter((c) => c !== "grant_id") : columnsOf(model);
+  columnsOf(model).filter((c) => !(ADDED_IN_19[model] ?? []).includes(c));
 
 /** The ta tables in the database, by name. */
 const taTables = (db: DatabaseSync) =>
@@ -1517,8 +1522,22 @@ describe("migration 0016 (plan 14a)", () => {
     const token = () =>
       db.prepare("SELECT * FROM ta_oauth_token WHERE id = 'r18'").get() as Record<string, unknown>;
     const old = token();
+    // A consent row as core 18 writes it (ruling T17-R1: 0016 adds delegate_at to its table).
+    db.exec(
+      `INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ('k18', 1, 2, 'u1', 'cl_x', '["openid","delegate"]')`,
+    );
+    const consent = () =>
+      db.prepare("SELECT * FROM ta_oauth_consent WHERE id = 'k18'").get() as Record<
+        string,
+        unknown
+      >;
+    const oldConsent = consent();
     db.exec(shipped0016);
-    for (const model of ["oauthToken", "agentGrant"] as const) {
+    expect(consent()).toEqual({ ...oldConsent, delegate_at: null });
+    expect(
+      (db.prepare("PRAGMA table_info(ta_oauth_consent)").all() as { name: string }[]).at(-1)?.name,
+    ).toBe("delegate_at");
+    for (const model of ["oauthToken", "oauthConsent", "agentGrant"] as const) {
       const cols = (
         db.prepare(`PRAGMA table_info(${TABLES[model]})`).all() as { name: string }[]
       ).map((c) => c.name);

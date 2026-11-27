@@ -309,6 +309,7 @@ export const taOauthConsent = mysqlTable(
     userId: varchar("user_id", { length: 64 }).notNull(),
     clientId: varchar("client_id", { length: 2048 }).notNull(),
     scopes: json("scopes").notNull(),
+    delegateAt: epochMs("delegate_at"),
   },
   (t) => [
     uniqueIndex("ux_ta_oauth_consent__client_id__user_id").on(t.clientId, t.userId),

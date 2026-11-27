@@ -81,6 +81,10 @@ const M0007 = MYSQL_MIGRATIONS.find((m) => m.name === "0007_schema_v19");
 const REFRESH_OF_VERSION_18 =
   "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ('r18', 1, 2, 'h-r18', 'f18', 'u1', 'c1', '[\"openid\",\"offline_access\"]', 'https://api.example.com', 5000, NULL, 'r17', 'jkt-r18')";
 
+/** A consent row as a writer of version 18 writes it, with a scope of the app named delegate. */
+const CONSENT_OF_VERSION_18 =
+  "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ('k18', 1, 2, 'u1', 'c1', '[\"openid\",\"delegate\"]')";
+
 describe("the 0007 text of schema version 19 (plan 14a)", () => {
   it("adds the column and the key of ta_oauth_token in separate statements", () => {
     // Final review M3 of plan 13b: an ALTER with a column and a key rebuilds the table. Alone,
@@ -111,6 +115,18 @@ for (const server of MYSQL_SERVERS) {
       expect((await columnsOf(db.pool, "ta_oauth_token")).slice(-1)).toEqual([
         col("grant_id", "varchar(64)", true, "ascii"),
       ]);
+      // Ruling T17-R1: the time of the delegate consent, nullable, with no default and no key.
+      expect((await columnsOf(db.pool, "ta_oauth_consent")).slice(-1)).toEqual([
+        col("delegate_at", "bigint", true),
+      ]);
+      const [consentKeys] = await db.pool.query<RowDataPacket[]>(
+        "SELECT DISTINCT INDEX_NAME AS i FROM information_schema.statistics WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ta_oauth_consent' ORDER BY INDEX_NAME",
+      );
+      expect(consentKeys.map((r) => r.i)).toEqual([
+        "ix_ta_oauth_consent__user_id",
+        "PRIMARY",
+        "ux_ta_oauth_consent__client_id__user_id",
+      ]);
       const [keys] = await db.pool.query<RowDataPacket[]>(
         "SELECT INDEX_NAME AS i, MIN(NON_UNIQUE) AS u, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS c FROM information_schema.statistics WHERE TABLE_SCHEMA = DATABASE() AND (TABLE_NAME = 'ta_agent_grant' OR INDEX_NAME = 'ix_ta_oauth_token__grant_id') GROUP BY INDEX_NAME ORDER BY INDEX_NAME",
       );
@@ -140,12 +156,16 @@ for (const server of MYSQL_SERVERS) {
       expect(stopped).toMatchObject({ message: "stop before 0007" });
       expect(await versionOf(d.pool)).toBe("18");
       await d.pool.query(REFRESH_OF_VERSION_18);
+      await d.pool.query(CONSENT_OF_VERSION_18);
       const before = await rowVersionsOf(d.pool, "ta_oauth_token");
+      const consentBefore = await rowVersionsOf(d.pool, "ta_oauth_consent");
       expect(await applyMysqlMigrations(d.pool)).toEqual(["0007_schema_v19"]);
       expect(await versionOf(d.pool)).toBe("19");
       // The column add of 0007 is INSTANT, so ta_oauth_token gets one row version more. A
       // rebuild sets the count to 0. The key step after it keeps the count.
       expect(await rowVersionsOf(d.pool, "ta_oauth_token")).toBe(before + 1);
+      // The column add of ta_oauth_consent is INSTANT too: one row version more, no rebuild.
+      expect(await rowVersionsOf(d.pool, "ta_oauth_consent")).toBe(consentBefore + 1);
       const adapter = createMysqlAdapter(d.pool);
       expect(
         await adapter.findOne("oauthToken", [{ field: "id", op: "eq", value: "r18" }]),
@@ -164,6 +184,17 @@ for (const server of MYSQL_SERVERS) {
         parentId: "r17",
         dpopJkt: "jkt-r18",
         grantId: null,
+      });
+      expect(
+        await adapter.findOne("oauthConsent", [{ field: "id", op: "eq", value: "k18" }]),
+      ).toEqual({
+        id: "k18",
+        createdAt: new Date(1),
+        updatedAt: new Date(2),
+        userId: "u1",
+        clientId: "c1",
+        scopes: ["openid", "delegate"],
+        delegateAt: null,
       });
       expect(await adapter.findMany("agentGrant", [], { limit: 10 })).toEqual([]);
     });

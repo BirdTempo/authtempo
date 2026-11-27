@@ -21,6 +21,10 @@ it("adds the agent grants of core 19 to a store of compat 15 on Postgres, and ch
     await pg.sql.unsafe(
       `INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ('r18', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'h-r18', 'f18', 'u1', 'cl_x', '["offline_access"]', 'https://api.example.com/mcp', '2026-03-01T00:00:00Z', NULL, NULL, 'jkt')`,
     );
+    // A consent row as core 18 writes it: 0016 adds delegate_at (ruling T17-R1).
+    await pg.sql.unsafe(
+      `INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ('k18', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'u1', 'cl_x', '["openid","delegate"]')`,
+    );
     /** The columns of each table that is not a ta_ table. */
     const betterAuth = () =>
       pg.sql.unsafe<{ t: string; c: string; d: string; n: string }[]>(
@@ -59,6 +63,17 @@ it("adds the agent grants of core 19 to a store of compat 15 on Postgres, and ch
       parentId: null,
       dpopJkt: "jkt",
       grantId: null,
+    });
+    expect(
+      await s.storage.findOne("oauthConsent", [{ field: "id", op: "eq", value: "k18" }]),
+    ).toEqual({
+      id: "k18",
+      createdAt: new Date("2026-01-01T00:00:00Z"),
+      updatedAt: new Date("2026-01-02T00:00:00Z"),
+      userId: "u1",
+      clientId: "cl_x",
+      scopes: ["openid", "delegate"],
+      delegateAt: null,
     });
     expect(await s.storage.findMany("agentGrant", [])).toEqual([]);
   } finally {

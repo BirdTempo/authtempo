@@ -1578,7 +1578,8 @@ CREATE INDEX ix_ta_agent_grant__user_id__root_client_id__depth__expires_at ON ta
 CREATE INDEX ix_ta_agent_grant__user_id__id ON ta_agent_grant (user_id, id);
 CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
 CREATE INDEX ix_ta_agent_grant__root_client_id ON ta_agent_grant (root_client_id);
-CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);`,
+CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);
+ALTER TABLE ta_oauth_consent ADD COLUMN delegate_at timestamptz;`,
   sqlite: `ALTER TABLE ta_oauth_token ADD COLUMN grant_id TEXT;
 CREATE INDEX ix_ta_oauth_token__grant_id ON ta_oauth_token (grant_id);
 CREATE TABLE ta_agent_grant (
@@ -1613,7 +1614,8 @@ CREATE INDEX ix_ta_agent_grant__user_id__root_client_id__depth__expires_at ON ta
 CREATE INDEX ix_ta_agent_grant__user_id__id ON ta_agent_grant (user_id, id);
 CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
 CREATE INDEX ix_ta_agent_grant__root_client_id ON ta_agent_grant (root_client_id);
-CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);`,
+CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);
+ALTER TABLE ta_oauth_consent ADD COLUMN delegate_at INTEGER;`,
 };
 
 /**
@@ -1623,7 +1625,10 @@ CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);`,
  * table in this database (`CORE_TABLE_MODELS`), as `oauthToken` is. So the
  * text is the statements of core 0019, as 0015 holds core 0018. `grant_id` is
  * nullable with no default, so a refresh row of compat 15 reads a null
- * `grantId`. No column of `ta_agent_grant` has a default. The text changes
+ * `grantId`. `ta_oauth_consent` is core's own table too, and it gets
+ * `delegate_at` (ruling T17-R1), nullable with no default, so a consent row
+ * of compat 15 reads a null `delegateAt`. No column of `ta_agent_grant` has
+ * a default. The text changes
  * no row, and it names `ta_` tables only, so it is the same for every naming
  * and for both D1 variants. Append-only.
  */

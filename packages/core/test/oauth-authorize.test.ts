@@ -440,6 +440,7 @@ describe("the authorize step (plan 9g)", () => {
           ...(data as unknown as OAuthConsentRow),
           id: "winner",
           scopes: ["openid"],
+          delegateAt: null,
         });
         throw new StorageError("unique_violation", "oauthConsent", ["clientId", "userId"]);
       }

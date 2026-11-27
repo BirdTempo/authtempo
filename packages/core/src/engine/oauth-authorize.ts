@@ -330,6 +330,7 @@ export async function grantConsent(
       userId,
       clientId,
       scopes: [...scopes],
+      delegateAt: null,
       createdAt: now,
       updatedAt: now,
     });

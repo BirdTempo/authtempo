@@ -106,7 +106,9 @@ for (const server of MYSQL_SERVERS) {
       // column and the ALTER with its key (plan 13b). They also include the column, the key, and
       // the new table of 0007 (plan 14a), and the version update of the last file. 0006 adds each
       // column and each key in separate steps (final review M3 of plan 13b): 8 ALTER steps and the
-      // version update. 0007 has 4 steps. The fill sets the same value when it runs again.
+      // version update. 0007 has 5 steps: the column and the key of ta_oauth_token, the new
+      // table, the consent column (ruling T17-R1), and the version. The fill sets the same value
+      // when it runs again.
       const userColumns = ALL_STEPS.indexOf("0003_schema_v15:2") + 1;
       const proved = ALL_STEPS.indexOf("0004_schema_v16:1") + 1;
       const fill = ALL_STEPS.indexOf("0004_schema_v16:2") + 1;
@@ -117,6 +119,7 @@ for (const server of MYSQL_SERVERS) {
       const grantColumn = ALL_STEPS.indexOf("0007_schema_v19:1") + 1;
       const grantKey = ALL_STEPS.indexOf("0007_schema_v19:2") + 1;
       const agentGrant = ALL_STEPS.indexOf("0007_schema_v19:3") + 1;
+      const consentColumn = ALL_STEPS.indexOf("0007_schema_v19:4") + 1;
       expect(userColumns).toBeGreaterThan(baseline.length);
       expect([
         proved > userColumns,
@@ -128,6 +131,7 @@ for (const server of MYSQL_SERVERS) {
         grantColumn,
         grantKey,
         agentGrant,
+        consentColumn,
         last,
       ]).toEqual([
         true,
@@ -140,6 +144,7 @@ for (const server of MYSQL_SERVERS) {
         grantColumn + 1,
         grantColumn + 2,
         grantColumn + 3,
+        grantColumn + 4,
       ]);
       for (const at of [
         2,
@@ -154,6 +159,7 @@ for (const server of MYSQL_SERVERS) {
         grantColumn,
         grantKey,
         agentGrant,
+        consentColumn,
         last,
       ]) {
         db = await freshDatabase(server, { migrate: false });
@@ -481,11 +487,13 @@ for (const server of MYSQL_SERVERS) {
         // 1b (ruling T10-R2, 2026-11-27) added the key on root_client_id before 0007 left the
         // plan branch. Task 1c (ruling T15-R4, 2026-11-28) put the key on user_id,
         // root_client_id, depth, and expires_at in place of the key on user_id and
-        // root_client_id, and added the key on user_id and id (ruling T11-R2). No runner records the text of a migration, only its name and step. So
-        // a database that ran an old text of a version 19 file skips each change, and its keys
-        // differ from the schema. `authtempo check --schema` reports each key that differs. Such
+        // root_client_id, and added the key on user_id and id (ruling T11-R2). Task 1d (ruling
+        // T17-R1, 2026-11-28) added the column delegate_at of ta_oauth_consent as step 4. No
+        // runner records the text of a migration, only its name and step. So a database that ran
+        // an old text of a version 19 file skips each change: it has the old keys and no
+        // delegate_at. `authtempo check --schema` reports each key and column that differs. Such
         // a database exists only where this branch ran before the change, and it needs a reset.
-        ["0007_schema_v19", "64edc18d50418f3410bec1cf6b5e1a16ce7dcba2e54df225b3a6196d02e79e62"],
+        ["0007_schema_v19", "f4274da935f0c939e08aab6449b177ab5e978853ef6283546bcd1a75b3902e29"],
       ]);
     });
   });

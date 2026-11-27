@@ -335,6 +335,8 @@ model TaOauthConsent {
   clientId String @map("client_id")
   /// JSON text
   scopes String @map("scopes")
+  /// epoch milliseconds
+  delegateAt BigInt? @map("delegate_at")
 
   @@unique([clientId, userId], map: "ux_ta_oauth_consent__client_id__user_id")
   @@index([userId], map: "ix_ta_oauth_consent__user_id")

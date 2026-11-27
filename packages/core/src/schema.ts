@@ -525,6 +525,13 @@ export interface OAuthConsentRow extends BaseRow {
   userId: string;
   clientId: string;
   scopes: string[];
+  /**
+   * The time when the user approved the built-in `delegate` text (plan 14a,
+   * ruling T17-R1). Null: the user did not. The scope string alone is no
+   * proof: a row can hold `delegate` from an app scope of that name, from a
+   * time when `agents` was off. No migration fills it.
+   */
+  delegateAt: Date | null;
 }
 
 /** One refresh token (plan 9g). A rotation spends the row and adds a row to the family. */
@@ -1412,6 +1419,9 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
       userId: { type: "string" },
       clientId: { type: "string" },
       scopes: { type: "json" },
+      // Plan 14a, ruling T17-R1. The time of the approval of the built-in delegate scope; null
+      // for each row from before version 19. No read filters on it, so it has no index.
+      delegateAt: { type: "date", nullable: true },
     },
     // clientId first: the sweep looks up the consents of one client, and the
     // authorize compares both fields, so the one index serves both.

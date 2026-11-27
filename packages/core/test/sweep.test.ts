@@ -177,6 +177,7 @@ describe("sweepExpired", () => {
       userId: "u1",
       clientId: "c-consent",
       scopes: ["openid"],
+      delegateAt: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -335,6 +336,7 @@ describe("sweepExpired", () => {
           userId: "u1",
           clientId: id,
           scopes: ["openid"],
+          delegateAt: null,
           createdAt: now,
           updatedAt: now,
         });

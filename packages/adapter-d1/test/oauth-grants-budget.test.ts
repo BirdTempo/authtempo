@@ -123,6 +123,7 @@ async function consent(userId: string, i: number): Promise<string> {
     userId,
     clientId: id,
     scopes: ["read"],
+    delegateAt: null,
     createdAt: new Date(NOW.getTime() - i * 1000),
     updatedAt: NOW,
   });

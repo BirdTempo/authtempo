@@ -7,7 +7,10 @@
  * delete removes it. No column of the new table has a default: core writes
  * every field. path holds each grant id from the root, each followed by a
  * slash, and its unique key keeps one row for one path. This file changes no
- * row of an existing table. The runner applies the text in one transaction.
+ * row of an existing table. ta_oauth_consent gets delegate_at (ruling
+ * T17-R1): the time when the user approved the built-in delegate scope,
+ * nullable with no default and no index, so a consent row of version 18 reads
+ * null. The runner applies the text in one transaction.
  * The columns keep the field order of the schema.
  */
 export const name = "0019_schema_v19";
@@ -47,6 +50,7 @@ CREATE INDEX ix_ta_agent_grant__user_id__id ON ta_agent_grant (user_id, id);
 CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
 CREATE INDEX ix_ta_agent_grant__root_client_id ON ta_agent_grant (root_client_id);
 CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);
+ALTER TABLE ta_oauth_consent ADD COLUMN delegate_at timestamptz;
 
 UPDATE ta_meta SET value = '19' WHERE key = 'schema_version';
 `;

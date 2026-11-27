@@ -1156,6 +1156,7 @@ export function runAdapterConformance(
         userId: "u1",
         clientId: client.id,
         scopes: ["openid", "mcp:read"],
+        delegateAt: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -1199,6 +1200,47 @@ export function runAdapterConformance(
         await db.findOne("oauthToken", [{ field: "tokenHash", op: "eq", value: "h1" }]),
       ).toEqual({ ...token, usedAt: at });
       expect(await db.delete("oauthToken", [{ field: "familyId", op: "eq", value: "f1" }])).toBe(2);
+    });
+
+    it("round-trips oauthConsent.delegateAt as null and as an instant (plan 14a, ruling T17-R1)", async () => {
+      const at = new Date("2026-11-28T09:30:15.123Z");
+      const none: OAuthConsentRow = {
+        id: "c1",
+        userId: "u1",
+        clientId: "cl_a",
+        scopes: ["openid"],
+        delegateAt: null,
+        createdAt: at,
+        updatedAt: at,
+      };
+      const approved: OAuthConsentRow = {
+        ...none,
+        id: "c2",
+        clientId: "cl_b",
+        scopes: ["openid", "delegate"],
+        delegateAt: new Date(at.getTime() + 1500),
+      };
+      await db.create("oauthConsent", none);
+      await db.create("oauthConsent", approved);
+      expect(await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "c1" }])).toEqual(
+        none,
+      );
+      expect(await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "c2" }])).toEqual(
+        approved,
+      );
+      // An update sets the instant, and a read by eq null finds only the row that has none.
+      const later = new Date(at.getTime() + 60_000);
+      expect(
+        await db.update("oauthConsent", [{ field: "id", op: "eq", value: "c1" }], {
+          delegateAt: later,
+        }),
+      ).toBe(1);
+      expect(
+        (await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "c1" }]))?.delegateAt,
+      ).toEqual(later);
+      expect(
+        await db.findMany("oauthConsent", [{ field: "delegateAt", op: "eq", value: null }]),
+      ).toEqual([]);
     });
 
     it("round-trips the version 8 secondFactor model and keeps its unique key (plan 12c)", async () => {

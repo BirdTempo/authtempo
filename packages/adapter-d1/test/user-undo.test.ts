@@ -204,6 +204,7 @@ describe("the D1 undo of a user that a child row names (plan 8b)", () => {
         userId: "u1",
         clientId: "cl_x",
         scopes: [],
+        delegateAt: null,
         createdAt: t0,
         updatedAt: t0,
       }),

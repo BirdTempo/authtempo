@@ -78,6 +78,10 @@ const AGENT_GRANT_INDEXES = [
 const REFRESH_OF_VERSION_18 =
   "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ('r18', 1, 2, 'h-r18', 'f18', 'u1', 'c1', '[\"openid\",\"offline_access\"]', 'https://api.example.com', 5000, NULL, 'r17', 'jkt-r18')";
 
+/** A consent row as a Worker of version 18 writes it, with a scope of the app named delegate. */
+const CONSENT_OF_VERSION_18 =
+  "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ('k18', 1, 2, 'u1', 'c1', '[\"openid\",\"delegate\"]')";
+
 describe("schema version 19 on D1 (plan 14a)", () => {
   it("makes ta_agent_grant with the unique key on path and the seven indexes on a fresh database", async () => {
     // test/setup.ts applies every shipped file to env.DB.
@@ -90,6 +94,14 @@ describe("schema version 19 on D1 (plan 14a)", () => {
     expect(await indexes(env.DB, "ta_oauth_token")).toContain(
       "ix_ta_oauth_token__grant_id (grant_id)",
     );
+    // Ruling T17-R1: the time of the delegate consent, nullable, with no default and no index.
+    expect((await columns(env.DB, "ta_oauth_consent")).slice(-1)).toEqual([
+      col("delegate_at", "INTEGER", 0),
+    ]);
+    expect(await indexes(env.DB, "ta_oauth_consent")).toEqual([
+      "ix_ta_oauth_consent__user_id (user_id)",
+      "ux_ta_oauth_consent__client_id__user_id (client_id, user_id)",
+    ]);
   });
 
   it("migrates a version 18 database to 19, keeps each refresh row, and reads grant_id as null", async () => {
@@ -99,6 +111,7 @@ describe("schema version 19 on D1 (plan 14a)", () => {
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS.slice(0, i0019));
     expect(await version(env.STAGED)).toBe("18");
     await env.STAGED.prepare(REFRESH_OF_VERSION_18).run();
+    await env.STAGED.prepare(CONSENT_OF_VERSION_18).run();
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS.slice(0, i0019 + 1));
     expect(await version(env.STAGED)).toBe("19");
     const db = createD1Adapter(env.STAGED);
@@ -117,6 +130,15 @@ describe("schema version 19 on D1 (plan 14a)", () => {
       parentId: "r17",
       dpopJkt: "jkt-r18",
       grantId: null,
+    });
+    expect(await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "k18" }])).toEqual({
+      id: "k18",
+      createdAt: new Date(1),
+      updatedAt: new Date(2),
+      userId: "u1",
+      clientId: "c1",
+      scopes: ["openid", "delegate"],
+      delegateAt: null,
     });
     expect(await db.findMany("agentGrant", [], { limit: 10 })).toEqual([]);
   });

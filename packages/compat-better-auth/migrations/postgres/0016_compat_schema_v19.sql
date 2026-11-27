@@ -33,5 +33,6 @@ CREATE INDEX ix_ta_agent_grant__user_id__id ON ta_agent_grant (user_id, id);
 CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
 CREATE INDEX ix_ta_agent_grant__root_client_id ON ta_agent_grant (root_client_id);
 CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);
+ALTER TABLE ta_oauth_consent ADD COLUMN delegate_at timestamptz;
 UPDATE ta_meta SET value = '19' WHERE key = 'schema_version';
 UPDATE ta_meta SET value = '16' WHERE key = 'compat_better_auth';

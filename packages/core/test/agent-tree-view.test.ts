@@ -649,6 +649,7 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
         userId: u.user.id,
         clientId: url(i),
         scopes: ["read"],
+        delegateAt: null,
         createdAt: new Date(now.getTime() - i),
         updatedAt: now,
       });

@@ -973,7 +973,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "DELETE FROM ta_oauth_consent WHERE id = ? RETURNING id, created_at, updated_at, user_id, client_id, scopes",
+    "sql": "DELETE FROM ta_oauth_consent WHERE id = ? RETURNING id, created_at, updated_at, user_id, client_id, scopes, delegate_at",
   },
   "oauthConsent.insert": {
     "params": [
@@ -983,8 +983,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      1767225600000,
     ],
-    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES (?, ?, ?, ?, ?, ?)",
+    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes, delegate_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   },
   "oauthConsent.reinsertRow": {
     "params": [
@@ -994,8 +995,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      1767225600000,
     ],
-    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES (?, ?, ?, ?, ?, ?)",
+    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes, delegate_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   },
   "oauthConsent.restoreRow": {
     "params": [
@@ -1009,9 +1011,11 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-clientId",
       "{"a":1}",
       "{"a":1}",
+      1767225600000,
+      1767225600000,
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_consent SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, client_id = CASE WHEN client_id IS ? THEN ? ELSE client_id END, scopes = CASE WHEN scopes IS ? THEN ? ELSE scopes END WHERE id = ?",
+    "sql": "UPDATE ta_oauth_consent SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, client_id = CASE WHEN client_id IS ? THEN ? ELSE client_id END, scopes = CASE WHEN scopes IS ? THEN ? ELSE scopes END, delegate_at = CASE WHEN delegate_at IS ? THEN ? ELSE delegate_at END WHERE id = ?",
   },
   "oauthConsent.select": {
     "params": [
@@ -1021,7 +1025,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-",
       5,
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes FROM ta_oauth_consent WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
+    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes, delegate_at FROM ta_oauth_consent WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
   },
   "oauthConsent.undoCreate": {
     "params": [
@@ -1033,7 +1037,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes FROM ta_oauth_consent WHERE id = ?",
+    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes, delegate_at FROM ta_oauth_consent WHERE id = ?",
   },
   "oauthConsent.update": {
     "params": [
@@ -1042,9 +1046,10 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      1767225600000,
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_consent SET created_at = ?, updated_at = ?, user_id = ?, client_id = ?, scopes = ? WHERE id = ?",
+    "sql": "UPDATE ta_oauth_consent SET created_at = ?, updated_at = ?, user_id = ?, client_id = ?, scopes = ?, delegate_at = ? WHERE id = ?",
   },
   "oauthDevice.delete": {
     "params": [
@@ -5143,7 +5148,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "DELETE FROM ta_oauth_consent WHERE id = $1 RETURNING id, created_at, updated_at, user_id, client_id, scopes",
+    "sql": "DELETE FROM ta_oauth_consent WHERE id = $1 RETURNING id, created_at, updated_at, user_id, client_id, scopes, delegate_at",
   },
   "oauthConsent.insert": {
     "params": [
@@ -5153,8 +5158,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      2026-01-01T00:00:00.000Z,
     ],
-    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb)",
+    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes, delegate_at) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7)",
   },
   "oauthConsent.reinsertRow": {
     "params": [
@@ -5164,8 +5170,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      2026-01-01T00:00:00.000Z,
     ],
-    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ($1, $2, $3, $4, $5, $6)",
+    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes, delegate_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
   },
   "oauthConsent.restoreRow": {
     "params": [
@@ -5179,9 +5186,11 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-clientId",
       "{"a":1}",
       "{"a":1}",
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_consent SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $5 THEN $6 ELSE user_id END, client_id = CASE WHEN client_id IS NOT DISTINCT FROM $7 THEN $8 ELSE client_id END, scopes = CASE WHEN scopes IS NOT DISTINCT FROM $9::text::jsonb THEN $10 ELSE scopes END WHERE id = $11",
+    "sql": "UPDATE ta_oauth_consent SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $5 THEN $6 ELSE user_id END, client_id = CASE WHEN client_id IS NOT DISTINCT FROM $7 THEN $8 ELSE client_id END, scopes = CASE WHEN scopes IS NOT DISTINCT FROM $9::text::jsonb THEN $10 ELSE scopes END, delegate_at = CASE WHEN delegate_at IS NOT DISTINCT FROM $11 THEN $12 ELSE delegate_at END WHERE id = $13",
   },
   "oauthConsent.select": {
     "params": [
@@ -5191,7 +5200,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-",
       5,
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes FROM ta_oauth_consent WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
+    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes, delegate_at FROM ta_oauth_consent WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
   },
   "oauthConsent.undoCreate": {
     "params": [
@@ -5203,7 +5212,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes FROM ta_oauth_consent WHERE id = $1",
+    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes, delegate_at FROM ta_oauth_consent WHERE id = $1",
   },
   "oauthConsent.update": {
     "params": [
@@ -5212,9 +5221,10 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      2026-01-01T00:00:00.000Z,
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_consent SET created_at = $1, updated_at = $2, user_id = $3, client_id = $4, scopes = $5::text::jsonb WHERE id = $6",
+    "sql": "UPDATE ta_oauth_consent SET created_at = $1, updated_at = $2, user_id = $3, client_id = $4, scopes = $5::text::jsonb, delegate_at = $6 WHERE id = $7",
   },
   "oauthDevice.delete": {
     "params": [

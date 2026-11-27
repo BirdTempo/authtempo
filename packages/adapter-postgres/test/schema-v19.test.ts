@@ -62,6 +62,9 @@ const versionOf = async (a: Sql) =>
 /** A refresh row as a writer of version 18 writes it: only the version 18 columns. */
 const REFRESH_OF_VERSION_18 = `INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ('r18', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'h-r18', 'f18', 'u1', 'c1', '["openid","offline_access"]', 'https://api.example.com', '2026-03-01T00:00:00Z', NULL, 'r17', 'jkt-r18')`;
 
+/** A consent row as a writer of version 18 writes it, with a scope of the app named delegate. */
+const CONSENT_OF_VERSION_18 = `INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ('k18', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'u1', 'c1', '["openid","delegate"]')`;
+
 describe("schema version 19 on Postgres (plan 14a)", () => {
   it("makes ta_agent_grant with the unique key on path and the seven indexes on a fresh database", async () => {
     const { a, close } = await freshSchema();
@@ -71,6 +74,21 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
       expect(await columnsOf(a, "ta_agent_grant")).toEqual(AGENT_GRANT_COLUMNS);
       expect((await columnsOf(a, "ta_oauth_token")).slice(-1)).toEqual([
         col("grant_id", "text", true),
+      ]);
+      // Ruling T17-R1: the time of the delegate consent, nullable, with no default and no index.
+      expect((await columnsOf(a, "ta_oauth_consent")).slice(-1)).toEqual([
+        col("delegate_at", AT, true),
+      ]);
+      expect(
+        (
+          await a.unsafe<{ indexname: string }[]>(
+            "SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'ta_oauth_consent' ORDER BY indexname",
+          )
+        ).map((r) => r.indexname),
+      ).toEqual([
+        "ix_ta_oauth_consent__user_id",
+        "ta_oauth_consent_pkey",
+        "ux_ta_oauth_consent__client_id__user_id",
       ]);
       const indexes = await a.unsafe<{ indexname: string; indexdef: string }[]>(
         "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND (tablename = 'ta_agent_grant' OR indexname = 'ix_ta_oauth_token__grant_id') ORDER BY indexname",
@@ -104,6 +122,7 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
       for (const m of MIGRATIONS.slice(0, i0019)) await a.unsafe(m.sql);
       expect(await versionOf(a)).toBe("18");
       await a.unsafe(REFRESH_OF_VERSION_18);
+      await a.unsafe(CONSENT_OF_VERSION_18);
       await a.unsafe(MIGRATIONS[i0019]?.sql ?? "");
       expect(await versionOf(a)).toBe("19");
       const db = createPostgresAdapter(a);
@@ -122,6 +141,15 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
         parentId: "r17",
         dpopJkt: "jkt-r18",
         grantId: null,
+      });
+      expect(await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "k18" }])).toEqual({
+        id: "k18",
+        createdAt: new Date("2026-01-01T00:00:00Z"),
+        updatedAt: new Date("2026-01-02T00:00:00Z"),
+        userId: "u1",
+        clientId: "c1",
+        scopes: ["openid", "delegate"],
+        delegateAt: null,
       });
       expect(await db.findMany("agentGrant", [], { limit: 10 })).toEqual([]);
     } finally {

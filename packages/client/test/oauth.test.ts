@@ -49,6 +49,7 @@ async function grantedBrowser() {
     userId,
     clientId,
     scopes: ["openid", "offline_access"],
+    delegateAt: null,
     createdAt: now,
     updatedAt: now,
   });

@@ -127,6 +127,13 @@ describe("schema version 19 (plan 14a)", () => {
     expect(schema.oauthToken.indexes).toContainEqual(["grantId"]);
   });
 
+  it("consent column: oauthConsent.delegateAt is a nullable date with no index (ruling T17-R1)", () => {
+    expect(schema.oauthConsent.fields.delegateAt).toEqual({ type: "date", nullable: true });
+    expect(Object.keys(schema.oauthConsent.fields).at(-1)).toBe("delegateAt");
+    expect(schema.oauthConsent.indexes).toEqual([["userId"]]);
+    expect(schema.oauthConsent.unique).toEqual([["clientId", "userId"]]);
+  });
+
   it("user child: USER_CHILD_MODELS holds agentGrant, and ANONYMOUS_ROWS has its key", () => {
     expect(USER_CHILD_MODELS).toContain("agentGrant");
     expect(Object.keys(ANONYMOUS_ROWS)).toContain("agentGrant");

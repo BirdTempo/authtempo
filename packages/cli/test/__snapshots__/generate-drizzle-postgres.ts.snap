@@ -302,6 +302,7 @@ export const taOauthConsent = pgTable(
     userId: text("user_id").notNull(),
     clientId: text("client_id").notNull(),
     scopes: jsonb("scopes").notNull(),
+    delegateAt: timestamp("delegate_at", { withTimezone: true, mode: "date" }),
   },
   (t) => [
     uniqueIndex("ux_ta_oauth_consent__client_id__user_id").on(t.clientId, t.userId),

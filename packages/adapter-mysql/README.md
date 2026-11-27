@@ -85,7 +85,9 @@ adds `grant_id` and its key to `ta_oauth_token`, and the table
 `ta_agent_grant` with a unique key on `path` and seven other keys. `grant_id` is
 nullable with no default, so a refresh row of version 18 reads null in it. No
 column of `ta_agent_grant` has a default. `path` is `VARCHAR(150)` ascii: five
-path parts of 30 characters (a grant id and a slash). No step changes a row.
+path parts of 30 characters (a grant id and a slash). It adds `delegate_at` to
+`ta_oauth_consent`, nullable with no default and no key, so a consent row of
+version 18 reads null in it. No step changes a row.
 
 Rule for a column and a key: add them in two statements. A key has no
 INSTANT algorithm, so one ALTER with both runs INPLACE, and InnoDB rebuilds

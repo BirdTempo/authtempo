@@ -302,6 +302,7 @@ export const taOauthConsent = sqliteTable(
     userId: text("user_id").notNull(),
     clientId: text("client_id").notNull(),
     scopes: text("scopes", { mode: "json" }).notNull(),
+    delegateAt: integer("delegate_at", { mode: "timestamp_ms" }),
   },
   (t) => [
     uniqueIndex("ux_ta_oauth_consent__client_id__user_id").on(t.clientId, t.userId),
