@@ -2240,6 +2240,26 @@ describe("the SSO lines (plan 12d)", () => {
     expect(log.mock.calls).toEqual([["authtempo: the sweep anonymous step stopped", "Error"]]);
   });
 
+  it("sweep.agent_grants_stopped", async () => {
+    const auth = makeAuth({
+      oauth: {
+        resources: ["https://api.example.com/mcp"],
+        scopes: { read: "Read" },
+        registration: { cimd: false },
+      },
+    });
+    const findMany = auth.storage.findMany.bind(auth.storage);
+    // The agent grant step reads the grant rows first (plan 14a Task 13); no step before it does.
+    auth.storage.findMany = ((m, where, opts) =>
+      m === "agentGrant"
+        ? Promise.reject(new Error("too many queries"))
+        : findMany(m, where, opts)) as StorageAdapter["findMany"];
+    const log = errors();
+    const result = await sweepExpired(auth.config);
+    expect(result.agentGrants).toBe(0);
+    expect(log.mock.calls).toEqual([["authtempo: the sweep agent grants step stopped", "Error"]]);
+  });
+
   it("anonymous.cleanup_failed", async () => {
     let down = false;
     const auth = makeAuth({

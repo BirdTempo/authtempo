@@ -1,7 +1,8 @@
 import type { ResolvedConfig } from "../config.js";
 import type { Observer } from "../observe/observer.js";
 import { RETIRED_KEY_MS } from "../primitives/jwk.js";
-import type { VerificationRow } from "../schema.js";
+import { AGENT_GRANT_KEEP_DAYS, type AgentGrantRow, type VerificationRow } from "../schema.js";
+import { listChunks } from "../storage/batch.js";
 import { type Meter, meterOf } from "../storage/meter.js";
 import type { StorageAdapter, Where } from "../storage/port.js";
 import { ANONYMOUS_PAGE_CALLS, sweepAnonymous } from "./anonymous.js";
@@ -83,6 +84,12 @@ export interface SweepResult {
    * `anonymous` is off.
    */
   anonymousUsers: number;
+  /**
+   * Agent grants that ended or expired more than 30 days ago, with their refresh rows (plan
+   * 14a Task 13). At most 100 per sweep, in the calls that stay. A grant stays while a grant
+   * below it stays. 0 while `agents` is off.
+   */
+  agentGrants: number;
 }
 
 // The first delete removes every verification row past `expiresAt`,
@@ -294,6 +301,90 @@ async function sweepLinks(
   return n;
 }
 
+/** The most agent grants of one sweep (plan 14a Task 13). The next sweep takes the rest. */
+export const AGENT_SWEEP_MAX = 100;
+
+/**
+ * The most calls of `sweepAgentGrants`: the read by `endedAt`, the read by `expiresAt`, the
+ * read of the rows below, the delete of the refresh rows, and the delete of the grants. At
+ * most `AGENT_SWEEP_MAX` ids make one list of `listChunks`. An idle sweep sends 2 calls.
+ */
+export const AGENT_SWEEP_CALLS = 5;
+
+const AGENT_KEEP_MS = AGENT_GRANT_KEEP_DAYS * 24 * 60 * 60 * 1000;
+
+/** Deepest first: a row below an old row comes before it in a read. */
+const DEEPEST = { field: "depth", dir: "desc", notNull: true } as const;
+
+/**
+ * Deletes the agent grants that ended or expired more than `AGENT_GRANT_KEEP_DAYS` ago (ruling
+ * R15), at most `AGENT_SWEEP_MAX`, and their refresh rows. No flow acts on such a grant: each
+ * use, refresh, and delegation refuses an ended or an expired grant. The step reads no user and
+ * no client, so a grant of a user or a client that is gone goes too.
+ *
+ * The port has no OR, so there are two reads. The read by `expiresAt` uses the index
+ * `[expiresAt]`. No index has `endedAt`, so the read by `endedAt` scans the table. A row that
+ * both reads find counts one time.
+ *
+ * A row below a grant ends or expires no later than the grant, with one exception: a second
+ * pass of ruling R18 ends a child that committed during the end, a little later. Such a child
+ * can still be in the keep time when its parent is old. So one read by `parentId` (the index
+ * `[parentId]`) finds each row below the old rows. When such a row is not old, the grants of
+ * its path stay. So no row loses its parent. The reads go deepest first: the rows below come
+ * before their parent, so a full read never holds only parents whose children it left out.
+ *
+ * The refresh rows and the grants go in one transaction. The `in` lists come from `listChunks`,
+ * as in `deleteTreesOf` (port.ts, the list rule).
+ */
+export async function sweepAgentGrants(
+  storage: StorageAdapter,
+  now: Date,
+  meter: Meter,
+): Promise<number> {
+  const before = new Date(now.getTime() - AGENT_KEEP_MS);
+  const old = new Map<string, AgentGrantRow>();
+  for (const row of await storage.findMany(
+    "agentGrant",
+    [{ field: "endedAt", op: "lt", value: before }],
+    { sort: DEEPEST, limit: AGENT_SWEEP_MAX },
+  ))
+    old.set(row.id, row);
+  meter.step(1);
+  if (old.size < AGENT_SWEEP_MAX) {
+    for (const row of await storage.findMany(
+      "agentGrant",
+      [{ field: "expiresAt", op: "lt", value: before }],
+      { sort: DEEPEST, limit: AGENT_SWEEP_MAX - old.size },
+    ))
+      old.set(row.id, row);
+    meter.step(1);
+  }
+  // `children` never goes down, so a row with 0 has no row below it.
+  const parents = [...old.values()].filter((r) => r.children > 0).map((r) => r.id);
+  const read = new Set(old.keys());
+  for (const list of listChunks(parents)) {
+    const below = await storage.findMany("agentGrant", [
+      { field: "parentId", op: "in", value: list },
+    ]);
+    meter.step(1);
+    // A row below that stays keeps each grant of its path: its parent and each grant above.
+    for (const row of below)
+      if (!read.has(row.id)) for (const id of row.path.split("/")) old.delete(id);
+  }
+  const lists = listChunks([...old.keys()]);
+  if (lists.length === 0) return 0;
+  const deleted = await storage.transaction(async (tx) => {
+    for (const list of lists)
+      await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: list }]);
+    let n = 0;
+    for (const list of lists)
+      n += await tx.delete("agentGrant", [{ field: "id", op: "in", value: list }]);
+    return n;
+  });
+  meter.step(2 * lists.length);
+  return deleted;
+}
+
 /** The fault event of each last step: its log line names the step. */
 const SOFT_STEPS = {
   link: "sweep.link_stopped",
@@ -307,6 +398,8 @@ const SOFT_STEPS = {
   anonymous: "sweep.anonymous_stopped",
   // The expiry notices of plan 13b Task 10, one step for each kind.
   "sso expiry": "sweep.sso_expiry_stopped",
+  // The old agent grants of plan 14a Task 13.
+  "agent grants": "sweep.agent_grants_stopped",
 } as const;
 
 /**
@@ -552,6 +645,15 @@ export async function sweepExpired(
       "sso expiry",
       sweepExpiry(config, kind, now, meter, budget - anonymousShare),
     );
+  // The old agent grants (plan 14a Task 13), in the calls that stay, and it keeps the share of
+  // the anonymous step. An old grant waits for no flow, and an expiry notice has a date. So the
+  // step comes after the notices, and it starts only while its most calls fit. Else the next
+  // sweep takes the rows.
+  const agentsFit =
+    config.agents !== null && meter.used + AGENT_SWEEP_CALLS <= budget - anonymousShare;
+  const agentGrants = agentsFit
+    ? await softStep(config.observe, "agent grants", sweepAgentGrants(storage, now, meter))
+    : 0;
   // Last, in its share and every call that the steps above left. An anonymous user past its
   // days has no live session, so it waits for no other step.
   const anonymousUsers = config.anonymous
@@ -582,6 +684,7 @@ export async function sweepExpired(
     ssoExpiryNotices,
     organizationRows,
     anonymousUsers,
+    agentGrants,
   };
   // One event with every count of the result (plan 12h Task 6). The api flushes it (spec 31 item 4).
   config.observe.emit({

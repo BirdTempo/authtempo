@@ -1368,6 +1368,8 @@ const SITES: Record<string, readonly string[] | string> = {
   "social resolveSocialUser": ["an SSO sign-in that claims a user"],
   "sweep sweepLinks": "no kind: oauth logout rows only",
   "sweep sweepExpired": "one kind: ended session rows",
+  // Plan 14a Task 13: the old agent grants. Their rows are of no kind of user-hold.ts.
+  "sweep sweepAgentGrants": "no kind: the refresh rows of old agent grants, then the grant rows",
   // Ruling 78 of plan 12d: the rows of the solo organizations of an account delete. The test
   // "the sweep of the rest of a solo organization" below checks its kinds.
   "organization-rest sweepOrganizationRest":
@@ -1516,7 +1518,8 @@ describe("the transaction sites of the engine (ruling 51 of plan 12k)", () => {
     // the revoke of an invitation (revokeInvitation). Task 5 adds the revoke of an
     // organization token (revokeOrganizationToken) and the update of a role (updateRole):
     // 98 (2026-11-24). The revoke of all sessions (revokeAllSessions): 99 (2026-11-25).
-    expect(found.length).toBe(99);
+    // Plan 14a Task 13 adds the sweep of old agent grants (sweepAgentGrants): 100 (2026-11-27).
+    expect(found.length).toBe(100);
     expect([...found].sort()).toEqual(Object.keys(SITES).sort());
     for (const [key, pin] of Object.entries(SITES))
       if (typeof pin !== "string") {

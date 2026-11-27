@@ -761,6 +761,12 @@ export const EVENTS = {
     "authtempo: the sweep sso expiry step stopped",
     SWEEP_STOP,
   ),
+  // The sweep of old agent grants of plan 14a (Task 13).
+  "sweep.agent_grants_stopped": fault(
+    "error",
+    "authtempo: the sweep agent grants step stopped",
+    SWEEP_STOP,
+  ),
   // The clean-up of an anonymous upgrade after its commit (plan 12i Task 7, ruling 36 L2).
   "anonymous.cleanup_failed": fault("error", "authtempo: the anonymous upgrade cleanup failed", {
     rowId: ROW_ID,
