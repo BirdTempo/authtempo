@@ -244,4 +244,71 @@ describe("GET /oauth/grants on D1 (plan 14a Task 11, ruling T11-R1)", () => {
     for (const [, queries] of rows) expect(queries).toBeLessThanOrEqual(BUDGET);
     expect(rows).toEqual(MEASURED);
   });
+
+  it("review M6: the tree read searches the index on user_id and id, with no temp B-tree for the order, for 1 and for 3 consent ids", async () => {
+    // The SQL and the values of the read come from the adapter, as the engine sends them.
+    const plans: string[] = [];
+    for (const n of [1, 3]) {
+      await env.DB.batch(Object.values(TABLES).map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
+      for (let i = 0; i < n; i++) await consent("u1", i);
+      const { db, seen } = capturing(env.DB);
+      const auth = createAuth({
+        baseURL: BASE,
+        secret: "0123456789abcdef0123456789abcdef",
+        trustedOrigins: [APP_ORIGIN],
+        storage: createD1Adapter(db),
+        clock: { now: () => NOW },
+        mail: { send: async () => {} },
+        oauth: {
+          resources: [`${BASE}/mcp`],
+          scopes: { read: "Read" },
+          registration: { cimd: false },
+        },
+      });
+      const listed = await auth.api.oauth?.grants({ userId: "u1" });
+      expect(listed?.ok && listed.value).toHaveLength(n);
+      const reads = seen.filter((s) => /\bFROM ta_agent_grant\b/.test(s.sql));
+      expect(reads).toHaveLength(1);
+      const [read] = reads;
+      if (read === undefined) throw new Error("no tree read");
+      const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${read.sql}`)
+        .bind(...read.values)
+        .all<{ detail: string }>();
+      plans.push(plan.results.map((r) => r.detail).join("; "));
+    }
+    for (const plan of plans) {
+      expect(plan).toContain("USING INDEX ix_ta_agent_grant__user_id__id");
+      expect(plan).not.toContain("USE TEMP B-TREE FOR ORDER BY");
+    }
+    // Measured 2026-11-28 on the binding, with the index of 7f2b1a5cb.
+    const SEARCH = "SEARCH ta_agent_grant USING INDEX ix_ta_agent_grant__user_id__id (user_id=?)";
+    expect(plans).toEqual([SEARCH, SEARCH]);
+  });
 });
+
+/** A view of `db` that keeps the SQL and the values of each statement that runs. */
+function capturing(db: D1Database) {
+  const seen: { sql: string; values: unknown[] }[] = [];
+  const wrap = (s: D1PreparedStatement, sql: string, values: unknown[]): D1PreparedStatement =>
+    new Proxy(s, {
+      get(target, key) {
+        if (key === "bind")
+          return (...next: unknown[]) => wrap(target.bind(...next), sql, [...values, ...next]);
+        if (key === "run" || key === "all" || key === "first" || key === "raw")
+          return (...args: unknown[]) => {
+            seen.push({ sql, values });
+            return (target[key] as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  const view = new Proxy(db, {
+    get(target, key) {
+      if (key === "prepare") return (sql: string) => wrap(target.prepare(sql), sql, []);
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  return { db: view as D1Database, seen };
+}

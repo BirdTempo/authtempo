@@ -161,6 +161,14 @@ export async function listGrants(
  * (`agent-delegate.ts:671` and `:695`), so the order is newest first. Two
  * grants of one millisecond come in the order of their ids. The index
  * `[userId, id]` of the version 19 files gives this order with no sort.
+ * The `notNull` flag keeps the `IS NULL` term out of the order, so the index
+ * serves it (the D1 plan row in `adapter-d1/test/oauth-grants-budget.test.ts`).
+ *
+ * The rows that the store reads: it walks the rows of the user newest first
+ * by that index, until the 201st row that matches the `rootClientId` term.
+ * So a newer row of a gone consent is read too, and the read skips it. Such a
+ * row is ended, and the sweep deletes it 30 days after its end or expiry
+ * (`AGENT_GRANT_KEEP_DAYS`). It takes no place in the cap of 200.
  *
  * One statement while the JSON list of the consent ids fits one list of the
  * port: at most `LIST_MAX` (2000) ids and `LIST_BYTES_MAX` (90 000) bytes,

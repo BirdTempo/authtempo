@@ -8,6 +8,7 @@ import { createRouter } from "../src/http/router.js";
 import { coreRoutes } from "../src/http/routes/index.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
 import { AGENT_TREE_LIST_MAX, type AgentGrantRow, type ModelName, schema } from "../src/schema.js";
+import { listChunks } from "../src/storage/batch.js";
 import {
   type Client,
   callsOf,
@@ -607,7 +608,12 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
     expect(top.slice(0, 2)).toEqual([...pair].sort().reverse());
   });
 
-  it("T11-R2: consent ids past one list of the port (90 000 bytes) take one read for each chunk, merged by id", async () => {
+  /**
+   * User U with 46 consents of metadata document clients, whose ids make two chunks of the list
+   * of the port, and `grant`, which writes a grant row of client `i` at the time `at`, as a
+   * delegation writes it: a root, or a child of `parent`.
+   */
+  async function chunkWorld() {
     const h = world();
     const u = await signedIn(h);
     const now = h.clock.now();
@@ -647,16 +653,15 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
         updatedAt: now,
       });
     }
-    // A root of the first and of the last client: they fall in two chunks of the list.
-    const root = (i: number, at: number) => {
+    const grant = (i: number, at: number, parent?: { id: string; path: string }) => {
       const id = agentGrantId(new Date(at));
       return h.storage
         .create("agentGrant", {
           id,
-          rootId: id,
-          parentId: null,
-          path: `${id}/`,
-          depth: 1,
+          rootId: parent ? (parent.path.split("/")[0] ?? id) : id,
+          parentId: parent?.id ?? null,
+          path: `${parent?.path ?? ""}${id}/`,
+          depth: parent ? 2 : 1,
           userId: u.user.id,
           clientId: url(i),
           rootClientId: url(i),
@@ -676,10 +681,16 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
           createdAt: new Date(at),
           updatedAt: new Date(at),
         })
-        .then(() => id);
+        .then(() => ({ id, path: `${parent?.path ?? ""}${id}/` }));
     };
-    const old = await root(0, now.getTime() - 10);
-    const recent = await root(45, now.getTime() - 5);
+    return { h, u, now, url, grant };
+  }
+
+  it("T11-R2: consent ids past one list of the port (90 000 bytes) take one read for each chunk, merged by id", async () => {
+    const { h, u, now, url, grant } = await chunkWorld();
+    // A root of the first and of the last client: they fall in two chunks of the list.
+    const old = (await grant(0, now.getTime() - 10)).id;
+    const recent = (await grant(45, now.getTime() - 5)).id;
     const r = await callsOf(h, async () => h.auth.api.oauth?.grants({ userId: u.user.id }));
     expect(r.calls.filter((x) => x === "findMany:agentGrant")).toHaveLength(2);
     const grants = r.value?.ok ? r.value.value : [];
@@ -690,6 +701,45 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
       [url(45), recent],
     ]);
     expect(grants.every((g) => !g.agentsTruncated)).toBe(true);
+  });
+
+  it("review M5: 300 rows over the two chunks, the newest in chunk 2: the newest 200 show in id order, and agentsTruncated is true", async () => {
+    const { h, u, now, url, grant } = await chunkWorld();
+    // The consents come newest first, so client 0 is in chunk 1 and client 45 in chunk 2.
+    const [first, second] = listChunks(Array.from({ length: 46 }, (_, i) => url(i)));
+    expect([first?.includes(url(0)), second?.includes(url(45))]).toEqual([true, true]);
+    // 150 rows of client 0, then 150 newer rows of client 45: 10 roots of 15 rows each.
+    let at = now.getTime() - 1000;
+    const made: { id: string; client: number }[] = [];
+    for (const client of [0, 45])
+      for (let r = 0; r < 10; r++) {
+        const root = await grant(client, at++);
+        made.push({ id: root.id, client });
+        for (let k = 0; k < 14; k++)
+          made.push({ id: (await grant(client, at++, root)).id, client });
+      }
+    expect(made).toHaveLength(300);
+    const listed = await h.auth.api.oauth?.grants({ userId: u.user.id });
+    const grants = listed?.ok ? listed.value : [];
+    expect(grants.every((g) => g.agentsTruncated)).toBe(true);
+    const shownOf = (i: number) =>
+      allNodes(grants.find((g) => g.clientId === url(i))?.agents ?? []).map((n) => n.id);
+    const newest = made
+      .map((m) => m.id)
+      .sort()
+      .reverse()
+      .slice(0, AGENT_TREE_LIST_MAX);
+    // All 150 rows of client 45 and the newest 50 of client 0 show, newest first in each tree.
+    expect([shownOf(45).length, shownOf(0).length]).toEqual([150, 50]);
+    expect([...shownOf(45), ...shownOf(0)].sort().reverse()).toEqual(newest);
+    // Client 0 keeps roots 7 to 9 with their children, and the 5 newest children of root 6.
+    // Root 6 is cut, so those 5 stay at the top, after the 3 newer roots, with its id as parent.
+    const zero = grants.find((g) => g.clientId === url(0))?.agents ?? [];
+    expect(zero.map((n) => n.children.length)).toEqual([14, 14, 14, 0, 0, 0, 0, 0]);
+    const root6 = made.filter((m) => m.client === 0)[6 * 15]?.id;
+    expect(zero.slice(3).every((n) => n.parentId === root6)).toBe(true);
+    const tops = zero.map((n) => n.id);
+    expect(tops).toEqual([...tops].sort().reverse());
   });
 });
 
