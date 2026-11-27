@@ -136,6 +136,27 @@ describe("the authorize step (plan 9g)", () => {
     expect(await codes(h)).toEqual([]);
   });
 
+  it("shows the scope delegate as its own line while agents is on; with agents false it is an unknown scope (plan 14a Task 7)", async () => {
+    const h = oauthHandle();
+    const s = await setup(h);
+    const { html } = await consentPage(h, s.cookie, {
+      clientId: s.clientId,
+      challenge: s.challenge,
+      scope: "mcp:read delegate",
+    });
+    expect(html).toContain("Read your documents");
+    expect(html).toContain("Give a part of this access to another app");
+    const off = oauthHandle({ agents: false });
+    const t = await setup(off);
+    const res = await off.auth.handle(
+      authorizeGet(
+        { clientId: t.clientId, challenge: t.challenge, scope: "mcp:read delegate" },
+        t.cookie,
+      ),
+    );
+    expect(errorOf(res)).toBe("invalid_scope");
+  });
+
   it("allow writes the consent and redirects with code, state, and iss; the same scopes later skip the page; prompt=consent asks again", async () => {
     const h = oauthHandle();
     const s = await setup(h);

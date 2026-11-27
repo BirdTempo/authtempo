@@ -41,11 +41,18 @@ const BUDGET_TRIES = 20;
  * - after, 6: the insert, the signing key, the refresh row, the parent again,
  *   the end of the own row, and the delete of its refresh rows.
  *
+ * A grant for another client B (plan 14a Task 7) reads 4 more before the
+ * reserve: the client B, the consent of the user and the root client, and
+ * the pairwise subject of B (a read and a write). The pin "the worst
+ * delegation to another client" of test/agent-delegate-other.test.ts holds
+ * that list. So 14 before and 6 after.
+ *
  * A reserve of k tries that wins at the last try sends 2k - 1 calls. So
- * 16 + 2k - 1 <= 50 gives k = 17, and 49 calls. A reserve that loses each
- * try sends 2k calls and stops before the insert: 10 + 34 = 44.
+ * 20 + 2k - 1 <= 50 gives k = 15, and 49 calls; the same client then sends
+ * 16 + 29 = 45. A reserve that loses each try sends 2k calls and stops
+ * before the insert: 14 + 30 = 44.
  */
-export const RESERVE_TRIES = 17;
+export const RESERVE_TRIES = 15;
 
 /** True for a whole number from `min` to `COUNT_MAX`, the top of the Postgres `integer` column. */
 function whole(n: unknown, min: number): n is number {

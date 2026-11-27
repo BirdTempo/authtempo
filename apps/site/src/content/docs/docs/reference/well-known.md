@@ -49,7 +49,7 @@ Each member states what the code does under the config, no more and no less. Eac
 | `registration_endpoint` | `<issuer>/oauth/register`, present only while `oauth.registration.dynamic` is on |
 | `device_authorization_endpoint` | `<issuer>/oauth/device_authorization`, present only while `oauth.device` is on |
 | `jwks_uri` | `<issuer>/jwks` |
-| `scopes_supported` | The built-in scopes and the keys of `oauth.scopes` |
+| `scopes_supported` | The built-in scopes and the keys of `oauth.scopes`. The built-in scope `delegate` is there while `agents` is on |
 | `response_types_supported` | `["code"]` |
 | `response_modes_supported` | `["query"]`. Stated, because the RFC 8414 default adds `fragment` |
 | `grant_types_supported` | `authorization_code`, `refresh_token`, and `client_credentials`; the device grant while `oauth.device` is on |

@@ -49,7 +49,12 @@ import {
 } from "./engine/hooks.js";
 import { defaultNoticeMail, type NoticeMailInput } from "./engine/notices.js";
 import type { CimdEntry, JwksEntry } from "./engine/oauth-clients.js";
-import { BUILT_IN_SCOPES, SCOPE_RE } from "./engine/oauth-result.js";
+import {
+  BUILT_IN_SCOPES,
+  DELEGATE_SCOPE,
+  DELEGATE_SCOPE_TEXT,
+  SCOPE_RE,
+} from "./engine/oauth-result.js";
 import { defaultExistingAccountMail, type ExistingAccountMailInput } from "./engine/password.js";
 import { PASSWORD_MAX_LENGTH } from "./engine/password-policy.js";
 import {
@@ -2149,6 +2154,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
         appURL,
         trustedOrigins: input.trustedOrigins,
       },
+      input.agents !== false,
     ),
     agents: resolveAgents(input.agents, input.oauth !== undefined && input.oauth !== false),
     operator: resolveOperator(input.operator, organizations?.platformRole ?? null),
@@ -3763,11 +3769,15 @@ function resolveAgents(
   };
 }
 
-/** `oauth` (plan 9g). Absent or `false`: off. */
+/**
+ * `oauth` (plan 9g). Absent or `false`: off. `agentsOn` is true unless
+ * `agents` is false, the rule of `resolveAgents` while oauth is on.
+ */
 function resolveOAuth(
   input: OAuthConfig | false | undefined,
   jwtMint: ResolvedJwtMint | null,
   origins: { baseURLs: readonly string[]; appURL: string; trustedOrigins: readonly string[] },
+  agentsOn: boolean,
 ): ResolvedOAuth | null {
   if (input === undefined || input === false) return null;
   if (!isPlainObject(input as unknown)) throw new ConfigError("oauth must be an object or false");
@@ -3805,7 +3815,12 @@ function resolveOAuth(
     (typeof defaultResource !== "string" || !(resources as string[]).includes(defaultResource))
   )
     throw new ConfigError("oauth.defaultResource must be one entry of oauth.resources");
-  const scopes = new Map(BUILT_IN_SCOPES);
+  // Plan 14a Task 7: `delegate` is built in while agents is on (spec 6.2 item 6).
+  // With agents false, an app may name a scope `delegate` of its own.
+  const builtIn: ReadonlyMap<string, string> = agentsOn
+    ? new Map([...BUILT_IN_SCOPES, [DELEGATE_SCOPE, DELEGATE_SCOPE_TEXT]])
+    : BUILT_IN_SCOPES;
+  const scopes = new Map(builtIn);
   if (input.scopes !== undefined) {
     if (!isPlainObject(input.scopes as unknown))
       throw new ConfigError("oauth.scopes must be an object of names to texts");
@@ -3814,7 +3829,7 @@ function resolveOAuth(
         throw new ConfigError(
           "oauth.scopes has a name that is not a scope token: 1 to 64 printable ASCII characters with no space, quote, or backslash",
         );
-      if (BUILT_IN_SCOPES.has(name)) throw new ConfigError(`oauth.scopes.${name} is built in`);
+      if (builtIn.has(name)) throw new ConfigError(`oauth.scopes.${name} is built in`);
       if (typeof text !== "string" || text.length < 1 || text.length > 200 || hasControlChar(text))
         throw new ConfigError(
           `oauth.scopes.${name} must be 1 to 200 characters with no control character`,

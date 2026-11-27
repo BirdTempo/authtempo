@@ -30,7 +30,8 @@ export const BUILT_IN_SCOPES: ReadonlyMap<string, string> = new Map([
 
 /**
  * The built-in scope of a delegation (plan 14a). It is in `oauth.scopes`
- * only while `agents` is on. A later task adds it there.
+ * only while `agents` is on (`resolveOAuth` in config.ts). A grant for
+ * another client needs it (Task 7); a client scope never holds it.
  */
 export const DELEGATE_SCOPE = "delegate";
 /** The consent text of `DELEGATE_SCOPE`. */

@@ -124,8 +124,8 @@ interface Grant {
   /**
    * The agent grant of a delegation (plan 14a), or null for a grant of a
    * consent. `refresh` is the rule of R21, which the delegation decides.
-   * `sub` is the `sub` of the subject token: the user id, or the pairwise
-   * subject of the same client.
+   * `sub` is the user id, or the pairwise subject of the grant's client: the
+   * `sub` of the subject token for the same client, else of the other client (Task 7).
    */
   agent: { row: AgentGrantRow; act: ActClaim; refresh: boolean; sub: string } | null;
 }
@@ -388,24 +388,31 @@ function agentExp(config: ResolvedConfig, row: AgentGrantRow, iat: number): numb
  * `refresh` is true. The family id is a new id of `newId`, so `familyStart`
  * reads the time of the delegation. The caller wrote the row, and it checks
  * the parent again after this call.
+ *
+ * `client` is the client of the grant (Task 7): the caller, or the other
+ * client of `target_client_id`. `confidential` is true for a client with
+ * credentials: the method of the request for the caller, the `authMethod`
+ * of the row for another client.
  */
 export function issueGrantTokens(
   config: ResolvedConfig,
   input: {
     user: UserRow;
-    client: AuthedClient;
+    client: OAuthClientRow;
+    confidential: boolean;
     row: AgentGrantRow;
     act: ActClaim;
     refresh: boolean;
-    /** The `sub` of the subject token, of the same client. */
+    /** The `sub` of the grant's client: the user id, or its pairwise subject. */
     sub: string;
+    /** The key of the grant: `cnf.jkt` of the access token. */
     dpop: DpopBinding | null;
   },
 ): Promise<OAuthResult<TokenAnswer>> {
   const { row } = input;
   return issueTokens(config, {
     user: input.user,
-    client: input.client.client,
+    client: input.client,
     scopes: row.scopes,
     grantScopes: row.scopes,
     resource: row.resource,
@@ -416,7 +423,7 @@ export function issueGrantTokens(
     spentId: null,
     deviceId: null,
     dpop: input.dpop,
-    bindRefresh: !input.client.confidential,
+    bindRefresh: !input.confidential,
     agent: { row, act: input.act, refresh: input.refresh, sub: input.sub },
   });
 }
@@ -435,7 +442,7 @@ async function issueTokens(config: ResolvedConfig, g: Grant): Promise<OAuthResul
   const scope = (refreshes ? g.scopes : g.scopes.filter((s) => s !== "offline_access")).join(" ");
   const issuer = issuerOf(config);
   // The user id, or the pairwise subject of the client's sector (plan 12e). A
-  // delegation keeps the `sub` of its subject token, of the same client (T5-R1).
+  // delegation names the `sub` of the grant's client (T5-R1, Task 7).
   const sub = g.agent !== null ? g.agent.sub : await subjectFor(config, g.user.id, g.client);
   const access = await signToken(config, ACCESS_TOKEN_TYPE, {
     iss: issuer,

@@ -104,7 +104,9 @@ export const BODY_ITEMS_MAX = 4096;
  * 5): the token exchange takes the token route to 19 fields. The next power
  * of two is 32, so the limit is 256. A run of 2026-11-27 (Node 26.10, load
  * 15) parsed 256 such pairs in 2.2 ms, and 128 pairs in 1.2 ms (median of
- * 7). The pair count does not bound each cost. One key
+ * 7). Task 7 (2026-11-27) adds `target_client_id` and `dpop_jkt`: 21 fields,
+ * the next power of two is still 32, and the limit stays 256. The pair count
+ * does not bound each cost. One key
  * of `+` at `SAML_FORM_MAX` parses in 23 to 27 ms and peaks at 60 MB of
  * heap. Node turns each `+` into a space (ruling 59 Low 2). The `form-plus`
  * shape of `body-memory.test.ts` bounds that heap.

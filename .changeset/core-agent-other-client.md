@@ -1,0 +1,11 @@
+---
+"@authtempo/core": minor
+---
+
+A delegation at `POST /oauth/token` can give the agent grant to another client. The request names that client in `target_client_id` and the thumbprint of the grant's key in `dpop_jkt`. A grant for another client is always bound to a key, so `target_client_id` needs `dpop_jkt`. The grant then needs the scope `delegate` in the subject token and in the user's consent. The row, the tokens, and the refresh token belong to the other client, and its `sub` is the subject of that client. The caller gives the tokens to that client, which refreshes them with its own client auth and a proof of the key. `dpop_jkt` alone binds a grant of the same client to that key.
+
+The consent page shows `delegate` as its own line: "Give a part of this access to another app". A client scope of `api.oauth.clients` cannot hold `delegate`.
+
+A reserve of units now tries at most 15 times, not 17. So the worst delegation to another client sends at most 50 storage calls.
+
+Breaking: `delegate` is a built-in scope while `agents` is on, and `scopes_supported` lists it. An app scope of that name in `oauth.scopes` now throws a `ConfigError`. Set `agents: false` to keep an app scope `delegate`.

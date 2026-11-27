@@ -12,7 +12,16 @@ import {
 } from "./oauth-helpers.js";
 
 const at = (path: string, init: RequestInit = {}) => new Request(`${BASE_URL}${path}`, init);
-const SCOPES_SUPPORTED = ["openid", "profile", "email", "offline_access", "mcp:read", "mcp:write"];
+// Plan 14a Task 7: agents is on with oauth, so the built-in scope delegate is served.
+const SCOPES_SUPPORTED = [
+  "openid",
+  "profile",
+  "email",
+  "offline_access",
+  "delegate",
+  "mcp:read",
+  "mcp:write",
+];
 const AUTH_METHODS = ["none", "client_secret_basic", "client_secret_post", "private_key_jwt"];
 const ALL_ALGS = ["EdDSA", "Ed25519", "ES256", "RS256", "PS256"];
 const CLAIMS = [
@@ -238,6 +247,18 @@ describe("the provider v2 fields of the metadata documents (plan 12e Task 17)", 
       backchannel_logout_supported: true,
       backchannel_logout_session_supported: true,
     });
+  });
+
+  it("lists the scope delegate while agents is on, and not with agents false (plan 14a Task 7)", async () => {
+    expect((await document(oauthHandle())).scopes_supported).toContain("delegate");
+    const off = oauthHandle({ agents: false });
+    expect((await document(off)).scopes_supported).toEqual(
+      SCOPES_SUPPORTED.filter((s) => s !== "delegate"),
+    );
+    const prm = await off.auth.wellKnown(at("/.well-known/oauth-protected-resource"));
+    expect(((await prm.json()) as { scopes_supported: string[] }).scopes_supported).not.toContain(
+      "delegate",
+    );
   });
 
   it("lists each grant that the token route takes and no other, both ways", async () => {

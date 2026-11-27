@@ -29,7 +29,14 @@ import {
   notOfTypes,
   overCap,
 } from "./oauth-refusals.js";
-import { BUILT_IN_SCOPES, type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
+import {
+  BUILT_IN_SCOPES,
+  DELEGATE_SCOPE,
+  type OAuthResult,
+  oauthFail,
+  oauthOf,
+  oauthOk,
+} from "./oauth-result.js";
 import { redirectSector } from "./oauth-subject.js";
 
 /**
@@ -515,9 +522,13 @@ function readClientMetadata(
   let introspect = false;
   if (source === "create") {
     // An app scope only: a built-in scope names a user, and this grant has none.
+    // `delegate` is built in while agents is on (plan 14a Task 7); else an app may own the name.
     const scopes = stringList(
       m.credentials_scopes,
-      (s) => oauth.scopes.has(s) && !BUILT_IN_SCOPES.has(s),
+      (s) =>
+        oauth.scopes.has(s) &&
+        !BUILT_IN_SCOPES.has(s) &&
+        !(config.agents !== null && s === DELEGATE_SCOPE),
       oauth.scopes.size,
     );
     if (!scopes) return meta("credentials_scopes");

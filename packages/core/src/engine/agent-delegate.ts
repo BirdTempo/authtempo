@@ -11,13 +11,16 @@ import {
   AGENT_PURPOSE_MAX,
   AGENT_ROOTS_MAX,
   type AgentGrantRow,
+  type OAuthClientRow,
   type UserRow,
 } from "../schema.js";
 import { reserveUnits } from "./agent-budget.js";
 import { agentGrantId, childPath, endGrants, grantLive } from "./agent-grants.js";
+import { DPOP_JKT_RE } from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "./oauth-grant-types.js";
-import { type OAuthResult, oauthFail } from "./oauth-result.js";
+import { DELEGATE_SCOPE, type OAuthResult, oauthFail, oauthOk } from "./oauth-result.js";
+import { subjectFor } from "./oauth-subject.js";
 import {
   issueGrantTokens,
   liveUser,
@@ -77,19 +80,14 @@ const READ_FIELDS = [
   "agent_name",
   "expires_in",
   "budget",
-] as const;
-/**
- * Fields that must be absent. `actor_token_type` is here too: RFC 8693
- * section 2.1 forbids it without `actor_token`. `target_client_id` and
- * `dpop_jkt` belong to Task 7; until then a delegation never names them.
- */
-const ABSENT_FIELDS = [
-  "actor_token",
-  "actor_token_type",
-  "audience",
   "target_client_id",
   "dpop_jkt",
 ] as const;
+/**
+ * Fields that must be absent. `actor_token_type` is here too: RFC 8693
+ * section 2.1 forbids it without `actor_token`.
+ */
+const ABSENT_FIELDS = ["actor_token", "actor_token_type", "audience"] as const;
 
 interface Budget {
   units: number;
@@ -106,6 +104,10 @@ interface Asked {
   /** Seconds, or null: the largest life. */
   expiresIn: number | null;
   budget: Budget | null;
+  /** The client that gets the grant (Task 7, ruling R7), or null: the caller. */
+  targetClientId: string | null;
+  /** The key that the grant binds to (Task 7, rule D4), or null. */
+  dpopJkt: string | null;
 }
 
 /** The subject token, checked: its user and access, and the grant it carries, or null for a user grant. */
@@ -181,6 +183,13 @@ function askedOf(form: URLSearchParams, agents: ResolvedAgents): OAuthResult<Ask
   if (rawBudget !== null && !agents.budget) return oauthFail("invalid_request");
   const budget = rawBudget === null ? null : readBudget(rawBudget);
   if (rawBudget !== null && budget === null) return oauthFail("invalid_request");
+  // Task 7. `dpop_jkt` is the RFC 7638 thumbprint of the grant's key (DPOP_JKT_RE).
+  // R2: a grant for another client is always bound, so `target_client_id` needs it.
+  const targetClientId = form.get("target_client_id");
+  const dpopJkt = form.get("dpop_jkt");
+  if (dpopJkt !== null && !DPOP_JKT_RE.test(dpopJkt)) return oauthFail("invalid_request");
+  if (targetClientId !== null && (targetClientId.length === 0 || dpopJkt === null))
+    return oauthFail("invalid_request");
   const scopes = [...new Set((form.get("scope") ?? "").split(" ").filter((s) => s.length > 0))];
   if (scopes.length === 0) return oauthFail("invalid_scope");
   return {
@@ -193,6 +202,8 @@ function askedOf(form: URLSearchParams, agents: ResolvedAgents): OAuthResult<Ask
       agentName,
       expiresIn,
       budget,
+      targetClientId,
+      dpopJkt,
     },
   };
 }
@@ -433,8 +444,10 @@ async function plainFamily(
  *
  * - D1. A bound subject token needs a proof of its key. A bound parent
  *   grant needs one too (D4: a bound parent never gives an unbound child).
- *   Today a token of a grant carries the `cnf` of its row. The row key is
- *   checked too, so a later path that issues grant tokens cannot drop it.
+ *   The resolve refuses a token of a grant whose `cnf` is not the key of
+ *   its row (plan 14a Task 8), so the term of the parent row cannot fail
+ *   today, and no test reaches it. It stays as a defense at no cost: a later
+ *   change of the resolve then still gives no unbound child.
  * - D2 (R5). A client with no client auth needs a bound subject token: else
  *   a stolen bearer token becomes a grant (RFC 8693 section 2.1). The rule
  *   reads `confidential`, the method of this request, not the `authMethod`
@@ -444,6 +457,14 @@ async function plainFamily(
  * - D3. With `agents.dpop` `"required"`, each delegation needs a proof.
  *   `oauth.dpop` has no off setting and at least one alg, so a proof can
  *   always come, and the rule is no config error.
+ *
+ * The form field `dpop_jkt` (Task 7) is no proof, and these rules never read
+ * it. It is not the authorization request parameter of RFC 9449 section 10
+ * (read 2026-11-27). There, the server refuses a token request whose proof
+ * key differs from `dpop_jkt`. Here, `dpop_jkt` names the key that the new
+ * grant binds to (rule D4), and that key can be the key of another client.
+ * So a `dpop_jkt` that differs from the key of this proof is valid by design.
+ * The caller still proves its own right by D1 to D3.
  */
 function keyHolds(
   agents: ResolvedAgents,
@@ -460,15 +481,62 @@ function keyHolds(
 }
 
 /**
+ * The client B of `target_client_id` (Task 7), or a refusal. The caller's own
+ * id is `invalid_request`: the field names another client, and the request
+ * with no field asks the same grant. Then the subject's scopes must hold
+ * `delegate` (`invalid_scope`, no read). B must be a row of `oauthClient` of
+ * any kind (`invalid_request`). A client has no state of off: a deleted
+ * client has no row. A root's subject passed `consentStands` with its scopes,
+ * so the consent holds `delegate` with no second read. Below a grant, no
+ * consent was read, so this reads the consent of the user and the root
+ * client (`invalid_scope`). A revoke deletes that consent.
+ */
+async function holderOf(
+  config: ResolvedConfig,
+  targetId: string,
+  caller: OAuthClientRow,
+  subject: Subject,
+): Promise<OAuthResult<OAuthClientRow>> {
+  if (targetId === caller.id) return oauthFail("invalid_request");
+  if (!subject.scopes.includes(DELEGATE_SCOPE)) return oauthFail("invalid_scope");
+  const row = await config.storage.findOne("oauthClient", [
+    { field: "id", op: "eq", value: targetId },
+  ]);
+  if (row === null) return oauthFail("invalid_request");
+  const { parent } = subject;
+  if (
+    parent !== null &&
+    !(await consentStands(
+      config,
+      subject.user.id,
+      parent.rootClientId,
+      [DELEGATE_SCOPE],
+      subject.iat,
+    ))
+  )
+    return oauthFail("invalid_scope");
+  return oauthOk(row);
+}
+
+/**
  * `grant_type` of RFC 8693 for an authenticated client. The order: the
  * grant; the form; the subject; the key (`keyHolds`); the narrow rules
- * (scope, resource, life, budget); the caps (depth, children, roots); the
- * reserve; the insert; the tokens; the check of the parent again.
+ * (scope, resource, the other client, life, budget); the caps (depth,
+ * children, roots); the reserve; the insert; the tokens; the check of the
+ * parent again.
  *
- * The key (rule D4). The grant binds to the key of the proof, else to no
- * key. A public client's refresh row binds to that key too, and a
- * confidential client's stays unbound (`issueGrantTokens`, RFC 9449
- * section 5).
+ * The key (rule D4). The grant binds to `dpop_jkt` when present, else to
+ * the key of the proof, else to no key. A public client's refresh row binds
+ * to that key too, and a confidential client's stays unbound
+ * (`issueGrantTokens`, RFC 9449 section 5).
+ *
+ * Another client (Task 7, ruling R7, spec 6.2 item 6). With
+ * `target_client_id`, the grant belongs to that client B: its row, its
+ * tokens, its refresh row, and the `sub` of B. B must be a row of
+ * `oauthClient` other than the caller. The grant needs `dpop_jkt` (R2), and
+ * the scope `delegate` in the subject's scopes and in the user's consent to
+ * the root client. A grant for the same client needs no `delegate`, because
+ * it only narrows. The caller gets the tokens and gives them to B.
  *
  * Each answer emits one `agents.delegate`: `outcome` `success`, or `failure`
  * with the `code` of the refusal. `depth` is there once the subject is known.
@@ -517,10 +585,19 @@ async function delegateSteps(
 
   if (a.scopes.some((s) => !subject.scopes.includes(s))) return oauthFail("invalid_scope");
   if (a.resource !== null && a.resource !== access.resource) return oauthFail("invalid_target");
+  // The client of the grant: the caller, or the other client B (Task 7).
+  const held =
+    a.targetClientId === null
+      ? oauthOk(client)
+      : await holderOf(config, a.targetClientId, client, subject);
+  if (!held.ok) return held;
+  const holder = held.value;
+  const other = holder.id !== client.id;
 
   // The largest life (R21). Below a grant: the rest of the parent and maxLifeHours.
   // Below a user grant: maxLifeHours with offline_access, the refresh grant, and a
   // live plain refresh family (ruling T5-R2), else the rest of the subject token.
+  // The life comes from the source of the grant: the caller and its family, not B.
   const refreshes = client.grantTypes.includes("refresh_token");
   const long =
     parent === null &&
@@ -556,16 +633,21 @@ async function delegateSteps(
     return oauthFail("invalid_request");
 
   const parentAct = subject.act;
-  // R21: a refresh token only when the client refreshes and the root had offline_access.
-  // A root has it with its long life (T5-R2). A child: when the root got a refresh
-  // family; a root of a short life has none.
+  // R21: a refresh token only when the grant's client refreshes and the root had
+  // offline_access. A root has it with its long life (T5-R2), which the caller's
+  // family gives. A child: when the root got a refresh family; a root of a short
+  // life has none. So B gets a refresh token when B refreshes and the tree's root
+  // had a refresh family (Task 7).
   const refresh =
-    refreshes &&
+    holder.grantTypes.includes("refresh_token") &&
     (parent === null
       ? long
       : (await config.storage.findOne("oauthToken", [
           { field: "grantId", op: "eq", value: parent.rootId },
         ])) !== null);
+  // Review line 12: the `sub` of the grant's client. B gets its own pairwise
+  // subject, never the subject of the caller. A pairwise B may write its row here.
+  const sub = other ? await subjectFor(config, subject.user.id, holder) : subject.sub;
 
   if (parent !== null) {
     const reserved = await reserveUnits(config.storage, parent, units);
@@ -574,6 +656,8 @@ async function delegateSteps(
     if (reserved === "busy") return oauthFail("rate_limited");
   }
 
+  // D4: the key of the grant. The access token gets it as `cnf.jkt`.
+  const key: DpopBinding | null = a.dpopJkt !== null ? { jkt: a.dpopJkt } : input.dpop;
   const id = agentGrantId(now);
   const row: AgentGrantRow = {
     id,
@@ -582,7 +666,7 @@ async function delegateSteps(
     path: childPath(parent, id),
     depth,
     userId: subject.user.id,
-    clientId: client.id,
+    clientId: holder.id,
     rootClientId: parent?.rootClientId ?? client.id,
     agentName: a.agentName,
     purpose: a.purpose,
@@ -592,8 +676,8 @@ async function delegateSteps(
     endedAt: null,
     endReason: null,
     endedBy: null,
-    // D4: the key of the proof, else no key. Task 7 puts `dpop_jkt` of the form first.
-    dpopJkt: input.dpop?.jkt ?? null,
+    // D4: `dpop_jkt` of the form, else the key of the proof, else no key.
+    dpopJkt: key?.jkt ?? null,
     unitsTotal: units,
     unitsLeft: units,
     perMinute,
@@ -603,19 +687,23 @@ async function delegateSteps(
   };
   // No catch: a failed insert keeps the reserved units of the parent, and no code gives them back.
   await config.storage.create("agentGrant", row);
+  // RFC 8693 section 4.1: the grant and its client are the current actor.
+  // The contract of plan 14a names the client of each grant above it too.
   const act: ActClaim = {
     sub: id,
-    client_id: client.id,
+    client_id: holder.id,
     ...(parentAct !== null ? { act: parentAct } : {}),
   };
   const issued = await issueGrantTokens(config, {
     user: subject.user,
-    client: input.client,
+    client: holder,
+    // B has no auth in this request: a row of `none` is public (the rule of `keyHolds`, D2).
+    confidential: other ? holder.authMethod !== "none" : input.client.confidential,
     row,
     act,
     refresh,
-    sub: subject.sub,
-    dpop: input.dpop,
+    sub,
+    dpop: key,
   });
   if (!issued.ok) return issued;
   if (!(await standsAfterInsert(config, row, subject, long, now)))

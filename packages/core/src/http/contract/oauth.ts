@@ -111,6 +111,8 @@ export const signInQuery = z.object({ next: z.string().min(1) });
  * exchange of RFC 8693 section 2.1 takes `subject_token`,
  * `subject_token_type`, `requested_token_type?`, `scope`, `resource?`, and
  * core's `purpose`, `agent_name`, `expires_in?`, and `budget?` (plan 14a).
+ * `target_client_id?` and `dpop_jkt?` give the grant to another client and
+ * bind it to a key (plan 14a Task 7). The engine checks their form.
  */
 export const tokenBody = z.object({
   grant_type: z.enum([
@@ -139,6 +141,8 @@ export const tokenBody = z.object({
   expires_in: z.string().optional(),
   // R17: one JSON object as a string, `{"units":100,"per_minute":10}`.
   budget: z.string().optional(),
+  target_client_id: z.string().optional(),
+  dpop_jkt: z.string().optional(),
 });
 
 /** The revocation of RFC 7009 section 2.1, read by hand as a form. The client auth is that of the token route (plan 12e). */

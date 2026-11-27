@@ -596,7 +596,7 @@ describe("the delegation for the same client (plan 14a Task 5)", () => {
     );
   });
 
-  it("absent: actor_token, actor_token_type, audience, target_client_id, and dpop_jkt each answer invalid_request", async () => {
+  it("absent: actor_token, actor_token_type, and audience each answer invalid_request; x and an empty target_client_id or dpop_jkt too (Task 7)", async () => {
     const { h, c, u } = await rootWorld();
     for (const name of [
       "actor_token",
@@ -1277,7 +1277,8 @@ describe("the storage calls of the token endpoint (a plain token pays nothing)",
     ]);
     // resolveAccessToken reads the grant of the subject token, and subjectOf takes
     // that row, so the parent is read one time before the reserve (plan 14a Task 8).
-    expect(calls.length).toBe(49);
+    // RESERVE_TRIES is 15 since Task 7, so 16 + 29 calls (agent-budget.ts).
+    expect(calls.length).toBe(45);
     expect(calls.length).toBeLessThanOrEqual(50);
     const ended = (await grants(h)).find((r) => r.parentId === parentId);
     expect(ended?.endReason).toBe("user");
