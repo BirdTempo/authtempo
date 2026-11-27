@@ -2,11 +2,15 @@ import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { RESERVE_TRIES } from "../src/engine/agent-budget.js";
 import { endGrants } from "../src/engine/agent-grants.js";
+import { endFamilies, familyEnds } from "../src/engine/oauth-family.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { OAuthResult } from "../src/engine/oauth-result.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
-import { markAllAccessEnd } from "../src/engine/operator/access-end.js";
+import { endAllAccessPage, markAllAccessEnd } from "../src/engine/operator/access-end.js";
+import { grantPlatformRole, revokePlatformRole } from "../src/engine/operator/platform-role.js";
+import { requestPasswordReset, resetPassword } from "../src/engine/password.js";
 import type { AuthEvent } from "../src/observe/port.js";
+import { sha256Hex } from "../src/primitives/crypto.js";
 import { decodeJws } from "../src/primitives/jwk.js";
 import type { AgentGrantRow } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
@@ -28,6 +32,8 @@ import {
   signedIn,
   tokenPost,
 } from "./oauth-helpers.js";
+import { OPERATOR_SECRETS, type OperatorAuth, secretActor } from "./operator-helpers.js";
+import { FAST } from "./password-helpers.js";
 import { dpopKey } from "./support/dpop-key.js";
 
 /**
@@ -871,7 +877,14 @@ describe("the delegation for the same client (plan 14a Task 5)", () => {
     const { h, c, u } = await rootWorld();
     const made: Tokens[] = [];
     for (let i = 0; i < 100; i++) made.push(await delegated(h, c, u.access_token));
-    await refusedBeforeReserve(h, () => delegateDirect(h, c, u.access_token));
+    // A root has no reserve, and it reads its refresh family (T5-R2): the refusal makes no write.
+    h.hooks.calls = [];
+    expect(await delegateDirect(h, c, u.access_token)).toMatchObject({
+      ok: false,
+      error: "invalid_request",
+    });
+    expect(h.hooks.calls.filter((call) => WRITE_RE.test(call))).toEqual([]);
+    h.hooks.calls = null;
     expect(await grants(h)).toHaveLength(100);
     // Only a live root counts: with one of them ended, one more passes.
     const first = await grantOf(h, gidOf(made[0] as Tokens));
@@ -1391,6 +1404,228 @@ describe("the agents.delegate event of a refusal, and the act claim (plan 14a Ta
   });
 });
 
+describe("a root lives long only from a live refresh family (ruling T5-R2), and the root check after the insert", () => {
+  /**
+   * The answer of a delegation of `subject` gives no root with a long life
+   * and no refresh token: a refusal, or a root that ends with the subject
+   * token and has no refresh row.
+   */
+  async function noLongRoot(h: World, c: Client, subject: string) {
+    const res = await h.auth.handle(delegatePost(c, subject));
+    const body = (await res.json()) as Record<string, unknown>;
+    const exp = Number(claimsOf(subject).exp) * 1000;
+    if (res.status === 200) {
+      expect(body.refresh_token).toBeUndefined();
+      expect(
+        (await grantOf(h, String(claimsOf(String(body.access_token)).gid))).expiresAt.getTime(),
+      ).toBe(exp);
+    } else expect({ status: res.status, body }).toEqual(refused("invalid_request"));
+    for (const row of await grants(h)) expect(row.expiresAt.getTime()).toBeLessThanOrEqual(exp);
+    expect(
+      await h.storage.findMany("oauthToken", [{ field: "grantId", op: "ne", value: null }]),
+    ).toEqual([]);
+    return res.status;
+  }
+
+  it("a user token used after a password reset gives a root that ends with the token", async () => {
+    const mails: string[] = [];
+    const h = world({
+      password: { hash: FAST, uniformSignUp: false },
+      mail: { send: async (m) => void mails.push(m.text) },
+    });
+    const c = await clientOf(h);
+    const s = await signedIn(h);
+    const u = await userTokens(h, c, undefined, s.cookie);
+    await requestPasswordReset(h.config, { email: s.user.email ?? "", ip: null });
+    const token = /token=([A-Za-z0-9_%-]+)/.exec(mails.at(-1) ?? "")?.[1];
+    if (!token) throw new Error("no reset mail");
+    const reset = await resetPassword(h.config, {
+      token: recordCredential(decodeURIComponent(token)),
+      password: "a new long password",
+      ip: null,
+      userAgent: null,
+    });
+    if (!reset.ok) throw new Error(reset.code);
+    expect(await noLongRoot(h, c, u.access_token)).toBe(200);
+  });
+
+  it("a user token used after an endAllAccessPage round that fits its page (a SCIM deactivate)", async () => {
+    const { h, c, u } = await rootWorld();
+    const userId = await userOf(h, u);
+    const ends = { ended: undefined, families: familyEnds() };
+    await h.storage.transaction((tx) =>
+      endAllAccessPage(
+        tx,
+        h.config,
+        userId,
+        ends,
+        h.clock.now(),
+        meterOf(h.storage, 0),
+        45,
+        "revoked",
+        null,
+      ),
+    );
+    await endFamilies(h.config, ends.families);
+    // The round wrote no record that revokedFor reads, so the token still resolves: a short root.
+    expect(await noLongRoot(h, c, u.access_token)).toBe(200);
+  });
+
+  it("a user token used after an operator revoke of the platform role", async () => {
+    for (const secret of Object.values(OPERATOR_SECRETS)) recordCredential(secret);
+    const h = world({
+      organizations: {
+        platformRole: "operator",
+        platformOrganization: "platform-co",
+        ranks: { viewer: 1, member: 2, admin: 3, owner: 4, operator: 5 },
+      },
+      operator: {
+        secrets: [
+          {
+            name: "support",
+            secretHash: await sha256Hex(OPERATOR_SECRETS.support),
+            scopes: ["users", "sessions", "audit"],
+          },
+        ],
+        users: true,
+      },
+    });
+    const now = h.clock.now();
+    const root = await h.storage.create("user", {
+      id: "u-root",
+      email: "root@example.com",
+      emailVerified: true,
+      name: null,
+      image: null,
+      bannedAt: null,
+      banReason: null,
+      banUntil: null,
+      username: null,
+      displayUsername: null,
+      phone: null,
+      isAnonymous: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await h.storage.create("organization", {
+      id: "org-platform",
+      slug: "platform-co",
+      name: "Platform",
+      metadata: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await h.storage.create("member", {
+      id: "m-root",
+      organizationId: "org-platform",
+      userId: root.id,
+      role: "owner,operator",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const c = await clientOf(h);
+    const s = await signedIn(h);
+    const actor = await secretActor(h as unknown as OperatorAuth, OPERATOR_SECRETS.support);
+    const act = { actor, userId: s.user.id, reason: "Support case 9", ip: null, userAgent: null };
+    const granted = await grantPlatformRole(h.config, act);
+    if (!granted.ok) throw new Error(granted.code);
+    h.clock.advance(1_000);
+    const u = await userTokens(h, c, undefined, s.cookie);
+    const revoked = await revokePlatformRole(h.config, act);
+    if (!revoked.ok) throw new Error(revoked.code);
+    expect(await noLongRoot(h, c, u.access_token)).toBe(200);
+  });
+
+  it("a user token used after a refresh reuse that ended the family", async () => {
+    const { h, c, u } = await rootWorld();
+    const refresh = (rt: string) =>
+      h.auth.handle(
+        tokenPost({ grant_type: "refresh_token", refresh_token: rt }, { authorization: c.auth }),
+      );
+    const fresh = await tokens(await refresh(u.refresh_token ?? ""));
+    // The spent token again: a reuse, and the family ends.
+    expect((await refresh(u.refresh_token ?? "")).status).toBe(400);
+    expect(await noLongRoot(h, c, fresh.access_token)).toBe(200);
+  });
+
+  it("a family that goes after the insert makes the root remove its own row and refresh row", async () => {
+    const { h, c, u } = await rootWorld();
+    h.hooks.afterCreate = async (model) => {
+      if (model !== "agentGrant") return;
+      await h.storage.delete("oauthToken", [{ field: "grantId", op: "eq", value: null }]);
+    };
+    expect(await answer(await h.auth.handle(delegatePost(c, u.access_token)))).toEqual(
+      refused("invalid_request"),
+    );
+    expect(await grants(h)).toHaveLength(0);
+    expect(await h.storage.findMany("oauthToken", [])).toEqual([]);
+  });
+
+  it("M2: a user banned after the refresh write makes the root remove its rows", async () => {
+    const { h, c, u } = await rootWorld();
+    const userId = await userOf(h, u);
+    h.hooks.afterCreate = async (model, data) => {
+      if (model !== "oauthToken" || data.grantId === null) return;
+      await h.storage.update("user", [{ field: "id", op: "eq", value: userId }], {
+        bannedAt: h.clock.now(),
+        banReason: "spam",
+        banUntil: null,
+      });
+    };
+    expect(await answer(await h.auth.handle(delegatePost(c, u.access_token)))).toEqual(
+      refused("invalid_request"),
+    );
+    expect(await grants(h)).toHaveLength(0);
+    expect(
+      await h.storage.findMany("oauthToken", [{ field: "grantId", op: "ne", value: null }]),
+    ).toEqual([]);
+  });
+
+  it("a small round of a deactivate after the insert: revokedFor after the insert makes the root remove its rows", async () => {
+    const { h, c, u } = await rootWorld();
+    const userId = await userOf(h, u);
+    h.hooks.afterCreate = async (model) => {
+      if (model !== "agentGrant") return;
+      await h.storage.transaction(async (tx) => {
+        const at = await markAllAccessEnd(tx, h.config, userId, meterOf(h.storage, 0), "revoked");
+        await tx.update("user", [{ field: "id", op: "eq", value: userId }], {
+          updatedAt: new Date(Math.max(h.clock.now().getTime(), at.getTime())),
+        });
+      });
+    };
+    expect(await answer(await h.auth.handle(delegatePost(c, u.access_token)))).toEqual(
+      refused("invalid_request"),
+    );
+    expect(await grants(h)).toHaveLength(0);
+    expect(
+      await h.storage.findMany("oauthToken", [{ field: "grantId", op: "ne", value: null }]),
+    ).toEqual([]);
+  });
+
+  it("M2: a client deleted after the refresh write makes the root remove its rows", async () => {
+    const { h, c, u } = await rootWorld();
+    h.hooks.afterCreate = async (model, data) => {
+      if (model !== "oauthToken" || data.grantId === null) return;
+      await h.storage.delete("oauthClient", [{ field: "id", op: "eq", value: c.id }]);
+    };
+    expect(await answer(await h.auth.handle(delegatePost(c, u.access_token)))).toEqual(
+      refused("invalid_request"),
+    );
+    expect(await grants(h)).toHaveLength(0);
+    expect(
+      await h.storage.findMany("oauthToken", [{ field: "grantId", op: "ne", value: null }]),
+    ).toEqual([]);
+  });
+});
+
+/** The user id of a user token of a public client: its `sub`. */
+async function userOf(h: World, u: Tokens): Promise<string> {
+  const id = String(claimsOf(u.access_token).sub);
+  if (!(await h.storage.findOne("user", [{ field: "id", op: "eq", value: id }])))
+    throw new Error("the sub names no user");
+  return id;
+}
+
 // The lists of the base commit c56b3cd1c, measured by this test before the change (plan 14a Task 5).
 const PLAIN_CODE_CALLS = [
   "findOne:oauthClient",
@@ -1436,19 +1671,22 @@ const ROOT_CALLS = [
   "findOne:oauthClient",
   "findOne:jwk",
   "findOne:user",
-  // revokedFor at iat, the consent, and the count of the live roots.
+  // revokedFor at iat, the consent, the live plain refresh family (T5-R2), and the count of the live roots.
   "findMany:verification",
   "findOne:oauthConsent",
+  "findOne:oauthToken",
   "findMany:agentGrant",
   "create:agentGrant",
   // The tokens: the signing key and the refresh row.
   "findOne:jwk",
   "create:oauthToken",
-  // The checks after the insert: the roots, the consent, the client, the user.
+  // The checks after the insert: the roots, the consent, the client, the user, revokedFor, the family.
   "findMany:agentGrant",
   "findOne:oauthConsent",
   "findOne:oauthClient",
   "findOne:user",
+  "findMany:verification",
+  "findOne:oauthToken",
 ];
 const CHILD_CALLS = [
   "findOne:oauthClient",

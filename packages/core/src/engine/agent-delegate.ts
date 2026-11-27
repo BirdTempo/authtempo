@@ -337,13 +337,15 @@ async function dropOwn(config: ResolvedConfig, row: AgentGrantRow): Promise<void
  * is gone, or past its life, reads as gone. A parent that ended makes the
  * call end its own row with the parent's reason, as the end of the parent
  * would have. A root counts the live roots again, then reads the consent,
- * the client, and the user again. A miss reads as gone. Answers true while
- * the grant stands.
+ * the client, and the user again, and runs `revokedFor` with that user row.
+ * A root of the long life (`long`) reads its plain refresh family again
+ * (ruling T5-R2). A miss reads as gone. Answers true while the grant stands.
  */
 async function standsAfterInsert(
   config: ResolvedConfig,
   row: AgentGrantRow,
   subject: Subject,
+  long: boolean,
   now: Date,
 ): Promise<boolean> {
   const { parent } = subject;
@@ -379,9 +381,41 @@ async function standsAfterInsert(
     (await config.storage.findOne("oauthClient", [
       { field: "id", op: "eq", value: row.clientId },
     ])) !== null &&
-    (await liveUser(config, row.userId, subject.iat)) !== null;
+    (await userStandsAgain(config, row.userId, subject.iat)) &&
+    (!long || (await plainFamily(config, row.userId, row.rootClientId, now)));
   if (!stands) await dropOwn(config, row);
   return stands;
+}
+
+/** The user again after the insert: `liveUser` at `iat`, then `revokedFor` with the row it read. */
+async function userStandsAgain(config: ResolvedConfig, userId: string, iat: Date) {
+  const user = await liveUser(config, userId, iat);
+  return user !== null && !(await revokedFor(config, user, { createdAt: iat }));
+}
+
+/**
+ * True while a live plain refresh family of the user and the client exists
+ * (ruling T5-R2): a refresh row with no `grantId` that is not expired. Only
+ * then does a user grant have a life after its access token (R21). A reset,
+ * an access end of an operator or a directory, a grant revoke, and a refresh
+ * reuse each delete the rows of the family. A plain access token names no
+ * family (no claim holds its family id), so the read takes any such family
+ * of the user and the client. One read, by the `[userId]` index.
+ */
+async function plainFamily(
+  config: ResolvedConfig,
+  userId: string,
+  clientId: string,
+  now: Date,
+): Promise<boolean> {
+  return (
+    (await config.storage.findOne("oauthToken", [
+      { field: "userId", op: "eq", value: userId },
+      { field: "clientId", op: "eq", value: clientId },
+      { field: "grantId", op: "eq", value: null },
+      { field: "expiresAt", op: "gt", value: now },
+    ])) !== null
+  );
 }
 
 /**
@@ -442,14 +476,19 @@ async function delegateSteps(
   if (a.resource !== null && a.resource !== access.resource) return oauthFail("invalid_target");
 
   // The largest life (R21). Below a grant: the rest of the parent and maxLifeHours.
-  // Below a user grant: maxLifeHours with offline_access and the refresh grant,
-  // else the rest of the subject token.
+  // Below a user grant: maxLifeHours with offline_access, the refresh grant, and a
+  // live plain refresh family (ruling T5-R2), else the rest of the subject token.
   const refreshes = client.grantTypes.includes("refresh_token");
+  const long =
+    parent === null &&
+    subject.scopes.includes("offline_access") &&
+    refreshes &&
+    (await plainFamily(config, subject.user.id, client.id, now));
   const longest = now.getTime() + agents.maxLifeHours * HOUR_MS;
   const largest =
     parent !== null
       ? Math.min(parent.expiresAt.getTime(), longest)
-      : subject.scopes.includes("offline_access") && refreshes
+      : long
         ? longest
         : access.expiresAt.getTime();
   const expiresAt = a.expiresIn === null ? largest : now.getTime() + a.expiresIn * 1000;
@@ -479,11 +518,12 @@ async function delegateSteps(
 
   const parentAct = subject.act;
   // R21: a refresh token only when the client refreshes and the root had offline_access.
-  // A root had it when it got a refresh family; a root of a short life has none.
+  // A root has it with its long life (T5-R2). A child: when the root got a refresh
+  // family; a root of a short life has none.
   const refresh =
     refreshes &&
     (parent === null
-      ? subject.scopes.includes("offline_access")
+      ? long
       : (await config.storage.findOne("oauthToken", [
           { field: "grantId", op: "eq", value: parent.rootId },
         ])) !== null);
@@ -538,6 +578,7 @@ async function delegateSteps(
     dpop: input.dpop,
   });
   if (!issued.ok) return issued;
-  if (!(await standsAfterInsert(config, row, subject, now))) return oauthFail("invalid_request");
+  if (!(await standsAfterInsert(config, row, subject, long, now)))
+    return oauthFail("invalid_request");
   return issued;
 }

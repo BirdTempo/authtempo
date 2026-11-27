@@ -4,6 +4,8 @@
 
 Serve the token exchange grant of RFC 8693 at `POST /oauth/token` while `agents` is on. A client changes an access token of its own into a narrower agent grant. The request takes `subject_token`, `subject_token_type`, `scope`, `purpose`, `agent_name`, and, optional, `resource`, `expires_in`, `requested_token_type`, and `budget`. The grant never gets a scope, a resource, a life, a key, or a budget wider than its source. The answer has `issued_token_type`, and the access token has `gid`, `purpose`, and `act`. The new events are `agents.delegate` and `agents.end`.
 
+A grant below a user token lives longer than that token, and gets a refresh token, only while a refresh family of the user and the client is live. After a reset, an access end, or a refresh reuse, the grant ends with the token. Each answer of a delegation emits `agents.delegate`, and a refusal has its `code`.
+
 A refresh token of an agent grant answers `invalid_grant` until core serves the refresh of an agent grant.
 
 A form body of the routes can now hold 256 pairs, not 128, because the token route reads 19 fields.
