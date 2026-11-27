@@ -419,15 +419,56 @@ async function plainFamily(
 }
 
 /**
+ * The DPoP rules D1 to D3 of a delegation (plan 14a Task 6). True when the
+ * request may go on, else the answer is `invalid_dpop_proof`. `input.dpop`
+ * is the key of the proof that `tokenDpop` checked for the token route
+ * (`htu`, `htm`, `iat`) and spent at the route for this request, or null
+ * with no `DPoP` header. So a replay and a proof for another route never
+ * reach this code. These rules read and write nothing.
+ *
+ * RFC 9449 sections 5, 7, and 10 (read 2026-11-27, rfc-editor.org/rfc/rfc9449.txt)
+ * define no token exchange. Section 5 makes a proof at the token endpoint
+ * hold for each grant type, and the proof there has no `ath`. So D1 ties the
+ * subject token to the key, not to the token bytes.
+ *
+ * - D1. A bound subject token needs a proof of its key. A bound parent
+ *   grant needs one too (D4: a bound parent never gives an unbound child).
+ *   Today a token of a grant carries the `cnf` of its row. The row key is
+ *   checked too, so a later path that issues grant tokens cannot drop it.
+ * - D2 (R5). A client with no client auth needs a bound subject token: else
+ *   a stolen bearer token becomes a grant (RFC 8693 section 2.1). The rule
+ *   reads `confidential`, the method of this request, not the `authMethod`
+ *   text of the row. The method `none` passes the client auth only for a row
+ *   of `none` exactly, and a row older than version 11 reads `none` by the
+ *   default of migration 0011. Each other text gives `invalid_client` first.
+ * - D3. With `agents.dpop` `"required"`, each delegation needs a proof.
+ *   `oauth.dpop` has no off setting and at least one alg, so a proof can
+ *   always come, and the rule is no config error.
+ */
+function keyHolds(
+  agents: ResolvedAgents,
+  input: { client: AuthedClient; dpop: DpopBinding | null },
+  access: OAuthAccess,
+  parent: AgentGrantRow | null,
+): boolean {
+  const proof = input.dpop?.jkt ?? null;
+  if (agents.dpop === "required" && proof === null) return false;
+  if (!input.client.confidential && access.dpopJkt === null) return false;
+  for (const bound of [access.dpopJkt, parent?.dpopJkt ?? null])
+    if (bound !== null && proof !== bound) return false;
+  return true;
+}
+
+/**
  * `grant_type` of RFC 8693 for an authenticated client. The order: the
- * grant; the form; the subject; the narrow rules (scope, resource, life,
- * budget); the caps (depth, children, roots); the key; the reserve; the
- * insert; the tokens; the check of the parent again.
+ * grant; the form; the subject; the key (`keyHolds`); the narrow rules
+ * (scope, resource, life, budget); the caps (depth, children, roots); the
+ * reserve; the insert; the tokens; the check of the parent again.
  *
  * The key (rule D4). The grant binds to the key of the proof, else to no
- * key. A bound subject token, or a bound parent, gives no unbound grant and
- * no grant of another key: the proof must be of that key, else
- * `invalid_dpop_proof`. The rules D1 to D3 come with Task 6.
+ * key. A public client's refresh row binds to that key too, and a
+ * confidential client's stays unbound (`issueGrantTokens`, RFC 9449
+ * section 5).
  *
  * Each answer emits one `agents.delegate`: `outcome` `success`, or `failure`
  * with the `code` of the refusal. `depth` is there once the subject is known.
@@ -471,6 +512,8 @@ async function delegateSteps(
   const now = config.clock.now();
   const depth = parent === null ? 1 : parent.depth + 1;
   note.depth = depth;
+  // The key rules come first after the subject: a refusal reads nothing more and writes nothing.
+  if (!keyHolds(agents, input, access, parent)) return oauthFail("invalid_dpop_proof");
 
   if (a.scopes.some((s) => !subject.scopes.includes(s))) return oauthFail("invalid_scope");
   if (a.resource !== null && a.resource !== access.resource) return oauthFail("invalid_target");
@@ -512,10 +555,6 @@ async function delegateSteps(
   )
     return oauthFail("invalid_request");
 
-  // The key (D4): a bound subject or a bound parent needs a proof of the same key.
-  for (const bound of [access.dpopJkt, parent?.dpopJkt ?? null])
-    if (bound !== null && input.dpop?.jkt !== bound) return oauthFail("invalid_dpop_proof");
-
   const parentAct = subject.act;
   // R21: a refresh token only when the client refreshes and the root had offline_access.
   // A root has it with its long life (T5-R2). A child: when the root got a refresh
@@ -553,6 +592,7 @@ async function delegateSteps(
     endedAt: null,
     endReason: null,
     endedBy: null,
+    // D4: the key of the proof, else no key. Task 7 puts `dpop_jkt` of the form first.
     dpopJkt: input.dpop?.jkt ?? null,
     unitsTotal: units,
     unitsLeft: units,

@@ -12,7 +12,7 @@ import { requestPasswordReset, resetPassword } from "../src/engine/password.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
 import { decodeJws } from "../src/primitives/jwk.js";
-import type { AgentGrantRow } from "../src/schema.js";
+import { AGENT_DEPTH_MAX, type AgentGrantRow } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import { type StorageAdapter, StorageError } from "../src/storage/port.js";
 import { BASE_URL, post, recordCredential } from "./helpers.js";
@@ -1248,67 +1248,16 @@ describe("the storage calls of the token endpoint (a plain token pays nothing)",
   });
 
   it("the worst child delegation sends at most 50 storage calls, the check after the insert inside them (ruling T5-R1)", async () => {
-    const h = world({ agents: { maxDepth: 3 } });
-    const clientKey = await dpopKey();
-    const proofKey = await dpopKey();
-    const made = await h.auth.api.oauth?.clients.create({
-      name: "Key client",
-      authMethod: "private_key_jwt",
-      redirectUris: [REDIRECT],
-      grantTypes: FULL,
-      subjectType: "pairwise",
-      jwks: { keys: [{ ...clientKey.jwk, kid: "k1", alg: "ES256", use: "sig" }] },
-    });
-    if (!made?.ok) throw new Error("no key client");
-    const id = made.value.client.id;
-    const nowS = () => Math.floor(h.clock.now().getTime() / 1000);
-    const auth = async () => ({
-      client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
-      client_assertion: await clientKey.sign(
-        { alg: "ES256", kid: "k1", typ: "client-authentication+jwt" },
-        {
-          iss: id,
-          sub: id,
-          aud: ISSUER,
-          exp: nowS() + 60,
-          iat: nowS(),
-          jti: crypto.randomUUID(),
-        },
-      ),
-    });
-    const s = await signedIn(h);
-    const p = await pkce();
-    const { code } = await authorized(h, s.cookie, {
-      clientId: id,
-      challenge: p.challenge,
-      scope: "read write offline_access",
-    });
-    const u = await tokens(
-      await h.auth.handle(
-        tokenPost({
-          grant_type: "authorization_code",
-          code,
-          code_verifier: p.verifier,
-          redirect_uri: REDIRECT,
-          resource: RESOURCE,
-          ...(await auth()),
-        }),
-      ),
-    );
-    const step = async (subject: string, budget: string, proof: boolean) =>
-      h.auth.handle(
-        tokenPost(
-          { ...Object.fromEntries(exchangeFields(subject, { budget })), ...(await auth()) },
-          proof
-            ? {
-                dpop: await proofKey.proof({ htu: `${BASE_URL}/auth/oauth/token`, iat: nowS() }),
-              }
-            : {},
-        ),
+    // The deepest child: maxDepth at its top, and a subject at maxDepth minus 1.
+    const h = world({ agents: { maxDepth: AGENT_DEPTH_MAX } });
+    const { u, step } = await keyClientWorld(h);
+    let child = await tokens(await step(u.access_token, '{"units":1000}', false));
+    for (let depth = 2; depth < AGENT_DEPTH_MAX; depth++)
+      child = await tokens(
+        await step(child.access_token, `{"units":${1000 - depth * 100}}`, false),
       );
-    const root = await tokens(await step(u.access_token, '{"units":1000}', false));
-    const child = await tokens(await step(root.access_token, '{"units":500}', false));
     const parentId = gidOf(child);
+    expect((await grantOf(h, parentId)).depth).toBe(AGENT_DEPTH_MAX - 1);
     // Each lost try but the last: a rival spends one unit of the parent first.
     let lost = 0;
     h.hooks.beforeUpdate = async (model) => {
@@ -1328,10 +1277,6 @@ describe("the storage calls of the token endpoint (a plain token pays nothing)",
         endedBy: "u",
       });
     };
-    // The client was last seen a day ago, so the auth writes lastSeenAt once more.
-    await h.storage.update("oauthClient", [{ field: "id", op: "eq", value: id }], {
-      lastSeenAt: new Date(h.clock.now().getTime() - 86_400_000),
-    });
     h.hooks.calls = [];
     const res = await step(child.access_token, '{"units":1}', true);
     const calls = h.hooks.calls;
@@ -1353,8 +1298,98 @@ describe("the storage calls of the token endpoint (a plain token pays nothing)",
     expect(calls.length).toBeLessThanOrEqual(50);
     const ended = (await grants(h)).find((r) => r.parentId === parentId);
     expect(ended?.endReason).toBe("user");
+    expect(ended?.depth).toBe(AGENT_DEPTH_MAX);
+  });
+
+  it("the worst root delegation sends at most 50 storage calls, with each optional part on (ruling T5-R1)", async () => {
+    const h = world();
+    const { u, step } = await keyClientWorld(h);
+    // The plain family goes after the insert: the root reads each check again, then deletes its rows.
+    h.hooks.afterCreate = async (model) => {
+      if (model !== "agentGrant") return;
+      await h.storage.delete("oauthToken", [{ field: "grantId", op: "eq", value: null }]);
+    };
+    h.hooks.calls = [];
+    const res = await step(u.access_token, '{"units":10}', true);
+    const calls = h.hooks.calls;
+    h.hooks.calls = null;
+    expect({ status: res.status, body: await res.json() }).toEqual(refused("invalid_request"));
+    expect(calls).toEqual(WORST_ROOT_CALLS);
+    expect(calls.length).toBeLessThanOrEqual(50);
+    expect(await grants(h)).toEqual([]);
   });
 });
+
+/**
+ * A world of the worst cost: a pairwise client of `private_key_jwt`, last
+ * seen a day ago at each request, so each client auth writes `lastSeenAt`.
+ * `u` is its user token of `read write offline_access`, with a plain
+ * refresh family. `step` delegates from a subject with a budget, and with a
+ * DPoP proof when `proof` is true.
+ */
+async function keyClientWorld(h: World) {
+  const clientKey = await dpopKey();
+  const proofKey = await dpopKey();
+  const made = await h.auth.api.oauth?.clients.create({
+    name: "Key client",
+    authMethod: "private_key_jwt",
+    redirectUris: [REDIRECT],
+    grantTypes: FULL,
+    subjectType: "pairwise",
+    jwks: { keys: [{ ...clientKey.jwk, kid: "k1", alg: "ES256", use: "sig" }] },
+  });
+  if (!made?.ok) throw new Error("no key client");
+  const id = made.value.client.id;
+  const nowS = () => Math.floor(h.clock.now().getTime() / 1000);
+  const auth = async () => ({
+    client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+    client_assertion: await clientKey.sign(
+      { alg: "ES256", kid: "k1", typ: "client-authentication+jwt" },
+      {
+        iss: id,
+        sub: id,
+        aud: ISSUER,
+        exp: nowS() + 60,
+        iat: nowS(),
+        jti: crypto.randomUUID(),
+      },
+    ),
+  });
+  const s = await signedIn(h);
+  const p = await pkce();
+  const { code } = await authorized(h, s.cookie, {
+    clientId: id,
+    challenge: p.challenge,
+    scope: "read write offline_access",
+  });
+  const u = await tokens(
+    await h.auth.handle(
+      tokenPost({
+        grant_type: "authorization_code",
+        code,
+        code_verifier: p.verifier,
+        redirect_uri: REDIRECT,
+        resource: RESOURCE,
+        ...(await auth()),
+      }),
+    ),
+  );
+  const step = async (subject: string, budget: string, proof: boolean) => {
+    // The client was last seen a day ago, so the auth writes lastSeenAt once more.
+    await h.storage.update("oauthClient", [{ field: "id", op: "eq", value: id }], {
+      lastSeenAt: new Date(h.clock.now().getTime() - 86_400_000),
+    });
+    return h.auth.handle(
+      tokenPost(
+        { ...Object.fromEntries(exchangeFields(subject, { budget })), ...(await auth()) },
+        proof
+          ? { dpop: await proofKey.proof({ htu: `${BASE_URL}/auth/oauth/token`, iat: nowS() }) }
+          : {},
+      ),
+    );
+  };
+  return { u, step };
+}
 
 describe("the agents.delegate event of a refusal, and the act claim (plan 14a Task 5 fix round 1)", () => {
   it("a refused delegation emits one agents.delegate with outcome failure and its code, and no purpose, name, or token", async () => {
@@ -1687,6 +1722,38 @@ const ROOT_CALLS = [
   "findOne:user",
   "findMany:verification",
   "findOne:oauthToken",
+];
+// Measured 2026-11-27 (plan 14a Task 6, ruling T5-R1): 22 calls, at most 50.
+const WORST_ROOT_CALLS = [
+  // The client auth of private_key_jwt: the client, its lastSeenAt, and the jti of the assertion.
+  "findOne:oauthClient",
+  "update:oauthClient",
+  "create:verification",
+  // The jti of the DPoP proof, spent at the route. The key rules of Task 6 add no call.
+  "create:verification",
+  // resolveAccessToken: the key, the pairwise subject of the client, and the user.
+  "findOne:jwk",
+  "findOne:oauthSubject",
+  "findOne:user",
+  // revokedFor at iat, the consent, the live plain refresh family (T5-R2), and the live roots.
+  "findMany:verification",
+  "findOne:oauthConsent",
+  "findOne:oauthToken",
+  "findMany:agentGrant",
+  "create:agentGrant",
+  // The tokens: the signing key and the refresh row.
+  "findOne:jwk",
+  "create:oauthToken",
+  // The checks after the insert, each of them, as the family goes last.
+  "findMany:agentGrant",
+  "findOne:oauthConsent",
+  "findOne:oauthClient",
+  "findOne:user",
+  "findMany:verification",
+  "findOne:oauthToken",
+  // The family is gone: the root deletes its refresh row and its own row.
+  "delete:oauthToken",
+  "delete:agentGrant",
 ];
 const CHILD_CALLS = [
   "findOne:oauthClient",
