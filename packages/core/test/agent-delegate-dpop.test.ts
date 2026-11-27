@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
+import { signToken } from "../src/engine/jwt.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
 import type { AuthEvent } from "../src/observe/port.js";
+import { ACCESS_TOKEN_TYPE } from "../src/primitives/credentials.js";
 import { decodeJws } from "../src/primitives/jwk.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import { BASE_URL, recordCredential } from "./helpers.js";
@@ -335,9 +337,9 @@ describe("the DPoP rules of a delegation (plan 14a Task 6)", () => {
     expect(await grantOf(h, gidOf(child))).toMatchObject({ dpopJkt: k.jkt, parentId: gidOf(root) });
   });
 
-  it("bound parent (D4): a grant row and its token of different keys answer invalid_dpop_proof for each key", async () => {
-    // No path of core makes this state today: a grant token carries the cnf of its row.
-    // The row is changed here, so that the check of the row key stands alone (a refresh of a grant comes with Task 8).
+  it("bound parent (D4), defense (state core cannot reach): a grant row and its token of different keys answer invalid_dpop_proof for each key", async () => {
+    // A defense row. No path of core makes this state: a grant token carries the cnf of its row.
+    // The test changes the row, so that the check of the row key stands alone.
     const h = world();
     const [k, k2] = [await dpopKey(), await dpopKey()];
     const s = await clientOf(h, "confidential");
@@ -351,6 +353,28 @@ describe("the DPoP rules of a delegation (plan 14a Task 6)", () => {
     await refusedProof(h, delegatePost(s, root.access_token, await proofOf(h, k)));
     await refusedProof(h, delegatePost(s, root.access_token, await proofOf(h, k2)));
     expect(await grants(h)).toHaveLength(1);
+  });
+
+  it("bound parent (D4), defense against a later defect: a token of a grant of K with no cnf needs a proof of K", async () => {
+    // A defense row. A later path that issues grant tokens from the row (the refresh of
+    // Task 8) can drop cnf by a defect. The product signer makes that token here.
+    const h = world();
+    const k = await dpopKey();
+    const s = await clientOf(h, "confidential");
+    const u = await userTokens(h, s, null);
+    const root = await tokens(
+      await h.auth.handle(delegatePost(s, u.access_token, await proofOf(h, k))),
+    );
+    const { cnf, ...claims } = claimsOf(root.access_token);
+    expect(cnf).toEqual({ jkt: k.jkt });
+    const bare = recordCredential(await signToken(h.config, ACCESS_TOKEN_TYPE, claims));
+    expect(claimsOf(bare).cnf).toBeUndefined();
+    expect((await grantOf(h, gidOf(root))).dpopJkt).toBe(k.jkt);
+    expect(await refusedProof(h, delegatePost(s, bare, null))).toEqual([]);
+    expect((await grantOf(h, gidOf(root))).children).toBe(0);
+    // The refusal comes from the row key alone: a proof of K passes, and the child binds to K.
+    const child = await tokens(await h.auth.handle(delegatePost(s, bare, await proofOf(h, k))));
+    expect((await grantOf(h, gidOf(child))).dpopJkt).toBe(k.jkt);
   });
 
   it("replay: one proof sent to two exchanges; the second answers invalid_dpop_proof", async () => {
