@@ -14,7 +14,7 @@ import { issuerOf } from "./jwt.js";
 import { authTimeOf, consentCovers, grantConsent, showsDelegateText } from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
 import { DEVICE_GRANT } from "./oauth-clients.js";
-import { type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
+import { DELEGATE_SCOPE, type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
 import {
   familyRevoked,
   issueDeviceTokens,
@@ -367,26 +367,35 @@ export async function decideDevice(
     { field: "id", op: "eq", value: row.clientId },
   ]);
   if (!client) return { kind: "code", userCode, error: "invalid_code" };
-  if (input.decision === null)
-    return {
-      kind: "consent",
-      userCode,
-      row,
-      client,
-      delegateText: showsDelegateText(config, row.scopes),
-    };
+  const delegateText = showsDelegateText(config, row.scopes);
+  const consentStep: DeviceStep = { kind: "consent", userCode, row, client, delegateText };
+  if (input.decision === null) return consentStep;
   const approved = input.decision === "allow";
-  // The consent first: a poll that sees `approved` then finds it.
+  const marked = input.delegateText === true;
   // The mark of the device page lives in the posted form (ruling T19-R3), not
   // in the device row, which has no field for it. The authorize keeps its own
-  // mark in the held request. An instance with `agents` off never renders the
-  // field, so its page writes no date, and the poll of a `delegate` row then
-  // answers `invalid_grant`. The field has the trust of `decision` in the same
-  // form: the person who consents posts it, behind the Origin check and the
-  // session of the route. A client cannot set it. A person who adds it by hand
-  // marks only their own consent.
-  if (approved)
-    await grantConsent(config, user.id, client.id, row.scopes, input.delegateText === true);
+  // mark in the held request. The field has the trust of `decision` in the
+  // same form: the person who consents posts it, behind the Origin check and
+  // the session of the route. A client cannot set it. A person who adds it by
+  // hand marks only their own consent.
+  //
+  // An allow with no mark for a row that asks for the built-in `delegate`
+  // (ruling T19-R4): a page of an instance with `agents` off, or a custom
+  // `oauth.devicePage` that drops the field. With no date in the consent, the
+  // answer is the consent step again, as this instance shows it, with the
+  // built-in text and the field. The row stays pending, so the person can
+  // approve the true text. With a date, the allow goes on. Only this path
+  // reads the consent here: an allow of no `delegate` or with the mark reads
+  // nothing more.
+  if (
+    approved &&
+    delegateText &&
+    !marked &&
+    !(await consentCovers(config, user.id, client.id, [DELEGATE_SCOPE]))
+  )
+    return consentStep;
+  // The consent first: a poll that sees `approved` then finds it.
+  if (approved) await grantConsent(config, user.id, client.id, row.scopes, marked);
   const now = config.clock.now();
   const n = await config.storage.update(
     "oauthDevice",
