@@ -52,4 +52,27 @@ describe("the index of ta_agent_grant on root_client_id (plan 14a)", () => {
       /SEARCH ta_agent_grant USING INDEX ix_ta_agent_grant__root_client_id \(root_client_id=\?\)/,
     );
   });
+
+  it("the update of the fixed end of a client (rootClientId eq, endedAt eq null) uses the index (CR25)", async () => {
+    // The `where` of `endGrantsOfClient` in core (plan 14a Task 10, ruling T10-R1).
+    const { db, seen } = capturing(env.DB);
+    const at = new Date("2026-11-27T10:00:00.000Z");
+    await createD1Adapter(db).update(
+      "agentGrant",
+      [
+        { field: "rootClientId", op: "eq", value: "cl_root" },
+        { field: "endedAt", op: "eq", value: null },
+      ],
+      { endedAt: at, endReason: "operator", endedBy: null, updatedAt: at },
+    );
+    const write = seen.find((s) => /^UPDATE ta_agent_grant\b/.test(s.sql));
+    if (write === undefined) throw new Error("no update of ta_agent_grant");
+    expect(write.sql).toMatch(/WHERE root_client_id = \?/);
+    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${write.sql}`)
+      .bind(...write.values)
+      .all<{ detail: string }>();
+    expect(plan.results.map((r) => r.detail).join("; ")).toMatch(
+      /SEARCH ta_agent_grant USING INDEX ix_ta_agent_grant__root_client_id \(root_client_id=\?\)/,
+    );
+  });
 });

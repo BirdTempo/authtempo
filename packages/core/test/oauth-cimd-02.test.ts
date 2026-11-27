@@ -603,15 +603,21 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
     const [own] = await a.storage.findMany("oauthToken", []);
     if (!own) throw new Error("no refresh row");
     const now = a.clock.now();
-    // A root of the document client, a root that another client gave it (Task 7), and a
-    // root of another client, each as a delegation writes it.
-    const root = (id: string, clientId: string, rootClientId: string) =>
+    // A root of the document client, a root that another client gave it (Task 7) with a
+    // child of a third client below it, and a root of another client, each as a
+    // delegation writes it.
+    const root = (
+      id: string,
+      clientId: string,
+      rootClientId: string,
+      parent: string | null = null,
+    ) =>
       a.storage.create("agentGrant", {
         id,
-        rootId: id,
-        parentId: null,
-        path: `${id}/`,
-        depth: 1,
+        rootId: parent ?? id,
+        parentId: parent,
+        path: parent === null ? `${id}/` : `${parent}/${id}/`,
+        depth: parent === null ? 1 : 2,
         userId: own.userId,
         clientId,
         rootClientId,
@@ -633,12 +639,19 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
       });
     await root("ag_OWN", url, url);
     await root("ag_GIVEN", url, "cl_other");
+    await root("ag_GKID", "cl_third", "cl_other", "ag_GIVEN");
     await root("ag_OTHER", "cl_other", "cl_other");
     expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
     const reasons = Object.fromEntries(
       (await b.storage.findMany("agentGrant", [])).map((g) => [g.id, g.endReason]),
     );
-    expect(reasons).toEqual({ ag_OWN: "operator", ag_GIVEN: "operator", ag_OTHER: null });
+    // The child of the third client below the held root ends too (ruling T10-R4).
+    expect(reasons).toEqual({
+      ag_OWN: "operator",
+      ag_GIVEN: "operator",
+      ag_GKID: "operator",
+      ag_OTHER: null,
+    });
   });
 
   it("revokes the refresh tokens of a document that drops from private_key_jwt to none", async () => {

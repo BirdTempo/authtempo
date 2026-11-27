@@ -1,6 +1,6 @@
 import type { ResolvedConfig } from "../config.js";
 import { clientRef } from "../redact.js";
-import { ok, type Result } from "../result.js";
+import { fail, ok, type Result } from "../result.js";
 import { findManyIn } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
 import {
@@ -83,11 +83,17 @@ export async function listGrants(
  * after the commit, each family of the user and the client ends with its
  * mark (`endFamilies`, ruling 43 of plan 12e). Then no refresh token
  * outlives the call.
+ *
+ * A user id or a client id that is not a string answers `invalid_body` and
+ * writes nothing. With no client id the tree end would take each tree of the
+ * user (review M6 of plan 14a Task 10).
  */
 export async function revokeGrant(
   config: ResolvedConfig,
   input: { userId: string; clientId: string },
 ): Promise<Result<{ ok: true }>> {
+  if (typeof input?.userId !== "string" || typeof input.clientId !== "string")
+    return fail("invalid_body");
   // One transaction: a failed token delete leaves the consent in place, so
   // the grants list still shows the grant and the person can try again
   // (round 2 re-review). The consent first: a code exchange that runs

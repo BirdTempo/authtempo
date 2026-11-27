@@ -721,14 +721,14 @@ describe("the family door of a SCIM deactivate on D1 (ruling 56 of plan 12d)", (
  * reads the rows once, +1 query (`familyRevoked`). The refused refresh then
  * ends the family with its mark and its delete, in 9 queries in all. That
  * holds for a family on the pending-end row (`named`) and for a family that
- * only the record covers after every sweep (`record`). Plan 14a Task 10 (run of
- * 2026-11-27): a refused refresh is a reuse, and a reuse ends the agent trees of the user
- * and the client before and after the family end, 1 query each: 11 queries (9 before).
+ * only the record covers after every sweep (`record`). Plan 14a Task 10 (review M7, run of
+ * 2026-11-27): a refusal at the door ends the family only, not the agent trees, so the counts
+ * stay those of before plan 14a.
  */
 const DOOR_COUNTS = [
   [200, 11, 0],
-  [400, 11, 1],
-  [400, 11, 1],
+  [400, 9, 1],
+  [400, 9, 1],
 ];
 
 /** An OIDC connection, so the role map applies (ruling 63 M2 of plan 12d). */

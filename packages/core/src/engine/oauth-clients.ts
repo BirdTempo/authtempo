@@ -940,11 +940,16 @@ async function writeCimdRow(
  * client ends with its mark (`endFamilies`, ruling 43 of plan 12e). The log
  * names the client and the two methods, never a token.
  *
- * The drop also ends each grant of the client (ruling T10-R3 of plan 14a):
- * its grants rest on the client auth too, and a grant with no refresh row
- * still delegates. The fixed end of `endGrantsOfClient` runs after the
- * refresh rows, for the lock order (CR16), with reason `operator` and one
- * `agents.end`. With `agents` off it sends nothing.
+ * The drop also ends each grant of the client and each grant below one that
+ * it holds (rulings T10-R3 and T10-R4 of plan 14a): its grants rest on the
+ * client auth too, and a grant with no refresh row still delegates. The end
+ * of `endGrantsOfClient` runs after the refresh rows, for the lock order
+ * (CR16), and again after the commit (R18), with reason `operator` and one
+ * `agents.end` for both runs. With `agents` off it sends nothing.
+ *
+ * A drop takes the lock of the client row before the refresh delete
+ * (`lockInOrder`, Postgres and MySQL). A client delete deletes the client
+ * row first and then the refresh rows, so the two take the rows in one order.
  */
 async function refreshCimdRow(
   config: ResolvedConfig,
@@ -953,6 +958,7 @@ async function refreshCimdRow(
 ): Promise<OAuthClientRow | null> {
   const where = [{ field: "id" as const, op: "eq" as const, value: url }];
   const ends = familyEnds();
+  const end = { reason: "operator" as const, at: config.clock.now() };
   let ended = 0;
   const done = await config.storage.transaction(async (tx) => {
     ended = 0;
@@ -963,19 +969,17 @@ async function refreshCimdRow(
     // another request sees each write at once. A row of none beside a live
     // token would let a client id alone refresh it (ruling 26 of plan 12e).
     if (drops) {
+      await tx.lockInOrder?.("oauthClient", where);
       await deleteFamilies(tx, [{ field: "clientId", op: "eq", value: url }], ends);
       // Each device row began under the client auth, decided or not (ruling 48 of plan 12e).
       await tx.delete("oauthDevice", [{ field: "clientId", op: "eq", value: url }]);
-      if (config.agents !== null)
-        ended = await endGrantsOfClient(
-          tx,
-          { clientId: url },
-          { reason: "operator", at: config.clock.now() },
-        );
+      if (config.agents !== null) ended = await endGrantsOfClient(tx, { clientId: url }, end);
     }
     await tx.update("oauthClient", where, data);
     return { row: { ...current, ...data }, from: drops ? current.authMethod : null };
   });
+  if (done?.from && config.agents !== null)
+    ended += await endGrantsOfClient(config.storage, { clientId: url }, end);
   if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
   await endFamilies(config, ends);
   if (done?.from)

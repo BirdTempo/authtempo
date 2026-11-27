@@ -560,7 +560,7 @@ export async function exchangeCode(
     now: config.clock.now(),
   });
   if (!consumed.ok) {
-    await revokeReusedCode(config, valueHash);
+    await revokeReusedCode(config, valueHash, client.id);
     return oauthFail("invalid_grant");
   }
   const data = codeData(consumed.value);
@@ -667,10 +667,17 @@ async function verifierMatches(verifier: string | null, challenge: string | null
  *
  * The agent trees of the user and the client of the code end with `reuse`,
  * as at a reuse of a plain refresh row (ruling T10-R3 of plan 14a): a copy
- * of the code gave a token that can delegate. The end runs before and again
- * after the family end, with one `agents.end` for both runs.
+ * of the code gave a token that can delegate. Only when `clientId`, the
+ * client that the request authenticated, is the client of the code: a spent
+ * code sent by another client ends no tree of the code's client (review M8).
+ * The end runs before and again after the family end, with one `agents.end`
+ * for both runs.
  */
-async function revokeReusedCode(config: ResolvedConfig, valueHash: string): Promise<void> {
+async function revokeReusedCode(
+  config: ResolvedConfig,
+  valueHash: string,
+  clientId: string,
+): Promise<void> {
   const row = await config.storage.findOne("verification", [
     { field: "valueHash", op: "eq", value: valueHash },
     { field: "purpose", op: "eq", value: "oauth-code" },
@@ -679,7 +686,7 @@ async function revokeReusedCode(config: ResolvedConfig, valueHash: string): Prom
   const data = codeData(row);
   const at = { reason: "reuse" as const, at: config.clock.now() };
   const end = () =>
-    config.agents === null || data === null
+    config.agents === null || data === null || data.clientId !== clientId
       ? Promise.resolve(0)
       : endTreesOf(config.storage, { userId: data.userId, rootClientId: data.clientId }, at);
   let count = await end();
@@ -696,9 +703,17 @@ async function revokeReusedCode(config: ResolvedConfig, valueHash: string): Prom
  * end runs before and again after the family end (R18), as the holder
  * revoke does, and one `agents.end` holds the count of both runs. No
  * transaction holds two calls here, so no lock order applies (CR16).
+ *
+ * `trees` false: a refusal at the door (a banned user, a family that an act
+ * revoked) ends the family only. The act already ended those trees, and a
+ * stale row after an unban must not end the newer trees (review M7).
  */
-async function reuse(config: ResolvedConfig, row: OAuthTokenRow): Promise<OAuthResult<never>> {
-  const end = await reuseEnd(config, row);
+async function reuse(
+  config: ResolvedConfig,
+  row: OAuthTokenRow,
+  trees = true,
+): Promise<OAuthResult<never>> {
+  const end = trees ? await reuseEnd(config, row) : () => Promise.resolve(0);
   let count = await end();
   await revokeFamily(config, row.familyId);
   count += await end();
@@ -841,7 +856,7 @@ export async function refreshGrant(
   // The ban rule takes the start of the family (ruling 56 of plan 12d). So a race row of a
   // family from before the ban stays refused after the unban.
   const user = await liveUser(config, row.userId, familyStart(row));
-  if (!user || (await familyRevoked(config, user, row))) return reuse(config, row);
+  if (!user || (await familyRevoked(config, user, row))) return reuse(config, row, false);
   // The new token of a grant keeps `gid`, `purpose`, and the chain of actors.
   // Its `sub` is the subject of the grant's client, which is this client (the check above).
   const agent =

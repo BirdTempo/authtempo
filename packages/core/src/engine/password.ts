@@ -1744,6 +1744,10 @@ export async function runReset(
   // The claim retries, apart from the unique-key retry (CLAIM_RUNS).
   let lost = 0;
   for (let attempt = 0; reset === null; attempt++) {
+    // The tree ends of a failed attempt rolled back with it, so only the last attempt
+    // counts in `agents.end` (review M1 of plan 14a Task 10). The family scopes stay: a
+    // second read of a scope ends no family twice.
+    families.trees.length = 0;
     try {
       reset = await hookGuard(() =>
         applyReset(config, input, proof, consume, hash, now, ended, trust, made, verify, families),

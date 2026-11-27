@@ -440,7 +440,10 @@ describe("the logouts of the operator acts and the sweep on D1 with a cap of 50 
         clients: swept.oauthClients,
         waiting,
       });
-      if ((await rows("ta_oauth_session_client")) + (await rows("ta_oauth_logout")) === 0) break;
+      // Plan 14a Task 10 (review I2 round, 2026-11-27): the links can finish before the last idle
+      // client, so the run also waits until only the public and the pairwise client stay.
+      const done = (await rows("ta_oauth_session_client")) + (await rows("ta_oauth_logout")) === 0;
+      if (done && (await rows("ta_oauth_client")) === 2) break;
     }
     for (const s of sweeps) expect(s.queries + s.posts).toBeLessThanOrEqual(50);
     // The idle client step ends at 50 - 16 - 8 = 26 calls, after every single-statement step. So
@@ -449,19 +452,23 @@ describe("the logouts of the operator acts and the sweep on D1 with a cap of 50 
     // with the count of idle clients. So the 90 links go out within 90 sweeps for any count.
     expect(sweeps.reduce((n, s) => n + s.clients, 0)).toBe(30);
     expect(sweeps[0]?.clients).toBeGreaterThan(0);
+    // The floors hold while rows wait: the sweeps after the last post run for idle clients only.
+    let posted = 0;
     for (const [i, s] of sweeps.entries()) {
       expect(s.links, `sweep ${i + 1}`).toBeGreaterThanOrEqual(Math.min(4, s.waiting));
-      expect(s.posts, `sweep ${i + 1}`).toBeGreaterThanOrEqual(1);
+      if (posted < 90) expect(s.posts, `sweep ${i + 1}`).toBeGreaterThanOrEqual(1);
+      posted += s.posts;
     }
     expect(sweeps.length).toBeLessThanOrEqual(90);
     // Measured 2026-10-21: 7 link rows and 3 idle clients a sweep, at most 46 calls, and the last row
     // at sweep 24. Before the change, sweeps 1 to 6 made no link row, and the last row went out at
     // sweep 27 (review m1, probe N2). On d791dbe0 (2026-10-21), sweeps 1 to 10 make 6 link rows
-    // each, and the last row goes out at sweep 26 in each run. Plan 14a Task 10 (ruling T10-R2,
-    // run of 2026-11-27): an idle client takes 7 calls, the delete and the end of its grants in
-    // one transaction (3 before). So the idle clients go over more sweeps, and the last row goes
-    // out at sweep 31. The margin moves from 30 to 35 with it.
-    expect(sweeps.length).toBe(31);
+    // each, and the last row goes out at sweep 26 in each run. Plan 14a Task 10 (run of
+    // 2026-11-27, review I2 round): with `agents` on, an idle client with no grant row takes 5
+    // calls (3 before plan 14a: the two grant reads), so the step ends one client a sweep. The
+    // links get 9 rows a sweep and go out by sweep 28, and the last idle client goes at sweep 30.
+    // The margin moves from 30 to 35 with it.
+    expect(sweeps.length).toBe(30);
     expect(sweeps.length).toBeLessThanOrEqual(35);
     const sent = posts.map((p) => `${p.aud}:${p.sid}`);
     expect(sent).toHaveLength(90);
