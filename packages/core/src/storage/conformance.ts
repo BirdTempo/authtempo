@@ -1228,7 +1228,14 @@ export function runAdapterConformance(
       expect(await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "c2" }])).toEqual(
         approved,
       );
-      // An update sets the instant, and a read by eq null finds only the row that has none.
+      // A read by eq null finds only the row that has no instant. A store that compiles the
+      // filter to `= NULL` finds no row, so this read fails on it.
+      const nulls = async () =>
+        (await db.findMany("oauthConsent", [{ field: "delegateAt", op: "eq", value: null }])).map(
+          (r) => r.id,
+        );
+      expect(await nulls()).toEqual(["c1"]);
+      // An update sets the instant. Then no row has a null instant.
       const later = new Date(at.getTime() + 60_000);
       expect(
         await db.update("oauthConsent", [{ field: "id", op: "eq", value: "c1" }], {
@@ -1238,9 +1245,7 @@ export function runAdapterConformance(
       expect(
         (await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "c1" }]))?.delegateAt,
       ).toEqual(later);
-      expect(
-        await db.findMany("oauthConsent", [{ field: "delegateAt", op: "eq", value: null }]),
-      ).toEqual([]);
+      expect(await nulls()).toEqual([]);
     });
 
     it("round-trips the version 8 secondFactor model and keeps its unique key (plan 12c)", async () => {
