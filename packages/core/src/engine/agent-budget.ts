@@ -12,10 +12,18 @@ import { COUNT_MAX } from "./token-use.js";
  */
 
 /**
- * The most tries of one reserve or one spend. It has the value and the reason
- * of `SPEND_TRIES` of token-use.ts. A try loses only when another call wrote
- * the row first, so in a burst of k calls each call needs at most k tries.
- * The worst call is 40 statements: 20 updates and 20 reads.
+ * The most tries of one reserve or one spend. A try loses only when another
+ * call wrote the row first. So in a burst of k writes on one grant, each call
+ * needs at most k tries. 20 is `AGENT_CHILDREN_MAX`, so a burst of all the
+ * delegations of one grant can finish.
+ *
+ * It is not `SPEND_TRIES` of token-use.ts. The two share a value, not a
+ * reason: that value fits the D1 sum of a token resolve. The worst call here
+ * is 40 statements: 20 updates and 20 reads. The delegation (Task 5) and the
+ * use route (Task 9) add their own statements to these 40. Each of those
+ * tasks must hold its worst sum under the 50 queries of one Workers Free
+ * invocation, or lower this value. The D1 limits page (updated 2026-04-21)
+ * was read on 2026-10-20 for token-use.ts. This task did not read it again.
  */
 const BUDGET_TRIES = 20;
 
@@ -27,23 +35,24 @@ function whole(n: unknown, min: number): n is number {
 /**
  * Counts one child of `parent`, the row as the caller read it, and takes
  * `units` from its budget. It answers the parent row after the write, or null
- * for a refusal: an ended parent, a parent at `AGENT_CHILDREN_MAX`, `units`
- * above `unitsLeft`, or `units` null below a parent with a budget. A parent
- * with no budget gives no unit, so its `unitsLeft` stays null. `units` is a
- * whole number from 1 to 2147483647 or null; another value answers null with
- * no write.
+ * for a refusal: an ended or gone parent, a parent at `AGENT_CHILDREN_MAX`,
+ * `units` above `unitsLeft`, or `units` null below a parent with a budget. A
+ * parent with no budget gives no unit, so its `unitsLeft` stays null. `units`
+ * is a whole number from 1 to 2147483647 or null; another value answers null
+ * with no write. `"busy"` (ruling T4-R2) is no refusal: the request was
+ * valid, and other writes won each try. The caller answers a retry for it.
  *
  * Each try is one `update` with `where` on `id`, `unitsLeft` and `children`
  * as read, and `endedAt` null. Zero rows means that the row changed: read it
- * again and try again with the new row, at most `BUDGET_TRIES` times. A loss
- * with no change of the row answers null at once. A row that is gone answers
- * null. So a lost update never gives a child, and the count never goes below 0.
+ * again and try again with the new row. After `BUDGET_TRIES` lost tries, or a
+ * loss with no change of the row, it answers `"busy"`. So a lost update never
+ * gives a child, and the count never goes below 0.
  */
 export async function reserveUnits(
   tx: StorageAdapter,
   parent: AgentGrantRow,
   units: number | null,
-): Promise<AgentGrantRow | null> {
+): Promise<AgentGrantRow | "busy" | null> {
   if (units !== null && !whole(units, 1)) return null;
   let current = parent;
   for (let tries = 0; tries < BUDGET_TRIES; tries++) {
@@ -72,17 +81,20 @@ export async function reserveUnits(
     if (!again) return null;
     // A loss with no change of the row is no rival write, so a new try would lose again.
     if (again.unitsLeft === left && again.children === current.children && again.endedAt === null)
-      return null;
+      return "busy";
     current = again;
   }
-  return null;
+  return "busy";
 }
 
 /**
  * Spends `units` of the budget of `row`, the row as the caller read it.
- * `"spent"` with no storage call for `units` 0 or a grant with no budget.
- * `"ended"` for a row that is gone, ended, or past `expiresAt`. `"exhausted"`
- * for `unitsLeft` below `units`, with no write. `"busy"` after
+ * First it checks the row as read, with no storage call (ruling T4-R1): a
+ * row that is ended or at or past `expiresAt` answers `"ended"`. So the
+ * function is safe alone, also for `units` 0 and a grant with no budget.
+ * Then `"spent"` with no storage call for `units` 0 or a grant with no
+ * budget. `"exhausted"` for `unitsLeft` below `units`, with no write.
+ * `"ended"` for a row that is gone at a lost try. `"busy"` after
  * `BUDGET_TRIES` lost tries, or for a loss with no change of the row (ruling
  * R22). So a lost update never allows a use, and the count never goes below 0.
  *
@@ -101,14 +113,14 @@ export async function spendUnits(
 ): Promise<"spent" | "exhausted" | "ended" | "busy"> {
   if (!whole(units, 0))
     throw new RangeError("spendUnits takes a whole number of units from 0 to 2147483647");
-  if (units === 0) return "spent";
   let current = row;
   for (let tries = 0; tries < BUDGET_TRIES; tries++) {
-    const left = current.unitsLeft;
-    if (left === null) return "spent";
     const now = config.clock.now();
     if (current.endedAt !== null) return "ended";
     if (current.expiresAt.getTime() <= now.getTime()) return "ended";
+    if (units === 0) return "spent";
+    const left = current.unitsLeft;
+    if (left === null) return "spent";
     if (left < units) return "exhausted";
     const n = await config.storage.update(
       "agentGrant",
@@ -116,6 +128,9 @@ export async function spendUnits(
         { field: "id", op: "eq", value: current.id },
         { field: "unitsLeft", op: "eq", value: left },
         { field: "endedAt", op: "eq", value: null },
+        // No test can make this term decide alone: the check above uses the
+        // same `now`, and no code changes `expiresAt`. It stays so that the
+        // store itself refuses a spend on an expired grant.
         { field: "expiresAt", op: "gt", value: now },
       ],
       { unitsLeft: left - units },

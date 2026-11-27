@@ -3,11 +3,12 @@ import { reserveUnits, spendUnits } from "../src/engine/agent-budget.js";
 import { newId } from "../src/primitives/ids.js";
 import { AGENT_CHILDREN_MAX, AGENT_GRANT_PREFIX, type AgentGrantRow } from "../src/schema.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
-import { type StorageAdapter, StorageError } from "../src/storage/port.js";
+import type { StorageAdapter } from "../src/storage/port.js";
 import { makeAuth } from "./helpers.js";
 
-// Plan 14a Task 4: the budget of an agent grant. Review focus lines 4, 5, and 6
-// and ruling R22 are case rows here.
+// Plan 14a Task 4: the budget of an agent grant. Review focus lines 4 and 5
+// and ruling R22 are case rows here. Line 6 needs the child insert of the
+// delegation, so Task 5 owns its row.
 
 const TOP = 2_147_483_647;
 
@@ -94,19 +95,19 @@ function endNow(w: World, id: string) {
 }
 
 /**
- * Each update of a grant loses: before it, a rival spends 1 unit of the count
- * that the update read. `updates` counts the tries.
+ * Each update of a grant loses: before it, a rival spends 1 unit of each
+ * grant in the store. The rival reads the store, not the `where` of the
+ * update. `updates` counts the tries.
  */
 function rivals() {
   const seen = { updates: 0 };
   const around = (base: StorageAdapter): Partial<StorageAdapter> => ({
-    async update(_model, where) {
+    async update() {
       seen.updates++;
-      const id = where.find((t) => t.field === "id")?.value;
-      const read = where.find((t) => t.field === "unitsLeft")?.value as number;
-      await base.update("agentGrant", [{ field: "id", op: "eq", value: id }], {
-        unitsLeft: read - 1,
-      });
+      for (const row of await base.findMany("agentGrant", []))
+        await base.update("agentGrant", [{ field: "id", op: "eq", value: row.id }], {
+          unitsLeft: (row.unitsLeft ?? 0) - 1,
+        });
       return 0;
     },
   });
@@ -122,6 +123,31 @@ function noMatch() {
       return 0;
     },
   });
+  return { seen, around };
+}
+
+/**
+ * Before the first update, a rival runs a real `spendUnits` of `units` on the
+ * one grant of the store. The rival reads the store, not the `where` of the
+ * update. Then the update runs with its own `where`. `seen.answer` is the
+ * answer of the rival spend.
+ */
+function spendFirst(units: number) {
+  const seen: { answer: string | null } = { answer: null };
+  const around = (base: StorageAdapter): Partial<StorageAdapter> => {
+    const rival = makeAuth({ storage: base }).config;
+    let done = false;
+    return {
+      async update(model, where, data) {
+        if (!done) {
+          done = true;
+          const [row] = await base.findMany("agentGrant", []);
+          if (row) seen.answer = await spendUnits(rival, row, units);
+        }
+        return base.update(model, where, data);
+      },
+    };
+  };
   return { seen, around };
 }
 
@@ -221,36 +247,25 @@ describe("reserveUnits (plan 14a Task 4)", () => {
     expect(await stored(w, p.id)).toMatchObject({ unitsLeft: 40, children: 1 });
   });
 
-  it("units never go up (review line 6): a failed child insert gives no unit back", async () => {
-    const w = world((base) => ({
-      async create(model, data) {
-        if (model === "agentGrant")
-          throw new StorageError("unique_violation", "agentGrant", ["path"]);
-        return base.create(model, data);
-      },
-    }));
-    const root = await seed(w, { unitsLeft: 100 });
-    expect(await reserveUnits(w.storage, root, 30)).toMatchObject({ unitsLeft: 70, children: 1 });
-    const at = w.clock.now();
-    const childId = `${AGENT_GRANT_PREFIX}${newId(at)}`;
-    await expect(
-      w.storage.create("agentGrant", {
-        ...root,
-        id: childId,
-        parentId: root.id,
-        path: `${root.path}${childId}/`,
-        depth: 2,
-        unitsTotal: 30,
-        unitsLeft: 30,
-      }),
-    ).rejects.toThrow(StorageError);
-    const live = await w.mem.findMany("agentGrant", [
-      { field: "rootId", op: "eq", value: root.id },
-      { field: "endedAt", op: "eq", value: null },
-    ]);
-    const sum = live.reduce((s, r) => s + (r.unitsLeft ?? 0), 0);
-    expect(sum).toBe(70);
-    expect(sum).toBeLessThanOrEqual(100);
+  it("a spend between the read and the update: a reserve of 60 from 100 after a spend of 50 writes nothing", async () => {
+    const { seen, around } = spendFirst(50);
+    const w = world(around);
+    const p = await seed(w, { unitsLeft: 100 });
+    const got = await reserveUnits(w.storage, p, 60);
+    expect(seen.answer).toBe("spent");
+    // 50 units went to the use. A write of 40 would give out 110 units of 100.
+    expect((await stored(w, p.id))?.unitsLeft).toBe(50);
+    expect(await stored(w, p.id)).toMatchObject({ children: 0 });
+    expect(got).toBeNull();
+  });
+
+  it("writes only its own row, also beside a grant with the same counts", async () => {
+    const w = world();
+    const p = await seed(w, { unitsLeft: 100 });
+    const other = await seed(w, { unitsLeft: 100 });
+    const got = await reserveUnits(w.storage, p, 30);
+    expect(await stored(w, other.id)).toMatchObject({ unitsLeft: 100, children: 0 });
+    expect(got).toMatchObject({ unitsLeft: 70, children: 1 });
   });
 
   it("refuses units of 0, below 0, a fraction, NaN, Infinity, and past the top, with no write", async () => {
@@ -268,21 +283,21 @@ describe("reserveUnits (plan 14a Task 4)", () => {
     expect(await reserveUnits(w.storage, p, TOP)).toMatchObject({ unitsLeft: 0, children: 1 });
   });
 
-  it("busy: answers null after 20 lost tries, and counts no child", async () => {
+  it("busy: answers busy after 20 lost tries, and counts no child", async () => {
     const { seen, around } = rivals();
     const w = world(around);
     const p = await seed(w, { unitsLeft: 1000 });
-    expect(await reserveUnits(w.storage, p, 1)).toBeNull();
+    expect(await reserveUnits(w.storage, p, 1)).toBe("busy");
     expect(seen.updates).toBe(20);
     // The rivals spent 20 units; this reserve took none and counted no child.
     expect(await stored(w, p.id)).toMatchObject({ unitsLeft: 980, children: 0 });
   });
 
-  it("answers null at once when a try loses and the row shows no change", async () => {
+  it("answers busy at once when a try loses and the row shows no change", async () => {
     const { seen, around } = noMatch();
     const w = world(around);
     const p = await seed(w, { unitsLeft: 100 });
-    expect(await reserveUnits(w.storage, p, 1)).toBeNull();
+    expect(await reserveUnits(w.storage, p, 1)).toBe("busy");
     expect(seen.updates).toBe(1);
   });
 });
@@ -323,6 +338,7 @@ describe("spendUnits (plan 14a Task 4)", () => {
     const w = world();
     const row = await seed(w, { unitsLeft: 5, endedAt: new Date("2026-01-01T00:00:00.000Z") });
     expect(await spendUnits(w.config, row, 1)).toBe("ended");
+    expect(w.calls).toEqual([]);
     expect(await stored(w, row.id)).toMatchObject({ unitsLeft: 5 });
   });
 
@@ -340,6 +356,38 @@ describe("spendUnits (plan 14a Task 4)", () => {
     w.clock.advance(3_600_000);
     expect(await spendUnits(w.config, row, 1)).toBe("ended");
     expect(await stored(w, row.id)).toMatchObject({ unitsLeft: 5 });
+  });
+
+  it("ended first (T4-R1): an ended grant with no budget answers ended with no storage call", async () => {
+    const w = world();
+    const row = await seed(w, { endedAt: new Date("2026-01-01T00:00:00.000Z") });
+    expect(await spendUnits(w.config, row, 1)).toBe("ended");
+    expect(w.calls).toEqual([]);
+  });
+
+  it("ended first (T4-R1): an ended grant answers ended to 0 units with no storage call", async () => {
+    const w = world();
+    const row = await seed(w, { unitsLeft: 5, endedAt: new Date("2026-01-01T00:00:00.000Z") });
+    expect(await spendUnits(w.config, row, 0)).toBe("ended");
+    expect(w.calls).toEqual([]);
+  });
+
+  it("ended first (T4-R1): an expired grant answers ended to 0 units with no storage call", async () => {
+    const w = world();
+    const row = await seed(w, { unitsLeft: 5 });
+    w.clock.advance(3_600_000);
+    expect(await spendUnits(w.config, row, 0)).toBe("ended");
+    expect(w.calls).toEqual([]);
+  });
+
+  it("writes only its own row, also beside a grant with the same count", async () => {
+    const w = world();
+    const row = await seed(w, { unitsLeft: 5 });
+    const other = await seed(w, { unitsLeft: 5 });
+    const got = await spendUnits(w.config, row, 2);
+    expect(await stored(w, other.id)).toMatchObject({ unitsLeft: 5 });
+    expect(got).toBe("spent");
+    expect(await stored(w, row.id)).toMatchObject({ unitsLeft: 3 });
   });
 
   it("gone: answers ended for a row that a delete removed after the caller read it", async () => {
