@@ -25,6 +25,7 @@ import { PARAM_SEGMENT_RE } from "../http/route-key.js";
 import { ROUTE_FEATURES, ROUTES, type RouteEntry, type RouteKey } from "../http/route-list.js";
 import { SCIM_BODY_MAX, SCIM_ITEMS_MAX } from "../http/routes/scim.js";
 import { PROVIDER_NAME_RE } from "../social/provider.js";
+import { agentSchema } from "./agents.js";
 import type { OpenApiOptions } from "./deployment.js";
 import { FEATURE_INFO } from "./features.js";
 import { ERROR_SCHEMAS, OPENAPI_VERSION, responsesOf } from "./responses.js";
@@ -156,10 +157,14 @@ export function openApiDocument(options: OpenApiOptions): OpenApiDoc {
 
   const paths: Record<string, Record<string, object>> = {};
   const used = new Set<string>();
+  const agents = options.features.has("agents");
   for (const entry of ROUTES as readonly RouteEntry[]) {
     if (!options.features.has(entry.feature)) continue;
     const key = `${entry.method} ${entry.path}` as RouteKey;
     const contract: RouteContract = ROUTE_CONTRACT[key];
+    // Plan 14a Task 14: the feature `agents` owns the parts of the token exchange.
+    const partOf = (schema: z.ZodType, io: "input" | "output"): object =>
+      agentSchema(key, io, schemaOf(schema, io), agents);
     const security = securityOf(entry.auth);
     for (const requirement of security) for (const name of Object.keys(requirement)) used.add(name);
     const path = openApiPath(entry.path);
@@ -167,7 +172,7 @@ export function openApiDocument(options: OpenApiOptions): OpenApiDoc {
     const parameters = [
       ...pathParameters(entry.path),
       ...(contract.query
-        ? queryParameters(schemaOf(contract.query.schema, "input"), ALONE[key])
+        ? queryParameters(partOf(contract.query.schema, "input"), ALONE[key])
         : []),
     ];
     const info = FEATURE_INFO[entry.feature];
@@ -183,13 +188,13 @@ export function openApiDocument(options: OpenApiOptions): OpenApiDoc {
       ...(parameters.length > 0 ? { parameters } : {}),
     };
     if (contract.body) {
-      const schema = schemaOf(contract.body.schema, "input");
+      const schema = partOf(contract.body.schema, "input");
       operation.requestBody = {
         required: contract.body.optional !== true,
         content: Object.fromEntries(contract.body.media.map((m) => [MEDIA[m], { schema }])),
       };
     }
-    operation.responses = responsesOf(entry, contract, schemaOf, PAGE_CODES[key]);
+    operation.responses = responsesOf(entry, contract, partOf, PAGE_CODES[key]);
     operation.security = security;
     paths[path] ??= {};
     const item = paths[path];

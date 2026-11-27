@@ -261,6 +261,52 @@ describe("the provider v2 fields of the metadata documents (plan 12e Task 17)", 
     );
   });
 
+  it("lists the exchange grant and delegate in both metadata documents while agents is on, and neither with agents false (plan 14a Task 14)", async () => {
+    for (const [h, on] of [
+      [oauthHandle(), true],
+      [oauthHandle({ agents: false }), false],
+    ] as const) {
+      for (const path of [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+      ]) {
+        const doc = (await (await h.auth.wellKnown(at(path))).json()) as Record<string, string[]>;
+        expect({ path, on, values: [doc.grant_types_supported, doc.scopes_supported] }).toEqual({
+          path,
+          on,
+          values: [
+            on
+              ? expect.arrayContaining([EXCHANGE_URN])
+              : expect.not.arrayContaining([EXCHANGE_URN]),
+            on ? expect.arrayContaining(["delegate"]) : expect.not.arrayContaining(["delegate"]),
+          ],
+        });
+      }
+      for (const path of ["", "/mcp", "/files"]) {
+        const res = await h.auth.wellKnown(at(`/.well-known/oauth-protected-resource${path}`));
+        const doc = (await res.json()) as Record<string, string[]>;
+        expect({ path, on, delegate: doc.scopes_supported?.includes("delegate") }).toEqual({
+          path,
+          on,
+          delegate: on,
+        });
+      }
+    }
+  });
+
+  it("answers a dynamic registration with the exchange grant with grant_types that hold it (plan 14a Task 14)", async () => {
+    const grants = ["authorization_code", "refresh_token", EXCHANGE_URN];
+    const res = await oauthHandle().auth.handle(
+      post("/auth/oauth/register", { redirect_uris: [REDIRECT], grant_types: grants }),
+    );
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { grant_types: string[] }).grant_types).toEqual(grants);
+    const off = await oauthHandle({ agents: false }).auth.handle(
+      post("/auth/oauth/register", { redirect_uris: [REDIRECT], grant_types: grants }),
+    );
+    expect(off.status).toBe(400);
+  });
+
   it("lists each grant that the token route takes and no other, both ways", async () => {
     for (const h of [oauthHandle(), switched(), oauthHandle({ agents: false })]) {
       const listed = (await document(h)).grant_types_supported as string[];
