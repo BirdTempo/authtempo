@@ -16,15 +16,29 @@ import { COUNT_MAX } from "./token-use.js";
  * row first. So in a burst of k writes on one grant, each call needs at most
  * k tries. A spend that loses each try answers `"busy"` (R22).
  *
- * It is not `SPEND_TRIES` of token-use.ts. The two share a value, not a
- * reason: that value fits the D1 sum of a token resolve. The worst spend is
- * 40 statements: 20 updates and 20 reads. The use route (Task 9) adds its own
- * statements to these 40. It must hold its worst sum under the 50 queries of
- * one Workers Free invocation, or lower this value. The D1 limits page
- * (updated 2026-04-21) was read on 2026-10-20 for token-use.ts. This task did
- * not read it again.
+ * It is not `SPEND_TRIES` of token-use.ts: that value fits the D1 sum of a
+ * token resolve. Ruling T9-R2 of plan 14a: one call of the use route never
+ * sends more than 50 queries on D1, the queries of one Workers Free
+ * invocation. Each `limit` call is one query there: the D1 limiter sends one
+ * upsert. The worst call has each optional part on: a `private_key_jwt`
+ * resource server with its lastSeenAt write, a pairwise token client, and a
+ * grant with `perMinute`. Its calls outside the spend (the pin "the worst use
+ * route call on D1" of test/agent-use-route.test.ts holds the list), 11:
+ *
+ * - the limit `agents-use:ip`;
+ * - the client auth: the client, its lastSeenAt write, the assertion `jti` row;
+ * - the limit `agents-use:client`;
+ * - the token resolve: the key, the token client, its pairwise subject, the
+ *   user, and the grant;
+ * - the limit `agents-rate:grant`.
+ *
+ * A spend of k tries that loses each try sends 2k calls, and one that wins
+ * at the last try sends 2k - 1. So 11 + 2k <= 50 gives k = 19, and 49
+ * queries. At 20 the call sends 51, and the 51st query throws. The in-process
+ * use sends 1 read and the spend: 39. The D1 limits page (updated
+ * 2026-04-21) was read on 2026-10-20 for token-use.ts, not again here.
  */
-const BUDGET_TRIES = 20;
+export const BUDGET_TRIES = 19;
 
 /**
  * The most tries of one reserve (ruling T5-R1 of plan 14a): one delegation

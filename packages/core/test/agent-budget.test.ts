@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { RESERVE_TRIES, reserveUnits, spendUnits } from "../src/engine/agent-budget.js";
+import {
+  BUDGET_TRIES,
+  RESERVE_TRIES,
+  reserveUnits,
+  spendUnits,
+} from "../src/engine/agent-budget.js";
 import { newId } from "../src/primitives/ids.js";
 import { AGENT_CHILDREN_MAX, AGENT_GRANT_PREFIX, type AgentGrantRow } from "../src/schema.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
@@ -408,14 +413,16 @@ describe("spendUnits (plan 14a Task 4)", () => {
     expect(await stored(w, row.id)).toMatchObject({ unitsLeft: 0 });
   });
 
-  it("busy (R22): answers busy after 20 lost tries, and allows no use", async () => {
+  it("busy (R22): answers busy after BUDGET_TRIES lost tries, and allows no use", async () => {
     const { seen, around } = rivals();
     const w = world(around);
     const row = await seed(w, { unitsLeft: 100 });
     expect(await spendUnits(w.config, row, 1)).toBe("busy");
-    expect(seen.updates).toBe(20);
-    // The rivals spent 20 units; this spend took none.
-    expect(await stored(w, row.id)).toMatchObject({ unitsLeft: 80 });
+    // Ruling T9-R2: 19 tries keep the worst use route call at 49 queries on D1.
+    expect(BUDGET_TRIES).toBe(19);
+    expect(seen.updates).toBe(BUDGET_TRIES);
+    // The rivals spent one unit for each lost try; this spend took none.
+    expect(await stored(w, row.id)).toMatchObject({ unitsLeft: 100 - BUDGET_TRIES });
   });
 
   it("answers busy at once when a try loses and the row shows no change", async () => {

@@ -3,6 +3,7 @@ import { endGrants } from "../src/engine/agent-grants.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
 import { createMemoryLimiter } from "../src/limiter/memory.js";
+import type { LimiterPort, LimitWindow } from "../src/limiter/port.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { decodeJws } from "../src/primitives/jwk.js";
 import type { StorageAdapter } from "../src/storage/port.js";
@@ -43,6 +44,37 @@ const oauthInput = (introspection?: Record<string, string[]>) => ({
 });
 
 /**
+ * The counts of a world. `calls` holds each storage call as `method:model`.
+ * With `limits` on it also holds each limiter call as `limit:<family>`: on D1
+ * each of them is one query, as the D1 limiter sends one upsert for each
+ * `allow`. `limiterFails` names one family whose `allow` throws, as a limiter
+ * store that is down does.
+ */
+interface Meter {
+  calls: string[] | null;
+  before: ((call: string) => Promise<void>) | undefined;
+  limits: boolean;
+  limiterFails: string | null;
+}
+
+/** The limiter `inner`, with each `allow` counted in `meter` by its family. */
+function countedLimiter(inner: LimiterPort, meter: Meter): LimiterPort {
+  return new Proxy(inner, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver) as unknown;
+      if (key !== "allow" || typeof value !== "function") return value;
+      return async (id: string, window: LimitWindow) => {
+        // A key is <family>:<subject>, and a family has two parts.
+        const family = id.split(":").slice(0, 2).join(":");
+        if (meter.limits) meter.calls?.push(`limit:${family}`);
+        if (meter.limiterFails === family) throw new Error("the limiter store is down");
+        return (value as LimiterPort["allow"]).call(target, id, window);
+      };
+    },
+  });
+}
+
+/**
  * The routes and the engine of one config over a storage that counts its
  * calls while `calls` is not null. `before` runs before each call, as
  * `method:model`, on the base storage, so it adds no counted call. A test
@@ -51,10 +83,7 @@ const oauthInput = (introspection?: Record<string, string[]>) => ({
 export function world(extra: Partial<AuthConfig> = {}) {
   const outer = oauthHandle();
   const base = outer.storage;
-  const meter: {
-    calls: string[] | null;
-    before: ((call: string) => Promise<void>) | undefined;
-  } = { calls: null, before: undefined };
+  const meter: Meter = { calls: null, before: undefined, limits: false, limiterFails: null };
   const wrap = (s: StorageAdapter): StorageAdapter =>
     new Proxy(s, {
       get(target, key, receiver) {
@@ -78,7 +107,7 @@ export function world(extra: Partial<AuthConfig> = {}) {
   const overrides: Partial<AuthConfig> = {
     storage: wrap(base),
     clock: outer.clock,
-    limiter: createMemoryLimiter(outer.clock),
+    limiter: countedLimiter(createMemoryLimiter(outer.clock), meter),
     oauth: oauthInput(),
     observe: { sink: { write: (b: readonly AuthEvent[]) => void batches.push([...b]) } },
     ...extra,

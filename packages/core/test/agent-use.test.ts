@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "../src/config.js";
+import { BUDGET_TRIES } from "../src/engine/agent-budget.js";
 import {
   AGENT_RATE_SECONDS,
   USE_RULE_ORDER,
@@ -183,8 +184,17 @@ describe("the use check in process (plan 14a Task 9)", () => {
     };
     expect(await use(h, caller)).toEqual(deny("rate_limited"));
     h.meter.before = undefined;
-    // Only the 20 rival spends moved units; the use itself moved none.
-    expect((await grantOf(h, gid)).unitsLeft).toBe(80);
+    // Only the BUDGET_TRIES rival spends moved units; the use itself moved none.
+    expect((await grantOf(h, gid)).unitsLeft).toBe(100 - BUDGET_TRIES);
+  });
+
+  it("a limiter store that throws at agents-rate:grant rejects the use, never an allow, and spends no unit", async () => {
+    const { h, t, gid } = await grantWorld();
+    const caller = await callerOf(h, t.access_token);
+    h.meter.limiterFails = "agents-rate:grant";
+    await expect(use(h, caller)).rejects.toThrow("the limiter store is down");
+    expect((await grantOf(h, gid)).unitsLeft).toBe(10);
+    expect(useEvents(await h.events())).toEqual([]);
   });
 
   it("ended between the read and the spend: deny grant_ended, no unit moved", async () => {

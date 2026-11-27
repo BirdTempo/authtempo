@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { BUDGET_TRIES } from "../src/engine/agent-budget.js";
 import { AGENT_USE_PER_CLIENT, AGENT_USE_PER_IP } from "../src/engine/agent-use.js";
 import { HookRefusal } from "../src/engine/hooks.js";
+import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import { IMPERSONATION_ALLOWED } from "../src/http/impersonation-rules.js";
 import { ROUTES } from "../src/http/route-list.js";
 import {
@@ -14,14 +16,25 @@ import {
   grantWorld,
   IP,
   introspectPost,
+  made,
   resourceServer,
   useEvents,
   usePost,
   userToken,
+  type World,
   world,
 } from "./agent-use-world.js";
 import { LONG_TEST_MS, recordCredential } from "./helpers.js";
-import { basicHeader, OTHER_RESOURCE, REDIRECT, RESOURCE, tokenPost } from "./oauth-helpers.js";
+import {
+  basicHeader,
+  ISSUER,
+  OTHER_RESOURCE,
+  REDIRECT,
+  RESOURCE,
+  signedIn,
+  tokenPost,
+} from "./oauth-helpers.js";
+import { dpopKey } from "./support/dpop-key.js";
 
 /**
  * The use route (plan 14a Task 9): `POST /oauth/agents/use`. I is a
@@ -368,4 +381,140 @@ describe("the use route (plan 14a Task 9)", () => {
       oauthCodes: ["invalid_request", "rate_limited", "invalid_client"],
     });
   });
+});
+
+/**
+ * The worst call of the use route on D1 (ruling T9-R2 of plan 14a): each
+ * optional part on. I is a `private_key_jwt` resource server last seen a day
+ * ago, C is a pairwise client, and the grant has `per_minute`. Rivals win
+ * the spend at each try. The count holds the storage calls and the limiter
+ * calls: on D1 each `limit` call is one query of the D1 limiter.
+ */
+async function worstWorld() {
+  const h = world();
+  const key = await dpopKey();
+  const made = await h.auth.api.oauth?.clients.create({
+    name: "Key server",
+    authMethod: "private_key_jwt",
+    grantTypes: ["client_credentials"],
+    credentialsScopes: ["read"],
+    introspect: true,
+    jwks: { keys: [{ ...key.jwk, kid: "k1", alg: "ES256", use: "sig" }] },
+  });
+  if (!made?.ok) throw new Error("no key server");
+  const rsId = made.value.client.id;
+  const c = await pairwiseDelegator(h);
+  const s = await signedIn(h);
+  const u = await userToken(h, c, s.cookie);
+  const t = await delegated(h, c, u.access_token, { units: 1000, per_minute: 1000 });
+  const gid = gidOf(t.access_token);
+  const nowS = () => Math.floor(h.clock.now().getTime() / 1000);
+  const ask = async () => {
+    // I was last seen a day ago, so its client auth writes lastSeenAt once more.
+    await h.storage.update("oauthClient", [{ field: "id", op: "eq", value: rsId }], {
+      lastSeenAt: new Date(h.clock.now().getTime() - 86_400_000),
+    });
+    const assertion = await key.sign(
+      { alg: "ES256", kid: "k1", typ: "client-authentication+jwt" },
+      {
+        iss: rsId,
+        sub: rsId,
+        aud: ISSUER,
+        exp: nowS() + 60,
+        iat: nowS(),
+        jti: crypto.randomUUID(),
+      },
+    );
+    const body = {
+      ...asked(t.access_token),
+      client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+      client_assertion: assertion,
+    };
+    h.meter.limits = true;
+    const r = await callsOf(h, () => h.auth.handle(usePost(body, {})));
+    h.meter.limits = false;
+    return { ...r, body: (await r.value.json()) as Record<string, unknown> };
+  };
+  return { h, gid, ask };
+}
+
+/** A pairwise confidential client that delegates. */
+const pairwiseDelegator = (h: World) =>
+  made(h, {
+    name: "Pairwise app",
+    authMethod: "client_secret_basic",
+    redirectUris: [REDIRECT],
+    grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+    subjectType: "pairwise",
+  });
+
+// The calls of the worst route call before the spend: 8 storage calls and 3 limiter calls.
+const WORST_BEFORE_SPEND = [
+  "limit:agents-use:ip",
+  // The client auth of private_key_jwt: the client, its lastSeenAt, and the jti of the assertion.
+  "findOne:oauthClient",
+  "update:oauthClient",
+  "create:verification",
+  "limit:agents-use:client",
+  // resolveAccessToken: the key, the client of the token, its pairwise subject, the user, the grant.
+  "findOne:jwk",
+  "findOne:oauthClient",
+  "findOne:oauthSubject",
+  "findOne:user",
+  "findOne:agentGrant",
+  "limit:agents-rate:grant",
+];
+
+describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
+  /** Rivals spend one unit before each try of the spend while `lose` answers true. */
+  const rivals = (w: Awaited<ReturnType<typeof worstWorld>>, lose: (n: number) => boolean) => {
+    let tries = 0;
+    w.h.meter.before = async (call) => {
+      if (call !== "update:agentGrant" || !lose(tries++)) return;
+      const row = await grantOf(w.h, w.gid);
+      await w.h.storage.update("agentGrant", [{ field: "id", op: "eq", value: w.gid }], {
+        unitsLeft: (row.unitsLeft ?? 0) - 1,
+      });
+    };
+  };
+
+  it("a spend that loses each try answers deny rate_limited in at most 50 queries", async () => {
+    const w = await worstWorld();
+    rivals(w, () => true);
+    const r = await w.ask();
+    expect(r.body).toEqual(deny("rate_limited"));
+    const spend = Array.from({ length: BUDGET_TRIES }, () => [
+      "update:agentGrant",
+      "findOne:agentGrant",
+    ]).flat();
+    expect(r.calls).toEqual([...WORST_BEFORE_SPEND, ...spend]);
+    expect(r.calls.length).toBe(11 + 2 * BUDGET_TRIES);
+    expect(r.calls.length).toBeLessThanOrEqual(50);
+  });
+
+  it("a spend that wins at the last try allows in at most 50 queries", async () => {
+    const w = await worstWorld();
+    rivals(w, (n) => n < BUDGET_TRIES - 1);
+    const r = await w.ask();
+    expect(r.body).toEqual(ALLOW);
+    expect(r.calls.slice(0, WORST_BEFORE_SPEND.length)).toEqual(WORST_BEFORE_SPEND);
+    expect(r.calls.length).toBe(11 + 2 * BUDGET_TRIES - 1);
+    expect(r.calls.length).toBeLessThanOrEqual(50);
+  });
+});
+
+describe("a limiter store that throws (plan 14a Task 9 fix round 1)", () => {
+  it.each(["agents-use:ip", "agents-use:client", "agents-rate:grant"])(
+    "a throw at %s answers 500 internal, never an allow, and spends no unit",
+    async (family) => {
+      const { h, rs, t, gid } = await grantWorld();
+      h.meter.limiterFails = family;
+      const r = await answerOf(
+        await h.auth.handle(usePost(asked(t.access_token), { authorization: rs.auth })),
+      );
+      expect([r.status, r.body]).toEqual([500, { error: "internal" }]);
+      expect((await grantOf(h, gid)).unitsLeft).toBe(10);
+      expect(useEvents(await h.events())).toEqual([]);
+    },
+  );
 });
