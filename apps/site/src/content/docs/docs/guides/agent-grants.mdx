@@ -18,7 +18,7 @@ import test from "../../../../../samples/guides/agent-grants.test.ts?raw";
 
 **For:** an app developer whose users let an agent act on a resource of the app, with less access than the user gave the client.
 
-**What it does:** a client changes an access token of its own into an agent grant (RFC 8693). The grant has a purpose, a life, and a budget. Core checks each tool call of the agent.
+**What it does:** a client changes an access token of its own into an agent grant (RFC 8693). The grant has a purpose, a life, and a budget. A resource asks core about each tool call of the agent.
 
 This page is about the grants of agents that act for your users. To let a coding agent add authtempo to a project, read [Set up an agent](/docs/guides/agents/).
 
@@ -177,7 +177,10 @@ With `target_client_id`, the grant belongs to another client of the provider. Th
 
 - The sweep deletes a grant row 30 days after its expiry, also when the grant ended before. Its refresh rows go in the same write.
 - One sweep deletes at most 100 grant rows. It starts the step only while the calls of the step fit the call budget.
-- `agentGrantsLeft` of the sweep result is true when old grant rows still wait. Then run the sweep again.
+- `agentGrantsLeft` of the sweep result is true when old grant rows can still wait. Then run the sweep again.
+  - The step did not start, because its calls did not fit.
+  - The step read a full page of 100 rows, so more rows can wait.
+  - A storage fault stopped the step. The sweep writes `sweep.agent_grants_stopped`. Read the fault when the event comes again.
 - A sweep that always uses its whole budget never starts the step. Run the sweep more often, or raise `callBudget`.
 - With `agents` off, the sweep removes no grant row.
 
@@ -185,13 +188,12 @@ With `target_client_id`, the grant belongs to another client of the provider. Th
 
 ## The limits
 
-[Limits](/docs/reference/limits/) holds each number with its reason. These are the numbers of agent grants:
+[Limits](/docs/reference/limits/) holds each limit of agent grants with its reason. These are the limits:
 
-- A grant makes at most 20 delegations in its life. A person has at most 100 live roots for one client.
-- A tree has at most `agents.maxDepth` levels, 3 by default and 5 at most.
-- The use route counts 600 calls in 60 seconds for each IP and for each client, by default.
-- A reserve of units at a delegation has 10 tries, and a spend at the use check has 18 tries.
-- The two try counts keep the worst call inside the 50 subrequests of one Workers Free invocation. A lost race on the last try answers `rate_limited`.
+- The delegations that one grant makes in its life, and the live roots of one person for one client.
+- The levels of one tree, `agents.maxDepth` ([Agent grants](/docs/reference/config/#agent-grants) gives its range).
+- The calls of the use route for each IP and for each client, in the rows of `agents-use`.
+- The tries of a reserve of units at a delegation, and of a spend at the use check. A lost race on the last try answers `rate_limited`.
 
 ## If it fails
 
@@ -205,7 +207,12 @@ With `target_client_id`, the grant belongs to another client of the provider. Th
 - [`rate_limited`](/docs/reference/errors/#oauth-rate_limited): a limit of the token route or the use route is full, or a reserve of units lost each of its tries. Send the request again later.
 - 403 `tool_not_listed`: the route has no `tools` map, or the tool is not a key of it. Add the tool to `tools`.
 - 403 `unreadable_request`: the body or a header of the request broke a rule of the guard. Send one JSON-RPC request with headers that equal the body.
-- 503 from the guard: the use check gave no decision. Treat it as a deny.
+- 503 from the guard: the use check gave no decision, and the handler did not run. These are the causes:
+  - The client of `agentUse` has no `introspect: true`. The use route answers 401 `invalid_client`. Make the client with `introspect: true` in `api.oauth.clients.create`.
+  - The resource server sends more calls than a limit of the use route allows, and the route answers 429. [Limits](/docs/reference/limits/) gives the counts.
+  - The `Verifier` cannot reach the use route, or the call has no answer before `timeoutMs`. Check its `issuer` and the network.
+  - With core's `auth` as the source, `auth.api.agents.use` failed, such as by a storage error.
+  - The guard and the `Verifier` write no log. To see the cause, call `verifier.agentUse` alone: a failure holds `code` and `status`. Or read the `request` event of core for `POST /oauth/agents/use`.
 
 ## Next
 
