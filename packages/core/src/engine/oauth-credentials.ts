@@ -8,7 +8,7 @@ import type { OAuthClientRow } from "../schema.js";
 import { issuerOf, signToken } from "./jwt.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
 import { CREDENTIALS_GRANT, findClient } from "./oauth-clients.js";
-import { type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
+import { DELEGATE_SCOPE, type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
 import type { TokenAnswer } from "./oauth-token.js";
 
 export { CREDENTIALS_GRANT };
@@ -42,10 +42,14 @@ export interface OAuthClientAccess {
  * The scopes that a client of this grant may hold: each one is in its
  * `credentialsScopes` and in `oauth.scopes` (ruling 28 of plan 12e). A scope
  * that a deploy drops from the config leaves the set at once, on every
- * instance with that config.
+ * instance with that config. While `agents` is on, `delegate` is built in
+ * (plan 14a Task 7), so it never serves here: a client row of the time of
+ * `agents: false` can still hold an app scope of that name (fix round 1, M4).
  */
 const servedScopes = (config: ResolvedConfig, client: OAuthClientRow) =>
-  client.credentialsScopes.filter((s) => oauthOf(config).scopes.has(s));
+  client.credentialsScopes.filter(
+    (s) => oauthOf(config).scopes.has(s) && !(config.agents !== null && s === DELEGATE_SCOPE),
+  );
 
 /**
  * True while a client may hold tokens of this grant for `scopes`. The client

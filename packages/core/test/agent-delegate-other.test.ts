@@ -49,6 +49,8 @@ const engine = () => import("../src/engine/agent-delegate.js");
 interface Hooks {
   afterCreate?: (model: string) => Promise<void>;
   beforeUpdate?: (model: string) => Promise<void>;
+  /** Runs after each `findOne`, with its `where`. */
+  afterFindOne?: ((model: string, where: unknown) => Promise<void>) | undefined;
   /** Each call of the wrapped storage, as `method:model`, while it is not null. */
   calls: string[] | null;
 }
@@ -68,6 +70,7 @@ function world(extra: Partial<AuthConfig> = {}) {
         if (key === "update") await hooks.beforeUpdate?.(model);
         const out = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
         if (key === "create") await hooks.afterCreate?.(model);
+        if (key === "findOne") await hooks.afterFindOne?.(model, args[1]);
         return out;
       };
     },
@@ -782,6 +785,65 @@ describe("a grant for another client (plan 14a Task 7)", () => {
     );
     expect(await grants(v.h)).toHaveLength(1);
   });
+
+  it("root 101 for B (fix round 1, M2): the live roots count by the root client C, also the roots of B", async () => {
+    const w = await otherWorld();
+    // 100 live roots under the consent of C: half for C, half for B.
+    for (let i = 0; i < 100; i++) {
+      const r = await direct(
+        w.h,
+        w.c,
+        w.u.access_token,
+        i % 2 === 0 ? {} : { target_client_id: w.b.id, dpop_jkt: w.k.jkt },
+      );
+      if (!r.ok) throw new Error(r.error);
+    }
+    w.h.hooks.calls = [];
+    const r = await direct(w.h, w.c, w.u.access_token, {
+      target_client_id: w.b.id,
+      dpop_jkt: w.k.jkt,
+    });
+    const calls = w.h.hooks.calls;
+    w.h.hooks.calls = null;
+    expect(r).toMatchObject({ ok: false, error: "invalid_request" });
+    // The cap refuses before the insert: no write. The check after the insert is a second guard.
+    expect(calls.filter((c) => WRITE_RE.test(c))).toEqual([]);
+    expect(await grants(w.h)).toHaveLength(100);
+  });
+
+  it("B deleted after holderOf read it (fix round 1, M1): a root and a child for B leave no grant row and no refresh row", async () => {
+    for (const below of [false, true]) {
+      const w = await otherWorld();
+      const subject = below
+        ? (
+            await tokens(
+              await w.h.auth.handle(ask(w.c, w.u.access_token, { scope: "read delegate" })),
+            )
+          ).access_token
+        : w.u.access_token;
+      const before = await grants(w.h);
+      // A delete of B that commits right after the read of B in holderOf, before the insert.
+      let fired = false;
+      w.h.hooks.afterFindOne = async (model, where) => {
+        if (fired || model !== "oauthClient" || !JSON.stringify(where).includes(w.b.id)) return;
+        fired = true;
+        const gone = await w.h.auth.api.oauth?.clients.delete({ clientId: w.b.id });
+        expect(gone?.ok).toBe(true);
+      };
+      const res = await answer(
+        await w.h.auth.handle(ask(w.c, subject, { target_client_id: w.b.id, dpop_jkt: w.k.jkt })),
+      );
+      w.h.hooks.afterFindOne = undefined;
+      expect({ below, fired }).toEqual({ below, fired: true });
+      expect({ below, res }).toEqual({ below, res: refused("invalid_request") });
+      // No new row. A parent still counts the child of its reserve: `children` never goes down.
+      const ids = (rows: { id: string }[]) => rows.map((r) => r.id).sort();
+      expect(ids(await grants(w.h))).toEqual(ids(before));
+      expect(
+        await w.h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: w.b.id }]),
+      ).toEqual([]);
+    }
+  });
 });
 
 describe("the built-in scope delegate (plan 14a Task 7)", () => {
@@ -824,6 +886,37 @@ describe("the built-in scope delegate (plan 14a Task 7)", () => {
     expect(made?.ok).toBe(true);
     if (made?.ok) recordCredential(made.value.clientSecret ?? "");
   });
+
+  it("stored client scope (fix round 1, M4): a client of delegate from agents false gets no delegate from client_credentials once agents is on", async () => {
+    const off = handle({ agents: false }, OWN);
+    const made = await off.auth.api.oauth?.clients.create({
+      authMethod: "client_secret_basic",
+      grantTypes: ["client_credentials"],
+      credentialsScopes: ["read", "delegate"],
+    });
+    if (!made?.ok || !made.value.clientSecret) throw new Error("no client");
+    const auth = basicHeader(made.value.client.id, recordCredential(made.value.clientSecret));
+    // The same storage, now with agents on and no app scope delegate.
+    const on = handle({ storage: off.config.storage, clock: off.clock });
+    const grant = (scope: string | null) =>
+      on.auth.handle(
+        tokenPost(
+          {
+            grant_type: "client_credentials",
+            resource: RESOURCE,
+            ...(scope !== null ? { scope } : {}),
+          },
+          { authorization: auth },
+        ),
+      );
+    const all = await grant(null);
+    expect(all.status).toBe(200);
+    const body = (await all.json()) as { access_token: string; scope: string };
+    recordCredential(body.access_token);
+    expect(body.scope).toBe("read");
+    expect(claimsOf(body.access_token).scope).toBe("read");
+    expect(await answer(await grant("delegate"))).toEqual(refused("invalid_scope"));
+  });
 });
 
 describe("the storage calls of a grant for another client (ruling T5-R1)", () => {
@@ -831,7 +924,8 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
     // The deepest child: maxDepth at its top, a subject at maxDepth minus 1, a
     // pairwise private_key_jwt caller that writes lastSeenAt, a DPoP proof, a
     // pairwise target B with no subject row yet, RESERVE_TRIES - 1 lost tries,
-    // and a parent end after the insert.
+    // and a delete of B after the insert (fix round 1, M1). A parent end after
+    // the insert costs one call less: the end of the parent stops the check first.
     const h = world({ agents: { maxDepth: AGENT_DEPTH_MAX } });
     const { u, step } = await keyClientWorld(h);
     const b = await clientOf(h, {
@@ -856,11 +950,7 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
     };
     h.hooks.afterCreate = async (model) => {
       if (model !== "agentGrant") return;
-      await h.storage.update("agentGrant", [{ field: "id", op: "eq", value: parentId }], {
-        endedAt: h.clock.now(),
-        endReason: "user",
-        endedBy: "u",
-      });
+      await h.storage.delete("oauthClient", [{ field: "id", op: "eq", value: b.id }]);
     };
     h.hooks.calls = [];
     const res = await step(child.access_token, '{"units":1}', {
@@ -904,16 +994,19 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
       "create:agentGrant",
       "findOne:jwk",
       "create:oauthToken",
-      // The parent again, the end of the own row, and the delete of its refresh rows.
+      // The parent again, B again (gone), and the delete of the own refresh rows and row.
       "findOne:agentGrant",
-      "update:agentGrant",
+      "findOne:oauthClient",
       "delete:oauthToken",
+      "delete:agentGrant",
     ]);
-    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 6 after it.
-    expect(calls.length).toBe(14 + 2 * RESERVE_TRIES - 1 + 6);
+    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 7 after it.
+    expect(calls.length).toBe(14 + 2 * RESERVE_TRIES - 1 + 7);
     expect(calls.length).toBeLessThanOrEqual(50);
-    const ended = (await grants(h)).find((r) => r.parentId === parentId);
-    expect(ended).toMatchObject({ clientId: b.id, endReason: "user", depth: AGENT_DEPTH_MAX });
+    expect((await grants(h)).filter((r) => r.parentId === parentId)).toEqual([]);
+    expect(
+      await h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: b.id }]),
+    ).toEqual([]);
   });
 });
 

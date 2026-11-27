@@ -347,8 +347,10 @@ async function dropOwn(config: ResolvedConfig, row: AgentGrantRow): Promise<void
  * The check after the writes. A child reads its parent again. A parent that
  * is gone, or past its life, reads as gone. A parent that ended makes the
  * call end its own row with the parent's reason, as the end of the parent
- * would have. A root counts the live roots again, then reads the consent,
- * the client, and the user again, and runs `revokedFor` with that user row.
+ * would have. A child for another client then reads that client again. A
+ * root counts the live roots again, then reads the consent, the client of
+ * the row (B for a root of B), and the user again, and runs `revokedFor`
+ * with that user row.
  * A root of the long life (`long`) reads its plain refresh family again
  * (ruling T5-R2). A miss reads as gone. Answers true while the grant stands.
  */
@@ -374,7 +376,18 @@ async function standsAfterInsert(
       if (count > 0) config.observe.emit({ name: "agents.end", reason: again.endReason, count });
       return false;
     }
-    if (again === null || !grantLive(again, now)) {
+    // A grant for another client B (Task 7) reads B again: a delete of B that
+    // ran after `holderOf` read it missed this row. A `cimd` id can come back
+    // with a later fetch, so an orphan row would serve again (fix round 1, M1).
+    // The parent's client is the caller, so a row of another client differs.
+    if (
+      again === null ||
+      !grantLive(again, now) ||
+      (row.clientId !== parent.clientId &&
+        (await config.storage.findOne("oauthClient", [
+          { field: "id", op: "eq", value: row.clientId },
+        ])) === null)
+    ) {
       await dropOwn(config, row);
       return false;
     }

@@ -43,12 +43,15 @@ const BUDGET_TRIES = 20;
  *
  * A grant for another client B (plan 14a Task 7) reads 4 more before the
  * reserve: the client B, the consent of the user and the root client, and
- * the pairwise subject of B (a read and a write). The pin "the worst
- * delegation to another client" of test/agent-delegate-other.test.ts holds
- * that list. So 14 before and 6 after.
+ * the pairwise subject of B (a read and a write). After the insert, a live
+ * parent makes it read B again; B gone: the delete of the refresh rows and of
+ * the own row. That is 7 after: the insert, the signing key, the refresh row,
+ * the parent, B, and the two deletes. A parent end stops at 6. The pin "the
+ * worst delegation to another client" of test/agent-delegate-other.test.ts
+ * holds that list. So 14 before and 7 after.
  *
  * A reserve of k tries that wins at the last try sends 2k - 1 calls. So
- * 20 + 2k - 1 <= 50 gives k = 15, and 49 calls; the same client then sends
+ * 21 + 2k - 1 <= 50 gives k = 15, and 50 calls; the same client then sends
  * 16 + 29 = 45. A reserve that loses each try sends 2k calls and stops
  * before the insert: 14 + 30 = 44.
  */
