@@ -24,6 +24,7 @@ sources:
 | `resource` | required | The resource of this MCP server: an entry of `oauth.resources`. |
 | `scopes` | none | The scopes that every request needs. |
 | `challengeScopes` | `scopes` | The scopes that the 401 names, so a client asks for them. |
+| `tools` | none | The tools that an agent token may call, each with the `effect` and the `units` of the use check. Without it, an agent token gets 403. |
 
 The name follows Better Auth 1.7.7. Its older name `withMcpAuth` is not an export.
 
@@ -64,11 +65,13 @@ DPoP and token introspection come through the `Verifier`, with no new option. Wi
 | --- | --- |
 | `requireMcpAuth` | Wraps the handler of an MCP route. |
 | `McpScopeError` | The error that a handler throws when an operation needs more scopes. Its `scopes` field holds every scope of the operation. |
+| `AGENT_BODY_MAX_BYTES` | The longest body that the wrapper reads for an agent token: 1 MiB. |
 
 | Area | Types |
 | --- | --- |
 | The caller | `McpCaller` |
-| The source | `McpSource` |
+| The source | `McpSource`, `McpCoreSource` |
+| The tools of an agent token | `McpTool` |
 
 ## Next
 

@@ -44,10 +44,18 @@ export function ownedFetch(fetchFn: FetchLike, timeoutMs: number): FetchLike {
   };
 }
 
-/** The body as text, or null when it is longer than `max` bytes. The one copy of the body cap. */
-export async function cappedText(res: Response, max: number): Promise<string | null> {
-  const reader = res.body?.getReader();
-  if (!reader) return "";
+/**
+ * The bytes of a body, or null when it is longer than `max` bytes. The one
+ * copy of the body cap. It counts each chunk as it reads, and it stops and
+ * cancels the stream at the first byte above `max`, so it never holds more
+ * than `max` bytes and one chunk. A read error rejects.
+ */
+export async function cappedBytes(
+  body: ReadableStream<Uint8Array> | null,
+  max: number,
+): Promise<Uint8Array<ArrayBuffer> | null> {
+  const reader = body?.getReader();
+  if (!reader) return new Uint8Array(0);
   const parts: Uint8Array[] = [];
   let size = 0;
   for (;;) {
@@ -66,5 +74,11 @@ export async function cappedText(res: Response, max: number): Promise<string | n
     all.set(p, at);
     at += p.byteLength;
   }
-  return new TextDecoder().decode(all);
+  return all;
+}
+
+/** The body as text, or null when it is longer than `max` bytes. */
+export async function cappedText(res: Response, max: number): Promise<string | null> {
+  const bytes = await cappedBytes(res.body, max);
+  return bytes === null ? null : new TextDecoder().decode(bytes);
 }

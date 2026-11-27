@@ -342,12 +342,14 @@ describe.each(["verifier", "core"] as const)("requireMcpAuth with the %s source"
     if (!caller) throw new Error("no caller");
     // Core's caller has `user`; the wrapper maps `user.id` to `userId`, as the verifier does.
     expect(Object.keys(caller).sort()).toEqual(
-      ["clientId", "expiresAt", "resource", "scopes", "tokenId", "userId"].sort(),
+      ["agent", "clientId", "expiresAt", "resource", "scopes", "tokenId", "userId"].sort(),
     );
     expect(caller).toMatchObject({
       userId: s.user.id,
       scopes: ["openid", "mcp:tools"],
       resource: MCP,
+      // A plain token: no agent grant (plan 14a).
+      agent: null,
     });
     expect(caller.clientId.startsWith("cl_")).toBe(true);
     expect(caller.tokenId).not.toBe("");

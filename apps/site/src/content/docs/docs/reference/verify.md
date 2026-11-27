@@ -139,11 +139,12 @@ With `introspect`, each access token that passes the offline check costs one cal
 | `dpopChallenge` | The text of a `DPoP` challenge (RFC 9449 section 7.1). |
 | `memoryReplayStore`, `REPLAY_STORE_DEFAULT_MAX` | The default replay store of one isolate, and its default bound. |
 | `INTROSPECT_MAX_BYTES` | The longest introspection answer that the verifier reads: 64 KiB. |
+| `USE_ANSWER_MAX_BYTES` | The longest answer of the use check of an agent grant that the verifier reads: 1 KiB. |
 
 | Area | Types |
 | --- | --- |
 | The verifier | `Verifier`, `VerifierOptions`, `DpopOptions`, `IntrospectOptions`, `ReplayStore` |
-| The answers | `VerifyResult`, `Caller`, `CallerKind` |
+| The answers | `VerifyResult`, `Caller`, `CallerKind`, `AgentUseResult` |
 | The 401 and the 403 | `ChallengeInput`, `UnauthorizedInput` |
 | The route table | `VerifyOperation` |
 

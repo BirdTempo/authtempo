@@ -24,20 +24,27 @@ export interface IntrospectOptions {
   clientSecret: string;
 }
 
-/** Throws for a wrong option: a fault of the app's config. */
-export function checkIntrospect(input: IntrospectOptions): void {
+/**
+ * Throws for a wrong option: a fault of the app's config. `name` is the
+ * option: `introspect`, or `agentUse`, which takes the same client.
+ */
+export function checkIntrospect(input: IntrospectOptions, name = "introspect"): void {
   if (
     typeof input.clientId !== "string" ||
     input.clientId === "" ||
     typeof input.clientSecret !== "string" ||
     input.clientSecret === ""
   )
-    throw new Error("authtempo verify: introspect needs a clientId and a clientSecret");
+    throw new Error(`authtempo verify: ${name} needs a clientId and a clientSecret`);
 }
 
 /** The form encoding of RFC 6749 section 2.3.1, for each part of the Basic credential. */
 const formEncoded = (value: string): string =>
   new URLSearchParams({ v: value }).toString().slice(2);
+
+/** The `Authorization` value of `client_secret_basic` (RFC 6749 section 2.3.1) for `client`. */
+export const basicAuth = (client: IntrospectOptions): string =>
+  `Basic ${btoa(`${formEncoded(client.clientId)}:${formEncoded(client.clientSecret)}`)}`;
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -61,7 +68,7 @@ export async function introspectActive(
       method: "POST",
       headers: {
         accept: "application/json",
-        authorization: `Basic ${btoa(`${formEncoded(client.clientId)}:${formEncoded(client.clientSecret)}`)}`,
+        authorization: basicAuth(client),
         "content-type": "application/x-www-form-urlencoded",
       },
       body: new URLSearchParams({ token, token_type_hint: "access_token" }).toString(),

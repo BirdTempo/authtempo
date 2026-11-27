@@ -5,7 +5,7 @@ import {
   type OrganizationJSON,
   type OrganizationTokenSummaryJSON,
 } from "@authtempo/client";
-import type { PublicSession } from "@authtempo/core";
+import type { PublicSession, UseInput } from "@authtempo/core";
 import {
   ACCESS_TOKEN_TYPE,
   API_TOKEN_PREFIX,
@@ -21,6 +21,7 @@ import {
   SESSION_TOKEN_PREFIX,
   verifyJws,
 } from "@authtempo/core/credentials";
+import { type AgentUseResult, agentUseCall } from "./agent-use.js";
 import { VERIFY_CALLS, type VerifyOperation } from "./calls.js";
 import { type DpopOptions, resolveDpop, resourceProofHolds } from "./dpop.js";
 import { ownedFetch, TIMEOUT_DEFAULT_MS, TIMEOUT_MAX_MS, TIMEOUT_MIN_MS } from "./fetch.js";
@@ -83,6 +84,13 @@ export type Caller =
       expiresAt: Date;
       /** The `cnf.jkt` of a DPoP-bound token that came with its proof, or null for a Bearer token. */
       dpopJkt: string | null;
+      /**
+       * The agent grant of the token (plan 14a), from its claims `gid` and
+       * `purpose`, or null for a token of no grant. Ask `agentUse` at each
+       * tool call of such a caller: an offline check cannot see the budget
+       * or an end of the grant.
+       */
+      agent: { grantId: string; purpose: string } | null;
     }
   | {
       /** A client that acts for no user: a token of the `client_credentials` grant (plan 12e). */
@@ -177,6 +185,13 @@ export interface VerifierOptions {
    * check passes (RFC 7662), as this confidential client. Needs `oauth` or `oauth-client`.
    */
   introspect?: IntrospectOptions | undefined;
+  /**
+   * Ask `POST /oauth/agents/use` at each tool call of an agent token (plan
+   * 14a), as this confidential client with `introspect: true`: the client of
+   * `introspect` serves. Needs `oauth` in `accept`. Without it the verifier
+   * has no `agentUse`.
+   */
+  agentUse?: IntrospectOptions | undefined;
 }
 
 /** The input of `Verifier.unauthorized`. */
@@ -203,6 +218,15 @@ export interface Verifier {
   insufficientScope(
     input: ChallengeInput & { scope: string | readonly string[]; request?: Request | undefined },
   ): Response;
+  /**
+   * The use check of one tool call of an agent token (plan 14a): present
+   * with the `agentUse` option only. The answer is allow, or deny with a
+   * reason. A decision or a reason that this package does not know reads as
+   * deny `invalid_token`. A call that got no decision fails: treat it as a
+   * deny, never as an allow. Check a DPoP proof before: the call sends the
+   * token only.
+   */
+  agentUse?(input: { token: string } & UseInput): Promise<AgentUseResult>;
 }
 
 function pathOf(operation: VerifyOperation): string {
@@ -278,6 +302,31 @@ function accessClaimsPass(
     typeof p.scope === "string" &&
     typeof p.jti === "string"
   );
+}
+
+/** The id form of an agent grant: `ag_` and a ULID of core's `newId` (upper-case Crockford base 32). */
+const GRANT_ID_RE = /^ag_[0-9A-HJKMNP-TV-Z]{26}$/;
+
+/**
+ * The agent claims of an access token (plan 14a): a copy of `agentClaims` in
+ * core's `engine/oauth-token.ts`, with the checks that an offline check can
+ * make in place of the grant read. Null for a token of no grant, undefined
+ * for a token to refuse. `gid` has the id form of a grant, `purpose` is a
+ * string that is not empty, and the outer actor of `act` names the grant
+ * and the token's client (RFC 8693 section 4.1, read 2026-11-27). Core
+ * signs `purpose` and `act` only with `gid`, so either one alone is no
+ * token of core. A grant read in core also refuses a grant that ended or
+ * that disagrees with the token: an offline check cannot see that, so
+ * `introspect` or `agentUse` must ask.
+ * THE COPIES MUST STAY EQUAL: `test/engine-parity.test.ts` pins them.
+ */
+function agentClaimsOf(p: Claims): { grantId: string; purpose: string } | null | undefined {
+  const { gid, purpose, act } = p;
+  if (gid === undefined) return purpose === undefined && act === undefined ? null : undefined;
+  if (typeof gid !== "string" || !GRANT_ID_RE.test(gid)) return undefined;
+  if (typeof purpose !== "string" || purpose.length === 0) return undefined;
+  if (!isObject(act) || act.sub !== gid || act.client_id !== p.client_id) return undefined;
+  return { grantId: gid, purpose };
 }
 
 /**
@@ -376,6 +425,14 @@ export function createVerifier(options: VerifierOptions): Verifier {
   const dpop = options.dpop === undefined ? null : resolveDpop(options.dpop, clock);
   if (options.introspect !== undefined) checkIntrospect(options.introspect);
   const introspect = options.introspect ?? null;
+  if (options.agentUse !== undefined) {
+    if (!accept.includes("oauth"))
+      throw new Error(
+        "authtempo verify: agentUse needs oauth in accept: only a token of a user has an agent grant",
+      );
+    checkIntrospect(options.agentUse, "agentUse");
+  }
+  const agentUseClient = options.agentUse ?? null;
   const keys = createKeyCache({ url: `${issuer}${pathOf("verify.jwks")}`, fetch: doFetch, now });
   const transport = (bearer: string) =>
     createTransport({
@@ -561,6 +618,9 @@ export function createVerifier(options: VerifierOptions): Verifier {
     // A user id is a ULID and a client id is a `cl_` token or an https URL, so they never collide.
     const callerKind = p.sub === p.client_id ? "oauth-client" : "oauth";
     if (!accept.includes(callerKind)) return none;
+    // Before the proof check, so a token of another form spends no `jti`. A client token never has a gid.
+    const agent = agentClaimsOf(p);
+    if (agent === undefined || (agent !== null && callerKind !== "oauth")) return none;
     let dpopJkt: string | null = null;
     if (scheme === "Bearer") {
       // RFC 9449 section 7.2, as callerFromRequest of core: a DPoP-bound
@@ -614,6 +674,7 @@ export function createVerifier(options: VerifierOptions): Verifier {
               tokenId: p.jti,
               expiresAt,
               dpopJkt,
+              agent,
             }
           : {
               kind: callerKind,
@@ -684,5 +745,11 @@ export function createVerifier(options: VerifierOptions): Verifier {
         dpopChallenge({ ...challenge, algs: dpop.algs, error: "insufficient_scope" }),
       );
     },
+    ...(agentUseClient === null
+      ? {}
+      : {
+          agentUse: (input: { token: string } & UseInput) =>
+            agentUseCall(doFetch, `${issuer}${pathOf("verify.agentUse")}`, agentUseClient, input),
+        }),
   };
 }

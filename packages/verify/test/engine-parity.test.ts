@@ -1,9 +1,18 @@
 import { createAuth } from "@authtempo/core";
+import { ACCESS_TOKEN_TYPE } from "@authtempo/core/credentials";
 import { describe, expect, it } from "vitest";
+// Core's own copies of the rules, from its source: the public API signs no forged claims (plan 14a Task 12).
+import { resolveConfig } from "../../core/src/config.js";
+import { signToken } from "../../core/src/engine/jwt.js";
+import { agentText } from "../../core/src/primitives/text.js";
+import { AGENT_TOOL_MAX } from "../../core/src/schema.js";
+import { toolNameHolds } from "../src/agent-use.js";
 import { createVerifier, type Verifier } from "../src/index.js";
 import {
   accessToken,
+  agentToken,
   BASE,
+  claimsOf,
   dpopProof,
   expOf,
   FILES,
@@ -240,5 +249,132 @@ describe("the access token rule equals the engine's rule (plan 11d, Task 1 revie
       engine: false,
       verifier: false,
     });
+  });
+});
+
+describe("the agent claim rule equals the engine's rule (plan 14a Task 12, CR15)", () => {
+  /** A world with one agent token, and a signer of core's own key for claims that core never mints. */
+  async function agentWorld() {
+    const server = makeServer();
+    const s = await signedIn(server);
+    const agent = await agentToken(server, s.cookie);
+    const plain = await accessToken(server, s.cookie);
+    // The same input as makeServer, on the same storage: the config signs with the same key.
+    const config = resolveConfig({
+      baseURL: BASE,
+      secret: SECRET,
+      trustedOrigins: [],
+      storage: server.storage,
+      mail: { send: async () => {} },
+      clock: server.clock,
+      jwtMint: { audience: [FILES] },
+      oauth: { resources: [MCP], registration: { cimd: false, dynamic: true } },
+    });
+    const claims = claimsOf(agent.token);
+    const signed = (over: Record<string, unknown>) =>
+      signToken(config, ACCESS_TOKEN_TYPE, { ...claims, jti: crypto.randomUUID(), ...over });
+    // Both kinds, so a client token is refused by the gid rule and not by `accept`.
+    const v = createVerifier({
+      issuer: ISSUER,
+      resources: [MCP],
+      accept: ["oauth", "oauth-client"],
+      fetch: server.fetch,
+      clock: server.clock,
+    });
+    return { server, agent, plain, claims, signed, v };
+  }
+
+  /** The agent of each copy for an oauth caller, the kind of another caller, or false for no caller. */
+  async function agentAnswers(server: Server, v: Verifier, token: string) {
+    const url = `${MCP}/tools`;
+    const caller = await server.auth.caller(withBearer(url, token));
+    const r = await v.verifyRequest(withBearer(url, token));
+    if (!r.ok) throw new Error(`the verifier failed: ${r.code}`);
+    const c = r.value;
+    return {
+      engine: caller === null ? false : caller.kind === "oauth" ? caller.agent : caller.kind,
+      verifier: c === null ? false : c.kind === "oauth" ? c.agent : c.kind,
+    };
+  }
+
+  it("gives agent { grantId, purpose } for an agent token and null for a plain token, as auth.caller does", async () => {
+    const { server, agent, plain, signed, v } = await agentWorld();
+    const of = { grantId: agent.grantId, purpose: "sort mail" };
+    expect(await agentAnswers(server, v, agent.token)).toEqual({ engine: of, verifier: of });
+    // The control: the same claims signed again by core's key pass in both copies.
+    expect(await agentAnswers(server, v, await signed({}))).toEqual({ engine: of, verifier: of });
+    expect(await agentAnswers(server, v, plain)).toEqual({ engine: null, verifier: null });
+  });
+
+  it("refuses each form of gid, purpose, and act that core refuses, with no read of the grant", async () => {
+    const { server, agent, claims, signed, v } = await agentWorld();
+    const gid = agent.grantId;
+    const other = `ag_${"0".repeat(26)}`;
+    const forms: Record<string, unknown>[] = [
+      { gid: 42 },
+      { gid: "" },
+      { gid: null },
+      { gid: true, act: { sub: true, client_id: agent.clientId } },
+      { gid: "ag_short", act: { sub: "ag_short", client_id: agent.clientId } },
+      { gid: `xx_${gid.slice(3)}`, act: { sub: `xx_${gid.slice(3)}`, client_id: agent.clientId } },
+      { gid: gid.toLowerCase(), act: { sub: gid.toLowerCase(), client_id: agent.clientId } },
+      { gid: `${gid}0`, act: { sub: `${gid}0`, client_id: agent.clientId } },
+      // A gid with no purpose.
+      { purpose: undefined },
+      { purpose: 42 },
+      { purpose: null },
+      { act: undefined },
+      { act: null },
+      { act: gid },
+      { act: { client_id: agent.clientId } },
+      { act: { sub: other, client_id: agent.clientId } },
+      { act: { sub: gid, client_id: "cl_other" } },
+      // A client token never has a gid.
+      { sub: claims.client_id },
+    ];
+    for (const over of forms)
+      expect({ over, ...(await agentAnswers(server, v, await signed(over))) }).toEqual({
+        over,
+        engine: false,
+        verifier: false,
+      });
+  });
+
+  it("refuses a purpose or an act with no gid: core never signs one (one-sided, see the Task 12 report)", async () => {
+    const { server, signed, v } = await agentWorld();
+    for (const over of [
+      { gid: undefined },
+      { gid: undefined, act: undefined },
+      { gid: undefined, purpose: undefined },
+    ]) {
+      const r = await agentAnswers(server, v, await signed(over));
+      expect({ over, verifier: r.verifier }).toEqual({ over, verifier: false });
+    }
+  });
+
+  it("the tool name rule of the guard equals the tool rule of the use check", () => {
+    const names: unknown[] = [
+      "search",
+      "a".repeat(AGENT_TOOL_MAX),
+      "a".repeat(AGENT_TOOL_MAX + 1),
+      "",
+      "a\u0000b",
+      "a\u007fb",
+      "a\u0085b",
+      "a b",
+      "a‮b",
+      "a​b",
+      "a‍b",
+      "\ud800",
+      "a�b",
+      "Grüße 🙂",
+      7,
+      null,
+    ];
+    for (const name of names)
+      expect({ name, guard: toolNameHolds(name) }).toEqual({
+        name,
+        guard: agentText(name, AGENT_TOOL_MAX),
+      });
   });
 });
