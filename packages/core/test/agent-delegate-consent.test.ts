@@ -432,29 +432,141 @@ describe("the consent to the built-in delegate (plan 14a, ruling T17-R1)", () =>
     const t = await tokens(await exchange(w.on, c, codeOf(step), step.verifier));
     expect((await forB(w.on, c, b, t.access_token)).status).toBe(200);
   });
+});
 
-  it("the device approve writes the date while agents is on, and none with agents off", async () => {
-    for (const agents of [true, false]) {
-      const w = shared();
-      const h = agents ? w.on : w.off;
-      const s = await signedIn(h);
-      const res = await h.auth.handle(
-        post("/auth/oauth/register", {
-          redirect_uris: [REDIRECT],
-          client_name: "Living room TV",
-          grant_types: [...PLAIN, DEVICE_GRANT],
-        }),
-      );
-      expect(res.status).toBe(201);
-      const clientId = ((await res.json()) as { client_id: string }).client_id;
-      await approvedDevice(h, clientId, s.cookie, "read delegate");
-      const consent = await consentOf(w, s.user.id, clientId);
-      expect([agents, consent.scopes, consent.delegateAt]).toEqual([
-        agents,
-        ["read", "delegate"],
-        agents ? w.clock.now() : null,
-      ]);
+/** A device request of client `d` for `scope`: its device code and user code. */
+async function deviceStart(h: Handle, d: Client, scope: string) {
+  const body = new URLSearchParams({
+    scope,
+    resource: RESOURCE,
+    ...(d.auth === null ? { client_id: d.id } : {}),
+  });
+  const res = await h.auth.handle(
+    new Request(`${BASE_URL}/auth/oauth/device_authorization`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        ...(d.auth !== null ? { authorization: d.auth } : {}),
+      },
+      body: body.toString(),
+    }),
+  );
+  if (res.status !== 200) throw new Error(`device_authorization answered ${res.status}`);
+  const t = (await res.json()) as { device_code: string; user_code: string };
+  recordCredential(t.user_code);
+  return { deviceCode: recordCredential(t.device_code), userCode: t.user_code };
+}
+
+/** A post of the device page of `h`, as the browser of the session `cookie` sends it. */
+const devicePost = (h: Handle, cookie: string, body: string) =>
+  h.auth.handle(
+    new Request(`${BASE_URL}/auth/oauth/device`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", cookie, origin: BASE_URL },
+      body,
+    }),
+  );
+
+/** The hidden fields of the decision form of a page. */
+function hiddenFields(html: string): Record<string, string> {
+  const re = /<input type="hidden" name="([^"]+)" value="([^"]*)">/g;
+  return Object.fromEntries([...html.matchAll(re)].map((m) => [m[1] ?? "", m[2] ?? ""]));
+}
+
+/** The consent page of a device code on `h`: its hidden fields and its text. */
+async function deviceConsent(h: Handle, cookie: string, userCode: string) {
+  const res = await devicePost(h, cookie, new URLSearchParams({ user_code: userCode }).toString());
+  expect(res.status).toBe(200);
+  const html = await res.text();
+  return { html, fields: hiddenFields(html) };
+}
+
+/** The allow of a device page with `fields`: the page says the device is connected. */
+async function deviceAllow(h: Handle, cookie: string, fields: Record<string, string>) {
+  const body = new URLSearchParams({ ...fields, decision: "allow" }).toString();
+  const res = await devicePost(h, cookie, body);
+  expect(await res.text()).toContain("The device is connected.");
+}
+
+const poll = (h: Handle, d: Client, deviceCode: string) =>
+  h.auth.handle(request(d, { grant_type: DEVICE_GRANT, device_code: deviceCode }));
+
+/**
+ * The device approve (ruling T19-R3). The device row holds no mark of its
+ * page, so the page of the built-in text of `delegate` posts the hidden
+ * field `delegate_text=1`, and only that value writes `delegateAt`.
+ */
+describe("the delegate consent of a device approve (ruling T19-R3)", () => {
+  it("agents on: the page of the built-in text holds delegate_text=1; its allow writes the date, and the device token gives B a grant", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
+    const b = await clientOf(w.on, PLAIN, "public", OTHER_REDIRECT);
+    const { deviceCode, userCode } = await deviceStart(w.on, d, "read delegate");
+    const page = await deviceConsent(w.on, s.cookie, userCode);
+    expect(page.html).toContain(DELEGATE_SCOPE_TEXT);
+    expect(page.fields).toEqual({ user_code: userCode, delegate_text: "1" });
+    await deviceAllow(w.on, s.cookie, page.fields);
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toEqual(w.clock.now());
+    w.clock.advance(6_000);
+    const t = await tokens(await poll(w.on, d, deviceCode));
+    expect((await forB(w.on, d, b, t.access_token)).status).toBe(200);
+    // A device page with no delegate holds no field.
+    const plain = await deviceStart(w.on, d, "read");
+    expect((await deviceConsent(w.on, s.cookie, plain.userCode)).fields).toEqual({
+      user_code: plain.userCode,
+    });
+  });
+
+  it("M3: a device page that agents off showed and agents on took: connected, no date, the poll answers invalid_grant, B gets nothing, and the next authorize shows the page", async () => {
+    const w = shared();
+    const s = await signedIn(w.off);
+    const d = await clientOf(w.off, [...PLAIN, DEVICE_GRANT]);
+    const old = await approved(w.off, s.cookie, d, "read delegate offline_access");
+    w.clock.advance(2_000);
+    const { deviceCode, userCode } = await deviceStart(w.off, d, "read delegate");
+    const page = await deviceConsent(w.off, s.cookie, userCode);
+    expect(page.html).toContain("Hand work to a helper");
+    expect(page.fields).toEqual({ user_code: userCode });
+    // The app turns agents on; an instance with agents on takes the post.
+    const updated = await w.on.auth.api.oauth?.clients.update({
+      clientId: d.id,
+      grantTypes: [...FULL, DEVICE_GRANT],
+    });
+    expect(updated?.ok).toBe(true);
+    const b = await clientOf(w.on, PLAIN, "public", OTHER_REDIRECT);
+    await deviceAllow(w.on, s.cookie, page.fields);
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toBeNull();
+    w.clock.advance(6_000);
+    expect(await answer(await poll(w.on, d, deviceCode))).toEqual(invalidGrant);
+    const fresh = await tokens(await refresh(w.on, d, old.refresh_token));
+    expect(await answer(await forB(w.on, d, b, fresh.access_token))).toEqual({
+      status: 400,
+      body: { error: "invalid_scope" },
+    });
+    expect(await grantRows(w)).toEqual([]);
+    const next = await authorize(w.on, s.cookie, d, "read delegate");
+    expect(next.status).toBe(200);
+    expect(next.html).toContain(DELEGATE_SCOPE_TEXT);
+  });
+
+  it("agents on, a hand-made form: no field, another value, or an empty value writes no date; the field two times answers invalid_request", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
+    for (const extra of [{}, { delegate_text: "true" }, { delegate_text: "" }]) {
+      // A hand-made form posts the allow with no view of the page: 4 posts, inside the 5 of one session.
+      const { userCode } = await deviceStart(w.on, d, "read delegate");
+      await deviceAllow(w.on, s.cookie, { user_code: userCode, ...extra });
+      expect([extra, (await consentOf(w, s.user.id, d.id)).delegateAt]).toEqual([extra, null]);
     }
+    const { userCode } = await deviceStart(w.on, d, "read delegate");
+    const twice = `${new URLSearchParams({ user_code: userCode, decision: "allow" })}&delegate_text=1&delegate_text=1`;
+    expect(await answer(await devicePost(w.on, s.cookie, twice))).toEqual({
+      status: 400,
+      body: { error: "invalid_request" },
+    });
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toBeNull();
   });
 });
 

@@ -25,6 +25,8 @@ import {
 } from "../../engine/oauth-clients.js";
 import { CREDENTIALS_GRANT, credentialsGrant } from "../../engine/oauth-credentials.js";
 import {
+  DEVICE_DELEGATE_FIELD,
+  DEVICE_DELEGATE_VALUE,
   DEVICE_GRANT,
   DEVICE_START_PER_IP,
   type DeviceStep,
@@ -737,7 +739,11 @@ function deviceRoutes(
       otherResources: oauth.resources.filter((r) => r !== row.resource),
       warning: DEVICE_WARNING,
       // The form posts the code again with the decision: the server holds no other state.
-      fields: { user_code: step.userCode },
+      // A page of the built-in text of `delegate` also posts its mark (ruling T19-R3).
+      fields: {
+        user_code: step.userCode,
+        ...(step.delegateText ? { [DEVICE_DELEGATE_FIELD]: DEVICE_DELEGATE_VALUE } : {}),
+      },
     });
   };
   return [
@@ -807,6 +813,7 @@ function deviceRoutes(
           decision: form.get("decision"),
           session,
           ip: ctx.ip,
+          delegateText: form.get(DEVICE_DELEGATE_FIELD) === DEVICE_DELEGATE_VALUE,
         });
         if (step.kind === "error") return json({ error: step.error }, OAUTH_ERRORS[step.error]);
         return stepPage(step, session.user.email);

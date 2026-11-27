@@ -152,8 +152,11 @@ export interface OAuthRequestData {
 const delegateMark = (text: boolean): { delegateText?: true } =>
   text ? { delegateText: true } : {};
 
-/** True when a consent page of `scopes` shows the built-in text of `delegate`. */
-const showsDelegateText = (config: ResolvedConfig, scopes: readonly string[]) =>
+/**
+ * True when a consent page of `scopes` shows the built-in text of `delegate`.
+ * The authorize page and the device page each read it to set their own mark.
+ */
+export const showsDelegateText = (config: ResolvedConfig, scopes: readonly string[]) =>
   config.agents !== null && scopes.includes(DELEGATE_SCOPE);
 
 /**
@@ -365,7 +368,11 @@ export async function consentCovers(
  * the unique error is caught here (plan 3 rule). The authorize approve and
  * the device approve call it, after a page that showed the text of each
  * scope. `delegateText` is true when that page showed the built-in text of
- * `delegate`. Then, while `agents` is on, an approve that holds `delegate`
+ * `delegate`. Each flow keeps its own mark. The authorize keeps it in the
+ * held request on the server (`OAuthRequestData.delegateText`), and its form
+ * posts only the request id. The device page posts it in its form
+ * (`DEVICE_DELEGATE_FIELD`, ruling T19-R3), because the device row has no
+ * field for it. Then, while `agents` is on, an approve that holds `delegate`
  * writes `delegateAt` (ruling T17-R1, review M3 of Task 19): in the create,
  * and in the merge when the row has no date. The merge only
  * adds scopes, and its patch names `delegateAt` only then, so an approve

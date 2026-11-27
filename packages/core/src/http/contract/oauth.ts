@@ -206,10 +206,16 @@ export const DeviceAuthorizationJson = z.strictObject({
 /** The device page: `user_code` of `verification_uri_complete` fills the field. */
 export const deviceQuery = z.object({ user_code: z.string().optional() });
 
-/** A post of the device page: the code, and the decision on the consent step. */
+/**
+ * A post of the device page: the code, and the decision on the consent step.
+ * `delegate_text` is the mark of a page that showed the built-in text of
+ * `delegate` (ruling T19-R3). Only the value `1` counts, and only then does
+ * the allow write the consent time of `delegate`.
+ */
 export const deviceBody = z.object({
   user_code: z.string(),
   decision: z.enum(["allow", "deny"]).optional(),
+  delegate_text: z.string().optional(),
 });
 
 /**

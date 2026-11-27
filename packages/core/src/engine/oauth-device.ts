@@ -11,7 +11,7 @@ import type { OAuthClientRow, OAuthDeviceRow } from "../schema.js";
 import { StorageError } from "../storage/port.js";
 import { provedAccount } from "./address.js";
 import { issuerOf } from "./jwt.js";
-import { authTimeOf, consentCovers, grantConsent } from "./oauth-authorize.js";
+import { authTimeOf, consentCovers, grantConsent, showsDelegateText } from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
 import { DEVICE_GRANT } from "./oauth-clients.js";
 import { type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
@@ -295,11 +295,27 @@ export async function findUserCode(
   return null;
 }
 
+/**
+ * The mark of a device consent page that showed the built-in text of
+ * `delegate` (ruling T19-R3): a hidden field of the decision form. The
+ * device row has no field for it, so the page posts it back with `decision`.
+ * Only this exact value counts; another value or an empty one is no mark.
+ */
+export const DEVICE_DELEGATE_FIELD = "delegate_text";
+export const DEVICE_DELEGATE_VALUE = "1";
+
 /** The answer of the device page to one post. */
 export type DeviceStep =
   | { kind: "error"; error: "rate_limited" | "invalid_request" }
   | { kind: "code"; userCode: string; error: "invalid_code" | "unverified" }
-  | { kind: "consent"; userCode: string; row: OAuthDeviceRow; client: OAuthClientRow }
+  | {
+      kind: "consent";
+      userCode: string;
+      row: OAuthDeviceRow;
+      client: OAuthClientRow;
+      /** The page shows the built-in text of `delegate`, so its form holds `DEVICE_DELEGATE_FIELD`. */
+      delegateText: boolean;
+    }
   | { kind: "done"; approved: boolean };
 
 /**
@@ -308,6 +324,10 @@ export type DeviceStep =
  * guess costs one form. A found code also counts on its own key. Without
  * `decision` the step shows the consent. With `allow` or `deny` it decides,
  * by one conditional update on `status`: of two parallel decisions, one wins.
+ *
+ * `delegateText` is true when the post holds `DEVICE_DELEGATE_FIELD` with
+ * `DEVICE_DELEGATE_VALUE`: the page that the person saw showed the built-in
+ * text of `delegate`. Only then does the allow write `delegateAt`.
  */
 export async function decideDevice(
   config: ResolvedConfig,
@@ -316,6 +336,8 @@ export async function decideDevice(
     decision: string | null;
     session: ResolvedSession;
     ip: string | null;
+    /** Absent: no mark, so the allow writes no date (fail closed). */
+    delegateText?: boolean;
   },
 ): Promise<DeviceStep> {
   if (!(await limit(config, "oauth-device-verify:ip", ipKey(input.ip), DEVICE_VERIFY_PER_IP)))
@@ -345,13 +367,26 @@ export async function decideDevice(
     { field: "id", op: "eq", value: row.clientId },
   ]);
   if (!client) return { kind: "code", userCode, error: "invalid_code" };
-  if (input.decision === null) return { kind: "consent", userCode, row, client };
+  if (input.decision === null)
+    return {
+      kind: "consent",
+      userCode,
+      row,
+      client,
+      delegateText: showsDelegateText(config, row.scopes),
+    };
   const approved = input.decision === "allow";
   // The consent first: a poll that sees `approved` then finds it.
-  // The device row holds no mark of the page that showed the text of
-  // `delegate` (review M3 of Task 19): it has no field for it, and the
-  // controller rules on a column. Until then the approve takes this config.
-  if (approved) await grantConsent(config, user.id, client.id, row.scopes, true);
+  // The mark of the device page lives in the posted form (ruling T19-R3), not
+  // in the device row, which has no field for it. The authorize keeps its own
+  // mark in the held request. An instance with `agents` off never renders the
+  // field, so its page writes no date, and the poll of a `delegate` row then
+  // answers `invalid_grant`. The field has the trust of `decision` in the same
+  // form: the person who consents posts it, behind the Origin check and the
+  // session of the route. A client cannot set it. A person who adds it by hand
+  // marks only their own consent.
+  if (approved)
+    await grantConsent(config, user.id, client.id, row.scopes, input.delegateText === true);
   const now = config.clock.now();
   const n = await config.storage.update(
     "oauthDevice",
