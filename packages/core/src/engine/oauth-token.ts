@@ -853,13 +853,18 @@ export async function revokeToken(
       if (owner !== null && owner.authMethod !== "none") return oauthFail("invalid_client");
     } else if (input.client.client.id !== row.clientId) return oauthFail("unauthorized_client");
     // A plain row reads no grant. A grant of another client than the row's is no grant of this holder.
+    // A grant past its expiresAt ended by its life: the holder ends nothing, and each grant
+    // below it expired too, so no race is left for the second run (review M1).
     const grant =
       row.grantId === null
         ? null
         : await config.storage.findOne("agentGrant", [
             { field: "id", op: "eq", value: row.grantId },
           ]);
-    const holder = grant !== null && grant.clientId === row.clientId ? grant : null;
+    const holder =
+      grant !== null && grant.clientId === row.clientId && grantLive(grant, config.clock.now())
+        ? grant
+        : null;
     const end = () =>
       holder === null
         ? Promise.resolve(0)

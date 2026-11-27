@@ -149,6 +149,8 @@ async function accessAnswer(
  * A refresh row of an agent grant (plan 14a Task 8) is live only while its
  * grant is live, as the refresh grant needs it. It answers as a plain
  * refresh token, with no `gid`, `purpose`, or `act`. A plain row reads no grant.
+ * A bound grant answers `DPoP` and the `cnf` of the grant key: each refresh
+ * needs a proof of that key, also when the row itself is unbound (review M3).
  */
 async function refreshAnswer(
   config: ResolvedConfig,
@@ -180,8 +182,11 @@ async function refreshAnswer(
     iat: seconds(row.createdAt),
     jti: row.id,
     // Only a public client's refresh row is bound (RFC 9449 section 5), and a
-    // public client never introspects; an update cannot change the method.
-    token_type: "Bearer",
+    // public client never introspects; an update cannot change the method. A
+    // grant of a key binds the refresh of a confidential client too (plan 14a).
+    ...(grant?.dpopJkt != null
+      ? { token_type: "DPoP" as const, cnf: { jkt: grant.dpopJkt } }
+      : { token_type: "Bearer" as const }),
   };
 }
 

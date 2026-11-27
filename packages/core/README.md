@@ -1005,8 +1005,9 @@ if (!c || c.kind === "oauth-client" || c.kind === "organizationToken")
 // c.kind === "session": c.user, c.session, c.refreshed
 // c.kind === "token":   c.user, c.apiToken, c.activeOrganizationId
 // c.kind === "organizationToken": c.organization, c.apiToken, and no user (plan 12k)
-// c.kind === "oauth":   c.user, c.clientId, c.scopes, c.resource, c.tokenId, c.expiresAt (plan 9g), c.dpopJkt, c.subject (plan 12e)
+// c.kind === "oauth":   c.user, c.clientId, c.scopes, c.resource, c.tokenId, c.expiresAt (plan 9g), c.dpopJkt, c.subject (plan 12e), c.agent (plan 14a)
 //   c.subject is the token sub: the user id, or the pairwise subject of a pairwise client
+//   c.agent is { grantId, purpose } for a token of a live agent grant, else null
 // c.kind === "oauth-client": c.clientId, c.scopes, c.resource, c.tokenId, c.expiresAt, c.dpopJkt (plan 12e)
 const res = Response.json({ id: c.user.id });
 // After a sliding refresh, renew the cookie or the browser drops it early.

@@ -14,6 +14,7 @@ import {
   authorized,
   basicHeader,
   type Handle,
+  OTHER_RESOURCE,
   oauthHandle,
   pkce,
   REDIRECT,
@@ -296,18 +297,22 @@ describe("an agent token at auth.caller and at introspection (plan 14a Task 8)",
     const caller = await callsOf(h, () => h.auth.caller(atResource(u.access_token)));
     const access = await callsOf(h, () => introspected(h, rs, u.access_token));
     const refresh = await callsOf(h, () => introspected(h, c, u.refresh_token ?? ""));
+    const revoke = await callsOf(h, () => h.auth.handle(revokePost(c, u.refresh_token ?? "")));
     expect({
       caller: caller.calls,
       access: access.calls,
       refresh: refresh.calls,
+      revoke: revoke.calls,
     }).toEqual({
       caller: PLAIN_CALLER_CALLS,
       access: PLAIN_INTROSPECT_CALLS,
       refresh: PLAIN_REFRESH_INTROSPECT_CALLS,
+      revoke: PLAIN_REVOKE_CALLS,
     });
-    for (const calls of [caller.calls, access.calls, refresh.calls])
+    for (const calls of [caller.calls, access.calls, refresh.calls, revoke.calls])
       expect(calls.filter((x) => x.endsWith(":agentGrant"))).toEqual([]);
     expect([access.value.active, refresh.value.active]).toEqual([true, true]);
+    expect(revoke.value.status).toBe(200);
     expect(caller.value).toMatchObject({ kind: "oauth", agent: null });
   });
 
@@ -456,6 +461,51 @@ describe("an agent token at auth.caller and at introspection (plan 14a Task 8)",
         body: { active: false },
       });
     }
+  });
+
+  it("M2: a forged aud of another resource, a scope outside the grant, or a bound grant token with no cnf answers null", async () => {
+    // Two resources, so the other aud is still one of oauth.resources and the grant row must refuse it.
+    const { h, t } = await rootWorld({
+      oauth: oauthInput({ resources: [RESOURCE, OTHER_RESOURCE] }),
+    });
+    const claims = claimsOf(t.access_token);
+    const signed = (over: Record<string, unknown>) =>
+      signToken(h.config, ACCESS_TOKEN_TYPE, { ...claims, jti: crypto.randomUUID(), ...over });
+    const at = (resource: string, token: string) =>
+      new Request(`${resource}/tools`, { headers: { authorization: `Bearer ${token}` } });
+    // The control: the same claims signed again pass.
+    expect(await h.auth.caller(at(RESOURCE, await signed({})))).toMatchObject({ kind: "oauth" });
+    expect(
+      await h.auth.caller(at(OTHER_RESOURCE, await signed({ aud: OTHER_RESOURCE }))),
+    ).toBeNull();
+    expect(await h.auth.caller(at(RESOURCE, await signed({ scope: "read write" })))).toBeNull();
+
+    // A grant bound to K, and its token signed again with no cnf: as a Bearer it is no caller.
+    const b = world();
+    const c = await clientOf(b);
+    const rs = await resourceServer(b);
+    const u = await userTokens(b, c, (await signedIn(b)).cookie);
+    const key = await dpopKey();
+    const bound = await delegated(
+      b,
+      c,
+      u.access_token,
+      {},
+      {
+        dpop: await key.proof({
+          htu: `${BASE_URL}/auth/oauth/token`,
+          iat: Math.floor(b.clock.now().getTime() / 1000),
+        }),
+      },
+    );
+    const { cnf, ...rest } = claimsOf(bound.access_token);
+    expect(cnf).toEqual({ jkt: key.jkt });
+    const bare = await signToken(b.config, ACCESS_TOKEN_TYPE, {
+      ...rest,
+      jti: crypto.randomUUID(),
+    });
+    expect(await b.auth.caller(atResource(bare))).toBeNull();
+    expect(await introspected(b, rs, bare)).toEqual({ active: false });
   });
 
   it("agents off: an instance with agents false takes no agent token and refreshes no grant", async () => {
@@ -653,6 +703,33 @@ describe("the refresh of an agent grant (plan 14a Task 8, review line 9)", () =>
     });
   });
 
+  it("M3: a refresh token of a bound grant introspects as DPoP with the cnf of the grant key", async () => {
+    const h = world();
+    const c = await clientOf(h);
+    const u = await userTokens(h, c, (await signedIn(h)).cookie);
+    const key = await dpopKey();
+    const t = await delegated(
+      h,
+      c,
+      u.access_token,
+      {},
+      {
+        dpop: await key.proof({
+          htu: `${BASE_URL}/auth/oauth/token`,
+          iat: Math.floor(h.clock.now().getTime() / 1000),
+        }),
+      },
+    );
+    const rt = t.refresh_token ?? "";
+    // The row of a confidential client is unbound, but each refresh needs a proof of K (CR12).
+    expect((await rowOf(h, rt)).dpopJkt).toBeNull();
+    expect(await introspected(h, c, rt)).toMatchObject({
+      active: true,
+      token_type: "DPoP",
+      cnf: { jkt: key.jkt },
+    });
+  });
+
   it("CR12: an unbound grant refreshed with a proof gives a token bound to that key; the grant row stays unbound", async () => {
     const { h, c, t } = await rootWorld();
     const key = await dpopKey();
@@ -724,6 +801,21 @@ describe("the revoke of an agent grant by its holder (plan 14a Task 8)", () => {
     ]);
   });
 
+  it("M1: a holder revoke of an expired grant answers 200 {}, ends nothing, and emits no agents.end", async () => {
+    const { h, c, t } = await rootWorld({}, { expires_in: "3600" });
+    const child = await delegated(h, c, t.access_token);
+    // Past the life of both grants, and before the sweep deletes the rows.
+    h.clock.advance(HOUR_MS);
+    expect(await answer(await h.auth.handle(revokePost(c, t.refresh_token ?? "")))).toEqual({
+      status: 200,
+      body: {},
+    });
+    for (const id of [gidOf(t), gidOf(child)])
+      expect(await grantOf(h, id)).toMatchObject({ endedAt: null, endReason: null, endedBy: null });
+    // As the other ends of core: an end that ends no row emits no agents.end.
+    expect((await h.events()).filter((e) => e.name === "agents.end")).toEqual([]);
+  });
+
   it("other revoker: another client answers unauthorized_client and the grant stays live", async () => {
     const { h, t } = await rootWorld();
     const d = await clientOf(h, "Other app");
@@ -752,6 +844,15 @@ const PLAIN_REFRESH_INTROSPECT_CALLS = [
   "findOne:verification",
   "findOne:user",
   "findMany:verification",
+];
+// Fix round 1 (M4): measured on 14677a291 by a scratch copy of this flow, on a detached checkout.
+const PLAIN_REVOKE_CALLS = [
+  // The client auth, the row, familyEnded, then revokeFamily: the end mark and the delete.
+  "findOne:oauthClient",
+  "findOne:oauthToken",
+  "findOne:verification",
+  "create:verification",
+  "delete:oauthToken",
 ];
 // The lists of an agent token after this task (plan 14a Task 8).
 const AGENT_CALLER_CALLS = [...PLAIN_CALLER_CALLS, "findOne:agentGrant"];
