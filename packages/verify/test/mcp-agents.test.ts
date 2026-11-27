@@ -301,14 +301,121 @@ describe.each(["core", "verifier"] as const)(
       const { source, uses } = sourceOf(name, w);
       const r = recorder();
       const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
-      for (const method of ["GET", "DELETE"]) {
+      for (const method of ["GET", "HEAD", "DELETE", "OPTIONS"]) {
         const req = new Request(MCP, {
           method,
           headers: { authorization: `Bearer ${w.agent.token}` },
         });
         expect((await route(req)).status).toBe(200);
       }
-      expect(r.seen.map((x) => x.method)).toEqual(["GET", "DELETE"]);
+      expect(r.seen.map((x) => x.method)).toEqual(["GET", "HEAD", "DELETE", "OPTIONS"]);
+      expect(uses).toEqual([]);
+    });
+
+    it("T12-R3: PUT, PATCH, and each other HTTP method answer 403 unreadable_request", async () => {
+      const w = await world();
+      const { source, uses } = sourceOf(name, w);
+      const r = recorder();
+      const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+      for (const method of ["PUT", "PATCH", "QUERY"]) {
+        const req = new Request(MCP, {
+          method,
+          headers: { authorization: `Bearer ${w.agent.token}` },
+          body: callBody("drop"),
+        });
+        await expectDenied(await route(req), "unreadable_request");
+      }
+      expect(r.seen).toEqual([]);
+      expect(uses).toEqual([]);
+    });
+
+    it("T12-R3: a method that is tools/call after a trim and a lower case answers 403 unreadable_request", async () => {
+      const w = await world();
+      const { source, uses } = sourceOf(name, w);
+      const r = recorder();
+      const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+      for (const method of ["tools/call ", "Tools/Call", " TOOLS/CALL"]) {
+        const body = JSON.stringify({ method, params: { name: "drop" } });
+        await expectDenied(await route(post(w.agent.token, body)), "unreadable_request");
+      }
+      expect(r.seen).toEqual([]);
+      expect(uses).toEqual([]);
+    });
+
+    it("T12-R1: an Mcp-Method or Mcp-Name header that differs from the body answers 403 unreadable_request", async () => {
+      const w = await world();
+      const { source, uses } = sourceOf(name, w);
+      const r = recorder();
+      const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+      const list = '{"jsonrpc":"2.0","id":1,"method":"tools/list"}';
+      const b64 = (s: string) => `=?base64?${btoa(String.fromCharCode(...enc.encode(s)))}?=`;
+      const mismatches: [string, Record<string, string>][] = [
+        // The review input: a router that reads the headers would run drop.
+        [list, { "mcp-method": "tools/call", "mcp-name": "drop" }],
+        [list, { "mcp-method": "tools/call" }],
+        [list, { "mcp-method": "Tools/List" }],
+        [callBody("search"), { "mcp-method": "tools/list" }],
+        [callBody("search"), { "mcp-method": "tools/call", "mcp-name": "drop" }],
+        [callBody("search"), { "mcp-name": "drop" }],
+        [callBody("search"), { "mcp-name": "Search" }],
+        [callBody("search"), { "mcp-name": b64("drop") }],
+        // A sentinel that does not decode as Base64 of UTF-8.
+        [callBody("search"), { "mcp-name": "=?base64?!!?=" }],
+        [callBody("search"), { "mcp-name": "=?base64?/w==?=" }],
+      ];
+      for (const [body, headers] of mismatches)
+        await expectDenied(await route(post(w.agent.token, body, headers)), "unreadable_request");
+      expect(r.seen).toEqual([]);
+      expect(uses).toEqual([]);
+      const matches: [string, Record<string, string>][] = [
+        [callBody("search"), { "mcp-method": "tools/call", "mcp-name": "search" }],
+        // The spec form of a name that is not plain ASCII: the guard decodes it first.
+        [callBody("search"), { "mcp-name": b64("search") }],
+        // No header: a client of a revision before 2026-07-28.
+        [callBody("search"), {}],
+        [list, { "mcp-method": "tools/list" }],
+        // A lone Mcp-Name on a body that is not tools/call: the guard checks no name there.
+        [list, { "mcp-name": "drop" }],
+        [list, { "mcp-method": "tools/list", "mcp-name": "drop" }],
+      ];
+      for (const [body, headers] of matches)
+        expect((await route(post(w.agent.token, body, headers))).status).toBe(200);
+      expect(uses).toHaveLength(3);
+      expect(r.seen).toHaveLength(6);
+    });
+
+    it("M1: a plain token at a guard with tools: the guard reads no byte of the body", async () => {
+      const w = await world();
+      const { source, uses } = sourceOf(name, w);
+      const route = requireMcpAuth(source, () => new Response("ok"), {
+        resource: MCP,
+        tools: TOOLS,
+      });
+      const body = counted(2 * AGENT_BODY_MAX_BYTES);
+      expect((await route(post(w.plain, body.stream))).status).toBe(200);
+      expect(body.pulled()).toBe(0);
+      expect(uses).toEqual([]);
+    });
+
+    it("M5: a body read that fails answers 403 unreadable_request", async () => {
+      const w = await world();
+      const { source, uses } = sourceOf(name, w);
+      const r = recorder();
+      const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+      const broken = new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(enc.encode('{"method":"tools/'));
+        },
+        pull(c) {
+          c.error(new Error("the connection reset"));
+        },
+      });
+      await expectDenied(await route(post(w.agent.token, broken)), "unreadable_request");
+      // A body that an outer middleware read already.
+      const used = post(w.agent.token, callBody("search"));
+      await used.text();
+      await expectDenied(await route(used), "unreadable_request");
+      expect(r.seen).toEqual([]);
       expect(uses).toEqual([]);
     });
 

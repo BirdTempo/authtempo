@@ -316,6 +316,70 @@ function readMessage(bytes: Uint8Array): { method: string; name: unknown } | nul
 }
 
 /**
+ * The HTTP methods of an agent token that carry no tool call, so the
+ * handler runs with no use check (ruling T12-R3). POST takes the body rule.
+ * Each other method is a deny: a handler that ignores the HTTP method must
+ * not run a tool call of a PUT body with no use check.
+ */
+const NO_CALL_METHODS: readonly string[] = ["GET", "HEAD", "DELETE", "OPTIONS"];
+
+/**
+ * The value of an `Mcp-Name` header as the client meant it, or null for a
+ * Base64 sentinel that does not decode as Base64 of UTF-8. MCP revision
+ * 2026-07-28, "Streamable HTTP", "Value Encoding" (read 2026-11-27): a name
+ * that is not plain ASCII, or that has a space at an end, comes as
+ * `=?base64?<Base64 of UTF-8>?=`, and a server MUST decode it before the
+ * compare. The markers are case-sensitive.
+ */
+function headerName(value: string): string | null {
+  if (!(value.startsWith("=?base64?") && value.endsWith("?=") && value.length >= 11)) return value;
+  try {
+    const binary = atob(value.slice(9, -2));
+    const bytes = Uint8Array.from(binary, (c) => c.charCodeAt(0));
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when an MCP header of the request differs from the body (ruling
+ * T12-R1). MCP revision 2026-07-28, "Streamable HTTP", read 2026-11-27:
+ * `Mcp-Method` mirrors `method` for all requests, and `Mcp-Name` mirrors
+ * `params.name` or `params.uri` for `tools/call`, `resources/read`, and
+ * `prompts/get`. "These headers are REQUIRED for compliance." "Servers that
+ * process the request body MUST reject requests where the values specified
+ * in the headers do not match", with `400 Bad Request` and the JSON-RPC
+ * error code -32020. The guard answers its one deny form for an agent token
+ * in place of that 400: 403 `unreadable_request`.
+ *
+ * An absent header changes nothing: a client of an older revision sends
+ * none. The compare is exact, so case counts ("Header values ... are
+ * case-sensitive"). The Fetch `Headers` object strips the white space at
+ * each end of a value, as the HTTP layer does, so the guard compares that
+ * stripped value; a name with a space at an end comes Base64-encoded. The
+ * guard checks `Mcp-Name` only for `tools/call`: for another method the
+ * guard checks no name and asks no use check, and `Mcp-Method` must still
+ * agree with the body. So a router that reads both headers sees the method
+ * of the body.
+ */
+function headersDiffer(request: Request, message: { method: string; name: unknown }): boolean {
+  const method = request.headers.get("mcp-method");
+  if (method !== null && method !== message.method) return true;
+  const name = request.headers.get("mcp-name");
+  if (name === null || message.method !== "tools/call") return false;
+  return headerName(name) !== message.name;
+}
+
+/**
+ * True for a body `method` that is not `tools/call` but reads as it after a
+ * trim and a lower case (ruling T12-R3). A handler that folds the name would
+ * run a tool call that the guard did not check.
+ */
+const nearToolCall = (method: string): boolean =>
+  method !== "tools/call" && method.trim().toLowerCase() === "tools/call";
+
+/**
  * The 403 of an agent token that the guard refuses. No `WWW-Authenticate`:
  * a scope challenge makes a client start a new authorization, and that does
  * not help. Plans 14b and 14c add body fields; `error` and `reason` keep
@@ -335,9 +399,13 @@ function agentDenied(reason: GuardReason | (UseAnswer & { decision: "deny" })["r
  *
  * For an agent token (`caller.agent` not null, plan 14a, rulings R8 and R9):
  * 1. With no `tools` option: 403, reason `tool_not_listed`.
- * 2. A method other than POST: the handler runs.
+ * 2. GET, HEAD, DELETE, and OPTIONS: the handler runs. Each other method
+ *    but POST: 403, reason `unreadable_request` (ruling T12-R3).
  * 3. The body must be one JSON object of at most `AGENT_BODY_MAX_BYTES`
- *    with a string `method`. Else 403, reason `unreadable_request`.
+ *    with a string `method`. A `method` that is `tools/call` only after a
+ *    trim and a lower case, and an `Mcp-Method` or `Mcp-Name` header that
+ *    differs from the body (ruling T12-R1), are refused too. Else 403,
+ *    reason `unreadable_request`.
  * 4. A `method` other than `tools/call`: the handler runs, with the same body.
  * 5. A `params.name` that is not a key of `tools`: 403, reason `tool_not_listed`.
  * 6. The use check decides: allow runs the handler with the same body, deny
@@ -438,10 +506,13 @@ export function requireMcpAuth(
   const agentGate = async (request: Request, raw: unknown): Promise<Request | Response> => {
     // Rule 1 (R9): a route that lists no tool lists none for this token.
     if (tools === null) return agentDenied("tool_not_listed");
-    if (request.method !== "POST") return request;
+    if (NO_CALL_METHODS.includes(request.method)) return request;
+    if (request.method !== "POST") return agentDenied("unreadable_request");
     const bytes = await bodyBytes(request);
     const message = bytes === null ? null : readMessage(bytes);
     if (bytes === null || message === null) return agentDenied("unreadable_request");
+    if (nearToolCall(message.method) || headersDiffer(request, message))
+      return agentDenied("unreadable_request");
     // The body is read, so the handler gets a new request with the same bytes.
     const same = new Request(request, { body: bytes });
     if (message.method !== "tools/call") return same;
