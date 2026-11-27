@@ -98,14 +98,18 @@ export const BODY_ITEMS_MAX = 4096;
  * heap. The derivation, done 2026-10-30: the form route with the most
  * fields is `POST /oauth/token`, 12. The next power of two is 16. The limit
  * is 8 times that, as for the items, for the fields that a client adds and
- * a route ignores. At this limit a form of `SAML_FORM_MAX` in 128 pairs of
+ * a route ignores. At 128 a form of `SAML_FORM_MAX` in 128 pairs of
  * long keys with no `=` parses in about 2 ms on Node 26. A run of
- * 2026-10-30 took 1.4 ms. The pair count does not bound each cost. One key
+ * 2026-10-30 took 1.4 ms. The derivation again, 2026-11-27 (plan 14a Task
+ * 5): the token exchange takes the token route to 19 fields. The next power
+ * of two is 32, so the limit is 256. A run of 2026-11-27 (Node 26.10, load
+ * 15) parsed 256 such pairs in 2.2 ms, and 128 pairs in 1.2 ms (median of
+ * 7). The pair count does not bound each cost. One key
  * of `+` at `SAML_FORM_MAX` parses in 23 to 27 ms and peaks at 60 MB of
  * heap. Node turns each `+` into a space (ruling 59 Low 2). The `form-plus`
  * shape of `body-memory.test.ts` bounds that heap.
  */
-export const FORM_PAIRS_MAX = 128;
+export const FORM_PAIRS_MAX = 256;
 
 /**
  * The most bytes that the request reads above the floor may hold at once in

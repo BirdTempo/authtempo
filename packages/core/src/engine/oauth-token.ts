@@ -15,6 +15,7 @@ import { tokenHashClaim } from "../primitives/jwk.js";
 import { namedResource, resourceOf } from "../primitives/resource.js";
 import { clientRef } from "../redact.js";
 import type {
+  AgentGrantRow,
   OAuthClientRow,
   OAuthDeviceRow,
   OAuthTokenRow,
@@ -22,6 +23,7 @@ import type {
   VerificationRow,
 } from "../schema.js";
 import { hasAddress, provedAccount } from "./address.js";
+import type { ActClaim } from "./agent-delegate.js";
 import {
   entryOfIssuer,
   issuerOf,
@@ -34,6 +36,7 @@ import { consentCovers, type OAuthCodeData } from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
 import { clientAccessOf, type OAuthClientAccess } from "./oauth-credentials.js";
 import { familyEnded, familyStart, revokeFamily } from "./oauth-family.js";
+import { ACCESS_TOKEN_URN } from "./oauth-grant-types.js";
 import { linkIdToken } from "./oauth-logout.js";
 import { type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
 import { sidFor, subjectFor, userOfSubject } from "./oauth-subject.js";
@@ -63,6 +66,8 @@ const DAY_MS = 86_400_000;
 
 export interface TokenAnswer {
   access_token: string;
+  /** RFC 8693 section 2.2.1: the type of the issued token. Only the answer of a delegation has it (plan 14a). */
+  issued_token_type?: string;
   /** `DPoP` for a token bound to the key of a proof (RFC 9449 section 5). */
   token_type: "Bearer" | "DPoP";
   expires_in: number;
@@ -98,7 +103,7 @@ interface Grant {
   sessionId: string | null;
   /** The `auth_time` of the ID token in seconds, or null: none (plan 12e). */
   authTime: number | null;
-  /** The id of the code row at the code exchange; the family of the spent row at a refresh. */
+  /** The id of the code row at the code exchange; the family of the spent row at a refresh; a new id at a delegation. */
   familyId: string;
   /** The spent refresh row at a refresh; null at the code exchange and the device poll, which alone answer an ID token. */
   spentId: string | null;
@@ -108,6 +113,11 @@ interface Grant {
   dpop: DpopBinding | null;
   /** The refresh row keeps the key of `dpop`: a public client's (RFC 9449 section 5). */
   bindRefresh: boolean;
+  /**
+   * The agent grant of a delegation (plan 14a), or null for a grant of a
+   * consent. `refresh` is the rule of R21, which the delegation decides.
+   */
+  agent: { row: AgentGrantRow; act: ActClaim; refresh: boolean } | null;
 }
 
 const strings = (v: unknown): v is string[] =>
@@ -179,10 +189,18 @@ export async function liveUser(
   issuedAt?: Date,
 ): Promise<UserRow | null> {
   const user = await config.storage.findOne("user", [{ field: "id", op: "eq", value: userId }]);
+  return user && userStands(config, user, issuedAt) ? user : null;
+}
+
+/**
+ * The rule of `liveUser` on a row that the caller read in this request, with
+ * no storage call. The delegation reads the user through `resolveAccessToken`
+ * (plan 14a), so a second read gives nothing more.
+ */
+export function userStands(config: ResolvedConfig, user: UserRow, issuedAt?: Date): boolean {
   // No session here: the user row's rule (plan 12p). The grant needed a proved session at the authorize.
-  if (!user || !provedAccount({ user }) || activeBan(user, config.clock.now())) return null;
-  if (issuedAt && bannedFor(user, issuedAt)) return null;
-  return user;
+  if (!provedAccount({ user }) || activeBan(user, config.clock.now())) return false;
+  return !(issuedAt && bannedFor(user, issuedAt));
 }
 
 /**
@@ -250,6 +268,7 @@ async function writeRefresh(
   const oauth = oauthOf(config);
   const token = randomToken(REFRESH_PREFIX);
   const id = newId(now);
+  const life = now.getTime() + oauth.refreshTtlDays * DAY_MS;
   await config.storage.create("oauthToken", {
     id,
     tokenHash: await sha256Hex(token),
@@ -258,7 +277,8 @@ async function writeRefresh(
     clientId: g.client.id,
     scopes: g.grantScopes,
     resource: g.resource,
-    expiresAt: new Date(now.getTime() + oauth.refreshTtlDays * DAY_MS),
+    // The refresh row of an agent grant never outlives the grant (plan 14a, R21).
+    expiresAt: new Date(g.agent === null ? life : Math.min(life, g.agent.row.expiresAt.getTime())),
     usedAt: null,
     // The spent row of a refresh, so the reuse window finds its child; null at the code exchange.
     parentId: g.spentId,
@@ -266,8 +286,8 @@ async function writeRefresh(
     // of its proof. A confidential client's stays unbound: the client auth at
     // each refresh already ties it to the client.
     dpopJkt: g.bindRefresh && g.dpop !== null ? g.dpop.jkt : null,
-    // A grant of a consent has no agent grant (plan 14a). The delegation writes its own rows.
-    grantId: null,
+    // A grant of a consent has no agent grant (plan 14a). An agent grant has one family.
+    grantId: g.agent === null ? null : g.agent.row.id,
     createdAt: now,
     updatedAt: now,
   });
@@ -312,13 +332,63 @@ async function stillGranted(config: ResolvedConfig, g: Grant): Promise<boolean> 
   );
 }
 
+/**
+ * The `exp` of the access token of an agent grant: `agents.accessTtlMinutes`
+ * after `iat`, and never after the grant's `expiresAt` (plan 14a).
+ */
+function agentExp(config: ResolvedConfig, row: AgentGrantRow, iat: number): number {
+  if (config.agents === null) throw new Error("authtempo: agents is off");
+  return Math.min(
+    iat + config.agents.accessTtlMinutes * 60,
+    Math.floor(row.expiresAt.getTime() / 1000),
+  );
+}
+
+/**
+ * The tokens of a new agent grant (plan 14a Task 5): the access token with
+ * `gid`, `purpose`, and `act`, and a refresh token of a new family when
+ * `refresh` is true. The family id is a new id of `newId`, so `familyStart`
+ * reads the time of the delegation. The caller wrote the row, and it checks
+ * the parent again after this call.
+ */
+export function issueGrantTokens(
+  config: ResolvedConfig,
+  input: {
+    user: UserRow;
+    client: AuthedClient;
+    row: AgentGrantRow;
+    act: ActClaim;
+    refresh: boolean;
+    dpop: DpopBinding | null;
+  },
+): Promise<OAuthResult<TokenAnswer>> {
+  const { row } = input;
+  return issueTokens(config, {
+    user: input.user,
+    client: input.client.client,
+    scopes: row.scopes,
+    grantScopes: row.scopes,
+    resource: row.resource,
+    nonce: null,
+    sessionId: null,
+    authTime: null,
+    familyId: newId(config.clock.now()),
+    spentId: null,
+    deviceId: null,
+    dpop: input.dpop,
+    bindRefresh: !input.client.confidential,
+    agent: { row, act: input.act, refresh: input.refresh },
+  });
+}
+
 /** The access token, a refresh token with `offline_access`, and an ID token with `openid` at the code exchange. */
 async function issueTokens(config: ResolvedConfig, g: Grant): Promise<OAuthResult<TokenAnswer>> {
   const oauth = oauthOf(config);
   const { alg } = mintConfig(config);
   const now = config.clock.now();
   const iat = Math.floor(now.getTime() / 1000);
-  const exp = iat + oauth.accessTtlMinutes * 60;
+  const exp =
+    g.agent === null ? iat + oauth.accessTtlMinutes * 60 : agentExp(config, g.agent.row, iat);
   // A client without the refresh grant gets no refresh token (review m1 of plan 12e).
   // So its scope names no offline_access (RFC 6749 section 5.1, ruling 58).
   const refreshes = g.client.grantTypes.includes("refresh_token");
@@ -336,21 +406,28 @@ async function issueTokens(config: ResolvedConfig, g: Grant): Promise<OAuthResul
     exp,
     jti: randomBase64Url(16),
     ...(g.dpop !== null ? { cnf: { jkt: g.dpop.jkt } } : {}),
+    // Plan 14a: the grant, its purpose, and the chain of actors (RFC 8693 section 4.1).
+    ...(g.agent !== null
+      ? { gid: g.agent.row.id, purpose: g.agent.row.purpose, act: g.agent.act }
+      : {}),
   });
   const answer: TokenAnswer = {
     access_token: access,
+    ...(g.agent !== null ? { issued_token_type: ACCESS_TOKEN_URN } : {}),
     token_type: g.dpop !== null ? "DPoP" : "Bearer",
     expires_in: exp - iat,
     scope,
   };
   // A refresh row only for a client of the refresh grant (review m1 of plan 12e).
-  if (g.grantScopes.includes("offline_access") && refreshes) {
+  // The delegation decides it by R21 of plan 14a: the root of the tree had offline_access.
+  if (g.agent === null ? g.grantScopes.includes("offline_access") && refreshes : g.agent.refresh) {
     const fresh = await writeRefresh(config, g, now);
     // The race of refreshGrant: a reuse, a reset, or a grant revoke deleted
     // the family before this write, so the spent row is gone. At the code
     // exchange, a grant revoke deleted the consent. The new row goes too,
-    // and the request fails.
-    if (!(await stillGranted(config, g))) {
+    // and the request fails. A delegation is a new family that no other
+    // request knows; it checks its parent itself after this call (plan 14a).
+    if (g.agent === null && !(await stillGranted(config, g))) {
       try {
         await config.storage.delete("oauthToken", [{ field: "id", op: "eq", value: fresh.id }]);
       } catch (e) {
@@ -366,8 +443,9 @@ async function issueTokens(config: ResolvedConfig, g: Grant): Promise<OAuthResul
     }
     answer.refresh_token = fresh.token;
   }
-  // OIDC Core 1.0 section 3.1.3.3: an ID token at the code exchange and the device poll. A refresh answers none.
-  if (g.spentId === null && g.scopes.includes("openid")) {
+  // OIDC Core 1.0 section 3.1.3.3: an ID token at the code exchange and the device poll.
+  // A refresh answers none, and a delegation answers none (plan 14a).
+  if (g.agent === null && g.spentId === null && g.scopes.includes("openid")) {
     // Before the ID token: once the client holds its sid, a logout of the session reaches it (Task 16).
     // The link stores the sid, and a second ID token of the pair carries the stored one (ruling 57).
     let sid = g.sessionId === null ? null : await sidFor(config, g.sessionId, g.client);
@@ -477,6 +555,7 @@ export async function exchangeCode(
     deviceId: null,
     dpop: input.dpop,
     bindRefresh: !input.client.confidential,
+    agent: null,
   });
 }
 
@@ -512,6 +591,7 @@ export async function issueDeviceTokens(
     deviceId: row.id,
     dpop: input.dpop,
     bindRefresh: !input.client.confidential,
+    agent: null,
   });
 }
 
@@ -617,6 +697,10 @@ export async function refreshGrant(
   if (!client.grantTypes.includes("refresh_token")) return oauthFail("unauthorized_client");
   const row = await refreshRowOf(config, input.refreshToken);
   if (!row || row.clientId !== client.id) return oauthFail("invalid_grant");
+  // A refresh row of an agent grant gives no plain token: that token would
+  // carry no `gid`, and so no end and no budget of the grant. The refresh of
+  // an agent grant comes with plan 14a Task 8. The check reads no storage.
+  if (row.grantId !== null) return oauthFail("invalid_grant");
   // RFC 9449 section 5: a bound token needs a proof of its key. This runs
   // before the reuse check: a copy without the key cannot end the family.
   if (row.dpopJkt !== null && input.dpop?.jkt !== row.dpopJkt)
@@ -669,6 +753,7 @@ export async function refreshGrant(
     deviceId: null,
     dpop: input.dpop,
     bindRefresh: !input.client.confidential,
+    agent: null,
   });
 }
 

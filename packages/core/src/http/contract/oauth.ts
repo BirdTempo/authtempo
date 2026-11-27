@@ -107,10 +107,19 @@ export const signInQuery = z.object({ next: z.string().min(1) });
  * `client_id`. A `private_key_jwt` client sends `client_assertion_type`
  * and `client_assertion` (plan 12e). The `client_credentials` grant takes
  * `resource` and `scope?` from a confidential client (plan 12e). The device
- * grant of RFC 8628 section 3.4 takes `device_code` (plan 12e).
+ * grant of RFC 8628 section 3.4 takes `device_code` (plan 12e). The token
+ * exchange of RFC 8693 section 2.1 takes `subject_token`,
+ * `subject_token_type`, `requested_token_type?`, `scope`, `resource?`, and
+ * core's `purpose`, `agent_name`, `expires_in?`, and `budget?` (plan 14a).
  */
 export const tokenBody = z.object({
-  grant_type: z.enum(["authorization_code", "refresh_token", "client_credentials", DEVICE_GRANT]),
+  grant_type: z.enum([
+    "authorization_code",
+    "refresh_token",
+    "client_credentials",
+    DEVICE_GRANT,
+    EXCHANGE_GRANT,
+  ]),
   client_id: z.string().min(1).max(2048).optional(),
   client_secret: z.string().optional(),
   client_assertion_type: z.string().optional(),
@@ -122,6 +131,14 @@ export const tokenBody = z.object({
   refresh_token: z.string().optional(),
   scope: z.string().optional(),
   device_code: z.string().optional(),
+  subject_token: z.string().optional(),
+  subject_token_type: z.string().optional(),
+  requested_token_type: z.string().optional(),
+  purpose: z.string().optional(),
+  agent_name: z.string().optional(),
+  expires_in: z.string().optional(),
+  // R17: one JSON object as a string, `{"units":100,"per_minute":10}`.
+  budget: z.string().optional(),
 });
 
 /** The revocation of RFC 7009 section 2.1, read by hand as a form. The client auth is that of the token route (plan 12e). */
@@ -203,9 +220,11 @@ export const IntrospectAnswerJson = z.union([
 /**
  * The token answer of RFC 6749 section 5.1. `id_token` comes with the
  * `openid` scope. `token_type` is `DPoP` after a DPoP proof (RFC 9449 section 5).
+ * A delegation answers `issued_token_type` (RFC 8693 section 2.2.1) and no `id_token`.
  */
 export const TokenAnswerJson = z.strictObject({
   access_token: z.string(),
+  issued_token_type: z.string().optional(),
   token_type: z.enum(["Bearer", "DPoP"]),
   expires_in: z.number().int(),
   scope: z.string(),

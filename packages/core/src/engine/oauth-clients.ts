@@ -29,7 +29,7 @@ import {
   notOfTypes,
   overCap,
 } from "./oauth-refusals.js";
-import { BUILT_IN_SCOPES, type OAuthResult, oauthFail, oauthOk } from "./oauth-result.js";
+import { BUILT_IN_SCOPES, type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
 import { redirectSector } from "./oauth-subject.js";
 
 /**
@@ -74,13 +74,16 @@ export { CREDENTIALS_GRANT, DEVICE_GRANT };
 const CREATE_ONLY_GRANT_TYPES = [CREDENTIALS_GRANT];
 /**
  * The grants of the token endpoint under this config. The token route and
- * the metadata documents both read this list, so the two cannot differ.
+ * the metadata documents both read this list, so the two cannot differ. The
+ * token exchange is there while `agents` is on (plan 14a Task 5).
  */
-export function tokenGrantTypes(oauth: ResolvedOAuth): string[] {
+export function tokenGrantTypes(config: ResolvedConfig): string[] {
+  const oauth = oauthOf(config);
   return [
     ...GRANT_TYPES,
     ...CREATE_ONLY_GRANT_TYPES,
     ...(oauth.device !== null ? [DEVICE_GRANT] : []),
+    ...(config.agents !== null ? [EXCHANGE_GRANT] : []),
   ];
 }
 const RESPONSE_TYPES = ["code"];

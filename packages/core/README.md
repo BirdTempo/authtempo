@@ -1812,7 +1812,7 @@ writes each value under version 1.
   (`REQUEST_BODY_MAX`). A longer body answers 413 `body_too_large`, and
   no parse runs. A JSON body nested deeper than 16 or with more than 4096
   items answers `invalid_body` before the parse. A form body of more than
-  128 pairs gets the refusal of a bad form before the parse, the SAML ACS
+  256 pairs gets the refusal of a bad form before the parse, the SAML ACS
   form too. SCIM keeps its own 1 MiB cap. A SCIM body nested deeper than
   16 or with more than 65536 items answers 400 `invalidSyntax` before the
   parse.

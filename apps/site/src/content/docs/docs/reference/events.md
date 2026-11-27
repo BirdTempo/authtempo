@@ -68,6 +68,8 @@ Each event has these fields too:
 | `oauth.authorize` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code` | An authorization request gives a code, or is refused. |
 | `oauth.token` | info | `grant: enum`, `clientRef: clientRef`, `outcome: enum`, `code?: code` | The token endpoint gives tokens for a grant, or refuses it. |
 | `oauth.revoke` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code` | A token of a client is revoked. |
+| `agents.delegate` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code`, `depth: count` | A client changes its access into a narrower agent grant at the token endpoint. `depth` is 1 for a grant below the user grant. The event holds no purpose, no agent name, and no token. |
+| `agents.end` | info | `reason: enum`, `count: count` | Agent grants end. `count` is the count of grants that the update ended. |
 | `oauth.client_register` | info | `clientRef?: clientRef`, `outcome: enum`, `code?: code` | An OAuth client is registered, or its registration is refused. |
 | `organization.change` | info | `action: enum`, `organizationId: id` | An `after` hook point of the organizations runs. `action` is the point without `after`. |
 | `organization.role_change` | info | `action: enum`, `organizationId: id`, `roleId: id` | A stored role of an organization is created, changed, or deleted. |
@@ -239,6 +241,8 @@ An enum field takes only the values of its list. A long list names its count and
 | `oauth.token.grant` | `authorization_code`, `refresh_token`, `client_credentials`, `urn:ietf:params:oauth:grant-type:device_code`, `urn:ietf:params:oauth:grant-type:token-exchange` |
 | `oauth.token.outcome` | `success`, `failure` |
 | `oauth.revoke.outcome` | `success`, `failure` |
+| `agents.delegate.outcome` | `success`, `failure` |
+| `agents.end.reason` | `holder`, `user`, `consent`, `ban`, `deprovision`, `operator`, `reset`, `reuse` |
 | `oauth.client_register.outcome` | `success`, `failure` |
 | `organization.change.action` | `create`, `update`, `delete`, `addMember`, `updateMemberRole`, `removeMember`, `invite`, `acceptInvitation`, `declineInvitation`, `revokeInvitation`, `createTeam`, `updateTeam`, `deleteTeam`, `addTeamMember`, `removeTeamMember` |
 | `organization.role_change.action` | `create`, `update`, `delete` |

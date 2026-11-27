@@ -54,7 +54,12 @@ import type { UnauthorizedReason } from "../http/routes/operator.js";
 import { LIMIT_FAMILIES } from "../limiter/limit.js";
 import { ENTROPY_WARN_BITS } from "../primitives/keyring.js";
 import { appErrorName, FIELD_KINDS, type FieldKind, REJECT } from "../redact.js";
-import { AUDIT_ACTOR_KINDS, EXPIRY_KINDS, type SecondFactorMethod } from "../schema.js";
+import {
+  AGENT_END_REASONS,
+  AUDIT_ACTOR_KINDS,
+  EXPIRY_KINDS,
+  type SecondFactorMethod,
+} from "../schema.js";
 import type { AuthEvent } from "./port.js";
 
 export interface FieldSpec {
@@ -830,6 +835,9 @@ export const EVENTS = {
     fields: { grant: enumOf(ALL_GRANT_TYPES), ...CLIENT_EVENT },
   },
   "oauth.revoke": { level: "info", fields: CLIENT_EVENT },
+  // Plan 14a: a delegation, and an end of agent grants. No event holds a purpose, an agent name, or a token.
+  "agents.delegate": { level: "info", fields: { ...CLIENT_EVENT, depth: COUNT } },
+  "agents.end": { level: "info", fields: { reason: enumOf(AGENT_END_REASONS), count: COUNT } },
   // A refused create of `api.oauth.clients` names no client.
   "oauth.client_register": {
     level: "info",

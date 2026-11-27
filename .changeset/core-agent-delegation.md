@@ -1,0 +1,11 @@
+---
+"@authtempo/core": minor
+---
+
+Serve the token exchange grant of RFC 8693 at `POST /oauth/token` while `agents` is on. A client changes an access token of its own into a narrower agent grant. The request takes `subject_token`, `subject_token_type`, `scope`, `purpose`, `agent_name`, and, optional, `resource`, `expires_in`, `requested_token_type`, and `budget`. The grant never gets a scope, a resource, a life, a key, or a budget wider than its source. The answer has `issued_token_type`, and the access token has `gid`, `purpose`, and `act`. The new events are `agents.delegate` and `agents.end`.
+
+A refresh token of an agent grant answers `invalid_grant` until core serves the refresh of an agent grant.
+
+A form body of the routes can now hold 256 pairs, not 128, because the token route reads 19 fields.
+
+Breaking: `grant_types_supported` of each OAuth deployment now lists `urn:ietf:params:oauth:grant-type:token-exchange`. A token exchange request of a client without the grant now answers `unauthorized_client` in place of `unsupported_grant_type`. Set `agents: false` to keep the old answers.

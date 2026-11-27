@@ -42,12 +42,13 @@ export function grantLive(row: AgentGrantRow, now: Date): boolean {
  * Ends the grant at `where.path` and each grant below it, in one update.
  * `rootId` is in the `where` because `startsWith` uses no index. The term
  * `endedAt` eq null keeps the first end of each row. Answers the count of
- * rows that this call ended.
+ * rows that this call ended. `by` is null for an end of core: a delegation
+ * copies the end of its parent, and that end can be one of core (plan 14a Task 5).
  */
 export function endGrants(
   tx: StorageAdapter,
   where: { rootId: string; path: string },
-  end: { reason: AgentEndReason; by: string; at: Date },
+  end: { reason: AgentEndReason; by: string | null; at: Date },
 ): Promise<number> {
   return tx.update(
     "agentGrant",

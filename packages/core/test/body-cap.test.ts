@@ -316,7 +316,8 @@ describe("the request body cap (rulings 43 and 46 of the 12j lane)", () => {
       `body-cap: form routes=${forms.length}, most fields ${most.key} ${most.pairs}, limit=${FORM_PAIRS_MAX}`,
     );
     expect(forms.every((r) => r.pairs > 0)).toBe(true);
-    expect(most).toMatchObject({ key: "POST /oauth/token", pairs: 12 });
+    // Plan 14a Task 5: the token exchange adds 7 fields to the 12 of the token route.
+    expect(most).toMatchObject({ key: "POST /oauth/token", pairs: 19 });
     expect(FORM_PAIRS_MAX).toBe(8 * 2 ** Math.ceil(Math.log2(most.pairs)));
   });
 

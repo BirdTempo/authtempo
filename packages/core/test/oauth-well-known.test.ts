@@ -31,6 +31,7 @@ const CLAIMS = [
   "picture",
 ];
 const DEVICE_URN = "urn:ietf:params:oauth:grant-type:device_code";
+const EXCHANGE_URN = "urn:ietf:params:oauth:grant-type:token-exchange";
 /** The document of `oauthHandle()`: dynamic on, CIMD off, no device grant, no fetch, EdDSA. */
 const AS_METADATA = {
   issuer: ISSUER,
@@ -45,7 +46,13 @@ const AS_METADATA = {
   scopes_supported: SCOPES_SUPPORTED,
   response_types_supported: ["code"],
   response_modes_supported: ["query"],
-  grant_types_supported: ["authorization_code", "refresh_token", "client_credentials"],
+  // Plan 14a Task 5: agents is on with oauth, so the token exchange is served.
+  grant_types_supported: [
+    "authorization_code",
+    "refresh_token",
+    "client_credentials",
+    EXCHANGE_URN,
+  ],
   token_endpoint_auth_methods_supported: AUTH_METHODS,
   token_endpoint_auth_signing_alg_values_supported: ALL_ALGS,
   revocation_endpoint_auth_methods_supported: AUTH_METHODS,
@@ -225,6 +232,7 @@ describe("the provider v2 fields of the metadata documents (plan 12e Task 17)", 
         "refresh_token",
         "client_credentials",
         DEVICE_URN,
+        EXCHANGE_URN,
       ],
       dpop_signing_alg_values_supported: ["ES256"],
       backchannel_logout_supported: true,
@@ -233,13 +241,14 @@ describe("the provider v2 fields of the metadata documents (plan 12e Task 17)", 
   });
 
   it("lists each grant that the token route takes and no other, both ways", async () => {
-    for (const h of [oauthHandle(), switched()]) {
+    for (const h of [oauthHandle(), switched(), oauthHandle({ agents: false })]) {
       const listed = (await document(h)).grant_types_supported as string[];
       for (const grant of [
         "authorization_code",
         "refresh_token",
         "client_credentials",
         DEVICE_URN,
+        EXCHANGE_URN,
       ]) {
         const res = await h.auth.handle(tokenPost({ grant_type: grant, client_id: "cl_x" }));
         const { error } = (await res.json()) as { error: string };

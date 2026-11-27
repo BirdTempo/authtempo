@@ -1,5 +1,6 @@
 import { CAPTCHA_HEADER } from "../../captcha.js";
 import type { ResolvedConfig } from "../../config.js";
+import { delegate } from "../../engine/agent-delegate.js";
 import { issuerOf } from "../../engine/jwt.js";
 import {
   type AuthorizeStep,
@@ -44,6 +45,7 @@ import {
   routeUrl,
   tokenDpop,
 } from "../../engine/oauth-dpop.js";
+import { EXCHANGE_GRANT } from "../../engine/oauth-grant-types.js";
 import { listGrants, revokeGrant } from "../../engine/oauth-grants.js";
 import { introspect, introspectLimited } from "../../engine/oauth-introspect.js";
 import {
@@ -290,7 +292,7 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
     return json({ error: r.error }, INVALID_CLIENT_NO_HEADER);
   };
   // The metadata documents read the same list (Task 17 of plan 12e).
-  const GRANTS = new Set(tokenGrantTypes(oauth));
+  const GRANTS = new Set(tokenGrantTypes(config));
   /**
    * The grant of a form; the answer of the endpoint before any CORS header.
    * The client auth runs before the grant, so a failed auth spends nothing.
@@ -355,13 +357,15 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
                 resource: form.get("resource"),
                 dpop: dpop.value,
               })
-            : await refreshGrant(config, {
-                refreshToken: form.get("refresh_token") ?? "",
-                client: authed.value,
-                scope: form.get("scope"),
-                resource: form.get("resource"),
-                dpop: dpop.value,
-              });
+            : grant === EXCHANGE_GRANT
+              ? await delegate(config, { client: authed.value, form, dpop: dpop.value })
+              : await refreshGrant(config, {
+                  refreshToken: form.get("refresh_token") ?? "",
+                  client: authed.value,
+                  scope: form.get("scope"),
+                  resource: form.get("resource"),
+                  dpop: dpop.value,
+                });
     // The one place that knows the grant. A refusal is in the request event (plan 12h Task 6).
     if (r.ok)
       config.observe.emit({
