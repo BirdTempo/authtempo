@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { childPath } from "../src/engine/agent-grants.js";
 import { AGENT_SWEEP_MAX, sweepAgentGrants, sweepExpired } from "../src/engine/sweep.js";
-import { SWEEP_KEYS } from "../src/engine/sweep-keys.js";
+import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
+import { EVENTS } from "../src/observe/events.js";
 import { AGENT_GRANT_KEEP_DAYS, type AgentGrantRow } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import type { StorageAdapter } from "../src/storage/port.js";
@@ -471,8 +472,17 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     expect(await grantIds(w.storage)).toEqual([]);
   });
 
-  it("SWEEP_KEYS holds agentGrants and agentGrantsLeft", () => {
-    expect(SWEEP_KEYS.agentGrants).toBe("count");
-    expect(SWEEP_KEYS.agentGrantsLeft).toBe("flag");
+  it("SWEEP_KEYS holds agentGrants and agentGrantsLeft, and only agentGrantsLeft is a flag", () => {
+    expect(SWEEP_KEYS.agentGrants).toBe(true);
+    expect(SWEEP_KEYS.agentGrantsLeft).toBe(true);
+    // Each value is `true`: no key name takes a string, so a scan for secret names finds none
+    // (ruling T13-R4, apps/demo/test/node/no-secret.test.ts).
+    expect(new Set(Object.values(SWEEP_KEYS))).toEqual(new Set([true]));
+    expect(Object.keys(SWEEP_FLAG_KEYS)).toEqual(["agentGrantsLeft"]);
+    expect(EVENTS.sweep.fields).toMatchObject({
+      agentGrants: { kind: "count" },
+      agentGrantsLeft: { kind: "flag" },
+      oauthClientSecrets: { kind: "count" },
+    });
   });
 });

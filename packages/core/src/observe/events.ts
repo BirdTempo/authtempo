@@ -47,7 +47,7 @@ import {
   SSO_GUARD_STEPS,
   SSO_MFA_CLAIMS,
 } from "../engine/sso/steps.js";
-import { SWEEP_KEYS } from "../engine/sweep-keys.js";
+import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../engine/sweep-keys.js";
 import { ERRORS, OAUTH_ERRORS } from "../errors.js";
 import { ROUTES, type RouteKey } from "../http/route-list.js";
 import type { UnauthorizedReason } from "../http/routes/operator.js";
@@ -273,9 +273,9 @@ const CHANGE_ACTIONS: readonly string[] = Object.keys(ORGANIZATION_HOOK_POINTS)
   .filter((p): p is OrganizationAfterPoint => p.startsWith("after"))
   .map(changeOf);
 
-/** One field for each key of `SweepResult`, of the kind that `SWEEP_KEYS` gives: a count or a flag. */
+/** One field for each key of `SweepResult`: a flag for a key of `SWEEP_FLAG_KEYS`, else a count. */
 const SWEEP_COUNTS = Object.fromEntries(
-  Object.entries(SWEEP_KEYS).map(([k, kind]) => [k, kind === "flag" ? FLAG : COUNT]),
+  Object.keys(SWEEP_KEYS).map((k) => [k, Object.hasOwn(SWEEP_FLAG_KEYS, k) ? FLAG : COUNT]),
 ) as Record<keyof typeof SWEEP_KEYS, typeof COUNT | typeof FLAG>;
 
 // The flow events of sign-in, sign-up, sign-out, and the factors (plan 12h Task 5).
