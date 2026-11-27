@@ -151,6 +151,8 @@ With `target_client_id`, the grant belongs to another client of the provider. Th
 - A grant for the same client needs no `delegate`, because it only narrows.
 - The caller receives the tokens of the other client and gives them to that client.
 
+A consent can hold `delegate` from a time when the app had its own scope of that name, with `agents: false`. While `agents` is on, core refuses each grant for another client under such a consent with `invalid_scope`. A token of that client can still list the scope name, also after a refresh. The next authorize that asks for `delegate` shows the consent page with the built-in text one time. After the approve, a new token of the client can make a grant for another client. The grants list shows that `delegate` only after the approve.
+
 **Warning: a grant for another client lets the two clients link their subjects of the person.** The caller sees the `sub` of the other client. So a pairwise subject does not keep the person apart between the two clients.
 
 ## DPoP and public clients

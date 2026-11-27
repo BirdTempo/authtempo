@@ -10,6 +10,7 @@ import {
 import { findManyIn, listChunks } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { endGrants } from "./agent-grants.js";
+import { consentScopes } from "./oauth-authorize.js";
 import {
   deleteFamilies,
   endFamilies,
@@ -30,6 +31,10 @@ export interface OAuthGrantSummary {
   clientId: string;
   /** The client's own claimed name, or null when it gave none. */
   clientName: string | null;
+  /**
+   * The scopes of the consent. While `agents` is on, `delegate` shows only
+   * when the person approved the built-in text (`delegateAt`, ruling T17-R1).
+   */
   scopes: string[];
   /** When the person first allowed the client. */
   createdAt: Date;
@@ -141,7 +146,9 @@ export async function listGrants(
     consents.map((c) => ({
       clientId: c.clientId,
       clientName: names.get(c.clientId) ?? null,
-      scopes: [...c.scopes],
+      // The scopes that the consent gives (ruling T17-R1): while `agents` is on, a
+      // `delegate` with no `delegateAt` is an app scope of the past, not the built-in one.
+      scopes: consentScopes(config, c),
       createdAt: c.createdAt,
       refreshTokens: counts.get(c.clientId) ?? 0,
       agents: treeOf(byConsent.get(c.clientId) ?? [], names),

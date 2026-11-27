@@ -75,6 +75,12 @@ const seconds = (d: Date) => Math.floor(d.getTime() / 1000);
  * revoke, a user delete, and a client delete each delete the consent. A
  * consent newer than the token comes from a new grant after a revoke, so
  * the token of the old grant stays inactive.
+ *
+ * The stored scopes decide, not `delegateAt` (ruling T19-R1). A token can
+ * hold `delegate` from an app scope of the time of `agents: false`, and it
+ * stays active with that scope until its `exp`. The control is the
+ * delegation: it reads the consent row and needs the date for a grant for
+ * another client (`consentGives` in `agent-delegate.ts`).
  */
 async function grantStands(config: ResolvedConfig, access: OAuthAccess, iat: number) {
   const consent = await config.storage.findOne("oauthConsent", [

@@ -1,0 +1,551 @@
+import { describe, expect, it } from "vitest";
+import { DEVICE_GRANT } from "../src/engine/oauth-device.js";
+import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
+import { DELEGATE_SCOPE_TEXT } from "../src/engine/oauth-result.js";
+import type { TokenAnswer } from "../src/engine/oauth-token.js";
+import { decodeJws } from "../src/primitives/jwk.js";
+import type { StorageAdapter } from "../src/storage/port.js";
+import { get, post, recordCredential } from "./helpers.js";
+import {
+  approvedDevice,
+  authorizeGet,
+  basicHeader,
+  consentPost,
+  oauthHandle,
+  pkce,
+  REDIRECT,
+  RESOURCE,
+  requestIdOf,
+  signedIn,
+  tokenPost,
+} from "./oauth-helpers.js";
+import { dpopKey } from "./support/dpop-key.js";
+
+/**
+ * The consent to the built-in scope `delegate` is a fact of its own (plan
+ * 14a, ruling T17-R1, ruling T19-R1). With `agents: false` an app may own a
+ * scope named `delegate`. A consent of that time holds the string, but the
+ * user never saw the built-in text. `oauthConsent.delegateAt` holds the time
+ * when the user approved the built-in text. While `agents` is on, the
+ * consent check and each grant for another client need it. A refresh serves
+ * the stored string (ruling T19-R1): the delegation is the gate.
+ */
+
+const SCOPES = { read: "Read your mail", write: "Change your mail" };
+/** The app scope of the time of `agents: false`. */
+const OWN = { ...SCOPES, delegate: "Hand work to a helper" };
+const PLAIN = ["authorization_code", "refresh_token"];
+const FULL = [...PLAIN, EXCHANGE_GRANT];
+/** The redirect of B: another host. */
+const OTHER_REDIRECT = "https://agent.example.net/callback";
+
+type Tokens = TokenAnswer & { issued_token_type?: string };
+type Handle = ReturnType<typeof oauthHandle>;
+interface Client {
+  id: string;
+  auth: string | null;
+}
+
+/**
+ * One storage and one clock, with a handle of `agents` on and a handle of
+ * `agents: false` and the app scope `delegate` on them. So the world changes
+ * its config between two steps, as an app that turns `agents` on. `log.calls`
+ * gets each call of the storage as `method:model` while it is not null.
+ */
+function shared() {
+  const outer = oauthHandle();
+  const base = outer.storage;
+  const log: { calls: string[] | null } = { calls: null };
+  const wrapped = new Proxy(base, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver) as unknown;
+      if (typeof value !== "function") return value;
+      return (...args: unknown[]) => {
+        log.calls?.push(`${String(key)}:${typeof args[0] === "string" ? args[0] : ""}`);
+        return (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
+      };
+    },
+  }) as StorageAdapter;
+  const make = (agents: boolean): Handle => ({
+    ...oauthHandle({
+      oauth: {
+        resources: [RESOURCE],
+        scopes: agents ? SCOPES : OWN,
+        registration: { cimd: false, dynamic: true },
+        device: {},
+      },
+      storage: wrapped,
+      clock: outer.clock,
+      ...(agents ? {} : { agents: false }),
+    }),
+    storage: base,
+    clock: outer.clock,
+  });
+  return { on: make(true), off: make(false), storage: base, clock: outer.clock, log };
+}
+type World = ReturnType<typeof shared>;
+
+async function clientOf(
+  h: Handle,
+  grantTypes: string[],
+  kind: "public" | "confidential" = "confidential",
+  redirect = REDIRECT,
+): Promise<Client> {
+  const made = await h.auth.api.oauth?.clients.create({
+    name: kind === "public" ? "Helper app" : "Mail app",
+    authMethod: kind === "public" ? "none" : "client_secret_basic",
+    redirectUris: [redirect],
+    grantTypes,
+  });
+  if (!made?.ok) throw new Error(made?.error ?? "oauth is off");
+  if (kind === "public") return { id: made.value.client.id, auth: null };
+  const secret = made.value.clientSecret;
+  if (!secret) throw new Error("create answered no secret");
+  return {
+    id: made.value.client.id,
+    auth: basicHeader(made.value.client.id, recordCredential(secret)),
+  };
+}
+
+/** The app turns `agents` on and gives C the exchange grant. */
+async function exchangeGrantFor(w: World, c: Client) {
+  const updated = await w.on.auth.api.oauth?.clients.update({ clientId: c.id, grantTypes: FULL });
+  if (!updated?.ok) throw new Error(updated?.error ?? "oauth is off");
+}
+
+function request(c: Client, body: Record<string, string>): Request {
+  return tokenPost(
+    c.auth === null ? { ...body, client_id: c.id } : body,
+    c.auth !== null ? { authorization: c.auth } : {},
+  );
+}
+
+async function tokens(res: Response): Promise<Tokens> {
+  if (res.status !== 200) throw new Error(`token answered ${res.status}: ${await res.text()}`);
+  const t = (await res.json()) as Tokens;
+  recordCredential(t.access_token);
+  if (t.refresh_token) recordCredential(t.refresh_token);
+  return t;
+}
+
+/** The authorize GET of `scope`: the consent page (200 and its held id) or a redirect. */
+async function authorize(
+  h: Handle,
+  cookie: string,
+  c: Client,
+  scope: string,
+  prompt?: string,
+): Promise<{ status: number; html: string; location: URL | null; verifier: string }> {
+  const p = await pkce();
+  const res = await h.auth.handle(
+    authorizeGet(
+      { clientId: c.id, challenge: p.challenge, scope, ...(prompt ? { prompt } : {}) },
+      cookie,
+    ),
+  );
+  const location = res.headers.get("location");
+  return {
+    status: res.status,
+    html: res.status === 200 ? await res.text() : "",
+    location: location === null ? null : new URL(location),
+    verifier: p.verifier,
+  };
+}
+
+/** The allow of a consent page: the code of the redirect. */
+async function allow(h: Handle, cookie: string, html: string): Promise<string> {
+  const done = await h.auth.handle(
+    consentPost({ request_id: requestIdOf(html), decision: "allow" }, { cookie }),
+  );
+  const code = new URL(done.headers.get("location") ?? "about:blank").searchParams.get("code");
+  if (!code) throw new Error(`the allow answered ${done.status} with no code`);
+  return recordCredential(code);
+}
+
+/** The code of a redirect that came with no consent page. */
+function codeOf(step: { status: number; location: URL | null }): string {
+  const code = step.location?.searchParams.get("code");
+  if (step.status !== 302 || !code) throw new Error(`authorize answered ${step.status}, no code`);
+  return recordCredential(code);
+}
+
+const exchange = (h: Handle, c: Client, code: string, verifier: string) =>
+  h.auth.handle(
+    request(c, {
+      grant_type: "authorization_code",
+      code,
+      code_verifier: verifier,
+      redirect_uri: REDIRECT,
+      resource: RESOURCE,
+    }),
+  );
+
+/** The user tokens of C for `scope`: the authorize step, the allow of the page, and the exchange. */
+async function approved(h: Handle, cookie: string, c: Client, scope: string, prompt?: string) {
+  const step = await authorize(h, cookie, c, scope, prompt);
+  expect(step.status).toBe(200);
+  return tokens(await exchange(h, c, await allow(h, cookie, step.html), step.verifier));
+}
+
+const refresh = (h: Handle, c: Client, rt: string | undefined) =>
+  h.auth.handle(request(c, { grant_type: "refresh_token", refresh_token: rt ?? "" }));
+
+/** A delegation of C: for B with `target_client_id` and a key, or for C itself. */
+function delegation(c: Client, subject: string, extra: Record<string, string> = {}): Request {
+  return request(c, {
+    grant_type: EXCHANGE_GRANT,
+    subject_token: subject,
+    subject_token_type: ACCESS_TOKEN_URN,
+    scope: "read",
+    purpose: "sort mail",
+    agent_name: "sorter",
+    ...extra,
+  });
+}
+
+async function forB(h: Handle, c: Client, b: Client, subject: string) {
+  const k = await dpopKey();
+  return h.auth.handle(delegation(c, subject, { target_client_id: b.id, dpop_jkt: k.jkt }));
+}
+
+const answer = async (res: Response) => ({
+  status: res.status,
+  body: (await res.json()) as Record<string, unknown>,
+});
+
+async function consentOf(w: World, userId: string, clientId: string) {
+  const row = await w.storage.findOne("oauthConsent", [
+    { field: "userId", op: "eq", value: userId },
+    { field: "clientId", op: "eq", value: clientId },
+  ]);
+  if (!row) throw new Error("no consent");
+  return row;
+}
+
+const grantRows = (w: World) => w.storage.findMany("agentGrant", []);
+const scopeOf = (jwt: string) => String(decodeJws(jwt)?.payload.scope);
+
+/** The scopes of the consent of C on the grants page of `h`. */
+async function listed(h: Handle, cookie: string): Promise<unknown> {
+  const res = await h.auth.handle(get("/auth/oauth/grants", { cookie }));
+  const body = (await res.json()) as { grants: { scopes: string[] }[] };
+  return body.grants.map((g) => g.scopes);
+}
+
+/**
+ * A user U, a client C of the code grant, and the consent of U for C to
+ * `read delegate offline_access` from the time of `agents: false`: the page
+ * showed the app text. Then the app turns `agents` on and gives C the
+ * exchange grant; B is another client.
+ */
+async function oldConsent() {
+  const w = shared();
+  const s = await signedIn(w.off);
+  const c = await clientOf(w.off, PLAIN);
+  const step = await authorize(w.off, s.cookie, c, "read delegate offline_access");
+  expect(step.status).toBe(200);
+  expect(step.html).toContain("Hand work to a helper");
+  expect(step.html).not.toContain(DELEGATE_SCOPE_TEXT);
+  const old = await tokens(
+    await exchange(w.off, c, await allow(w.off, s.cookie, step.html), step.verifier),
+  );
+  expect(old.scope).toBe("read delegate offline_access");
+  w.clock.advance(2_000);
+  await exchangeGrantFor(w, c);
+  const b = await clientOf(w.on, PLAIN, "public", OTHER_REDIRECT);
+  return { w, s, c, b, old };
+}
+
+describe("the consent to the built-in delegate (plan 14a, ruling T17-R1)", () => {
+  it("finding I1: a consent of the app scope delegate gives no grant for B until the user approves the built-in text", async () => {
+    const { w, s, c, b, old } = await oldConsent();
+    // With agents off, no path writes a date: the create and a merge of the app scope.
+    expect((await consentOf(w, s.user.id, c.id)).delegateAt).toBeNull();
+    // The refresh serves the stored string (ruling T19-R1). The delegation is the gate.
+    const fresh = await tokens(await refresh(w.on, c, old.refresh_token));
+    expect(fresh.scope).toBe("read delegate offline_access");
+    // The new access token, and the token from the time of agents off, give B nothing.
+    for (const subject of [fresh.access_token, old.access_token])
+      expect(await answer(await forB(w.on, c, b, subject))).toEqual({
+        status: 400,
+        body: { error: "invalid_scope" },
+      });
+    expect(await grantRows(w)).toEqual([]);
+    // The authorize shows the consent page with the built-in text.
+    w.clock.advance(2_000);
+    const step = await authorize(w.on, s.cookie, c, "read delegate");
+    expect(step.status).toBe(200);
+    expect(step.html).toContain(DELEGATE_SCOPE_TEXT);
+    const code = await allow(w.on, s.cookie, step.html);
+    expect((await consentOf(w, s.user.id, c.id)).delegateAt).toEqual(w.clock.now());
+    // The next authorize shows no page, and the token of the approve gives B a grant.
+    const again = await authorize(w.on, s.cookie, c, "read delegate");
+    codeOf(again);
+    const t = await tokens(await exchange(w.on, c, code, step.verifier));
+    expect(scopeOf(t.access_token)).toBe("read delegate");
+    const res = await forB(w.on, c, b, t.access_token);
+    expect(res.status).toBe(200);
+    recordCredential(((await res.json()) as Tokens).access_token);
+    expect((await grantRows(w)).map((g) => [g.clientId, g.rootClientId])).toEqual([[b.id, c.id]]);
+  });
+
+  it("a token from before the approve stays refused for B; a token after it gives a grant", async () => {
+    const { w, s, c, b, old } = await oldConsent();
+    const before = await tokens(await refresh(w.on, c, old.refresh_token));
+    w.clock.advance(2_000);
+    await approved(w.on, s.cookie, c, "read delegate");
+    expect(await answer(await forB(w.on, c, b, before.access_token))).toEqual({
+      status: 400,
+      body: { error: "invalid_scope" },
+    });
+    expect(await grantRows(w)).toEqual([]);
+    const after = await tokens(await refresh(w.on, c, before.refresh_token));
+    expect((await forB(w.on, c, b, after.access_token)).status).toBe(200);
+    expect(await grantRows(w)).toHaveLength(1);
+  });
+
+  it("a grant below a root of C: a child for B needs the date too", async () => {
+    const { w, s, c, b, old } = await oldConsent();
+    // A root of C itself, from a token with the string, before the approve.
+    const root = await tokens(await w.on.auth.handle(delegation(c, old.access_token)));
+    expect(root.scope).toBe("read");
+    // The refresh of the root is unchanged; its child for B reads the consent.
+    expect(await answer(await forB(w.on, c, b, root.access_token))).toEqual({
+      status: 400,
+      body: { error: "invalid_scope" },
+    });
+    expect(await grantRows(w)).toHaveLength(1);
+    w.clock.advance(2_000);
+    await approved(w.on, s.cookie, c, "read delegate");
+    // A token of the user after the approve: a root with delegate, then its child for B.
+    const t = await tokens(await refresh(w.on, c, old.refresh_token));
+    const parent = await tokens(
+      await w.on.auth.handle(delegation(c, t.access_token, { scope: "read delegate" })),
+    );
+    expect((await forB(w.on, c, b, parent.access_token)).status).toBe(200);
+    expect(await grantRows(w)).toHaveLength(3);
+  });
+
+  it("a root with delegate from before this fix: its refresh serves the string, and its child for B reads the consent and is refused", async () => {
+    const { w, c, b, old } = await oldConsent();
+    const root = await tokens(await w.on.auth.handle(delegation(c, old.access_token)));
+    const gid = String(decodeJws(root.access_token)?.payload.gid);
+    // The rows as the core of e56dbdefa wrote them for `scope=read delegate`
+    // (finding I1): its root took the string as the built-in scope. This fix
+    // refuses that root (the row "same client"), so only an older core makes it.
+    const byGrant = [{ field: "grantId" as const, op: "eq" as const, value: gid }];
+    await w.storage.update("agentGrant", [{ field: "id", op: "eq", value: gid }], {
+      scopes: ["read", "delegate"],
+    });
+    expect(await w.storage.update("oauthToken", byGrant, { scopes: ["read", "delegate"] })).toBe(1);
+    // The refresh of the grant reads no consent (ruling T19-R1): it serves the string.
+    const fresh = await tokens(await refresh(w.on, c, root.refresh_token));
+    expect(scopeOf(fresh.access_token)).toBe("read delegate");
+    expect(await answer(await forB(w.on, c, b, fresh.access_token))).toEqual({
+      status: 400,
+      body: { error: "invalid_scope" },
+    });
+    expect(await grantRows(w)).toHaveLength(1);
+  });
+
+  it("same client (spec 6.2 item 6, CR5): a consent with no date still gives C a grant of its own, with no delegate", async () => {
+    const { w, c, old } = await oldConsent();
+    const fresh = await tokens(await refresh(w.on, c, old.refresh_token));
+    for (const subject of [fresh.access_token, old.access_token]) {
+      const t = await tokens(await w.on.auth.handle(delegation(c, subject)));
+      expect(t.scope).toBe("read");
+    }
+    // The grant cannot take the string as the built-in scope.
+    expect(
+      await answer(
+        await w.on.auth.handle(delegation(c, fresh.access_token, { scope: "read delegate" })),
+      ),
+    ).toEqual({ status: 400, body: { error: "invalid_scope" } });
+    expect((await grantRows(w)).map((g) => [g.clientId, g.scopes])).toEqual([
+      [c.id, ["read"]],
+      [c.id, ["read"]],
+    ]);
+  });
+
+  it("prompt=none: a consent with the string and no date answers consent_required; read alone still gives a code", async () => {
+    const { w, s, c } = await oldConsent();
+    const none = await authorize(w.on, s.cookie, c, "read delegate", "none");
+    expect(none.status).toBe(302);
+    expect(none.location?.searchParams.get("error")).toBe("consent_required");
+    codeOf(await authorize(w.on, s.cookie, c, "read", "none"));
+    expect((await consentOf(w, s.user.id, c.id)).delegateAt).toBeNull();
+  });
+
+  it("the grants page shows no delegate with no date while agents is on; agents off shows the app scope", async () => {
+    const { w, s, c } = await oldConsent();
+    expect(await listed(w.on, s.cookie)).toEqual([["read", "offline_access"]]);
+    expect(await listed(w.off, s.cookie)).toEqual([["read", "delegate", "offline_access"]]);
+    await approved(w.on, s.cookie, c, "read delegate");
+    expect(await listed(w.on, s.cookie)).toEqual([["read", "delegate", "offline_access"]]);
+  });
+
+  it("a new user with agents on: one approve writes the date, and the exchange for B answers 200", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const c = await clientOf(w.on, FULL);
+    const b = await clientOf(w.on, PLAIN, "public", OTHER_REDIRECT);
+    const t = await approved(w.on, s.cookie, c, "read delegate offline_access");
+    const consent = await consentOf(w, s.user.id, c.id);
+    expect(consent.delegateAt).toEqual(w.clock.now());
+    expect(consent.delegateAt).toEqual(consent.createdAt);
+    expect((await forB(w.on, c, b, t.access_token)).status).toBe(200);
+    // A consent of read alone writes no date.
+    const d = await clientOf(w.on, FULL);
+    await approved(w.on, s.cookie, d, "read");
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toBeNull();
+  });
+
+  it("merge: a consent of read with no date, then an approve of read delegate, writes the date in the one update", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const c = await clientOf(w.on, FULL);
+    await approved(w.on, s.cookie, c, "read offline_access");
+    const first = await consentOf(w, s.user.id, c.id);
+    expect(first.delegateAt).toBeNull();
+    w.clock.advance(2_000);
+    const step = await authorize(w.on, s.cookie, c, "read delegate");
+    expect(step.status).toBe(200);
+    w.log.calls = [];
+    await allow(w.on, s.cookie, step.html);
+    const calls = w.log.calls;
+    w.log.calls = null;
+    expect(calls.filter((x) => x.endsWith(":oauthConsent"))).toEqual([
+      "findOne:oauthConsent",
+      "update:oauthConsent",
+    ]);
+    const merged = await consentOf(w, s.user.id, c.id);
+    expect(merged).toMatchObject({
+      id: first.id,
+      scopes: ["read", "offline_access", "delegate"],
+      createdAt: first.createdAt,
+      delegateAt: w.clock.now(),
+    });
+  });
+
+  it("keep: an approve without delegate after a consent with a date keeps the date", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const c = await clientOf(w.on, FULL);
+    await approved(w.on, s.cookie, c, "read delegate");
+    const at = (await consentOf(w, s.user.id, c.id)).delegateAt;
+    expect(at).toEqual(w.clock.now());
+    w.clock.advance(2_000);
+    await approved(w.on, s.cookie, c, "write", "consent");
+    await approved(w.on, s.cookie, c, "read delegate", "consent");
+    expect(await consentOf(w, s.user.id, c.id)).toMatchObject({
+      scopes: ["read", "delegate", "write"],
+      delegateAt: at,
+    });
+  });
+
+  it("agents off after a date, then on again: the date still counts, and agents off writes none", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const c = await clientOf(w.on, FULL);
+    const b = await clientOf(w.on, PLAIN, "public", OTHER_REDIRECT);
+    await approved(w.on, s.cookie, c, "read delegate");
+    const at = (await consentOf(w, s.user.id, c.id)).delegateAt;
+    w.clock.advance(2_000);
+    // Agents off: the app scope delegate is covered by the row, and an approve keeps the date.
+    codeOf(await authorize(w.off, s.cookie, c, "read delegate"));
+    await approved(w.off, s.cookie, c, "read delegate write", "consent");
+    expect((await consentOf(w, s.user.id, c.id)).delegateAt).toEqual(at);
+    // Agents on again: no page, and the token gives B a grant.
+    const step = await authorize(w.on, s.cookie, c, "read delegate");
+    const t = await tokens(await exchange(w.on, c, codeOf(step), step.verifier));
+    expect((await forB(w.on, c, b, t.access_token)).status).toBe(200);
+  });
+
+  it("the device approve writes the date while agents is on, and none with agents off", async () => {
+    for (const agents of [true, false]) {
+      const w = shared();
+      const h = agents ? w.on : w.off;
+      const s = await signedIn(h);
+      const res = await h.auth.handle(
+        post("/auth/oauth/register", {
+          redirect_uris: [REDIRECT],
+          client_name: "Living room TV",
+          grant_types: [...PLAIN, DEVICE_GRANT],
+        }),
+      );
+      expect(res.status).toBe(201);
+      const clientId = ((await res.json()) as { client_id: string }).client_id;
+      await approvedDevice(h, clientId, s.cookie, "read delegate");
+      const consent = await consentOf(w, s.user.id, clientId);
+      expect([agents, consent.scopes, consent.delegateAt]).toEqual([
+        agents,
+        ["read", "delegate"],
+        agents ? w.clock.now() : null,
+      ]);
+    }
+  });
+});
+
+/**
+ * The storage calls of the plain path (ruling T17-R1): the approve of a
+ * consent with `delegate` and the exchange for B cost the calls of the base
+ * e56dbdefa. The date goes in the create and in the merge update, with no
+ * read more, and the delegation reads the consent row it read before.
+ */
+describe("the storage calls of the delegate consent", () => {
+  it("the approve and the exchange for B send the calls of the base", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const c = await clientOf(w.on, FULL);
+    const b = await clientOf(w.on, PLAIN, "public", OTHER_REDIRECT);
+    const step = await authorize(w.on, s.cookie, c, "read delegate offline_access");
+    w.log.calls = [];
+    const code = await allow(w.on, s.cookie, step.html);
+    const approve = w.log.calls;
+    w.log.calls = null;
+    const t = await tokens(await exchange(w.on, c, code, step.verifier));
+    const k = await dpopKey();
+    w.log.calls = [];
+    const res = await w.on.auth.handle(
+      delegation(c, t.access_token, { target_client_id: b.id, dpop_jkt: k.jkt }),
+    );
+    const delegated = w.log.calls;
+    w.log.calls = null;
+    expect(res.status).toBe(200);
+    expect(approve).toEqual(APPROVE_CALLS);
+    expect(delegated).toEqual(DELEGATE_CALLS);
+  });
+});
+
+/** The calls of the approve POST on the base e56dbdefa, read 2026-11-28. */
+const APPROVE_CALLS = [
+  "findOne:session",
+  "findOne:user",
+  "findMany:verification",
+  "findOne:verification",
+  "update:verification",
+  "findOne:oauthClient",
+  "findOne:oauthConsent",
+  "create:oauthConsent",
+  "create:verification",
+];
+/** The calls of the exchange for B on the base e56dbdefa, read 2026-11-28. */
+const DELEGATE_CALLS = [
+  "findOne:oauthClient",
+  "findOne:jwk",
+  "findOne:user",
+  "findMany:verification",
+  "findOne:oauthConsent",
+  "findOne:oauthClient",
+  "findOne:oauthToken",
+  "findMany:agentGrant",
+  "create:agentGrant",
+  "findOne:jwk",
+  "create:oauthToken",
+  "findMany:agentGrant",
+  "findOne:oauthConsent",
+  "findOne:oauthClient",
+  "findOne:user",
+  "findMany:verification",
+  "findOne:oauthToken",
+];

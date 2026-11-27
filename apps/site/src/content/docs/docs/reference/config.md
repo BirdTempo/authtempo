@@ -352,6 +352,7 @@ Another key of `agents` is refused. While `agents` is on, a client of `api.oauth
 
 - With `agents: false`, the token route answers `unsupported_grant_type` to a delegation, and the sweep removes no grant row.
 - Each end of a user grant ends its agent trees also while `agents` is off. So a grant does not work again when `agents` goes on.
+- A consent from a time of `agents: false` can hold an app scope `delegate`. Core does not take it as the built-in scope. The person sees the consent page with the built-in text one time. Until then, each grant for another client under that consent answers `invalid_scope`.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |

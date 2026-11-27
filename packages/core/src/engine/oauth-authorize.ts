@@ -6,13 +6,19 @@ import { randomToken, sha256Hex } from "../primitives/crypto.js";
 import { newId } from "../primitives/ids.js";
 import { hasControlChar } from "../primitives/text.js";
 import { clientRef } from "../redact.js";
-import type { OAuthClientRow, SessionRow, UserRow, VerificationRow } from "../schema.js";
+import type {
+  OAuthClientRow,
+  OAuthConsentRow,
+  SessionRow,
+  UserRow,
+  VerificationRow,
+} from "../schema.js";
 import { StorageError } from "../storage/port.js";
 import { provedAccount } from "./address.js";
 import { issuerOf, primaryIssuer } from "./jwt.js";
 import { pkceRequired } from "./oauth-client-auth.js";
 import { findClient } from "./oauth-clients.js";
-import { oauthOf } from "./oauth-result.js";
+import { DELEGATE_SCOPE, oauthOf } from "./oauth-result.js";
 import type { ResolvedSession } from "./sessions.js";
 
 /**
@@ -288,7 +294,38 @@ export async function checkAuthorize(
   };
 }
 
-/** True when the user's consent for the client holds every scope asked. */
+/**
+ * The scopes that a consent row gives (plan 14a, ruling T17-R1). While
+ * `agents` is on, the row gives `delegate` only with `delegateAt`: the time
+ * when the user approved the built-in text `DELEGATE_SCOPE_TEXT`. A row can
+ * hold the string from an app scope of that name of the time of
+ * `agents: false`, and that user never saw the built-in text. With `at` (the
+ * `iat` of a token), the approve must be at or before it, in whole seconds,
+ * as for `createdAt` in `consentGives` (`agent-delegate.ts`). With `agents`
+ * off the date plays no part. The consent check, the delegation, and the
+ * grants list read it.
+ */
+export function consentScopes(
+  config: ResolvedConfig,
+  row: Pick<OAuthConsentRow, "scopes" | "delegateAt">,
+  at?: Date,
+): string[] {
+  if (config.agents === null) return [...row.scopes];
+  const approved = row.delegateAt;
+  const dated =
+    approved !== null &&
+    (at === undefined || Math.floor(approved.getTime() / 1000) <= Math.floor(at.getTime() / 1000));
+  return dated ? [...row.scopes] : row.scopes.filter((s) => s !== DELEGATE_SCOPE);
+}
+
+/**
+ * True when the user's consent for the client gives every scope asked
+ * (`consentScopes`). While `agents` is on, a row with the string `delegate`
+ * and no date does not cover a request for `delegate`. So the authorize
+ * shows the consent page again (`prompt=none` answers `consent_required`),
+ * and the code exchange and the device poll of such a request answer
+ * `invalid_grant`. The other scopes behave as before.
+ */
 export async function consentCovers(
   config: ResolvedConfig,
   userId: string,
@@ -299,10 +336,23 @@ export async function consentCovers(
     { field: "userId", op: "eq", value: userId },
     { field: "clientId", op: "eq", value: clientId },
   ]);
-  return row !== null && scopes.every((s) => row.scopes.includes(s));
+  if (row === null) return false;
+  const given = consentScopes(config, row);
+  return scopes.every((s) => given.includes(s));
 }
 
-/** Adds `scopes` to the user's consent for the client. Not in a transaction: the unique error is caught here (plan 3 rule). */
+/**
+ * Adds `scopes` to the user's consent for the client. Not in a transaction:
+ * the unique error is caught here (plan 3 rule). The authorize approve and
+ * the device approve call it, after a page that showed the text of each
+ * scope. While `agents` is on, the text of `delegate` is the built-in one,
+ * so an approve that holds `delegate` writes `delegateAt` (ruling T17-R1):
+ * in the create, and in the merge when the row has no date. The merge only
+ * adds scopes, and its patch names `delegateAt` only then, so an approve
+ * without `delegate` keeps the date. No path removes `delegate` from a row:
+ * a revoke deletes the row, and the date goes with it. With `agents` off, no
+ * path writes a date, and an existing date stays.
+ */
 export async function grantConsent(
   config: ResolvedConfig,
   userId: string,
@@ -314,12 +364,14 @@ export async function grantConsent(
     { field: "clientId" as const, op: "eq" as const, value: clientId },
   ];
   const now = config.clock.now();
+  const delegates = config.agents !== null && scopes.includes(DELEGATE_SCOPE);
   const merge = async () => {
     const row = await config.storage.findOne("oauthConsent", where);
     if (!row) return false;
     await config.storage.update("oauthConsent", [{ field: "id", op: "eq", value: row.id }], {
       scopes: [...new Set([...row.scopes, ...scopes])],
       updatedAt: now,
+      ...(delegates && row.delegateAt === null ? { delegateAt: now } : {}),
     });
     return true;
   };
@@ -330,7 +382,7 @@ export async function grantConsent(
       userId,
       clientId,
       scopes: [...scopes],
-      delegateAt: null,
+      delegateAt: delegates ? now : null,
       createdAt: now,
       updatedAt: now,
     });

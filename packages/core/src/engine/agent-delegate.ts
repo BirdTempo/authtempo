@@ -16,7 +16,7 @@ import {
 } from "../schema.js";
 import { reserveUnits } from "./agent-budget.js";
 import { agentGrantId, childPath, endGrants, grantLive } from "./agent-grants.js";
-import { DPOP_JKT_RE } from "./oauth-authorize.js";
+import { consentScopes, DPOP_JKT_RE } from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "./oauth-grant-types.js";
 import { DELEGATE_SCOPE, type OAuthResult, oauthFail, oauthOk } from "./oauth-result.js";
@@ -206,27 +206,37 @@ function askedOf(form: URLSearchParams, agents: ResolvedAgents): OAuthResult<Ask
 }
 
 /**
- * True when the consent of the user and the client holds `scopes` and was
- * given at or before `iat`. A consent given again later is a new grant, so
- * an older token does not delegate under it. The compare is in seconds,
- * because `iat` is.
+ * The scopes that the consent of the user and the client gives at `iat`
+ * (`consentScopes`), or null. Null: no consent, a consent whose stored
+ * scopes do not hold `scopes`, or a consent given after `iat`. A consent
+ * given again later is a new grant, so an older token does not delegate
+ * under it. The compare is in seconds, because `iat` is.
+ *
+ * `scopes` is checked against the stored scopes, so a token that holds the
+ * string `delegate` of an app scope still stands for a grant of its own
+ * client (CR5). The answer gives `delegate` only with a `delegateAt` at or
+ * before `iat` (ruling T17-R1), and each grant for another client needs it
+ * there. This is the gate of the built-in `delegate`. A refresh serves the
+ * stored string with no read (ruling T19-R1), so this read is the control.
  */
-async function consentStands(
+async function consentGives(
   config: ResolvedConfig,
   userId: string,
   clientId: string,
   scopes: readonly string[],
   iat: Date,
-): Promise<boolean> {
+): Promise<string[] | null> {
   const row = await config.storage.findOne("oauthConsent", [
     { field: "userId", op: "eq", value: userId },
     { field: "clientId", op: "eq", value: clientId },
   ]);
-  return (
-    row !== null &&
-    scopes.every((s) => row.scopes.includes(s)) &&
-    Math.floor(row.createdAt.getTime() / 1000) <= Math.floor(iat.getTime() / 1000)
-  );
+  if (
+    row === null ||
+    !scopes.every((s) => row.scopes.includes(s)) ||
+    Math.floor(row.createdAt.getTime() / 1000) > Math.floor(iat.getTime() / 1000)
+  )
+    return null;
+  return consentScopes(config, row, iat);
 }
 
 /**
@@ -234,8 +244,10 @@ async function consentStands(
  * 2.2.2: `invalid_request`). The token resolves as at a resource. Then the
  * user stands at `iat`, as at the code exchange, and no SCIM deactivate
  * ended its access after the grant began. A user token needs the consent of
- * the user and the client, with its scopes, from at or before `iat`. A token
- * with `gid` needs that grant live, of this client and this user.
+ * the user and the client, with its scopes, from at or before `iat`. Its
+ * `scopes` are the scopes of the token that the consent gives: a `delegate`
+ * with no `delegateAt` is not one of them. A token with `gid` needs that
+ * grant live, of this client and this user.
  */
 async function subjectOf(
   config: ResolvedConfig,
@@ -254,8 +266,10 @@ async function subjectOf(
   if (!userStands(config, user, iat)) return null;
   if (p.gid === undefined) {
     if (await revokedFor(config, user, { createdAt: iat })) return null;
-    if (!(await consentStands(config, user.id, client.client.id, access.scopes, iat))) return null;
-    return { user, access, scopes: access.scopes, iat, sub: r.subject, parent: null, act: null };
+    const given = await consentGives(config, user.id, client.client.id, access.scopes, iat);
+    if (given === null) return null;
+    const scopes = access.scopes.filter((s) => given.includes(s));
+    return { user, access, scopes, iat, sub: r.subject, parent: null, act: null };
   }
   // The resolve read the grant of `gid` and found it live and in agreement with
   // the claims (plan 14a Task 8), so its row serves here with no second read.
@@ -395,15 +409,18 @@ async function standsAfterInsert(
     }
     return true;
   }
+  // A `delegateAt` never goes back to null: a consent loses it only by its
+  // delete, and a new row is newer than `iat`. So the consent read here needs
+  // no `delegate` term for a root of B: the read before the insert decided it.
   const stands =
     (await liveRoots(config, row.userId, row.rootClientId, now)) <= AGENT_ROOTS_MAX &&
-    (await consentStands(
+    (await consentGives(
       config,
       row.userId,
       row.rootClientId,
       subject.access.scopes,
       subject.iat,
-    )) &&
+    )) !== null &&
     (await config.storage.findOne("oauthClient", [
       { field: "id", op: "eq", value: row.clientId },
     ])) !== null &&
@@ -501,10 +518,11 @@ function keyHolds(
  * with no field asks the same grant. Then the subject's scopes must hold
  * `delegate` (`invalid_scope`, no read). B must be a row of `oauthClient` of
  * any kind (`invalid_request`). A client has no state of off: a deleted
- * client has no row. A root's subject passed `consentStands` with its scopes,
- * so the consent holds `delegate` with no second read. Below a grant, no
- * consent was read, so this reads the consent of the user and the root
- * client (`invalid_scope`). A revoke deletes that consent.
+ * client has no row. A root's subject scopes come from `consentGives`, so a
+ * `delegate` there has its `delegateAt` (ruling T17-R1) with no second read.
+ * Below a grant, no consent was read, so this reads the consent of the user
+ * and the root client, and it must give `delegate` with its date
+ * (`invalid_scope`). A revoke deletes that consent.
  */
 async function holderOf(
   config: ResolvedConfig,
@@ -519,17 +537,9 @@ async function holderOf(
   ]);
   if (row === null) return oauthFail("invalid_request");
   const { parent } = subject;
-  if (
-    parent !== null &&
-    !(await consentStands(
-      config,
-      subject.user.id,
-      parent.rootClientId,
-      [DELEGATE_SCOPE],
-      subject.iat,
-    ))
-  )
-    return oauthFail("invalid_scope");
+  if (parent === null) return oauthOk(row);
+  const given = await consentGives(config, subject.user.id, parent.rootClientId, [], subject.iat);
+  if (given === null || !given.includes(DELEGATE_SCOPE)) return oauthFail("invalid_scope");
   return oauthOk(row);
 }
 
@@ -550,8 +560,9 @@ async function holderOf(
  * tokens, its refresh row, and the `sub` of B. B must be a row of
  * `oauthClient` other than the caller. The grant needs `dpop_jkt` (R2), and
  * the scope `delegate` in the subject's scopes and in the user's consent to
- * the root client. A grant for the same client needs no `delegate`, because
- * it only narrows. The caller gets the tokens and gives them to B.
+ * the root client, with the `delegateAt` of that consent (ruling T17-R1). A
+ * grant for the same client needs no `delegate`, because it only narrows.
+ * The caller gets the tokens and gives them to B.
  *
  * Each answer emits one `agents.delegate`: `outcome` `success`, or `failure`
  * with the `code` of the refusal. `depth` is there once the subject is known.

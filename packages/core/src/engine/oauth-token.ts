@@ -243,6 +243,13 @@ export function familyRevoked(
  * none is left but `offline_access` (ruling 30 of plan 12e). That scope only
  * keeps the grant, so a token of it alone serves nothing. The client then
  * starts a new authorization.
+ *
+ * A row can hold `delegate` from an app scope of that name of the time of
+ * `agents: false`. This does not check `oauthConsent.delegateAt` (ruling
+ * T19-R1): the refresh reads no consent row, and the string is a consent
+ * that the user gave. The capability of `delegate` is a grant for another
+ * client, and its gate is the delegation (`consentGives` in
+ * `agent-delegate.ts`). That gate reads the consent row and needs the date.
  */
 export function servedGrantScopes(
   config: ResolvedConfig,
