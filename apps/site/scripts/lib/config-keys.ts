@@ -92,6 +92,7 @@ export const CONFIG_KEYS = {
     totp: true,
     jwtMint: true,
     oauth: true,
+    agents: true,
     operator: true,
     sso: true,
     scim: true,
@@ -377,6 +378,13 @@ export const CONFIG_KEYS = {
     cimd: true,
     initialAccessTokenHash: true,
   } satisfies Keys<NonNullable<OAuthConfig["registration"]>>,
+  agents: {
+    accessTtlMinutes: true,
+    maxDepth: true,
+    maxLifeHours: true,
+    dpop: true,
+    budget: true,
+  } satisfies Keys<Part<"agents">>,
   operator: {
     secretHash: true,
     secrets: true,

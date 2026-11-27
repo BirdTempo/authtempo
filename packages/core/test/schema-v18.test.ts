@@ -63,8 +63,8 @@ const valuesOf = (row: Record<string, unknown> | null, fields: readonly string[]
   fields.map((f) => row?.[f]);
 
 describe("schema version 18 (plan 13b)", () => {
-  it("version: is schema version 18", () => {
-    expect(SCHEMA_VERSION).toBe(18);
+  it("version: is schema version 18 or later", () => {
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(18);
   });
 
   it("audit column: an audit row with a null organizationId reads back null", async () => {

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CHALLENGE_RE, DPOP_JKT_RE, MAX_AGE_RE } from "../../engine/oauth-authorize.js";
 import { DEVICE_GRANT } from "../../engine/oauth-clients.js";
+import { EXCHANGE_GRANT } from "../../engine/oauth-grant-types.js";
 import type { RouteKey } from "../route-list.js";
 import { OkAnswer } from "./shapes.js";
 import type { RouteContract } from "./types.js";
@@ -20,15 +21,18 @@ const AuthMethod = z.enum(["none", "client_secret_basic", "client_secret_post", 
  * The registration of RFC 7591 section 2 and OIDC Registration section 2,
  * read by hand: `redirect_uris` is the one required key. An omitted
  * `token_endpoint_auth_method` is `none` (plan 12e, owner decision 4). The
- * grant types are the code, the refresh, and the device grant while
- * `oauth.device` is on. The one response type is `code`. The engine rules
+ * grant types are the code, the refresh, the device grant while
+ * `oauth.device` is on, and the exchange grant while `agents` is on (plan
+ * 14a). The one response type is `code`. The engine rules
  * on each value.
  */
 export const registerBody = z.object({
   redirect_uris: z.array(z.string()).min(1),
   client_name: z.string().min(1).max(80).optional(),
   token_endpoint_auth_method: AuthMethod.optional(),
-  grant_types: z.array(z.enum(["authorization_code", "refresh_token", DEVICE_GRANT])).optional(),
+  grant_types: z
+    .array(z.enum(["authorization_code", "refresh_token", DEVICE_GRANT, EXCHANGE_GRANT]))
+    .optional(),
   response_types: z.array(z.literal("code")).optional(),
   jwks: ClientKeySet.optional(),
   jwks_uri: z.string().optional(),

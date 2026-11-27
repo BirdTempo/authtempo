@@ -141,6 +141,7 @@ describe("sweepExpired", () => {
         usedAt: null,
         parentId: null,
         dpopJkt: null,
+        grantId: null,
         createdAt: now,
         updatedAt: now,
       });

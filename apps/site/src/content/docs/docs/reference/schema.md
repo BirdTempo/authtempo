@@ -13,7 +13,7 @@ sources:
 
 **For:** an operator who deploys a new core, or a developer who reads the tables.
 
-**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 18 needs the migrations up to `0018_schema_v18`.
+**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 19 needs the migrations up to `0019_schema_v19`.
 
 ## Before you start
 
@@ -41,8 +41,9 @@ sources:
 | 16 | `0016_schema_v16` | No table. It adds `proved` to `ta_session`. It is true when the session came after the proof of its address. It is also true when the user has no address and is not anonymous. Core sets it once, at the creation of the session. Only the confirm of a change of address changes it later, to true on the session it keeps. A fill sets it from the user of each live session (plan 12p). |
 | 17 | `0017_schema_v17` | `ta_sso_setup_link`, `ta_sso_test_run`, `ta_sso_setup_session`. It also adds `draft`, `version`, and `setup_link_id` to `ta_sso_connection`, `pending` and `setup_link_id` to `ta_scim_token`, and `setup_link_id` to `ta_sso_domain`. This is the schema of the setup link. |
 | 18 | `0018_schema_v18` | No table. It adds `organization_id` to `ta_operator_audit`, the status and expiry columns to `ta_sso_connection`, and `expiry_stage` and `expiry_notice_at` to `ta_scim_token` and `ta_sso_setup_link`. This is the schema of the organization audit and the expiry notices. |
+| 19 | `0019_schema_v19` | `ta_agent_grant`. It also adds `grant_id` to `ta_oauth_token`, with an index. This is the schema of the agent grants (plan 14a). |
 
-`SCHEMA_VERSION` of `@authtempo/core` is 18.
+`SCHEMA_VERSION` of `@authtempo/core` is 19.
 
 Version 9 adds `secret_version` to `ta_totp`, `ta_second_factor`, `ta_verification`, and `ta_jwk` (plan 12b). Its migration is `0009_schema_v9` in both adapters and `0006_compat_schema_v9` in the compatibility package. Every row of today reads as version 1. A Worker at version 8 that still runs after the migration writes the default 1. That is correct while the app has one secret: add a second secret version only after every Worker runs core at version 9.
 

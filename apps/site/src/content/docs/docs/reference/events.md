@@ -236,7 +236,7 @@ An enum field takes only the values of its list. A long list names its count and
 | `jwt.mint.outcome` | `success`, `failure` |
 | `jwt.key_retire.why` | `rotate`, `timer`, `alg`, `unopened` |
 | `oauth.authorize.outcome` | `success`, `failure` |
-| `oauth.token.grant` | `authorization_code`, `refresh_token`, `client_credentials`, `urn:ietf:params:oauth:grant-type:device_code` |
+| `oauth.token.grant` | `authorization_code`, `refresh_token`, `client_credentials`, `urn:ietf:params:oauth:grant-type:device_code`, `urn:ietf:params:oauth:grant-type:token-exchange` |
 | `oauth.token.outcome` | `success`, `failure` |
 | `oauth.revoke.outcome` | `success`, `failure` |
 | `oauth.client_register.outcome` | `success`, `failure` |

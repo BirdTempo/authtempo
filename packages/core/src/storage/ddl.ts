@@ -1,4 +1,11 @@
-import { type FieldType, type ModelName, SCHEMA_VERSION, schema } from "../schema.js";
+import {
+  AGENT_DEPTH_MAX,
+  AGENT_GRANT_PREFIX,
+  type FieldType,
+  type ModelName,
+  SCHEMA_VERSION,
+  schema,
+} from "../schema.js";
 import {
   AUX_TABLES,
   type AuxTable,
@@ -213,6 +220,19 @@ export const MYSQL_STRINGS: Readonly<Record<string, MysqlString>> = {
   "ssoSetupSession.id": ascii(64, ROW_ID),
   "ssoSetupSession.tokenHash": ascii(64, HASH),
   "ssoSetupSession.linkId": ascii(64, ROW_ID),
+  // Schema version 19 (plan 14a): the agent grants, and the grant of a refresh family.
+  "agentGrant.id": ascii(64, `ag_ and ${NEW_ID}`),
+  "agentGrant.rootId": ascii(64, `the id of the root grant: ag_ and ${NEW_ID}`),
+  "agentGrant.parentId": ascii(64, `the id of the parent grant: ag_ and ${NEW_ID}`),
+  // One part of a path is ag_, the 26 characters of newId, and a slash.
+  "agentGrant.path": ascii(
+    AGENT_DEPTH_MAX * (AGENT_GRANT_PREFIX.length + 26 + 1),
+    "each grant id from the root, each followed by a slash: agents.maxDepth is at most AGENT_DEPTH_MAX (5), and one part has 30 characters",
+  ),
+  "agentGrant.userId": ascii(64, ROW_ID),
+  "agentGrant.clientId": ascii(2048, CLIENT_ID),
+  "agentGrant.rootClientId": ascii(2048, CLIENT_ID),
+  "oauthToken.grantId": ascii(64, `the id of the agent grant: ag_ and ${NEW_ID}`),
 };
 
 function fieldType(model: ModelName, field: string): FieldType {

@@ -5,6 +5,7 @@ import { decodeJws } from "../primitives/jwk.js";
 import { base32Decode, totpCode } from "../primitives/totp.js";
 import type { Result } from "../result.js";
 import type {
+  AgentGrantRow,
   ApiTokenRow,
   IdentityRow,
   JwkRow,
@@ -1176,6 +1177,8 @@ export function runAdapterConformance(
         usedAt: null,
         parentId: null,
         dpopJkt: null,
+        // Plan 14a: a grant of a consent has no agent grant.
+        grantId: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -1280,6 +1283,7 @@ export function runAdapterConformance(
         usedAt: null,
         parentId: "t1",
         dpopJkt: "jkt1",
+        grantId: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -3740,6 +3744,106 @@ export function runAdapterConformance(
             { field: "draft", op: "eq", value: true },
           ]),
         ).toMatchObject([{ id: "c1", version: 2 }]);
+      });
+    });
+
+    describe("agent grants (schema version 19, plan 14a)", () => {
+      const at = new Date("2026-11-27T00:00:00.000Z");
+      const later = new Date(at.getTime() + 24 * 3_600_000);
+      const byId = (id: string) => [{ field: "id" as const, op: "eq" as const, value: id }];
+      const root: AgentGrantRow = {
+        id: "ag_R",
+        rootId: "ag_R",
+        parentId: null,
+        path: "ag_R/",
+        depth: 1,
+        userId: "u1",
+        clientId: "cl_1",
+        rootClientId: "cl_1",
+        agentName: "sorter",
+        purpose: "sort mail",
+        scopes: ["read", "write"],
+        resource: "https://api.example.com/mcp",
+        expiresAt: later,
+        endedAt: null,
+        endReason: null,
+        endedBy: null,
+        dpopJkt: null,
+        unitsTotal: 100,
+        unitsLeft: 100,
+        perMinute: 10,
+        children: 1,
+        createdAt: at,
+        updatedAt: at,
+      };
+      // A child for another client, bound to a key, with no budget.
+      const child: AgentGrantRow = {
+        ...root,
+        id: "ag_C",
+        parentId: "ag_R",
+        path: "ag_R/ag_C/",
+        depth: 2,
+        clientId: "cl_2",
+        scopes: ["read"],
+        dpopJkt: "jkt1",
+        unitsTotal: null,
+        unitsLeft: null,
+        perMinute: null,
+        children: 0,
+      };
+      // A root whose id starts with the id of the first root: the slash keeps the trees apart.
+      const other: AgentGrantRow = { ...root, id: "ag_RX", rootId: "ag_RX", path: "ag_RX/" };
+
+      it("round-trips a root and a child with every field, and a refresh row with its grant", async () => {
+        await db.create("agentGrant", root);
+        await db.create("agentGrant", child);
+        expect(await db.findOne("agentGrant", byId("ag_R"))).toEqual(root);
+        expect(await db.findOne("agentGrant", byId("ag_C"))).toEqual(child);
+        const token: OAuthTokenRow = {
+          id: "t1",
+          tokenHash: "h1",
+          familyId: "f1",
+          userId: "u1",
+          clientId: "cl_2",
+          scopes: ["read"],
+          resource: "https://api.example.com/mcp",
+          expiresAt: later,
+          usedAt: null,
+          parentId: null,
+          dpopJkt: "jkt1",
+          grantId: "ag_C",
+          createdAt: at,
+          updatedAt: at,
+        };
+        await db.create("oauthToken", token);
+        expect(
+          await db.findMany("oauthToken", [{ field: "grantId", op: "eq", value: "ag_C" }]),
+        ).toEqual([token]);
+      });
+
+      it("refuses a second grant with one path", async () => {
+        await db.create("agentGrant", root);
+        await expect(db.create("agentGrant", { ...root, id: "ag_S" })).rejects.toMatchObject({
+          code: "unique_violation",
+          fields: ["path"],
+        });
+        expect(await db.findMany("agentGrant", [])).toHaveLength(1);
+      });
+
+      it("ends one subtree with one update, and ends it once", async () => {
+        await db.create("agentGrant", root);
+        await db.create("agentGrant", child);
+        await db.create("agentGrant", other);
+        const end = [
+          { field: "rootId" as const, op: "eq" as const, value: "ag_R" },
+          { field: "path" as const, op: "startsWith" as const, value: "ag_R/" },
+          { field: "endedAt" as const, op: "eq" as const, value: null },
+        ];
+        const ended = { endedAt: later, endReason: "user" as const, endedBy: "u1" };
+        expect(await db.update("agentGrant", end, ended)).toBe(2);
+        expect(await db.update("agentGrant", end, ended)).toBe(0);
+        expect(await db.findOne("agentGrant", byId("ag_C"))).toEqual({ ...child, ...ended });
+        expect(await db.findOne("agentGrant", byId("ag_RX"))).toEqual(other);
       });
     });
   });

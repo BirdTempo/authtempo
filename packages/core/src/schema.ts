@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 18;
+export const SCHEMA_VERSION = 19;
 
 export interface BaseRow {
   id: string;
@@ -545,6 +545,98 @@ export interface OAuthTokenRow extends BaseRow {
   parentId: string | null;
   /** The JWK thumbprint of a public client's DPoP key (plan 12e, RFC 9449 section 5). Null: no binding. */
   dpopJkt: string | null;
+  /**
+   * The agent grant of this family (plan 14a). Null: a grant of a user's
+   * consent, or a row from before schema version 19. No migration fills it.
+   */
+  grantId: string | null;
+}
+
+/** The prefix of an agent grant id: `ag_` and the id of `newId` (plan 14a). */
+export const AGENT_GRANT_PREFIX = "ag_";
+/** The reasons that end an agent grant and each grant below it (plan 14a, rulings R6 and R19). */
+export const AGENT_END_REASONS = [
+  "holder",
+  "user",
+  "consent",
+  "ban",
+  "deprovision",
+  "operator",
+  "reset",
+  "reuse",
+] as const;
+export type AgentEndReason = (typeof AGENT_END_REASONS)[number];
+/**
+ * The top of `agents.maxDepth`. The MySQL width of `agentGrant.path` reads
+ * it (storage/ddl.ts), so a deeper tree needs a new schema version.
+ */
+export const AGENT_DEPTH_MAX = 5;
+/** The delegations that one grant makes in its life (ruling R15: no measurement yet). */
+export const AGENT_CHILDREN_MAX = 20;
+/** The live root grants of one user for one client (ruling R15). */
+export const AGENT_ROOTS_MAX = 100;
+/** The days that the sweep keeps a grant after its end or its expiry (ruling R15). */
+export const AGENT_GRANT_KEEP_DAYS = 30;
+/** The most rows of one tree view. */
+export const AGENT_TREE_LIST_MAX = 200;
+/** The longest `purpose` of a grant, in characters. */
+export const AGENT_PURPOSE_MAX = 200;
+/** The longest `agentName` of a grant, in characters. */
+export const AGENT_NAME_MAX = 80;
+/** The longest tool name of a use check, in characters. */
+export const AGENT_TOOL_MAX = 128;
+/** The effects of one tool call at the use check (plan 14a, ruling R10). */
+export const USE_EFFECTS = ["read", "write"] as const;
+export type UseEffect = (typeof USE_EFFECTS)[number];
+/** The reasons of a deny at the use check (plan 14a, ruling R13 adds `invalid_token`). */
+export const USE_DENY_REASONS = [
+  "invalid_token",
+  "grant_ended",
+  "budget_exhausted",
+  "rate_limited",
+] as const;
+export type UseDenyReason = (typeof USE_DENY_REASONS)[number];
+
+/**
+ * One agent grant (plan 14a): a part of a user's OAuth access that a client
+ * gives to an agent. The grants of one consent make a tree. `path` holds
+ * each id from the root to this row, each followed by `/`, so `ag_A/` never
+ * matches `ag_AB/`. A grant never has more than its parent.
+ */
+export interface AgentGrantRow extends BaseRow {
+  /** The id of the root of the tree. The root holds its own id. */
+  rootId: string;
+  /** The grant that made this one. Null: a root. */
+  parentId: string | null;
+  path: string;
+  /** 1 for a root. A child is one more than its parent, at most `agents.maxDepth`. */
+  depth: number;
+  userId: string;
+  /** The client that holds this grant. */
+  clientId: string;
+  /** The client of the user's consent that the tree hangs on. */
+  rootClientId: string;
+  agentName: string;
+  purpose: string;
+  scopes: string[];
+  /** The resource indicator (RFC 8707) of the grant. */
+  resource: string;
+  expiresAt: Date;
+  /** Set once by the end of the grant or of a grant above it. Null: live. */
+  endedAt: Date | null;
+  endReason: AgentEndReason | null;
+  /** The id of the user or the client that ended the grant. Null: an end of core. */
+  endedBy: string | null;
+  /** The JWK thumbprint of the key that the grant binds to. Null: no binding. */
+  dpopJkt: string | null;
+  /** The units of the budget at the start. Null: no budget. */
+  unitsTotal: number | null;
+  /** The units that stay. Null: no budget. */
+  unitsLeft: number | null;
+  /** The most uses in one minute. Null: no cap. */
+  perMinute: number | null;
+  /** The count of the delegations of this grant. It never goes down. */
+  children: number;
 }
 
 /**
@@ -1038,6 +1130,7 @@ export interface Models {
   ssoSetupLink: SsoSetupLinkRow;
   ssoTestRun: SsoTestRunRow;
   ssoSetupSession: SsoSetupSessionRow;
+  agentGrant: AgentGrantRow;
 }
 
 export type ModelName = keyof Models;
@@ -1323,11 +1416,14 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
       usedAt: { type: "date", nullable: true },
       parentId: { type: "string", nullable: true },
       dpopJkt: { type: "string", nullable: true },
+      // Plan 14a. Null for a grant of a consent and for each row from before version 19.
+      grantId: { type: "string", nullable: true },
     },
     unique: [["tokenHash"]],
     // clientId: the sweep looks up the refresh tokens of one client.
     // parentId: the reuse window finds the child of a spent row (plan 12e).
-    indexes: [["userId"], ["familyId"], ["clientId"], ["parentId"]],
+    // grantId: the end of a tree finds the refresh rows of each grant (plan 14a).
+    indexes: [["userId"], ["familyId"], ["clientId"], ["parentId"], ["grantId"]],
   },
   // plan 12e: one row per device grant. The table holds the hashes, never the codes.
   oauthDevice: {
@@ -1677,5 +1773,38 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
     },
     unique: [["tokenHash"]],
     indexes: [["linkId"]],
+  },
+  // One agent grant (plan 14a). Its userId field makes it a user child model, so the account
+  // delete removes it. No field has a default: core writes every field on each insert.
+  agentGrant: {
+    fields: {
+      ...base,
+      rootId: { type: "string" },
+      parentId: { type: "string", nullable: true },
+      path: { type: "string" },
+      depth: { type: "integer" },
+      userId: { type: "string" },
+      clientId: { type: "string" },
+      rootClientId: { type: "string" },
+      agentName: { type: "string" },
+      purpose: { type: "string" },
+      scopes: { type: "json" },
+      resource: { type: "string" },
+      expiresAt: { type: "date" },
+      endedAt: { type: "date", nullable: true },
+      endReason: { type: "string", nullable: true },
+      endedBy: { type: "string", nullable: true },
+      dpopJkt: { type: "string", nullable: true },
+      unitsTotal: { type: "integer", nullable: true },
+      unitsLeft: { type: "integer", nullable: true },
+      perMinute: { type: "integer", nullable: true },
+      children: { type: "integer" },
+    },
+    // One path per grant: the path is the key of a subtree.
+    unique: [["path"]],
+    // rootId: each end of a subtree, because startsWith on path uses no index. parentId: the
+    // children of one grant. userId and rootClientId: the live roots of one user for one client.
+    // clientId: the client delete. expiresAt: the sweep.
+    indexes: [["rootId"], ["parentId"], ["userId", "rootClientId"], ["clientId"], ["expiresAt"]],
   },
 };

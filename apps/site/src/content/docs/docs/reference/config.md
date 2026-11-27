@@ -54,6 +54,7 @@ The keys of `createAuth(config)`. `baseURL`, `trustedOrigins`, `storage`, and `m
 | `totp` | object or `false` | on when `password` is set | `false` removes the routes and `api.totp`. Without `password`, set an object to turn the factor on: the setup then takes an email code. An object with neither `password` nor `emailOtp` is refused. |
 | `jwtMint` | object or `false` | on | `false` removes `/jwks`, `/token`, `/token/live`, and `api.jwt`. The OAuth provider needs it. |
 | `oauth` | object or `false` | off | On when `resources` is set. Refused without `jwtMint`. |
+| `agents` | object or `false` | on when `oauth` is on | The agent grants. `false` removes them. An object with `oauth` off is refused. |
 | `operator` | object or `false` | off | Turns on `GET /operator/secrets/status`, `POST /operator/secrets/rewrap`, `GET /operator/info`, and `POST /operator/keys/rotate`. `keys/rotate` needs `jwtMint`. Set `operator.secretHash` or `operator.secrets`, not both. |
 | `openapi` | `boolean` | `false` | Serves `GET <basePath>/openapi.json`, the OpenAPI document of the routes that the config turns on. |
 | `hooks` | object | no hook | The groups `organization`, `session`, `user`, `identity`, `operator`, `sso`, `scim`, `anonymous`, and `request`. Any other group is refused. |
@@ -344,6 +345,18 @@ Another key of `oauth` is refused.
 | `oauth.registration.dynamic` | boolean | false | Serves `POST /oauth/register` of RFC 7591. Off by default since plan 12e: MCP 2026-07-28 calls dynamic registration deprecated. |
 | `oauth.registration.initialAccessTokenHash` | string | none | The SHA-256 of an initial access token, as 64 lowercase hex characters. While it is set, `POST /oauth/register` needs `Authorization: Bearer <token>`, and a miss answers 401 `invalid_token`. Core stores the hash and never the token. With `dynamic` off, the config throws: no route reads the token. |
 | `oauth.registration.cimd` | boolean | true | Accepts a client id that is the https URL of its metadata document. |
+
+## Agent grants
+
+Another key of `agents` is refused. While `agents` is on, a client of `api.oauth.clients` or of `POST /oauth/register` can take the token exchange grant of RFC 8693. A client metadata document cannot take it.
+
+| Key | Type | Default | Rule |
+| --- | --- | --- | --- |
+| `agents.accessTtlMinutes` | number | 5 | An integer from 1 to 15. The life of an access token of an agent grant. |
+| `agents.maxDepth` | number | 3 | An integer from 1 to 5. The most levels of one tree of grants. A root is level 1. |
+| `agents.maxLifeHours` | number | 24 | An integer from 1 to 720. The longest life of one grant. |
+| `agents.dpop` | `"required"` \| `"when-offered"` | `"when-offered"` | `"required"`: each delegation needs a DPoP key. `"when-offered"`: a grant binds to the key of a proof that comes. |
+| `agents.budget` | boolean | true | True: a grant can hold a budget of units. |
 
 ## Operator
 

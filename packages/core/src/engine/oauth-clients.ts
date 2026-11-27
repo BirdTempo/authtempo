@@ -13,7 +13,12 @@ import type { ClientAuthMethod, OAuthClientRow } from "../schema.js";
 import { StorageError } from "../storage/port.js";
 import { newClientSecret } from "./oauth-client-secret.js";
 import { deleteFamilies, endFamilies, familyEnds } from "./oauth-family.js";
-import { CREDENTIALS_GRANT, DEVICE_GRANT, GRANT_TYPES } from "./oauth-grant-types.js";
+import {
+  CREDENTIALS_GRANT,
+  DEVICE_GRANT,
+  EXCHANGE_GRANT,
+  GRANT_TYPES,
+} from "./oauth-grant-types.js";
 import {
   CIMD_MAX_BYTES,
   CIMD_TYPES,
@@ -396,7 +401,11 @@ function readClientMetadata(
   }
   const absent = (v: unknown) => v === undefined || v === null;
   const served = oauth.device !== null ? [...GRANT_TYPES, DEVICE_GRANT] : GRANT_TYPES;
-  const allowedGrants = source === "create" ? [...served, ...CREATE_ONLY_GRANT_TYPES] : served;
+  // Plan 14a: a registration and api.oauth.clients take the exchange grant while agents is on.
+  // A document never claims it (ruling R20), so `served` alone, for a document, leaves it out.
+  const delegates = config.agents !== null ? [...served, EXCHANGE_GRANT] : served;
+  const allowedGrants =
+    source === "create" ? [...delegates, ...CREATE_ONLY_GRANT_TYPES] : delegates;
   let grantTypes: string[] | null;
   // A null list reads as an absent one, at every source (ruling 26 of plan 12e).
   if (absent(m.grant_types)) grantTypes = [...GRANT_TYPES];

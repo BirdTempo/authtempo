@@ -266,6 +266,8 @@ async function writeRefresh(
     // of its proof. A confidential client's stays unbound: the client auth at
     // each refresh already ties it to the client.
     dpopJkt: g.bindRefresh && g.dpop !== null ? g.dpop.jkt : null,
+    // A grant of a consent has no agent grant (plan 14a). The delegation writes its own rows.
+    grantId: null,
     createdAt: now,
     updatedAt: now,
   });
