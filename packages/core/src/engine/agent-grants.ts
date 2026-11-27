@@ -118,25 +118,32 @@ export interface HeldEnd {
 /**
  * Ends each live row that the client holds and each row below it (rulings
  * T10-R4 and T10-R6, step 2). A loop: one read of a page of the live rows of
- * the client (`clientId` eq, `endedAt` eq null, the index `[clientId]`), then
- * one `endGrants` update for each top of the page (a top below another top
- * goes with that top), then the next read. The loop ends at an empty page.
- * No call opens a transaction, so each update commits alone.
+ * the client (`clientId` eq, `endedAt` eq null, `expiresAt` after `end.at`,
+ * the index `[clientId]`), then one `endGrants` update for each top of the
+ * page (a top below another top goes with that top), then the next read.
+ * The loop ends at an empty page. No call opens a transaction, so each
+ * update commits alone. An expired row is not read: a child never expires
+ * after its parent, so no live row is below it (review R3-M3).
  *
  * Each row of a page ends in the updates of its page, so no later read finds
  * it again, and each page makes progress. A call that D1 stops at its query
  * limit keeps each subtree that it ended, and a later call reads only the
  * rows left. The D1 statements: 1 for each read and 1 for each top. With
  * `maxCalls`, the loop stops before a call that does not fit, with `done`
- * false. Do not call it inside a transaction.
+ * false. `committed` gets the count of each page that ended rows, also of a
+ * page that a stop or `maxCalls` cut short, so the caller can emit it at
+ * once (review R3-M2). Do not call it inside a transaction.
  */
 export async function endHeldOf(
   storage: StorageAdapter,
   where: { clientId: string },
   end: { reason: AgentEndReason; at: Date },
-  opts: { maxCalls?: number } = {},
+  opts: { maxCalls?: number; committed?: (count: number) => void } = {},
 ): Promise<HeldEnd> {
   const max = opts.maxCalls ?? Number.POSITIVE_INFINITY;
+  const committed = (n: number) => {
+    if (n > 0) opts.committed?.(n);
+  };
   let count = 0;
   let calls = 0;
   for (;;) {
@@ -147,19 +154,26 @@ export async function endHeldOf(
       [
         { field: "clientId", op: "eq", value: where.clientId },
         { field: "endedAt", op: "eq", value: null },
+        { field: "expiresAt", op: "gt", value: end.at },
       ],
       { sort: { field: "id", dir: "asc", notNull: true }, limit: AGENT_DELETE_PAGE },
     );
     if (page.length === 0) return { count, calls, done: true };
-    for (const top of outerTops(page)) {
-      if (calls + 1 > max) return { count, calls, done: false };
-      calls++;
-      count += await endGrants(
-        storage,
-        { rootId: top.rootId, path: top.path },
-        { ...end, by: null },
-      );
+    let pageCount = 0;
+    try {
+      for (const top of outerTops(page)) {
+        if (calls + 1 > max) return { count: count + pageCount, calls, done: false };
+        calls++;
+        pageCount += await endGrants(
+          storage,
+          { rootId: top.rootId, path: top.path },
+          { ...end, by: null },
+        );
+      }
+    } finally {
+      committed(pageCount);
     }
+    count += pageCount;
   }
 }
 
@@ -169,15 +183,18 @@ export async function endHeldOf(
  * no bound. Each statement commits alone, so a stopped call keeps what it
  * ended and a later call goes on. No update by `clientId` alone: each live
  * row of the client is in a tree of the client, or a held row of step 2
- * (ruling T10-R6 item 3). Do not call it inside a transaction.
+ * (ruling T10-R6 item 3). `committed` gets the count of each committed step
+ * that ended rows. Do not call it inside a transaction.
  */
 export async function endGrantsOfClient(
   storage: StorageAdapter,
   where: { clientId: string },
   end: { reason: AgentEndReason; at: Date },
+  committed?: (count: number) => void,
 ): Promise<number> {
   const trees = await endTreesOfClient(storage, where, end);
-  return trees + (await endHeldOf(storage, where, end)).count;
+  if (trees > 0) committed?.(trees);
+  return trees + (await endHeldOf(storage, where, end, committed ? { committed } : {})).count;
 }
 
 /** The tops that no other top holds: a top below another top goes with that top. */

@@ -226,9 +226,10 @@ const FIXED_END_CALLS = 5;
  * grant of the client first, with `agents` on or off (T10-R5): the update of
  * the trees of the client, then the held loop (`endHeldOf`), each update
  * alone. Only when the loop is done, one transaction deletes the client row
- * and ends the trees again, and after the commit both run again (R18). One
- * `agents.end` holds the count. It deletes no grant row: the grant step of
- * the sweep removes the ended rows later (`sweepAgentGrants`).
+ * and ends the trees again, and after the commit both run again (R18). Each
+ * committed step that ended rows emits one `agents.end` at once (review
+ * R3-M2). It deletes no grant row: the grant step of the sweep removes the
+ * ended rows later (`sweepAgentGrants`).
  *
  * A loop that does not fit the calls left keeps what it ended (T10-R6). When
  * it made progress, the client stays idle and the step stops: the next sweep
@@ -236,7 +237,9 @@ const FIXED_END_CALLS = 5;
  * client does, out of the idle set for 90 days, so it cannot stop the step of
  * each later sweep. After the 90 days the grants have run out (at most 720
  * hours of `agents.maxLifeHours`), so the plain delete takes such a client
- * then. No client row goes with a live grant.
+ * then. No client row goes with a live grant. Ruling T10-R7: on D1 with the
+ * default sweep budget, the sweep keeps an idle client that holds live grant
+ * rows until its grants are not live, and no share of another step changes.
  * Exported for the tests of the end, which give it the room that a whole
  * sweep seldom leaves.
  */
@@ -318,13 +321,15 @@ export async function sweepClients(
     }
     const end = { reason: "operator" as const, at: now };
     const byId = { clientId: c.id };
-    let ended = await endTreesOfClient(storage, byId, end);
+    // One `agents.end` for each committed step that ended rows, at once (review R3-M2).
+    const emit = (count: number) => {
+      if (count > 0) config.observe.emit({ name: "agents.end", reason: "operator", count });
+    };
+    emit(await endTreesOfClient(storage, byId, end));
     meter.step(1);
-    const held = await endHeldOf(storage, byId, end, { maxCalls: room });
+    const held = await endHeldOf(storage, byId, end, { maxCalls: room, committed: emit });
     meter.step(held.calls);
-    ended += held.count;
     if (!held.done) {
-      if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
       // Progress: the next sweep reads this client again and goes on. No progress: a keep.
       if (held.count > 0) break;
       await keep();
@@ -336,18 +341,17 @@ export async function sweepClients(
       return { gone, ended: gone > 0 ? await endTreesOfClient(tx, byId, end) : 0 };
     });
     n += done.gone;
-    ended += done.ended;
+    emit(done.ended);
     // The second run (R18): a grant that a request of the client inserted during the
     // transaction. Its held loop gets the calls that are left: a race row past them hangs
     // on the gone client row, and its delegation reads the client again (CR1).
     if (done.gone > 0) {
-      ended += await endTreesOfClient(storage, byId, end);
-      const late = await endHeldOf(storage, byId, end, {
+      emit(await endTreesOfClient(storage, byId, end));
+      await endHeldOf(storage, byId, end, {
         maxCalls: Math.max(1, limit - meter.used),
+        committed: emit,
       });
-      ended += late.count;
     }
-    if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
   }
   return n;
 }

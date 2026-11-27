@@ -267,12 +267,13 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
       { field: "endedAt", op: "eq", value: null },
     ],
   ];
-  // The live rows that the client holds, by the index [clientId] (T10-R6).
+  // The live rows that the client holds, by the index [clientId] (T10-R6, R3-M3).
   const heldRead = [
     "findMany",
     [
       { field: "clientId", op: "eq", value: "cl_C" },
       { field: "endedAt", op: "eq", value: null },
+      { field: "expiresAt", op: "gt", value: at },
     ],
   ];
 
@@ -353,6 +354,19 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
         { field: "endedAt", op: "eq", value: null },
       ]),
     ).toEqual([]);
+  });
+
+  it("R3-M3: the held read leaves an expired row that no end met: no update for it", async () => {
+    const memory = createMemoryAdapter();
+    const er = grant("ag_ER", null, { clientId: "cl_E" });
+    const live = grant("ag_S1", er, { clientId: "cl_C" });
+    const old = grant("ag_S2", er, { clientId: "cl_C", expiresAt: new Date(at.getTime() - 1) });
+    await seed(memory, [er, live, old]);
+    const { storage, calls } = recording(memory);
+    const done = await endHeldOf(storage, { clientId: "cl_C" }, { reason: "operator", at });
+    expect(done).toEqual({ count: 1, calls: 3, done: true });
+    expect(calls.filter((c) => c.method === "update")).toHaveLength(1);
+    expect(await read(memory, "ag_S2")).toEqual(old);
   });
 
   it("endHeldOf with maxCalls: stops at its room, keeps what it ended, and a later call reads only the rows left", async () => {

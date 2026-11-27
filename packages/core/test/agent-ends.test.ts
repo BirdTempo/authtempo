@@ -814,8 +814,12 @@ describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
     expect(
       await s.h.storage.findMany("oauthClient", [{ field: "id", op: "eq", value: s.c.id }]),
     ).toEqual([]);
-    // The fixed end (T10-R1): the 3 rows of the C trees and the subtree of C below the D root.
-    expect(await s.h.ends()).toMatchObject([{ reason: "operator", count: 4 }]);
+    // The end before the transaction: the 3 rows of the C trees in the tree update, then the
+    // subtree of C below the D root in the held page, one event each (review R3-M2).
+    expect(await s.h.ends()).toMatchObject([
+      { reason: "operator", count: 3 },
+      { reason: "operator", count: 1 },
+    ]);
   });
 
   /**
@@ -961,10 +965,11 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
   /**
    * The `agentGrant` calls of each end for a user with no grant: one end in
    * the transaction and one after the commit. The client delete ends the
-   * trees of the client in 1 update, and its held loop reads one empty page
-   * (T10-R1, T10-R6). Then its page loop reads by `rootClientId` and then by
-   * `clientId` and finds no row (CR19, I2). With `agents: false` each end
-   * makes the same calls (ruling T10-R5).
+   * trees of the client in 1 update and reads one empty held page before its
+   * transaction, updates the trees again in it, and reads one empty held page
+   * after it (T10-R1, T10-R6, R3-M1). Then its page loop reads by
+   * `rootClientId` and then by `clientId` and finds no row (CR19, I2). With
+   * `agents: false` each end makes the same calls (ruling T10-R5).
    */
   const ZERO_GRANT_CALLS: Record<string, string[]> = {
     consent: ["update:agentGrant", "update:agentGrant"],
@@ -976,6 +981,8 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
     "end sessions": ["update:agentGrant", "update:agentGrant"],
     "user reuse": ["update:agentGrant", "update:agentGrant"],
     "client delete": [
+      "update:agentGrant",
+      "findMany:agentGrant",
       "update:agentGrant",
       "findMany:agentGrant",
       "findMany:agentGrant",
@@ -1468,7 +1475,51 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
     expect((await grantOf(s.h.storage, (rival as AgentGrantRow | null)?.id ?? "")).endReason).toBe(
       "operator",
     );
-    expect(await s.h.ends()).toMatchObject([{ reason: "operator", count: 2 }]);
+    // One event for each committed step: the tree update first, then the second run (R3-M2).
+    expect(await s.h.ends()).toMatchObject([
+      { reason: "operator", count: 1 },
+      { reason: "operator", count: 1 },
+    ]);
+  });
+
+  it("M2: the held part of the second run of the sweep ends a held row that commits after its transaction", async () => {
+    const s = await scene({}, false);
+    const { b } = await idleOwner(s);
+    const dRoot = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: s.d.id,
+      refresh: false,
+    });
+    let rival: AgentGrantRow | null = null;
+    s.h.meter.afterTreeCommit = async () => {
+      rival = await seedGrant(s.h.storage, s.h.clock.now(), {
+        parent: dRoot,
+        userId: s.u.user.id,
+        clientId: b,
+        refresh: false,
+      });
+    };
+    const storage = s.h.config.storage;
+    expect(await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 50)).toBe(
+      1,
+    );
+    expect((await grantOf(s.h.storage, (rival as AgentGrantRow | null)?.id ?? "")).endReason).toBe(
+      "operator",
+    );
+    expect((await grantOf(s.h.storage, dRoot.id)).endReason).toBeNull();
+  });
+
+  it("T10-R6: a held loop with room that ends nothing keeps the client, out of the idle set", async () => {
+    const s = await scene();
+    const { b, rows } = await idleHolder(s);
+    const storage = s.h.config.storage;
+    // On the memory store the held loop gets limit - 11 calls: 1 here, the read only.
+    const n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 12);
+    expect(n).toBe(0);
+    const row = await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]);
+    expect(row?.lastSeenAt).toEqual(s.h.clock.now());
+    for (const r of rows) expect((await grantOf(s.h.storage, r.id)).endReason).toBeNull();
   });
 
   it("T10-R2: an idle client with no grant row goes with the plain delete, 5 calls", async () => {
@@ -1734,6 +1785,75 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     ).toEqual([]);
     expect((await grantOf(h.storage, dRoot.id)).endReason).toBeNull();
   });
+
+  /** Client C with one root of its own and `n` subtrees below a D root, in the order of their ids, and a row of a third client below the last. */
+  async function heldWorld(n: number) {
+    const h = await world();
+    const c = await clientOf(h, "Mail app");
+    const d = await clientOf(h, "Files app");
+    const u = await signedIn(h);
+    const at = { userId: u.user.id, refresh: false as const };
+    const dRoot = await seedGrant(h.storage, h.clock.now(), {
+      ...at,
+      parent: null,
+      clientId: d.id,
+    });
+    await seedGrant(h.storage, h.clock.now(), { ...at, parent: null, clientId: c.id });
+    let last: AgentGrantRow = dRoot;
+    for (let i = 0; i < n; i++) {
+      h.clock.advance(1);
+      last = await seedGrant(h.storage, h.clock.now(), { ...at, parent: dRoot, clientId: c.id });
+    }
+    await seedGrant(h.storage, h.clock.now(), { ...at, parent: last, clientId: "cl_third" });
+    const live = async () =>
+      (
+        await h.storage.findMany("agentGrant", [
+          { field: "clientId", op: "in", value: [c.id, "cl_third"] },
+          { field: "endedAt", op: "eq", value: null },
+        ])
+      ).length;
+    const clientLeft = async () =>
+      (await h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: c.id }])) !== null;
+    const counted = async () => (await h.ends()).reduce((sum, e) => sum + Number(e.count), 0);
+    return { h, c, live, clientLeft, counted };
+  }
+
+  it("R3-M1: a client delete that D1 stops in its held loop leaves the client row while a held subtree is live; a later call goes on", async () => {
+    const { h, c, live, clientLeft } = await heldWorld(60);
+    await expect(
+      deleteClient({ ...h.config, storage: stopAt(h.storage, 20) }, { clientId: c.id }),
+    ).rejects.toThrow("D1");
+    expect(await live()).toBeGreaterThan(0);
+    expect(await clientLeft()).toBe(true);
+    let answer: unknown = null;
+    for (let call = 0; call < 40 && answer === null; call++)
+      answer = await deleteClient(
+        { ...h.config, storage: stopAt(h.storage, 50) },
+        { clientId: c.id },
+      ).catch(() => null);
+    expect(await live()).toBe(0);
+    expect(await clientLeft()).toBe(false);
+  });
+
+  it("R3-M2: a stopped call emits the count of each step that it committed", async () => {
+    const { h, c, live, counted } = await heldWorld(60);
+    const before = await live();
+    await expect(
+      deleteClient({ ...h.config, storage: stopAt(h.storage, 20) }, { clientId: c.id }),
+    ).rejects.toThrow("D1");
+    const ended = before - (await live());
+    expect(ended).toBeGreaterThan(0);
+    expect(await counted()).toBe(ended);
+  });
+
+  it("R3-M2: a whole client delete of own trees and held rows counts each ended row once, one event for each committed step", async () => {
+    const { h, c, counted } = await heldWorld(5);
+    expect((await h.auth.api.oauth?.clients.delete({ clientId: c.id }))?.ok).toBe(true);
+    // The own root, the 5 held subtrees, and the row of the third client below the last.
+    expect(await counted()).toBe(7);
+    // The tree update before the transaction (1) and one held page (6).
+    expect((await h.ends()).map((e) => e.count)).toEqual([1, 6]);
+  });
 });
 
 /** A view of `storage` that throws at its call `n + 1`, as D1 at its query limit, with no undo of what committed. */
@@ -1827,7 +1947,7 @@ const SITES: Record<string, { end: string } | { none: string }> = {
  */
 const CLIENT_SITES: Record<string, { end: string }> = {
   "engine/oauth-client-store.ts deleteClient delete oauthClient": {
-    end: "endTreesOfClient(tx, { clientId: row.id }, grantEnd(config))",
+    end: "endTreesOfClient(tx, { clientId: row.id }, end)",
   },
   // T10-R2: the sweep deletes no grant row; the grant sweep removes the ended rows later.
   // The first delete is the path of a client with no live grant row.
@@ -1848,7 +1968,7 @@ const CONSENT_SITES: Record<string, { end: string }> = {
     end: 'endTreesIn(tx, config, ends, { userId: input.userId, rootClientId: input.clientId }, "consent")',
   },
   "engine/oauth-client-store.ts deleteClient delete oauthConsent": {
-    end: "endTreesOfClient(tx, { clientId: row.id }, grantEnd(config))",
+    end: "endTreesOfClient(tx, { clientId: row.id }, end)",
   },
 };
 

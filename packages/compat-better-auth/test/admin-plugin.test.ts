@@ -549,9 +549,11 @@ describe("the admin calls on core's operator routes (plan 12f Task 10)", () => {
     for (let i = 0; i < 500; i++)
       await a.call("/password/sign-in", { email: "ann@example.com", password: PASSWORD });
     const revoke = () => a.call("/admin/revoke-user-sessions", { userId: ann.id }, a.op);
+    // Plan 14a Task 10 (ruling S-R4, run of 2026-11-28): each call keeps 3 calls for the end of
+    // the agent trees, so its page ends one chunk of 100 sessions fewer: 400 (500 before).
     expect(await json(await revoke())).toEqual({
       status: 200,
-      body: { success: false, more: true, ended: 500 },
+      body: { success: false, more: true, ended: 400 },
     });
     expect(await (await a.read("/get-session", ann.cookie)).json()).toBeNull();
     expect(await json(await revoke())).toEqual({ status: 200, body: { success: true } });
