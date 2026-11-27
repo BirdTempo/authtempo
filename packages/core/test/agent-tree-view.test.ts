@@ -429,8 +429,9 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
     expect(calls.filter((x) => x.endsWith(":agentGrant"))).toEqual([]);
   });
 
-  it("the storage calls of api.oauth.grants: 1 with no consent; 3 with agents off; 3 and one read of each consent with agents on", async () => {
-    const h = world();
+  it("T11-R1: the storage calls are the same for 1, 5, and 45 consents; a user with no grant pays 1 more than with agents off; 0 consents read no grant", async () => {
+    // 45 authorize steps in one minute: a limiter that allows each, so the authorize limit does not answer 429.
+    const h = world({ limiter: { allow: async () => true } });
     const off = oauthHandle({
       oauth: OAUTH,
       agents: false,
@@ -438,31 +439,126 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
       clock: h.clock,
     });
     const u = await signedIn(h);
-    const counts: Record<string, [number, number]> = {};
+    // [route on, route off, engine on, engine off] for each step.
+    const counts: Record<string, number[]> = {};
+    const grantReads: Record<string, number> = {};
     const count = async (label: string) => {
+      const cookie = { cookie: u.cookie };
+      const routeOn = await callsOf(h, () => h.auth.handle(get("/auth/oauth/grants", cookie)));
+      const routeOff = await callsOf(h, () => off.auth.handle(get("/auth/oauth/grants", cookie)));
       const on = await callsOf(h, async () => h.auth.api.oauth?.grants({ userId: u.user.id }));
       const offCalls = await callsOf(h, async () =>
         off.auth.api.oauth?.grants({ userId: u.user.id }),
       );
-      counts[label] = [on.calls.length, offCalls.calls.length];
-      return on.calls;
+      expect(routeOn.value.status, label).toBe(200);
+      counts[label] = [routeOn, routeOff, on, offCalls].map((x) => x.calls.length);
+      grantReads[label] = on.calls.filter((x) => x.endsWith(":agentGrant")).length;
     };
     await count("0");
-    const clients: Client[] = [];
-    for (let i = 0; i < 5; i++) {
+    const first = await made(h, {
+      name: "App 0",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+    });
+    const ut = await userTokenOf(h, first, u.cookie);
+    for (let i = 1; i < 45; i++) {
+      if (i === 1) await count("1");
+      if (i === 5) await count("5");
       const c = await made(h, {
         name: `App ${i}`,
         authMethod: "client_secret_basic",
         redirectUris: [REDIRECT],
-        grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+        grantTypes: ["authorization_code", "refresh_token"],
       });
-      clients.push(c);
-      await userTokenOf(h, c, u.cookie);
-      if (i === 0) await count("1");
+      const p = await pkce();
+      await authorized(h, u.cookie, { clientId: c.id, challenge: p.challenge, scope: CONSENT });
     }
-    const five = await count("5");
-    expect(counts).toEqual({ "0": [1, 1], "1": [4, 3], "5": [8, 3] });
-    expect(five.filter((x) => x === "findMany:agentGrant")).toHaveLength(5);
+    await count("45");
+    // With trees: a root and a child under the first consent.
+    const root = await give(h, first, ut.access_token);
+    await give(h, first, root.access_token);
+    await count("45 with grants");
+    expect((await h.storage.findMany("oauthConsent", [])).length).toBe(45);
+    // The route reads the session first: 3 calls. The engine: the consents, the live refresh
+    // rows, the one grant read, and the names (1 chunk to 50 ids). Measured 2026-11-28.
+    expect(counts).toEqual({
+      "0": [4, 4, 1, 1],
+      "1": [7, 6, 4, 3],
+      "5": [7, 6, 4, 3],
+      "45": [7, 6, 4, 3],
+      "45 with grants": [7, 6, 4, 3],
+    });
+    expect(grantReads).toEqual({ "0": 0, "1": 1, "5": 1, "45": 1, "45 with grants": 1 });
+  });
+
+  it("T11-R1: one cap of 200 nodes for the whole answer: 201 rows over two consents give 200 nodes and agentsTruncated true on both", async () => {
+    const h = world();
+    const c = await delegator(h);
+    const d = await made(h, {
+      name: "Files app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+    });
+    const u = await signedIn(h);
+    const uc = await userTokenOf(h, c, u.cookie);
+    h.clock.advance(1);
+    const ud = await userTokenOf(h, d, u.cookie);
+    // 100 rows under C, oldest first; then 101 under D. Each tree: a root and 19 children.
+    const trees = async (holder: Client, subject: string, rows: number) => {
+      const roots: string[] = [];
+      for (let n = 0; n < rows; ) {
+        const root = await give(h, holder, subject);
+        roots.push(gidOf(root.access_token));
+        n++;
+        for (let j = 0; j < 19 && n < rows; j++, n++) await give(h, holder, root.access_token);
+      }
+      return roots;
+    };
+    const cRoots = await trees(c, uc.access_token, 100);
+    await trees(d, ud.access_token, 101);
+    expect(await h.storage.findMany("agentGrant", [])).toHaveLength(AGENT_TREE_LIST_MAX + 1);
+    const { grants } = await viewOf(h, u.cookie);
+    expect(grants.map((g) => [g.clientId, g.agentsTruncated])).toEqual([
+      [d.id, true],
+      [c.id, true],
+    ]);
+    const [ofD, ofC] = grants.map((g) => allNodes(g.agents));
+    expect([ofD?.length, ofC?.length]).toEqual([101, 99]);
+    // The cut takes the oldest row: the first root of C. Its children stay at the top of C.
+    expect(ofC?.map((n) => n.id)).not.toContain(cRoots[0]);
+    expect(grants[1]?.agents.filter((n) => n.parentId === cRoots[0])).toHaveLength(19);
+  });
+
+  it("T11-R1: the rows of a consent that is gone are not in the answer; a user with no consent reads no grant", async () => {
+    const { h, c, u, ids } = await treeWorld();
+    const d = await made(h, {
+      name: "Files app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+    });
+    const ud = await userTokenOf(h, d, u.cookie);
+    const dRoot = gidOf((await give(h, d, ud.access_token)).access_token);
+    expect((await viewOf(h, u.cookie)).grants.map((g) => g.clientId)).toEqual([d.id, c.id]);
+    const res = await h.auth.handle(revokePost({ clientId: d.id }, u.cookie));
+    expect(res.status).toBe(200);
+    // The ended row of D stays until the sweep, but no consent of D is in the answer.
+    expect(await endOf(h, dRoot)).toMatchObject({ endReason: "consent", live: false });
+    const { grants } = await viewOf(h, u.cookie);
+    expect(grants.map((g) => g.clientId)).toEqual([c.id]);
+    expect(JSON.stringify(grants)).not.toContain(dRoot);
+    expect(allNodes(grants[0]?.agents ?? []).map((n) => n.id)).toEqual([
+      ids.R,
+      ids.A,
+      ids.A1,
+      ids.S,
+    ]);
+    const v = await signedIn(h, "bob@example.com");
+    const none = await callsOf(h, async () => h.auth.api.oauth?.grants({ userId: v.user.id }));
+    expect(none.value).toEqual({ ok: true, value: [] });
+    expect(none.calls).toEqual(["findMany:oauthConsent"]);
   });
 });
 

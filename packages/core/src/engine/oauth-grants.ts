@@ -6,7 +6,6 @@ import {
   AGENT_TREE_LIST_MAX,
   type AgentEndReason,
   type AgentGrantRow,
-  type OAuthConsentRow,
 } from "../schema.js";
 import { findManyIn } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
@@ -46,9 +45,11 @@ export interface OAuthGrantSummary {
    */
   agents: AgentGrantNode[];
   /**
-   * True when the consent has more than `AGENT_TREE_LIST_MAX` grant rows.
-   * The view then holds the newest 200. A node whose parent is older than
-   * the 200 stays at the top of `agents`, with its `parentId` set.
+   * True on each grant of the answer when the user has more than
+   * `AGENT_TREE_LIST_MAX` grant rows in all (ruling T11-R1). The answer then
+   * holds the newest 200 of all consents together, so a cut can hide rows of
+   * each consent. A node whose parent is older than the 200 stays at the top
+   * of `agents`, with its `parentId` set.
    */
   agentsTruncated: boolean;
 }
@@ -83,12 +84,14 @@ export interface AgentGrantNode {
  * Every consent of the user, newest first, with the client name, the count
  * of live refresh tokens, and the agent trees of the consent.
  *
- * The storage calls: 1 for a user with no consent. Else 3 while `agents` is
- * off: the consents, the live refresh rows, and the client names, in chunks
- * of 50 ids. While `agents` is on, 1 more for each consent: the grant rows of
- * the user and the client by the index `[userId, rootClientId]`, newest
- * first, at most `AGENT_TREE_LIST_MAX` plus 1. A user with no grant pays
- * these reads too. The names read also takes each client that holds a grant.
+ * The storage calls (ruling T11-R1): 1 for a user with no consent. Else 3
+ * while `agents` is off: the consents, the live refresh rows, and the client
+ * names, in chunks of 50 ids. While `agents` is on, 1 more for any count of
+ * consents: the grant rows of the user (`userId` eq, the prefix of the index
+ * `[userId, rootClientId]`), newest first, at most `AGENT_TREE_LIST_MAX`
+ * plus 1. A user with no grant pays that one read. The names read also takes
+ * each client that holds a shown grant. One read for each consent made the
+ * route stop at the D1 limit of 50 queries at 45 consents.
  */
 export async function listGrants(
   config: ResolvedConfig,
@@ -113,74 +116,64 @@ export async function listGrants(
   ]);
   const counts = new Map<string, number>();
   for (const t of live) counts.set(t.clientId, (counts.get(t.clientId) ?? 0) + 1);
-  const trees = config.agents === null ? null : await treeRowsOf(storage, input.userId, consents);
+  const rows = config.agents === null ? [] : await treeRowsOf(storage, input.userId);
+  const truncated = rows.length > AGENT_TREE_LIST_MAX;
+  // The newest rows of the cap, by the consent that each hangs on. A row whose
+  // consent is not in the answer is not shown: its consent is gone, and the end
+  // of the consent ended it. It stays in the read until the sweep.
+  const byConsent = new Map<string, AgentGrantRow[]>(consents.map((c) => [c.clientId, []]));
+  for (const row of rows.slice(0, AGENT_TREE_LIST_MAX)) byConsent.get(row.rootClientId)?.push(row);
   const ids = new Set(consents.map((c) => c.clientId));
-  for (const rows of trees ?? []) for (const row of rows) ids.add(row.clientId);
+  for (const shown of byConsent.values()) for (const row of shown) ids.add(row.clientId);
   // In chunks: D1 binds at most 100 parameters per statement.
   const clients = await findManyIn(storage, "oauthClient", "id", [...ids]);
   const names = new Map(clients.map((c) => [c.id, c.name]));
   return ok(
-    consents.map((c, i) => ({
+    consents.map((c) => ({
       clientId: c.clientId,
       clientName: names.get(c.clientId) ?? null,
       scopes: [...c.scopes],
       createdAt: c.createdAt,
       refreshTokens: counts.get(c.clientId) ?? 0,
-      ...treeOf(trees?.[i] ?? [], names),
+      agents: treeOf(byConsent.get(c.clientId) ?? [], names),
+      agentsTruncated: truncated,
     })),
   );
 }
 
 /**
- * The grant rows of each consent, in the order of `consents`: one read for
- * each, with the term `userId` eq, so a tree never holds a row of another
- * user. At most `AGENT_TREE_LIST_MAX` plus 1 rows, newest first: the one more
- * row tells that the view is cut.
+ * The grant rows of the user in one read, with the term `userId` eq, so a
+ * tree never holds a row of another user. At most `AGENT_TREE_LIST_MAX` plus
+ * 1 rows, newest first: the one more row tells that the answer is cut.
  */
-async function treeRowsOf(
-  storage: StorageAdapter,
-  userId: string,
-  consents: readonly OAuthConsentRow[],
-): Promise<AgentGrantRow[][]> {
-  const out: AgentGrantRow[][] = [];
-  for (const c of consents)
-    out.push(
-      await storage.findMany(
-        "agentGrant",
-        [
-          { field: "userId", op: "eq", value: userId },
-          { field: "rootClientId", op: "eq", value: c.clientId },
-        ],
-        {
-          sort: [
-            { field: "createdAt", dir: "desc" },
-            { field: "id", dir: "desc" },
-          ],
-          limit: AGENT_TREE_LIST_MAX + 1,
-        },
-      ),
-    );
-  return out;
+function treeRowsOf(storage: StorageAdapter, userId: string): Promise<AgentGrantRow[]> {
+  return storage.findMany("agentGrant", [{ field: "userId", op: "eq", value: userId }], {
+    sort: [
+      { field: "createdAt", dir: "desc" },
+      { field: "id", dir: "desc" },
+    ],
+    limit: AGENT_TREE_LIST_MAX + 1,
+  });
 }
 
 /**
- * The tree of the newest `AGENT_TREE_LIST_MAX` rows. Each node goes below its
- * parent when the parent is in the page, else at the top. So a node whose
- * parent is past the cap stays in the view with its `parentId` set, and the
- * reader sees that a parent is missing. The order of the rows stays: newest first.
+ * The tree of the shown rows of one consent. Each node goes below its parent
+ * when the parent is shown, else at the top. So a node whose parent is past
+ * the cap stays in the view with its `parentId` set, and the reader sees
+ * that a parent is missing. The order of the rows stays: newest first.
  */
 function treeOf(
   rows: readonly AgentGrantRow[],
   names: ReadonlyMap<string, string | null>,
-): { agents: AgentGrantNode[]; agentsTruncated: boolean } {
-  const page = rows.slice(0, AGENT_TREE_LIST_MAX).map((row) => nodeOf(row, names));
+): AgentGrantNode[] {
+  const page = rows.map((row) => nodeOf(row, names));
   const byId = new Map(page.map((node) => [node.id, node]));
   const agents: AgentGrantNode[] = [];
   for (const node of page) {
     const parent = node.parentId === null ? undefined : byId.get(node.parentId);
     (parent?.children ?? agents).push(node);
   }
-  return { agents, agentsTruncated: rows.length > AGENT_TREE_LIST_MAX };
+  return agents;
 }
 
 function nodeOf(row: AgentGrantRow, names: ReadonlyMap<string, string | null>): AgentGrantNode {

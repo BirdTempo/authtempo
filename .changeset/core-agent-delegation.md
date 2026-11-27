@@ -18,6 +18,8 @@ Each idle OAuth client of the sweep costs 2 more queries, with `agents` on or of
 
 A form body of the routes can now hold 256 pairs, not 128, because the token route reads 19 fields.
 
-`GET /oauth/grants` and `api.oauth.grants` add the agent trees in `agents` and `agentsTruncated`, and the revoke takes `clientId` or `grantId`, exactly one.
+`GET /oauth/grants` and `api.oauth.grants` add the agent trees in `agents` and `agentsTruncated`, and the revoke takes `clientId` or `grantId`, exactly one. The answer holds at most 200 agent grant nodes in all, the newest. When the user has more, `agentsTruncated` is true on each grant.
+
+Breaking: `OAuthGrantSummary` has two new required fields, `agents` and `agentsTruncated`. Code that builds an `OAuthGrantSummary` value, such as a test double of `api.oauth.grants`, must add them.
 
 Breaking: `grant_types_supported` of each OAuth deployment now lists `urn:ietf:params:oauth:grant-type:token-exchange`. A token exchange request of a client without the grant now answers `unauthorized_client` in place of `unsupported_grant_type`. Set `agents: false` to keep the old answers.

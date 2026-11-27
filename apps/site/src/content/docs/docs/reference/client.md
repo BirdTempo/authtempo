@@ -177,7 +177,7 @@ Every operation answers a `ClientResult`. A success is `{ ok: true, value }`. A 
 | `client.tokens.update({ id, name?, permissions?, expiresAt? })` | `POST /tokens/update` | `ApiTokenSummaryJSON`, after a narrow-only change |
 | `client.tokens.current()` | `GET /tokens/current` | `{ user, apiToken }` |
 | `client.jwt.token()` | `GET /token` | `{ token }` |
-| `client.oauth.grants()` | `GET /oauth/grants` | `OAuthGrantJSON[]`, each with its agent trees in `agents` (`AgentGrantNodeJSON[]`) and `agentsTruncated`. Each date of a node is an ISO string |
+| `client.oauth.grants()` | `GET /oauth/grants` | `OAuthGrantJSON[]`, each with its agent trees in `agents` (`AgentGrantNodeJSON[]`) and `agentsTruncated`. The answer holds at most 200 nodes in all, the newest. `agentsTruncated` is true on each grant when the person has more. Each date of a node is an ISO string |
 | `client.oauth.revoke({ clientId \| grantId })` | `POST /oauth/grants/revoke` | `{ ok: true }`. Exactly one key. `grantId` ends one agent grant and each grant below it |
 | `client.sso.discover({ email, next? })` | `POST /sso/discover` | `{ sso: true, connectionId, start }` or `{ sso: false }`. `start` is an absolute URL on the origin of `baseURL`, with `next` as its query. It takes no session |
 | `client.sso.startURL({ connectionId, next? })` | `GET /sso/:connectionId/start` | The URL of the start, with no request. `invalid_body` with status 0 for an id outside the segment rule |
