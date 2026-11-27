@@ -1000,12 +1000,12 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
       "delete:oauthToken",
       "delete:agentGrant",
     ]);
-    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 7 after it: 42 (ruling T15-R2).
-    expect(calls.length).toBe(42);
-    // At most 42: the subrequests of agent-budget.ts add 8 (the limit, the schema check, a
-    // key rotation with a lost race and a reseal, a jwks_uri fetch).
+    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 7 after it: 40 (ruling T15-R5).
+    expect(calls.length).toBe(40);
+    // At most 40: the subrequests of agent-budget.ts add 10 (the limit, the schema check, a
+    // key rotation that loses its race to a key that does not open, a jwks_uri fetch).
     // adapter-d1/test/agent-grants-budget.test.ts holds the bound of 50.
-    expect(calls.length).toBeLessThanOrEqual(42);
+    expect(calls.length).toBeLessThanOrEqual(40);
     expect((await grants(h)).filter((r) => r.parentId === parentId)).toEqual([]);
     expect(
       await h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: b.id }]),

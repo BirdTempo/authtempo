@@ -178,16 +178,16 @@ const WORST_HEAD = [
 ];
 
 /**
- * The core pin is 37 calls (RESERVE_TRIES 11); D1 adds the limit and the schema check: 39. The
- * worst combination of agent-budget.ts adds 6 more (a key rotation with a lost race and a
- * reseal, and a fetch): 45. The case of another client below holds those 6 on D1.
+ * The core pin is 35 calls (RESERVE_TRIES 10); D1 adds the limit and the schema check: 37. The
+ * worst combination of agent-budget.ts adds 8 more (a key rotation that loses its race to a
+ * key that does not open, and a fetch): 45. The cases of another client below hold them on D1.
  */
 const MEASURED_WORST_SAME = {
-  queries: 39,
+  queries: 37,
   list: [
     ...WORST_HEAD,
     "SELECT ta_oauth_token",
-    ...lostTries(10),
+    ...lostTries(9),
     SPEND,
     "INSERT ta_agent_grant",
     "SELECT ta_jwk",
@@ -199,42 +199,45 @@ const MEASURED_WORST_SAME = {
   ],
 };
 
+/** The worst list to another client with `keys`, the key queries of the one signature. */
+const otherList = (keys: string[]) => [
+  ...WORST_HEAD,
+  // The client B, the consent of the user and C, the refresh family, the pairwise subject of B.
+  "SELECT ta_oauth_client",
+  "SELECT ta_oauth_consent",
+  "SELECT ta_oauth_token",
+  "SELECT ta_oauth_subject",
+  "INSERT ta_oauth_subject",
+  ...lostTries(9),
+  SPEND,
+  "INSERT ta_agent_grant",
+  ...keys,
+  "INSERT ta_oauth_token",
+  // The parent again, B again (gone), the delete of the own refresh rows and row.
+  GRANT,
+  "SELECT ta_oauth_client",
+  "DELETE ta_oauth_token",
+  "DELETE ta_agent_grant",
+];
+
+/** The signing key (jwt.ts): S is due, its retire, the empty slot, the new key that meets W, the read of W. */
+const RACE = ["SELECT ta_jwk", "UPDATE ta_jwk", "SELECT ta_jwk", "INSERT ta_jwk", "SELECT ta_jwk"];
+
 /**
- * The worst case of the bound (ruling T15-R2). The core pin is 42 calls
+ * The worst cases of the bound (rulings T15-R2 and T15-R5). The core pin is 40 calls
  * (agent-delegate-other.test.ts). D1 adds the limit `oauth-token:ip` and the schema check of a
- * cold adapter, and the due key rotation sends 6 key queries in place of 1: 49 queries. The
- * `jwks_uri` of the caller adds 1 fetch on a cold isolate: 50 subrequests, the bound. With
- * RESERVE_TRIES 15 the queries alone were 52 with no rotation, and 14 gave 50.
+ * cold adapter. The `jwks_uri` of the caller adds 1 fetch on a cold isolate. The due key
+ * rotation loses its race to W. W of an older secret version reseals: 6 key queries, 47
+ * queries and 1 fetch. W of a newer version does not open: it retires, the slot reads empty,
+ * and a new key comes, 8 key queries, 49 queries and 1 fetch: 50 subrequests, the bound.
  */
 const MEASURED_WORST_OTHER = {
-  queries: 49,
-  fetches: 1,
-  list: [
-    ...WORST_HEAD,
-    // The client B, the consent of the user and C, the refresh family, the pairwise subject of B.
-    "SELECT ta_oauth_client",
-    "SELECT ta_oauth_consent",
-    "SELECT ta_oauth_token",
-    "SELECT ta_oauth_subject",
-    "INSERT ta_oauth_subject",
-    ...lostTries(10),
-    SPEND,
-    "INSERT ta_agent_grant",
-    // The signing key (jwt.ts): S is due, its retire, the empty slot, the new key that meets W
-    // (unique_violation), the read of W, and the reseal of W under version 2.
-    "SELECT ta_jwk",
-    "UPDATE ta_jwk",
-    "SELECT ta_jwk",
-    "INSERT ta_jwk",
-    "SELECT ta_jwk",
-    "UPDATE ta_jwk",
-    "INSERT ta_oauth_token",
-    // The parent again, B again (gone), the delete of the own refresh rows and row.
-    GRANT,
-    "SELECT ta_oauth_client",
-    "DELETE ta_oauth_token",
-    "DELETE ta_agent_grant",
-  ],
+  reseal: { queries: 47, fetches: 1, list: otherList([...RACE, "UPDATE ta_jwk"]) },
+  unopened: {
+    queries: 49,
+    fetches: 1,
+    list: otherList([...RACE, "UPDATE ta_jwk", "SELECT ta_jwk", "INSERT ta_jwk"]),
+  },
 };
 
 /**
@@ -445,7 +448,7 @@ describe("the delegation on D1 (plan 14a Task 15)", () => {
     return { opts, setup, kc, u, cookie, scope, proofKey: await esKey() };
   }
 
-  it("the worst child delegation of the same client: DPoP, private_key_jwt, pairwise, depth 5, 10 lost tries, a parent end after the insert", async () => {
+  it("the worst child delegation of the same client: DPoP, private_key_jwt, pairwise, depth 5, 9 lost tries, a parent end after the insert", async () => {
     const { opts, setup, kc, u, proofKey } = await keyClientWorld("read write offline_access");
     let child = await tokens(
       await setup.handle(await delegation(kc, u.access_token, { budget: '{"units":1000}' })),
@@ -464,10 +467,10 @@ describe("the delegation on D1 (plan 14a Task 15)", () => {
       { budget: '{"units":1}' },
       await proofKey.proof(TOKEN_URL),
     );
-    // RESERVE_TRIES is 11 (agent-budget.ts, ruling T15-R2): 10 lost tries, then a win. The
+    // RESERVE_TRIES is 10 (agent-budget.ts, ruling T15-R5): 9 lost tries, then a win. The
     // invocation has a new adapter, so it is cold: its list holds the schema check.
     const r = await invocation((auth) => auth.handle(req), opts, {
-      ...rivals(parentId, (n) => n < 10),
+      ...rivals(parentId, (n) => n < 9),
       afterCreate: async (model) => {
         if (model !== "agentGrant") return;
         await raw().update("agentGrant", [{ field: "id", op: "eq", value: parentId }], {
@@ -482,75 +485,87 @@ describe("the delegation on D1 (plan 14a Task 15)", () => {
     expect(r.count.queries).toBeLessThanOrEqual(50);
   });
 
-  it("the worst child delegation to another client: the same by jwks_uri, a pairwise target B, a delete of B after the insert, and a due key rotation that loses its race to a key to reseal", async () => {
-    const { opts, setup, kc, u, cookie, scope, proofKey } = await keyClientWorld(
-      "read write delegate offline_access",
-      true,
-    );
-    const b = await clientOf(setup, {
-      name: "Public app",
-      authMethod: "none",
-      redirectUris: [OTHER_REDIRECT],
-      grantTypes: FULL,
-      subjectType: "pairwise",
-    });
-    const k = await esKey();
-    const step = async (subject: string, budget: string, extra: Record<string, string> = {}) =>
-      delegation(
-        kc,
-        subject,
-        { budget, scope: "read delegate", ...extra },
-        await proofKey.proof(TOKEN_URL),
+  it.each(["reseal", "unopened"] as const)(
+    "the worst child delegation to another client: the same by jwks_uri, a pairwise target B, a delete of B after the insert, and a due key rotation that loses its race to a key W (%s)",
+    async (winner) => {
+      const { opts, setup, kc, u, cookie, scope, proofKey } = await keyClientWorld(
+        "read write delegate offline_access",
+        true,
       );
-    let child = await tokens(await setup.handle(await step(u.access_token, '{"units":1000}')));
-    for (let depth = 2; depth < 5; depth++)
-      child = await tokens(
-        await setup.handle(await step(child.access_token, `{"units":${1000 - depth * 100}}`)),
+      const b = await clientOf(setup, {
+        name: "Public app",
+        authMethod: "none",
+        redirectUris: [OTHER_REDIRECT],
+        grantTypes: FULL,
+        subjectType: "pairwise",
+      });
+      const k = await esKey();
+      const step = async (subject: string, budget: string, extra: Record<string, string> = {}) =>
+        delegation(
+          kc,
+          subject,
+          { budget, scope: "read delegate", ...extra },
+          await proofKey.proof(TOKEN_URL),
+        );
+      let child = await tokens(await setup.handle(await step(u.access_token, '{"units":1000}')));
+      for (let depth = 2; depth < 5; depth++)
+        child = await tokens(
+          await setup.handle(await step(child.access_token, `{"units":${1000 - depth * 100}}`)),
+        );
+      const parentId = gidOf(child.access_token);
+      expect((await grantOf(parentId)).depth).toBe(4);
+      // The key state of a due rotation that loses its race (jwt.ts `signingKey`). S signs the
+      // tree; W is a second key, sealed under secret version 1, as another isolate writes it.
+      const store = raw();
+      const slot = [{ field: "slot", op: "eq", value: "signing" }] as const;
+      const s = await store.findOne("jwk", [...slot]);
+      if (!s) throw new Error("no signing key");
+      await store.update("jwk", [{ field: "id", op: "eq", value: s.id }], { slot: null });
+      await userToken(setup, kc, cookie, scope);
+      const w = await store.findOne("jwk", [...slot]);
+      if (!w || w.id === s.id) throw new Error("no second key");
+      await store.delete("jwk", [{ field: "id", op: "eq", value: w.id }]);
+      // S is back in the slot, and 31 days old for a rotation of 30 days.
+      await store.update("jwk", [{ field: "id", op: "eq", value: s.id }], {
+        slot: "signing",
+        createdAt: new Date(clock.now().getTime() - 31 * 86_400_000),
+      });
+      const req = await step(child.access_token, '{"units":1}', {
+        target_client_id: b.id,
+        dpop_jkt: k.jkt,
+      });
+      // 9 lost tries, then a win, on a cold adapter, as above. Secret version 2 is current. W wins
+      // the slot just before the new key. W of version 1 reseals. W of version 3 is the key of an
+      // isolate with a newer secret, in the middle of a deploy: it does not open (ruling T15-R5).
+      const winnerRow = winner === "reseal" ? w : { ...w, secretVersion: 3 };
+      let raced = false;
+      const r = await invocation(
+        (auth) => auth.handle(req),
+        { ...opts, rotateEvery: 30, switched: true },
+        {
+          ...rivals(parentId, (n) => n < 9),
+          beforeCreate: async (model) => {
+            if (model !== "jwk" || raced) return;
+            raced = true;
+            await store.create("jwk", winnerRow);
+          },
+          afterCreate: async (model) => {
+            if (model !== "agentGrant") return;
+            await raw().delete("oauthClient", [{ field: "id", op: "eq", value: b.id }]);
+          },
+        },
       );
-    const parentId = gidOf(child.access_token);
-    expect((await grantOf(parentId)).depth).toBe(4);
-    // The key state of a due rotation that loses its race (jwt.ts `signingKey`). S signs the
-    // tree; W is a second key, sealed under secret version 1, as another isolate writes it.
-    const store = raw();
-    const slot = [{ field: "slot", op: "eq", value: "signing" }] as const;
-    const s = await store.findOne("jwk", [...slot]);
-    if (!s) throw new Error("no signing key");
-    await store.update("jwk", [{ field: "id", op: "eq", value: s.id }], { slot: null });
-    await userToken(setup, kc, cookie, scope);
-    const w = await store.findOne("jwk", [...slot]);
-    if (!w || w.id === s.id) throw new Error("no second key");
-    await store.delete("jwk", [{ field: "id", op: "eq", value: w.id }]);
-    // S is back in the slot, and 31 days old for a rotation of 30 days.
-    await store.update("jwk", [{ field: "id", op: "eq", value: s.id }], {
-      slot: "signing",
-      createdAt: new Date(clock.now().getTime() - 31 * 86_400_000),
-    });
-    const req = await step(child.access_token, '{"units":1}', {
-      target_client_id: b.id,
-      dpop_jkt: k.jkt,
-    });
-    // 10 lost tries, then a win, on a cold adapter, as above. Secret version 2 is current, so W,
-    // which wins the slot just before the new key, reseals.
-    const r = await invocation(
-      (auth) => auth.handle(req),
-      { ...opts, rotateEvery: 30, switched: true },
-      {
-        ...rivals(parentId, (n) => n < 10),
-        beforeCreate: async (model) => {
-          if (model === "jwk") await store.create("jwk", w);
-        },
-        afterCreate: async (model) => {
-          if (model !== "agentGrant") return;
-          await raw().delete("oauthClient", [{ field: "id", op: "eq", value: b.id }]);
-        },
-      },
-    );
-    expect([r.value.status, await r.value.json()]).toEqual([400, { error: "invalid_request" }]);
-    expect((await store.findOne("jwk", [...slot]))?.id).toBe(w.id);
-    expect({ ...summary(r.count), fetches: r.count.fetches.length }).toEqual(MEASURED_WORST_OTHER);
-    // A D1 query and a fetch count on one subrequest limit (agent-budget.ts).
-    expect(r.count.queries + r.count.fetches.length).toBeLessThanOrEqual(50);
-  });
+      expect([r.value.status, await r.value.json()]).toEqual([400, { error: "invalid_request" }]);
+      // W keeps the slot after a reseal; a key that does not open retires, and a new key signs.
+      const signing = await store.findOne("jwk", [...slot]);
+      expect(signing?.id === w.id).toBe(winner === "reseal");
+      expect({ ...summary(r.count), fetches: r.count.fetches.length }).toEqual(
+        MEASURED_WORST_OTHER[winner],
+      );
+      // A D1 query and a fetch count on one subrequest limit (agent-budget.ts).
+      expect(r.count.queries + r.count.fetches.length).toBeLessThanOrEqual(50);
+    },
+  );
 });
 
 describe("the caps of ruling R15 on D1 (plan 14a Task 15)", () => {

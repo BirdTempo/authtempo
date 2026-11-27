@@ -53,7 +53,8 @@ import { COUNT_MAX } from "./token-use.js";
  * So the use route counts 2 more than the 11 above: +1 schema check of a
  * cold adapter, and +1 fetch of the `jwks_uri` of a `private_key_jwt`
  * resource server on a cold isolate (one fetch, `redirect: "manual"`). The
- * use route signs nothing, so no key rotation counts. That is 13 outside the
+ * use route signs nothing, so no key rotation and no key that does not open
+ * counts, and BUDGET_TRIES stays 18 under ruling T15-R5. That is 13 outside the
  * spend. A spend of k tries that loses each try sends 2k calls, and one that
  * wins at the last try sends 2k - 1. So 13 + 2k <= 50 gives k = 18, and 49
  * subrequests. adapter-d1/test/agent-grants-budget.test.ts counts the D1
@@ -88,28 +89,37 @@ export const BUDGET_TRIES = 18;
  * worst delegation to another client" of test/agent-delegate-other.test.ts
  * holds that list. So 14 before and 7 after.
  *
- * Eight subrequests come on top of these port calls in the worst combination:
+ * Ten subrequests come on top of these port calls in the worst combination:
  *
  * - +1 limiter upsert of the token route (`oauth-token:ip`) on D1;
  * - +1 schema check of a cold adapter (`SELECT ta_meta`);
  * - +3 for a signing key rotation that is due (`jwtMint.rotateEvery`,
  *   jwt.ts `signingKey`): the old key, its retire, the empty slot, and the
  *   new key, 4 queries in place of the 1 read;
- * - +1 for a lost race on the new key: the create meets the key of another
+ * - +1 for a lost race on the new key: the create meets the key W of another
  *   isolate (`unique_violation`), and one read takes it;
- * - +1 reseal of that key, when it was sealed under an older secret version
- *   (jwt.ts `resealKey`, after a secret switch);
+ * - +2 when W does not open (ruling T15-R5): an isolate with a newer secret
+ *   version wrote it, in the middle of a deploy. jwt.ts `signWithKid` retires
+ *   W, reads the empty slot, and creates a key: 8 key queries in all. The
+ *   other branch, a reseal of W under an older version (`resealKey`), sends
+ *   6, so it is inside the bound too;
  * - +1 fetch of the `jwks_uri` of a `private_key_jwt` caller on a cold isolate.
  *
  * A reserve of k tries that wins at the last try sends 2k - 1 calls. So
- * 21 + 2k - 1 + 8 <= 50 gives k = 11: 42 port calls and 50 subrequests. The
- * same client then sends 16 + 21 = 37 calls, 45 subrequests. A reserve that
+ * 21 + 2k - 1 + 10 <= 50 gives k = 10: 40 port calls and 50 subrequests. The
+ * same client then sends 16 + 19 = 35 calls, 45 subrequests. A reserve that
  * loses each try sends 2k calls and stops before the insert and the
- * signature: 14 + 22 = 36 calls, 39 subrequests. The core pins hold at most
- * 42 calls; adapter-d1/test/agent-grants-budget.test.ts measures the D1
- * queries and the fetches of the worst case, and holds the bound of 50.
+ * signature: 14 + 20 = 34 calls, 37 subrequests. The core pins hold at most
+ * 40 calls; adapter-d1/test/agent-grants-budget.test.ts measures the D1
+ * queries and the fetches of the worst cases, and holds the bound of 50.
+ *
+ * A CIMD client goes above no bound (review of Task 15, round 2, point 3). A
+ * CIMD caller refreshes its document in `authenticateClient`
+ * (oauth-client-auth.ts 152 and 229) and is refused after about 10
+ * subrequests. A CIMD target B is only read, by `holderOf` and after the
+ * insert (agent-delegate.ts 512 and 384), and no read starts a refresh.
  */
-export const RESERVE_TRIES = 11;
+export const RESERVE_TRIES = 10;
 
 /** True for a whole number from `min` to `COUNT_MAX`, the top of the Postgres `integer` column. */
 function whole(n: unknown, min: number): n is number {
