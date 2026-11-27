@@ -64,8 +64,9 @@ export function endGrants(
 
 /**
  * Ends each live grant of a user, or of a user and one client of consent,
- * in one update. The index `[userId, rootClientId]` serves both forms. An
- * end of core: `endedBy` is null.
+ * in one update. The index `[userId, rootClientId, depth, expiresAt]` serves
+ * the form with `rootClientId` by its prefix. The form by `userId` alone
+ * takes that index or `[userId, id]`. An end of core: `endedBy` is null.
  */
 export function endTreesOf(
   tx: StorageAdapter,

@@ -1811,8 +1811,8 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
     // and a ULID, so id order is time order, and the index gives it with no sort step. The
     // primary key is id alone, so it cannot give that order inside the rows of one user.
     // clientId: the client delete. rootClientId alone: the client delete, a fixed end of the
-    // grants of a client, and the idle client sweep. These reads have no userId, so the index on
-    // userId and rootClientId cannot serve them (ruling T10-R2). expiresAt: the sweep.
+    // grants of a client, and the idle client sweep. These reads have no userId, so the indexes
+    // that start with userId cannot serve them (ruling T10-R2). expiresAt: the sweep.
     indexes: [
       ["rootId"],
       ["parentId"],

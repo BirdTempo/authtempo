@@ -5,8 +5,8 @@ import { createD1Adapter } from "../src/index.js";
 
 // The index of ta_agent_grant on root_client_id alone (plan 14a Task 1b, ruling T10-R2). The
 // client delete, a fixed end of the grants of a client, and the idle client sweep read by
-// root_client_id with no user_id. The index on (user_id, root_client_id) cannot serve that
-// read, so without this index each read scans the table. Task 1c (rulings T15-R4 and T11-R2)
+// root_client_id with no user_id. The indexes that start with user_id cannot serve that read,
+// so without this index each read scans the table. Task 1c (rulings T15-R4 and T11-R2)
 // adds the query plans of the two indexes that start with user_id. The file holds no user
 // delete pin: its user delete row reads a plan, not a statement count.
 
