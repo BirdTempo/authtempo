@@ -571,11 +571,26 @@ export type AgentEndReason = (typeof AGENT_END_REASONS)[number];
  * it (storage/ddl.ts), so a deeper tree needs a new schema version.
  */
 export const AGENT_DEPTH_MAX = 5;
-/** The delegations that one grant makes in its life (ruling R15: no measurement yet). */
+/**
+ * The delegations that one grant makes in its life (ruling R15). Plan 14a Task 15 measured it
+ * on D1 on 2026-11-28 and kept it. The count is in the parent row, so one reserve is one update
+ * of that row at each count: a child sends 13 queries. So the cap costs no query. It bounds a
+ * tree: at the default depth 3 a root holds at most 421 grants, and at depth 5 168421.
+ */
 export const AGENT_CHILDREN_MAX = 20;
-/** The live root grants of one user for one client (ruling R15). */
+/**
+ * The live root grants of one user for one client (ruling R15). Plan 14a Task 15 measured it on
+ * D1 on 2026-11-28 and kept it. A root reads the live roots two times, at most 101 rows each.
+ * The root at 99 live roots sends 16 queries and reads 212 rows; the refusal reads 108. So the
+ * cap sets the rows that one root reads, not its queries.
+ */
 export const AGENT_ROOTS_MAX = 100;
-/** The days that the sweep keeps a grant after its end or its expiry (ruling R15). */
+/**
+ * The days that the sweep keeps a grant after its expiry, also for an ended grant (ruling R15).
+ * Plan 14a Task 15 kept it. The sweep reads by the index on `expiresAt` and deletes at most 100
+ * grants in 3 queries (adapter-d1/test/agent-sweep-budget.test.ts). So the keep sets how long
+ * the rows stay, not the cost of a sweep. It equals the longest grant life, 720 hours.
+ */
 export const AGENT_GRANT_KEEP_DAYS = 30;
 /** The most rows of one tree view. */
 export const AGENT_TREE_LIST_MAX = 200;

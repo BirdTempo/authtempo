@@ -19,7 +19,8 @@
   "scripts": {
     "build": "node ../../scripts/clean-dist.mjs && tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.test.json",
-    "test": "vitest run && TEMPO_AUTH_PG_DRIVER=4 vitest run"
+    "test": "vitest run && TEMPO_AUTH_PG_DRIVER=4 vitest run",
+    "measure": "vitest run --config vitest.measure.config.ts"
   },
   "dependencies": {
     "@authtempo/core": "workspace:*"

@@ -114,8 +114,8 @@ The first two parts of a key are its family, such as `magic-link:email`. A refus
 | `oauth-introspect:ip:<ip>` | 1 minute | 600 | OAuth introspection, before the client auth, so a failed auth counts too |
 | `oauth-introspect:client:<clientId>` | 1 minute | 600 | OAuth introspection by one resource server, after its client auth |
 | `oauth-end-session:ip:<ip>` | 15 minutes | 60 | OIDC end-session, GET and POST together, before the hint check |
-| `agents-use:ip:<ip>` | 1 minute | 600 | The use check of agent grants, `POST /oauth/agents/use`, before the client auth, so a failed auth counts too |
-| `agents-use:client:<clientId>` | 1 minute | 600 | The use check by one resource server, after its client auth |
+| `agents-use:ip:<ip>` | 1 minute | 600 | The use check of agent grants, `POST /oauth/agents/use`, before the client auth, so a failed auth counts too. On D1 a failed auth sends 3 queries, so a full window from one IP sends 1800 |
+| `agents-use:client:<clientId>` | 1 minute | 600 | The use check by one resource server, after its client auth. It is the number of introspection, because the use check takes the place of introspection for an agent token. On D1 one use of a grant with units sends 9 queries, so a full window sends 5400 |
 | `agents-rate:grant:<grantId>` | 1 minute | The `per_minute` of the grant budget | Each use of one agent grant with `per_minute`, in process and over HTTP. A use counts once, whatever its `units`. Over the cap the use check answers deny `rate_limited` and spends no unit. The default limiter counts for each isolate, so the cap is exact only with a shared limiter |
 | `oauth-credentials:client:<clientId>` | 1 minute | 120 | The `client_credentials` grant of one client, after its client auth. `oauth-token:ip` counts each request first, so a service on one IP gets 60 tokens per 15 minutes. Keep the token until its `expires_in` ends, and ask for a new one only then |
 | `sso-discover:ip:<ip>` | 15 minutes | 30 | SSO discovery, JSON or form |
@@ -242,6 +242,8 @@ These counts live in their rows, so they hold under every limiter.
 | Members of a group that one SCIM request takes away | 1000 | SCIM 400 `invalidValue` |
 | Members whose role one rename or delete of a mapped SCIM group computes | 1000 | SCIM 400 `invalidValue` |
 | Results of one SCIM list page | 100 | The page ends there |
+| Delegations that one agent grant makes in its life | 20. The count is in the grant row, so the cap costs no query. At the default depth 3 one root holds at most 421 grants | `invalid_request` |
+| Live root agent grants of one user for one client | 100. A root reads the live roots two times. On D1 the root at 99 live roots sends 16 queries and reads 212 rows | `invalid_request` |
 | One request body of any other route | 65536 bytes, 262144 for `POST /social/apple/callback`, and 8388608 for the two SSO connection writes, by a stream read that stops at the cap. Each cap is the next power of two above the largest valid body of its route contract | 413 `body_too_large` |
 | Nesting of one JSON request body | 16 levels of `[` and `{` | 400 `invalid_body` |
 | Items of one JSON request body | 4096 of `[`, `{`, and `,` outside its strings | 400 `invalid_body` |
@@ -288,6 +290,7 @@ Off Workers, pass `clientIp`, as [Deploy](/docs/operations/deploy/) says. Withou
 | Recheck of a verified SSO domain | 30 days after its last check. Three failures that span 72 hours lose the domain |
 | SSO state of an OIDC start, and SAML request | 10 minutes |
 | SCIM token | `expiresInDays`, 1 to 730, or no end |
+| Agent grant row | `agents.maxLifeHours`, 24 hours by default. The sweep deletes the row 30 days after its expiry, also when the grant ended before |
 
 ## Next
 

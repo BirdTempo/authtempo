@@ -249,15 +249,19 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(row?.lastSeenAt).toEqual(NOW);
   });
 
-  it("the read uses the index on expires_at", async () => {
+  it("the read uses the index on expires_at, and a temp B-tree for the depth tie", async () => {
+    // Plan 14a Task 15 (parked minor P5). The plan of the binding, read 2026-11-28: the index
+    // gives the rows in `expires_at` order. SQLite sorts the rows of each `expires_at` value by
+    // `depth` in a temp B-tree. Past the page limit it reads only the rest of the last group.
     const on = await sweep(true);
     const [read] = on.step;
     if (read === undefined) throw new Error("no read");
     const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${read}`)
       .bind(NOW.getTime(), 100)
       .all<{ detail: string }>();
-    expect(plan.results.map((r) => r.detail).join("; ")).toMatch(
-      /SEARCH ta_agent_grant USING INDEX ix_ta_agent_grant__expires_at \(expires_at<\?\)/,
-    );
+    expect(plan.results.map((r) => r.detail)).toEqual([
+      "SEARCH ta_agent_grant USING INDEX ix_ta_agent_grant__expires_at (expires_at<?)",
+      "USE TEMP B-TREE FOR LAST TERM OF ORDER BY",
+    ]);
   });
 });

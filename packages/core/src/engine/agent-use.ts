@@ -67,9 +67,19 @@ interface CheckedUse {
 
 /** The window length of the `perMinute` cap of a grant: one minute (ruling R16). */
 export const AGENT_RATE_SECONDS = 60;
-// The start numbers are those of the introspection limits (plan 14a contract). Task 15
-// sets the final numbers. The route counts the IP before the client auth, so a failed
-// auth counts too, and the client after it.
+// The start numbers are those of the introspection limits (plan 14a contract). The route
+// counts the IP before the client auth, so a failed auth counts too, and the client after it.
+//
+// The final numbers (plan 14a Task 15): no change, and this is why. Measured on D1 on
+// 2026-11-28 by adapter-d1/test/agent-grants-budget.test.ts, with the D1 limiter:
+// - one use of a grant with units sends 9 queries and reads 11 rows;
+// - one introspection of a plain token sends 8 queries;
+// - one failed client auth at the use route sends 3 queries.
+// A resource server asks the use check in place of introspection for an agent token. So the
+// window of introspection keeps the load of one resource server about the same. 600 uses in
+// one minute from one resource server send 5400 queries and read 6600 rows. 600 failed auths
+// in one minute from one IP send 1800 queries. A lower number refuses a resource server that
+// introspection serves today. A higher number lets one client load one database more.
 export const AGENT_USE_PER_IP = { seconds: 60, max: 600 };
 export const AGENT_USE_PER_CLIENT = { seconds: 60, max: 600 };
 
