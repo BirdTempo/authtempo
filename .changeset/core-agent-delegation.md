@@ -14,6 +14,8 @@ The sweep deletes agent grants 30 days after their expiry, ended or not, counts 
 
 From this version, each end of a user grant and each client delete sends more statements on D1, with `agents` on or off. The SCIM race counts move too. An end while `agents` is off also ends the agent grants, so they do not work again when `agents` goes on. The routes reference (`/docs/reference/routes/`) gives the new SCIM counts.
 
+Each idle OAuth client of the sweep costs 2 more queries, with `agents` on or off. The sweep reads a live agent grant by the client and by its root client. So one sweep removes fewer idle clients. A test of 102 idle clients now takes 34 sweeps, not 26 (measured 2026-11-27). An idle client with a live grant costs 11 queries. Each held subtree and each page of 50 costs 1 more. A client whose grants do not fit one sweep stays. When that sweep ended none of its grants, the client stays for 90 more days. A whole D1 sweep has no room for such a client (measured 2026-11-27).
+
 A form body of the routes can now hold 256 pairs, not 128, because the token route reads 19 fields.
 
 Breaking: `grant_types_supported` of each OAuth deployment now lists `urn:ietf:params:oauth:grant-type:token-exchange`. A token exchange request of a client without the grant now answers `unauthorized_client` in place of `unsupported_grant_type`. Set `agents: false` to keep the old answers.

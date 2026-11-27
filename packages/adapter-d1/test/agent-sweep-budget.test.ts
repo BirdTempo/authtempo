@@ -136,6 +136,12 @@ async function seedTree(id: string) {
   });
 }
 
+/** The queries of each sweep, the live held rows after it, and the clients it deleted, for the idle client of 80 held subtrees. */
+const MEASURED_HELD: [number, number, number][] = [
+  [23, 80, 0],
+  [19, 80, 0],
+];
+
 async function rows(table: string): Promise<number> {
   const r = await env.DB.prepare(`SELECT count(*) AS n FROM ${table}`).first<{ n: number }>();
   return r?.n ?? 0;
@@ -172,6 +178,75 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     // The same sweep with the grants gone: the difference is the work of a full step.
     const idle = await sweep(true);
     expect(on.queries - idle.queries).toBe(2);
+  });
+
+  it("T10-R6: a whole sweep with an idle client that holds 80 subtrees stays inside 50 queries, and keeps the client when its end does not fit", async () => {
+    // Plan 14a Task 10 (ruling T10-R6, review M-N1). The worst case of the idle client step:
+    // a client with live held rows. The client step of a whole sweep gets 50 - 24 = 26 calls
+    // (the shares of the links and the outbox), and the steps before it take 19. So after its
+    // reads no room for the end is left: the step keeps the client (1 update), and no grant
+    // changes. After 90 days its grants have run out, and the plain delete takes it.
+    const made = await engine(env.DB, true).api.oauth?.clients.create({
+      name: "Idle agent",
+      authMethod: "none",
+      redirectUris: ["https://client.example.com/cb"],
+    });
+    if (!made?.ok) throw new Error("the client create failed");
+    const id = made.value.client.id;
+    const store = createD1Adapter(env.DB);
+    // A client of the register route: the sweep keeps each client of kind `api`.
+    await store.update("oauthClient", [{ field: "id", op: "eq", value: id }], {
+      kind: "registered",
+      lastSeenAt: new Date(NOW.getTime() - 91 * DAY),
+    });
+    const grant = (gid: string, parent: string | null, clientId: string) =>
+      store.create("agentGrant", {
+        id: gid,
+        rootId: parent ?? gid,
+        parentId: parent,
+        path: parent === null ? `${gid}/` : `${parent}/${gid}/`,
+        depth: parent === null ? 1 : 2,
+        userId: "u1",
+        clientId,
+        rootClientId: "cl_D",
+        agentName: "sorter",
+        purpose: "sort mail",
+        scopes: ["read"],
+        resource: `${BASE}/mcp`,
+        expiresAt: new Date(NOW.getTime() + DAY),
+        endedAt: null,
+        endReason: null,
+        endedBy: null,
+        dpopJkt: null,
+        unitsTotal: null,
+        unitsLeft: null,
+        perMinute: null,
+        children: 0,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+    await grant("ag_D", null, "cl_D");
+    for (let i = 0; i < 80; i++) await grant(`ag_H${String(i).padStart(3, "0")}`, "ag_D", id);
+    const live = async () =>
+      (
+        await env.DB.prepare(
+          "SELECT count(*) AS n FROM ta_agent_grant WHERE client_id = ? AND ended_at IS NULL",
+        )
+          .bind(id)
+          .first<{ n: number }>()
+      )?.n ?? 0;
+    const sweeps: [number, number, number][] = [];
+    for (let i = 0; i < 2; i++) {
+      const s = await sweep(true);
+      sweeps.push([s.queries, await live(), s.swept.oauthClients]);
+    }
+    for (const [queries] of sweeps) expect(queries).toBeLessThanOrEqual(50);
+    // Measured 2026-11-27 on the binding: the queries, the live held rows, and the clients
+    // deleted. The first sweep sends 3 reads for the client (the grant read by clientId finds a
+    // row, so the read by rootClientId does not run) and the keep; the second finds no idle client.
+    expect(sweeps).toEqual(MEASURED_HELD);
+    const [row] = await store.findMany("oauthClient", [{ field: "id", op: "eq", value: id }]);
+    expect(row?.lastSeenAt).toEqual(NOW);
   });
 
   it("the read uses the index on expires_at", async () => {

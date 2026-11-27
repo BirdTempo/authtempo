@@ -140,8 +140,8 @@ function recordLifeOf(config: ResolvedConfig, row: VerificationRow): number {
  * codes, the delete of the refresh tokens, and the 2 statements of
  * `deleteOAuthCodes`. Then comes the pending-end row or the delete of a
  * late session. The end of the agent trees adds `treeEndCalls` (plan 14a
- * Task 10): with agents on, 2 more on D1 in the transaction and 1 after the
- * commit. So the transaction holds 7 last calls, and `markAllAccessEnd` 9.
+ * Task 10): 2 more on D1 in the transaction and 1 after the commit, with
+ * `agents` on or off (ruling T10-R5). So the transaction holds 7 last calls, and `markAllAccessEnd` 9.
  */
 const TAIL_CALLS = 5;
 
