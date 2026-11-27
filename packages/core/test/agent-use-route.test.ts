@@ -505,10 +505,11 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
       "findOne:agentGrant",
     ]).flat();
     expect(r.calls).toEqual([...WORST_BEFORE_SPEND, ...spend]);
-    expect(r.calls.length).toBe(11 + 2 * BUDGET_TRIES);
-    // At most 49: D1 adds the schema check of a cold adapter (ruling T15-R1).
-    // adapter-d1/test/agent-grants-budget.test.ts holds the bound of 50 queries.
-    expect(r.calls.length).toBeLessThanOrEqual(49);
+    // 11 + 2 * BUDGET_TRIES, with BUDGET_TRIES 18 (ruling T15-R2).
+    expect(r.calls.length).toBe(47);
+    // At most 48: D1 adds the schema check of a cold adapter, and a jwks_uri fetch counts on the
+    // same limit (ruling T15-R2). adapter-d1/test/agent-grants-budget.test.ts holds the 50.
+    expect(r.calls.length).toBeLessThanOrEqual(48);
   });
 
   it("a spend that wins at the last try allows in at most 50 queries", async () => {
@@ -517,8 +518,8 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     const r = await w.ask();
     expect(r.body).toEqual(ALLOW);
     expect(r.calls.slice(0, WORST_BEFORE_SPEND.length)).toEqual(WORST_BEFORE_SPEND);
-    expect(r.calls.length).toBe(11 + 2 * BUDGET_TRIES - 1);
-    expect(r.calls.length).toBeLessThanOrEqual(49);
+    expect(r.calls.length).toBe(46);
+    expect(r.calls.length).toBeLessThanOrEqual(48);
   });
 });
 

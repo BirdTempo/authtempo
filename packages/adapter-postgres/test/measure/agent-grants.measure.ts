@@ -13,11 +13,10 @@ import { freshDatabase } from "../db.js";
 // engine serves each call, as a long-lived Node server does. The use is of a root with units;
 // the delegation is a child with units.
 //
-// Measured 2026-11-28 00:26 (UTC+8), head fef660f66 with this task's files, Apple M5 Max, 18
-// cores, Postgres of test-servers.mjs in a local container, one-minute load 18.39 at the start
-// and 17.56 at the end: use p50 3.10 ms, p95 4.45 ms; delegation p50 4.82 ms, p95 6.49 ms.
-// The run before a type fix of the PKCE helper (outside the timed loop), at 00:07 and load
-// 5.36 to 7.07: use p50 4.28 ms, p95 7.03 ms; delegation p50 6.56 ms, p95 11.17 ms.
+// Measured 2026-11-28 00:59 (UTC+8), head fce6f75ef with this task's files (fix round 2), Apple
+// M5 Max, 18 cores, Postgres of test-servers.mjs in a local container, one-minute load 5.29 at
+// the start and 5.81 at the end: use p50 2.23 ms, p95 2.76 ms; delegation p50 3.49 ms, p95
+// 4.43 ms.
 
 const BASE = "https://api.example.com";
 const ISSUER = `${BASE}/auth`;

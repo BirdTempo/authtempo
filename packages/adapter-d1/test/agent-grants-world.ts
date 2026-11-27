@@ -36,12 +36,17 @@ export const clock = {
   },
 };
 
-/** What one invocation sent: each statement, its SQL, and the rows that D1 read and wrote. */
+/**
+ * What one invocation sent: each statement, its SQL, the rows that D1 read and wrote, and each
+ * `fetch` of the engine. A D1 query and a `fetch` count on one subrequest limit of Workers
+ * (agent-budget.ts), so a bound check adds the two.
+ */
 export interface Count {
   queries: number;
   sql: string[];
   rowsRead: number;
   rowsWritten: number;
+  fetches: string[];
 }
 
 interface Meta {
@@ -55,7 +60,7 @@ interface Meta {
  * `first` runs as `all`, so the view reads the rows of its meta too.
  */
 export function counting(db: D1Database): { db: D1Database; count: Count } {
-  const count: Count = { queries: 0, sql: [], rowsRead: 0, rowsWritten: 0 };
+  const count: Count = { queries: 0, sql: [], rowsRead: 0, rowsWritten: 0, fetches: [] };
   const add = (r: Meta) => {
     count.rowsRead += r.meta?.rows_read ?? 0;
     count.rowsWritten += r.meta?.rows_written ?? 0;
@@ -110,6 +115,7 @@ export function counting(db: D1Database): { db: D1Database; count: Count } {
 /** Hooks of a storage wrapper. Each writes through `raw`, so it adds no counted statement. */
 export interface Hooks {
   beforeUpdate?: (model: string) => Promise<void>;
+  beforeCreate?: (model: string) => Promise<void>;
   afterCreate?: (model: string) => Promise<void>;
 }
 
@@ -125,6 +131,7 @@ function hooked(s: StorageAdapter, hooks: Hooks): StorageAdapter {
       return async (...args: unknown[]) => {
         const model = typeof args[0] === "string" ? args[0] : "";
         if (key === "update") await hooks.beforeUpdate?.(model);
+        if (key === "create") await hooks.beforeCreate?.(model);
         const out = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
         if (key === "create") await hooks.afterCreate?.(model);
         return out;
@@ -141,13 +148,44 @@ export const mail: string[] = [];
 export interface Options {
   /** `agents.maxDepth`; the default config when absent. */
   maxDepth?: number;
+  /** `jwtMint.rotateEvery` in days: a signing key of that age retires at the next signature. */
+  rotateEvery?: number;
+  /** Secret version 2 is the current one, so a key sealed under version 1 reseals. */
+  switched?: boolean;
 }
+
+/** The app secret of version 1, built at run time. */
+const SECRET_V1 = "0123456789abcdef".repeat(2);
+
+/** The key sets that the `jwks_uri` of each test client serves, by URL. */
+const keySets = new Map<string, unknown>();
+/** The count of the invocation that runs now; null while the test seeds. */
+let active: Count | null = null;
+
+/** The `fetch` of the engine: it serves the key sets of `keySets`, and counts each call. */
+const fetchStub = (async (url: string | URL | Request) => {
+  const href = url instanceof Request ? url.url : String(url);
+  active?.fetches.push(href);
+  const set = keySets.get(href);
+  if (set === undefined) return new Response(null, { status: 404 });
+  return new Response(JSON.stringify(set), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+}) as typeof fetch;
 
 /** The engine on `db`, with the D1 limiter on the same `db`. */
 export function engineOn(db: D1Database, opts: Options = {}, hooks: Hooks = {}) {
   const input: AuthConfig = {
     baseURL: BASE,
-    secret: "0123456789abcdef".repeat(2),
+    ...(opts.switched
+      ? {
+          secrets: [
+            { version: 2, value: "fedcba9876543210".repeat(2) },
+            { version: 1, value: SECRET_V1 },
+          ],
+        }
+      : { secret: SECRET_V1 }),
     trustedOrigins: [],
     storage: hooked(createD1Adapter(db), hooks),
     clock,
@@ -157,22 +195,32 @@ export function engineOn(db: D1Database, opts: Options = {}, hooks: Hooks = {}) 
       resources: [RESOURCE],
       scopes: { read: "Read your mail", write: "Change your mail" },
       registration: { cimd: false, dynamic: true },
+      fetch: fetchStub,
     },
+    ...(opts.rotateEvery !== undefined ? { jwtMint: { rotateEvery: opts.rotateEvery } } : {}),
     ...(opts.maxDepth !== undefined ? { agents: { maxDepth: opts.maxDepth } } : {}),
   };
   return createAuth(input);
 }
 export type Engine = ReturnType<typeof engineOn>;
 
-/** One invocation: `run` on a new engine over a counting view, and what it sent. */
+/**
+ * One invocation: `run` on a new engine over a counting view, and what it sent. The engine is
+ * new, so the adapter is cold (its schema check counts) and the isolate holds no key set.
+ */
 export async function invocation<T>(
   run: (auth: Engine) => Promise<T>,
   opts: Options = {},
   hooks: Hooks = {},
 ): Promise<{ value: T; count: Count }> {
   const { db, count } = counting(env.DB);
-  const value = await run(engineOn(db, opts, hooks));
-  return { value, count };
+  active = count;
+  try {
+    const value = await run(engineOn(db, opts, hooks));
+    return { value, count };
+  } finally {
+    active = null;
+  }
 }
 
 /** Each statement of `count` as its verb and table, such as `SELECT ta_agent_grant`. */
@@ -250,12 +298,19 @@ export interface Client {
 
 type CreateInput = Parameters<NonNullable<Engine["api"]["oauth"]>["clients"]["create"]>[0];
 
-export async function clientOf(auth: Engine, input: CreateInput): Promise<Client> {
+let keyUrls = 0;
+
+/**
+ * A client of `api.oauth.clients`. A `private_key_jwt` client holds its key set in the row,
+ * or with `viaUri` at a `jwks_uri` that the `fetch` of the engine serves.
+ */
+export async function clientOf(auth: Engine, input: CreateInput, viaUri = false): Promise<Client> {
   const key = input.authMethod === "private_key_jwt" ? await esKey() : null;
+  const set = key ? { keys: [{ ...key.jwk, kid: "k1", alg: "ES256", use: "sig" }] } : null;
+  const url = `https://keys.example.net/set-${++keyUrls}.json`;
+  if (set && viaUri) keySets.set(url, set);
   const made = await auth.api.oauth?.clients.create(
-    key
-      ? { ...input, jwks: { keys: [{ ...key.jwk, kid: "k1", alg: "ES256", use: "sig" }] } }
-      : input,
+    set ? { ...input, ...(viaUri ? { jwksUri: url } : { jwks: set }) } : input,
   );
   if (!made?.ok) throw new Error(`client create: ${made?.ok === false ? made.error : "no oauth"}`);
   const id = made.value.client.id;

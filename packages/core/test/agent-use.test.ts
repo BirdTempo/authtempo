@@ -189,6 +189,8 @@ describe("the use check in process (plan 14a Task 9)", () => {
     h.meter.before = undefined;
     // Only the BUDGET_TRIES rival spends moved units; the use itself moved none.
     expect((await grantOf(h, gid)).unitsLeft).toBe(100 - BUDGET_TRIES);
+    // BUDGET_TRIES is 18 since ruling T15-R2 (agent-budget.ts): 18 rival spends.
+    expect((await grantOf(h, gid)).unitsLeft).toBe(82);
   });
 
   it("a limiter store that throws at agents-rate:grant rejects the use, never an allow, and spends no unit", async () => {

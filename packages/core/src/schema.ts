@@ -580,9 +580,9 @@ export const AGENT_DEPTH_MAX = 5;
 export const AGENT_CHILDREN_MAX = 20;
 /**
  * The live root grants of one user for one client (ruling R15). Plan 14a Task 15 measured it on
- * D1 on 2026-11-28 and kept it. A root reads the live roots two times, at most 101 rows each.
- * The root at 99 live roots sends 16 queries and reads 212 rows; the refusal reads 108. So the
- * cap sets the rows that one root reads, not its queries.
+ * D1 on 2026-11-28 and kept it. A root reads the live roots two times. The root at 99 live
+ * roots sends 16 queries. The read filters `parentId`, `endedAt`, and `expiresAt` outside the
+ * index `[userId, rootClientId]`, so the rows that it reads have no bound from this cap yet.
  */
 export const AGENT_ROOTS_MAX = 100;
 /**
