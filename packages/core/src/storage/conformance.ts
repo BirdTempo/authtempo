@@ -3791,8 +3791,9 @@ export function runAdapterConformance(
         perMinute: null,
         children: 0,
       };
-      // A root whose id starts with the id of the first root: the slash keeps the trees apart.
-      const other: AgentGrantRow = { ...root, id: "ag_RX", rootId: "ag_RX", path: "ag_RX/" };
+      // A sibling of the child whose id starts with the id of the child. Only the slash at the
+      // end of each path part keeps the two subtrees apart.
+      const sibling: AgentGrantRow = { ...child, id: "ag_CX", path: "ag_R/ag_CX/" };
 
       it("round-trips a root and a child with every field, and a refresh row with its grant", async () => {
         await db.create("agentGrant", root);
@@ -3833,17 +3834,22 @@ export function runAdapterConformance(
       it("ends one subtree with one update, and ends it once", async () => {
         await db.create("agentGrant", root);
         await db.create("agentGrant", child);
-        await db.create("agentGrant", other);
-        const end = [
+        await db.create("agentGrant", sibling);
+        const end = (path: string) => [
           { field: "rootId" as const, op: "eq" as const, value: "ag_R" },
-          { field: "path" as const, op: "startsWith" as const, value: "ag_R/" },
+          { field: "path" as const, op: "startsWith" as const, value: path },
           { field: "endedAt" as const, op: "eq" as const, value: null },
         ];
         const ended = { endedAt: later, endReason: "user" as const, endedBy: "u1" };
-        expect(await db.update("agentGrant", end, ended)).toBe(2);
-        expect(await db.update("agentGrant", end, ended)).toBe(0);
+        // The subtree of the child: the sibling ag_R/ag_CX/ stays live.
+        expect(await db.update("agentGrant", end("ag_R/ag_C/"), ended)).toBe(1);
+        expect(await db.update("agentGrant", end("ag_R/ag_C/"), ended)).toBe(0);
         expect(await db.findOne("agentGrant", byId("ag_C"))).toEqual({ ...child, ...ended });
-        expect(await db.findOne("agentGrant", byId("ag_RX"))).toEqual(other);
+        expect(await db.findOne("agentGrant", byId("ag_CX"))).toEqual(sibling);
+        expect(await db.findOne("agentGrant", byId("ag_R"))).toEqual(root);
+        // The whole tree: the root and the sibling. The child ended before.
+        expect(await db.update("agentGrant", end("ag_R/"), ended)).toBe(2);
+        expect(await db.findOne("agentGrant", byId("ag_CX"))).toEqual({ ...sibling, ...ended });
       });
     });
   });

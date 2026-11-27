@@ -3727,7 +3727,8 @@ function resolveAgents(
   oauthOn: boolean,
 ): ResolvedAgents | null {
   if (input === false || (input === undefined && !oauthOn)) return null;
-  const given: unknown = input ?? {};
+  // Not `??`: `null` must reach the check and be refused, as `oauth: null` is.
+  const given: unknown = input === undefined ? {} : input;
   if (!isPlainObject(given)) throw new ConfigError("agents must be an object or false");
   for (const [key, value] of Object.entries(given))
     if (value !== undefined && !Object.hasOwn(AGENTS_KEYS, key))

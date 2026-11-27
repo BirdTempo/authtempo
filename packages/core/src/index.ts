@@ -14,6 +14,7 @@ export type {
   AccountConfig,
   AccountDeleteConfirmConfig,
   AccountNoticesConfig,
+  AgentsConfig,
   AnonymousConfig,
   AuthConfig,
   DraftSummary,
@@ -374,6 +375,7 @@ export type { Keyring, SecretVersion } from "./primitives/keyring.js";
 export { PASSKEY_HINTS, type PasskeyHint } from "./primitives/passkey-hints.js";
 export type { Result } from "./result.js";
 export {
+  type AgentGrantRow,
   type ApiTokenRow,
   type ClientAuthMethod,
   type DeviceStatus,

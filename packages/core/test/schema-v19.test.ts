@@ -133,12 +133,11 @@ describe("schema version 19 (plan 14a)", () => {
   it("path unique: a second row with one path throws unique_violation on memory", async () => {
     const storage = createMemoryAdapter();
     await storage.create("agentGrant", grantRow("ag_A", "ag_A/"));
-    // A path that starts with the first one is another path: the slash ends each id.
-    await storage.create("agentGrant", grantRow("ag_AB", "ag_AB/"));
+    // The slash rule of the subtree end is in the conformance test of the adapters.
     const second = storage.create("agentGrant", grantRow("ag_B", "ag_A/"));
     await expect(second).rejects.toBeInstanceOf(StorageError);
     await expect(second).rejects.toMatchObject({ code: "unique_violation", fields: ["path"] });
-    expect(await storage.findMany("agentGrant", [])).toHaveLength(2);
+    expect(await storage.findMany("agentGrant", [])).toHaveLength(1);
   });
 
   it("constants: each value of the contract", () => {
@@ -194,6 +193,16 @@ describe("schema version 19 (plan 14a)", () => {
     const make = () => agentsOf({ oauth: undefined, agents: {} });
     expect(make).toThrow(ConfigError);
     expect(make).toThrow(/oauth/);
+  });
+
+  it.each([
+    ["oauth on", {}],
+    ["oauth off", { oauth: undefined }],
+  ])("null block: agents null with %s throws the block message", (_name, extra) => {
+    // Only an untyped config can hold null. It must not read as the defaults.
+    const make = () => agentsOf({ ...extra, agents: null });
+    expect(make).toThrow(ConfigError);
+    expect(make).toThrow("agents must be an object or false");
   });
 
   it.each(["canary", "taint", "approval", "receipts"])(
