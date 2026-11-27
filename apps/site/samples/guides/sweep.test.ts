@@ -12,6 +12,7 @@ describe("delete expired rows", () => {
     expect(counts.verificationExpired).toBe(1);
     expect(Object.keys(counts).sort()).toEqual([
       "agentGrants",
+      "agentGrantsLeft",
       "anonymousUsers",
       "apiTokens",
       "invitations",

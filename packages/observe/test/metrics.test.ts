@@ -30,11 +30,12 @@ const SOURCES: Readonly<Record<string, AuthEvent>> = {
   }),
   "limit.hit": built("limit.hit", "warn", { family: "magic-link:email" }),
   // Every count of the core row, as a real sweep emits them (plan 12h Task 6): sessions 4, the rest 0.
+  // A flag field (plan 14a Task 13: agentGrantsLeft) is false, and it is no count of the rows.
   sweep: built("sweep", "info", {
     ...Object.fromEntries(
-      Object.keys(EVENTS.sweep.fields)
-        .filter((k) => k !== "durationMs")
-        .map((k) => [k, k === "sessions" ? 4 : 0]),
+      Object.entries(EVENTS.sweep.fields)
+        .filter(([k]) => k !== "durationMs")
+        .map(([k, spec]) => [k, spec.kind === "flag" ? false : k === "sessions" ? 4 : 0]),
     ),
     durationMs: 250,
   }),

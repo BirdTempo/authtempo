@@ -147,7 +147,7 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     await refresh(w.storage, "rt_live", live, now);
     await refresh(w.storage, "rt_consent", null, now);
     const result = await sweepExpired(w.config);
-    expect(result.agentGrants).toBe(1);
+    expect(result).toMatchObject({ agentGrants: 1, agentGrantsLeft: false });
     expect(await grantIds(w.storage)).toEqual(["ag_live"]);
     expect(await refreshIds(w.storage)).toEqual(["rt_consent", "rt_live"]);
   });
@@ -242,7 +242,7 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     expect(await grantIds(w.storage)).toEqual([]);
   });
 
-  it("cap: 101 old rows, 100 go, and the next sweep takes 1", async () => {
+  it("cap: 101 old rows, 100 go and the result says that rows stay, and the next sweep takes 1", async () => {
     const w = world();
     const now = w.clock.now();
     const rows: AgentGrantRow[] = [];
@@ -250,15 +250,32 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
       rows.push(expiringAt(`ag_${String(i).padStart(3, "0")}`, ago(now, KEEP + 1 + i)));
     await seed(w.storage, rows);
     const reads = vi.spyOn(w.storage, "findMany");
-    expect((await sweepExpired(w.config)).agentGrants).toBe(100);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      agentGrants: 100,
+      agentGrantsLeft: true,
+    });
     const grantReads = reads.mock.calls.filter(([model]) => model === "agentGrant");
     expect(grantReads).toHaveLength(1);
     expect(grantReads[0]?.[2]?.limit).toBe(AGENT_SWEEP_MAX);
     reads.mockRestore();
     // Oldest first: the row with the latest expiry stays.
     expect(await grantIds(w.storage)).toEqual(["ag_000"]);
-    expect((await sweepExpired(w.config)).agentGrants).toBe(1);
+    expect(await sweepExpired(w.config)).toMatchObject({ agentGrants: 1, agentGrantsLeft: false });
     expect(await grantIds(w.storage)).toEqual([]);
+  });
+
+  it("a full page of exactly 100 says that rows can stay; an idle step says no", async () => {
+    const w = world();
+    const now = w.clock.now();
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < AGENT_SWEEP_MAX; i++)
+      rows.push(expiringAt(`ag_${String(i).padStart(3, "0")}`, ago(now, KEEP + 1)));
+    await seed(w.storage, rows);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      agentGrants: 100,
+      agentGrantsLeft: true,
+    });
+    expect(await sweepExpired(w.config)).toMatchObject({ agentGrants: 0, agentGrantsLeft: false });
   });
 
   it("a parent and its child with the same expiresAt go in one sweep", async () => {
@@ -323,7 +340,7 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     ["agents: false", { agents: false }],
     ["oauth off", { oauth: false }],
   ] as const)
-    it(`off (${name}): no call to agentGrant, and agentGrants 0`, async () => {
+    it(`off (${name}): no call to agentGrant, agentGrants 0, and agentGrantsLeft false`, async () => {
       const w = name === "oauth off" ? makeAuth() : world(extra);
       const now = w.clock.now();
       await seed(w.storage, [expiringAt("ag_old", ago(now, KEEP + 1))]);
@@ -345,7 +362,7 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
         return out as unknown as StorageAdapter;
       };
       const result = await sweepExpired({ ...w.config, storage: record(w.storage) });
-      expect(result.agentGrants).toBe(0);
+      expect(result).toMatchObject({ agentGrants: 0, agentGrantsLeft: false });
       expect(models.length).toBeGreaterThan(0);
       expect(models).not.toContain("agentGrant");
       expect(await grantIds(w.storage)).toEqual(["ag_old"]);
@@ -379,7 +396,7 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     expect(await refreshIds(base)).toEqual(["rt_old"]);
   });
 
-  it("a storage fault of the step writes sweep.agent_grants_stopped and counts 0; the counts above stay", async () => {
+  it("a storage fault of the step writes sweep.agent_grants_stopped, counts 0, and says that rows stay", async () => {
     const events: { name: string }[] = [];
     const w = world({ observe: { sink: { write: (batch) => void events.push(...batch) } } });
     const now = w.clock.now();
@@ -400,13 +417,13 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
         : findMany(model, where, options)) as StorageAdapter["findMany"];
     const result = await sweepExpired(w.config);
     w.storage.findMany = findMany;
-    expect(result).toMatchObject({ agentGrants: 0, trustedDevices: 1 });
+    expect(result).toMatchObject({ agentGrants: 0, agentGrantsLeft: true, trustedDevices: 1 });
     await w.config.observe.flush();
     expect(events.filter((e) => e.name === "sweep.agent_grants_stopped")).toHaveLength(1);
     expect(await grantIds(w.storage)).toEqual(["ag_old"]);
   });
 
-  it("budget: while the calls that stay are below the calls of the step, it does not start", async () => {
+  it("budget: while the calls that stay are below the calls of the step, it does not start and the result says so", async () => {
     // 25 verified domains due for their recheck take the calls of the first sweeps. The step
     // comes after the recheck, in the calls that stay.
     // An open limiter: the 25 verifies of the setup would hit the limit of the verify route. Its
@@ -425,7 +442,7 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     w.clock.advance(31 * DAY);
     const now = w.clock.now();
     await seed(w.storage, [expiringAt("ag_old", ago(now, KEEP + 1))]);
-    const passes: { calls: number; agentGrants: number; read: boolean }[] = [];
+    const passes: { calls: number; agentGrants: number; left: boolean; read: boolean }[] = [];
     for (let i = 0; i < 6 && !passes.some((p) => p.agentGrants > 0); i++) {
       const reads = vi.spyOn(w.storage, "findMany");
       const start = w.storage.statementsSent?.() ?? 0;
@@ -442,18 +459,20 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
       passes.push({
         calls,
         agentGrants: result.agentGrants,
+        left: result.agentGrantsLeft,
         read: reads.mock.calls.some(([model]) => model === "agentGrant"),
       });
       reads.mockRestore();
     }
     for (const p of passes) expect(p.calls).toBeLessThanOrEqual(50);
     // The first sweep leaves fewer calls than the 3 of the step: no read of agentGrant.
-    expect(passes[0]).toMatchObject({ agentGrants: 0, read: false });
-    expect(passes.at(-1)).toMatchObject({ agentGrants: 1 });
+    expect(passes[0]).toMatchObject({ agentGrants: 0, left: true, read: false });
+    expect(passes.at(-1)).toMatchObject({ agentGrants: 1, left: false });
     expect(await grantIds(w.storage)).toEqual([]);
   });
 
-  it("SWEEP_KEYS holds agentGrants", () => {
-    expect(SWEEP_KEYS.agentGrants).toBe(true);
+  it("SWEEP_KEYS holds agentGrants and agentGrantsLeft", () => {
+    expect(SWEEP_KEYS.agentGrants).toBe("count");
+    expect(SWEEP_KEYS.agentGrantsLeft).toBe("flag");
   });
 });

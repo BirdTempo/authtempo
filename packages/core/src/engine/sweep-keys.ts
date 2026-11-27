@@ -1,40 +1,43 @@
 import type { SweepResult } from "./sweep.js";
 
 /**
- * Every count of a `SweepResult`. A Record, so a count added to the
- * interface and not listed here fails the compile. The `sweep` event takes
- * one field for each key (plan 12h Task 6). The file imports types only, so
- * the event table reads it with no import cycle.
+ * The field kind of each key of a `SweepResult`: `count` for a number, `flag` for a boolean.
+ * A mapped type, so a key added to the interface and not listed here, or listed with the wrong
+ * kind, fails the compile. The `sweep` event takes one field of this kind for each key (plan
+ * 12h Task 6). The file imports types only, so the event table reads it with no import cycle.
  */
-export const SWEEP_KEYS: Readonly<Record<keyof SweepResult, true>> = {
-  verificationExpired: true,
-  verificationConsumed: true,
-  invitations: true,
-  sessions: true,
-  pendingSessions: true,
-  apiTokens: true,
-  organizationTokens: true,
-  trustedDevices: true,
-  jwks: true,
-  oauthTokens: true,
-  oauthClients: true,
-  totpSetups: true,
-  limits: true,
-  oauthDevices: true,
-  oauthSessionLinks: true,
-  oauthLogouts: true,
-  oauthClientSecrets: true,
+export const SWEEP_KEYS: Readonly<{
+  [K in keyof SweepResult]: SweepResult[K] extends boolean ? "flag" : "count";
+}> = {
+  verificationExpired: "count",
+  verificationConsumed: "count",
+  invitations: "count",
+  sessions: "count",
+  pendingSessions: "count",
+  apiTokens: "count",
+  organizationTokens: "count",
+  trustedDevices: "count",
+  jwks: "count",
+  oauthTokens: "count",
+  oauthClients: "count",
+  totpSetups: "count",
+  limits: "count",
+  oauthDevices: "count",
+  oauthSessionLinks: "count",
+  oauthLogouts: "count",
+  oauthClientSecrets: "count",
   // The counts of plan 12d.
-  ssoDomains: true,
-  ssoPendingDomains: true,
-  scimTokens: true,
+  ssoDomains: "count",
+  ssoPendingDomains: "count",
+  scimTokens: "count",
   // The count of plan 13a, ruling R30.
-  ssoSetupRows: true,
+  ssoSetupRows: "count",
   // The count of plan 13b Task 10.
-  ssoExpiryNotices: true,
-  organizationRows: true,
+  ssoExpiryNotices: "count",
+  organizationRows: "count",
   // The count of plan 12i Task 6.
-  anonymousUsers: true,
-  // The count of plan 14a Task 13.
-  agentGrants: true,
+  anonymousUsers: "count",
+  // The count and the flag of plan 14a Task 13 (ruling T13-R2).
+  agentGrants: "count",
+  agentGrantsLeft: "flag",
 };

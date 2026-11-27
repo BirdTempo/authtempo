@@ -127,6 +127,7 @@ const PROVIDER = { kind: "name" } as const;
 const STATUS = { kind: "status" } as const;
 const CLIENT_REF = { kind: "clientRef" } as const;
 const COUNT = { kind: "count" } as const;
+const FLAG = { kind: "flag" } as const;
 
 const enumOf = (values: readonly string[]) => ({ kind: "enum", values }) as const;
 
@@ -272,11 +273,10 @@ const CHANGE_ACTIONS: readonly string[] = Object.keys(ORGANIZATION_HOOK_POINTS)
   .filter((p): p is OrganizationAfterPoint => p.startsWith("after"))
   .map(changeOf);
 
-/** One count field for each key of `SweepResult`, read from `SWEEP_KEYS`. */
-const SWEEP_COUNTS = Object.fromEntries(Object.keys(SWEEP_KEYS).map((k) => [k, COUNT])) as Record<
-  keyof typeof SWEEP_KEYS,
-  typeof COUNT
->;
+/** One field for each key of `SweepResult`, of the kind that `SWEEP_KEYS` gives: a count or a flag. */
+const SWEEP_COUNTS = Object.fromEntries(
+  Object.entries(SWEEP_KEYS).map(([k, kind]) => [k, kind === "flag" ? FLAG : COUNT]),
+) as Record<keyof typeof SWEEP_KEYS, typeof COUNT | typeof FLAG>;
 
 // The flow events of sign-in, sign-up, sign-out, and the factors (plan 12h Task 5).
 

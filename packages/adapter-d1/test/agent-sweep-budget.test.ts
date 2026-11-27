@@ -155,7 +155,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       /FROM ta_agent_grant WHERE expires_at < \? ORDER BY expires_at ASC, depth DESC LIMIT \?$/,
     );
     expect(on.queries - off.queries).toBe(1);
-    expect(on.swept.agentGrants).toBe(0);
+    expect(on.swept).toMatchObject({ agentGrants: 0, agentGrantsLeft: false });
   });
 
   it("a page of old grants with refresh rows sends 3 queries: the read and the two deletes", async () => {
@@ -165,7 +165,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(on.step).toHaveLength(3);
     expect(on.step[1]).toMatch(/^DELETE FROM ta_oauth_token WHERE grant_id IN /);
     expect(on.step[2]).toMatch(/^DELETE FROM ta_agent_grant WHERE id IN /);
-    expect(on.swept.agentGrants).toBe(6);
+    expect(on.swept).toMatchObject({ agentGrants: 6, agentGrantsLeft: false });
     expect(on.queries).toBeLessThanOrEqual(50);
     expect(await rows("ta_agent_grant")).toBe(0);
     expect(await rows("ta_oauth_token")).toBe(0);

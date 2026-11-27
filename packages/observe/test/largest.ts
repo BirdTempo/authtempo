@@ -22,6 +22,8 @@ const LONGEST: Readonly<Record<FieldKind, unknown>> = {
   clientRef: `cl_${"x".repeat(64)}`,
   // The method kind of plan 12h ruling 12: an RFC 9110 token of at most 32 characters.
   method: "M".repeat(32),
+  // The flag kind of plan 14a Task 13: a boolean, and `false` is as long as any.
+  flag: false,
 };
 
 /**

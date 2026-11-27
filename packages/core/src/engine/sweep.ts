@@ -90,6 +90,12 @@ export interface SweepResult {
    * while `agents` is off.
    */
   agentGrants: number;
+  /**
+   * True when old agent grants can still wait: the step did not start because its calls did not
+   * fit, it read a full page of 100, or a storage fault stopped it (ruling T13-R2). Then run the
+   * sweep again. False while `agents` is off.
+   */
+  agentGrantsLeft: boolean;
 }
 
 // The first delete removes every verification row past `expiresAt`,
@@ -301,7 +307,7 @@ async function sweepLinks(
   return n;
 }
 
-/** The most agent grants of one sweep (plan 14a Task 13). The next sweep takes the rest. */
+/** The most agent grants of one sweep (plan 14a Task 13). A full page sets `agentGrantsLeft`. */
 export const AGENT_SWEEP_MAX = 100;
 
 /**
@@ -630,14 +636,19 @@ export async function sweepExpired(
   // The old agent grants (plan 14a Task 13), in the calls that stay, and it keeps the share of
   // the anonymous step. An old grant waits for no flow, and an expiry notice has a date. So the
   // step comes after the notices, and it starts only while its most calls fit. It takes no
-  // calls from the steps before it, so a busy sweep can skip it.
+  // calls from the steps before it, so a busy sweep can skip it: then `agentGrantsLeft` is
+  // true, and the caller runs the sweep again (ruling T13-R2). A stop counts as rows left too.
   const agentsOn = config.agents !== null;
   const agentsFit = agentsOn && meter.used + AGENT_SWEEP_CALLS <= budget - anonymousShare;
+  let agentGrantsLeft = agentsOn;
   const agentGrants = agentsFit
     ? await softStep(
         config.observe,
         "agent grants",
-        sweepAgentGrants(storage, now, meter).then(({ deleted }) => deleted),
+        sweepAgentGrants(storage, now, meter).then(({ deleted, full }) => {
+          agentGrantsLeft = full;
+          return deleted;
+        }),
       )
     : 0;
   // Last, in its share and every call that the steps above left. An anonymous user past its
@@ -671,6 +682,7 @@ export async function sweepExpired(
     organizationRows,
     anonymousUsers,
     agentGrants,
+    agentGrantsLeft,
   };
   // One event with every count of the result (plan 12h Task 6). The api flushes it (spec 31 item 4).
   config.observe.emit({
