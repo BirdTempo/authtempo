@@ -550,7 +550,7 @@ describe("the admin calls on core's operator routes (plan 12f Task 10)", () => {
       await a.call("/password/sign-in", { email: "ann@example.com", password: PASSWORD });
     const revoke = () => a.call("/admin/revoke-user-sessions", { userId: ann.id }, a.op);
     // Plan 14a Task 10 (ruling S-R4, run of 2026-11-28): each call keeps 3 calls for the end of
-    // the agent trees, so its page ends one chunk of 100 sessions fewer: 400 (500 before).
+    // the agent trees, so its page ends at most 400 sessions (500 before). A chunk is 50 sessions at 2 calls.
     expect(await json(await revoke())).toEqual({
       status: 200,
       body: { success: false, more: true, ended: 400 },
