@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AuthConfig } from "../src/config.js";
+import { type AuthConfig, REUSE_WINDOW_MAX_S } from "../src/config.js";
 import { BUDGET_TRIES, RESERVE_TRIES } from "../src/engine/agent-budget.js";
 import { LIFE_MIN_S, PER_MINUTE_MAX } from "../src/engine/agent-delegate.js";
 import { signToken } from "../src/engine/jwt.js";
@@ -550,12 +550,22 @@ describe("the use check: units, the expiry instant, and the route form", () => {
     expect((await grantOf(h, gid)).unitsLeft).toBe(10);
   });
 
-  it("the expiry instant: at the exp of the token the route and the api answer invalid_token, at the grant's expiresAt too; 1 ms before, allow", async () => {
+  // Core never signs an agent token that outlives its grant: `agentExp` (engine/oauth-token.ts)
+  // caps `exp` at the grant's `expiresAt`. So at the route the token's `exp` always comes first.
+  // A caller that the app builds by hand can name a later `expiresAt`, and then the grant's own
+  // expiry decides, in the rule live, before the rate rule counts a use.
+  it("the expiry instant: at the token's exp the route and the api answer invalid_token; a hand-built caller of a later expiresAt meets the grant's expiresAt: grant_ended, and no use counted", async () => {
     const { h, c, rs, ut } = await base({ agents: { accessTtlMinutes: 1 } });
-    const t = await delegate(h, c, ut.access_token, { expires_in: "60", budget: '{"units":10}' });
+    const t = await delegate(h, c, ut.access_token, {
+      expires_in: "90",
+      budget: '{"units":10,"per_minute":100}',
+    });
     const gid = gidOf(t.access_token);
+    const row = await grantOf(h, gid);
     const exp = Number(claimsOf(t.access_token).exp) * 1000;
+    expect(exp).toBeLessThan(row.expiresAt.getTime());
     const caller = await callerOf(h, t.access_token);
+    const later = { ...caller, expiresAt: new Date(row.expiresAt.getTime() + 86_400_000) };
     h.clock.advance(exp - 1 - h.clock.now().getTime());
     expect(await useAt(h, rs, useForm(t.access_token))).toMatchObject({ body: ALLOW });
     expect(await useOf(h, caller)).toEqual({ ok: true, value: ALLOW });
@@ -565,12 +575,16 @@ describe("the use check: units, the expiry instant, and the route form", () => {
       body: deny("invalid_token"),
     });
     expect(await useOf(h, caller)).toEqual({ ok: true, value: deny("invalid_token") });
-    const row = await grantOf(h, gid);
-    h.clock.advance(row.expiresAt.getTime() - h.clock.now().getTime());
-    expect(await useAt(h, rs, useForm(t.access_token))).toMatchObject({
-      body: deny("invalid_token"),
-    });
-    expect((await grantOf(h, gid)).unitsLeft).toBe(8);
+    // Past the token: the grant is live to 1 ms before its expiresAt.
+    h.clock.advance(row.expiresAt.getTime() - 1 - h.clock.now().getTime());
+    expect(await useOf(h, later)).toEqual({ ok: true, value: ALLOW });
+    h.clock.advance(1);
+    h.meter.limits = true;
+    const r = await callsOf(h, () => useOf(h, later));
+    h.meter.limits = false;
+    expect(r.value).toEqual({ ok: true, value: deny("grant_ended") });
+    expect(r.calls.filter((x) => x.startsWith("limit:"))).toEqual([]);
+    expect((await grantOf(h, gid)).unitsLeft).toBe(7);
   });
 
   it("route tricks: two Authorization headers, a body above the cap, a wrong content type, and the token in the query string move nothing", async () => {
@@ -1458,6 +1472,63 @@ describe("the refresh of an agent grant", () => {
     }
     const next = await tokens(await h.auth.handle(tokenOf(b, body, await proofOf(h, k))));
     expect(claimsOf(next.access_token).cnf).toEqual({ jkt: k.jkt });
+  });
+});
+
+describe("the second tree end of a reuse (ruling R18)", () => {
+  /**
+   * A reuse ends the trees of the user and the client, revokes the family, and
+   * ends the trees again. A delegation of another token of the same user and
+   * client lands between the two ends: only the second end can reach its root.
+   */
+  const lateRoot = (h: World, c: Party, subject: string) => {
+    const late = { id: "" };
+    rivalAfter(h, "update:agentGrant", async () => {
+      late.id = gidOf((await delegate(h, c, subject)).access_token);
+    });
+    return late;
+  };
+
+  it("code reuse: a root that a delegation inserts between the two ends ends at the second, with reason reuse", async () => {
+    const h = world();
+    const c = await delegator(h);
+    const u = await signedIn(h);
+    const p = await pkce();
+    const { code } = await authorized(h, u.cookie, {
+      clientId: c.id,
+      challenge: p.challenge,
+      scope: "read write",
+    });
+    const body = {
+      grant_type: "authorization_code",
+      code,
+      code_verifier: p.verifier,
+      redirect_uri: REDIRECT,
+      resource: RESOURCE,
+    };
+    const ut = await tokens(await h.auth.handle(tokenOf(c, body)));
+    const late = lateRoot(h, c, ut.access_token);
+    const again = await h.auth.handle(tokenOf(c, body));
+    h.meter.before = undefined;
+    expect([again.status, await again.json()]).toEqual([400, { error: "invalid_grant" }]);
+    expect(late.id).toMatch(/^ag_/);
+    expect(await grantOf(h, late.id)).toMatchObject({ endReason: "reuse" });
+  });
+
+  it("refresh reuse: a root that a delegation inserts between the two ends ends at the second, with reason reuse", async () => {
+    const { h, c, u, ut } = await base();
+    // Another token of U and C, with no refresh family of its own: a root of the short life.
+    const other = await userTokens(h, c, u.cookie, "read write");
+    const refresh = { grant_type: "refresh_token", refresh_token: ut.refresh_token ?? "" };
+    await tokens(await h.auth.handle(tokenOf(c, refresh)));
+    // Past the reuse window, the spent row is a copy.
+    h.clock.advance(REUSE_WINDOW_MAX_S * 1000);
+    const late = lateRoot(h, c, other.access_token);
+    const again = await h.auth.handle(tokenOf(c, refresh));
+    h.meter.before = undefined;
+    expect([again.status, await again.json()]).toEqual([400, { error: "invalid_grant" }]);
+    expect(late.id).toMatch(/^ag_/);
+    expect(await grantOf(h, late.id)).toMatchObject({ endReason: "reuse" });
   });
 });
 

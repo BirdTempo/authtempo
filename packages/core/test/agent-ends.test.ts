@@ -1866,14 +1866,12 @@ describe("the steps of a client delete around its transaction (P10)", () => {
    * after `endFamilies`, which reads the refresh rows of the client again.
    * Each call `stop` after the commit throws, as D1 at its query limit.
    */
-  function deleteView(
-    storage: StorageAdapter,
-    hooks: {
-      inTx?: (() => Promise<unknown>) | undefined;
-      atCleanup?: (() => Promise<unknown>) | undefined;
-      stop?: string;
-    },
-  ): StorageAdapter {
+  interface DeleteHooks {
+    inTx?: (() => Promise<unknown>) | undefined;
+    atCleanup?: (() => Promise<unknown>) | undefined;
+    stop?: string;
+  }
+  function deleteView(storage: StorageAdapter, hooks: DeleteHooks): StorageAdapter {
     let committed = false;
     const view = (st: StorageAdapter, inTransaction: boolean): StorageAdapter =>
       new Proxy(st, {
@@ -1927,10 +1925,21 @@ describe("the steps of a client delete around its transaction (P10)", () => {
     return view(storage, false);
   }
 
+  /**
+   * The public delete (`auth.api.oauth.clients.delete`) of a second core of the same app, on
+   * `deleteView` of the scene's storage and on the scene's clock (the form of T10-R5).
+   */
+  async function deleteThrough(s: Awaited<ReturnType<typeof scene>>, hooks: DeleteHooks) {
+    const app = await world({}, { storage: deleteView(s.h.storage, hooks), clock: s.h.clock });
+    const clients = app.auth.api.oauth?.clients;
+    if (!clients) throw new Error("oauth is off");
+    return { app, done: () => clients.delete({ clientId: s.c.id }) };
+  }
+
   it("P10: a root of C that a rival writes inside the delete transaction ends there, with its own agents.end", async () => {
     const s = await scene();
     let late: AgentGrantRow | null = null;
-    const storage = deleteView(s.h.storage, {
+    const { app, done } = await deleteThrough(s, {
       inTx: async () => {
         late = await seedGrant(s.h.storage, s.h.clock.now(), {
           parent: null,
@@ -1940,13 +1949,10 @@ describe("the steps of a client delete around its transaction (P10)", () => {
         });
       },
     });
-    expect(await deleteClient({ ...s.h.config, storage }, { clientId: s.c.id })).toEqual({
-      ok: true,
-      value: { ok: true },
-    });
+    expect(await done()).toEqual({ ok: true, value: { ok: true } });
     expect(late).not.toBeNull();
     // The tree update before the transaction (3), the held page (1), and the transaction (1).
-    expect((await s.h.ends()).map((e) => [e.reason, e.count])).toEqual([
+    expect((await app.ends()).map((e) => [e.reason, e.count])).toEqual([
       ["operator", 3],
       ["operator", 1],
       ["operator", 1],
@@ -1960,7 +1966,7 @@ describe("the steps of a client delete around its transaction (P10)", () => {
 
   it("P10: the refresh row delete comes before the second held loop: a stop at the held read leaves no refresh row of C that a request in flight wrote", async () => {
     const s = await scene();
-    const storage = deleteView(s.h.storage, {
+    const { done } = await deleteThrough(s, {
       // A code exchange in flight: it read the consent before the delete, and its
       // refresh row of a new family commits after endFamilies read the client again.
       atCleanup: async () => {
@@ -1984,9 +1990,7 @@ describe("the steps of a client delete around its transaction (P10)", () => {
       },
       stop: "findMany:agentGrant",
     });
-    await expect(deleteClient({ ...s.h.config, storage }, { clientId: s.c.id })).rejects.toThrow(
-      "D1",
-    );
+    await expect(done()).rejects.toThrow("D1");
     expect(
       await s.h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: s.c.id }]),
     ).toEqual([]);
