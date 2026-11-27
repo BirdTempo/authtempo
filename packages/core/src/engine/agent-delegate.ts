@@ -249,10 +249,10 @@ async function subjectOf(
     if (!(await consentStands(config, user.id, client.client.id, access.scopes, iat))) return null;
     return { user, access, scopes: access.scopes, iat, sub: r.subject, parent: null, act: null };
   }
-  if (typeof p.gid !== "string") return null;
-  const parent = await config.storage.findOne("agentGrant", [
-    { field: "id", op: "eq", value: p.gid },
-  ]);
+  // The resolve read the grant of `gid` and found it live and in agreement with
+  // the claims (plan 14a Task 8), so its row serves here with no second read.
+  // A null is a refusal, as a missing parent is. The checks below cost no call.
+  const parent = r.grant;
   if (
     !parent ||
     parent.clientId !== client.client.id ||

@@ -1275,8 +1275,9 @@ describe("the storage calls of the token endpoint (a plain token pays nothing)",
       "update:agentGrant",
       "delete:oauthToken",
     ]);
-    // 50 since plan 14a Task 8: resolveAccessToken reads the grant of the subject token.
-    expect(calls.length).toBe(50);
+    // resolveAccessToken reads the grant of the subject token, and subjectOf takes
+    // that row, so the parent is read one time before the reserve (plan 14a Task 8).
+    expect(calls.length).toBe(49);
     expect(calls.length).toBeLessThanOrEqual(50);
     const ended = (await grants(h)).find((r) => r.parentId === parentId);
     expect(ended?.endReason).toBe("user");
@@ -1741,9 +1742,8 @@ const CHILD_CALLS = [
   "findOne:oauthClient",
   "findOne:jwk",
   "findOne:user",
-  // The grant of the subject token in resolveAccessToken (plan 14a Task 8).
-  "findOne:agentGrant",
-  // The parent, revokedFor at the parent's start, and the refresh family of the root (R21).
+  // The parent: the grant of the subject token, read by resolveAccessToken (plan 14a Task 8).
+  // Then revokedFor at the parent's start, and the refresh family of the root (R21).
   "findOne:agentGrant",
   "findMany:verification",
   "findOne:oauthToken",

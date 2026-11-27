@@ -184,6 +184,23 @@ async function refusedProof(h: World, req: Request) {
   return writes;
 }
 
+/**
+ * The request answers 400 `invalid_request` and makes no write but the spend
+ * of its own proof: `resolveAccessToken` refuses the subject token, because
+ * its `cnf` and the key of its grant row differ (plan 14a Task 8).
+ */
+async function refusedSubject(h: World, req: Request) {
+  h.log.calls = [];
+  const res = await h.auth.handle(req);
+  const calls = h.log.calls;
+  h.log.calls = null;
+  expect({ status: res.status, body: await res.json() }).toEqual({
+    status: 400,
+    body: { error: "invalid_request" },
+  });
+  expect(calls.filter((c) => WRITE_RE.test(c) && c !== "create:verification")).toEqual([]);
+}
+
 /** The `code` of each `agents.delegate` failure, in order. */
 const failureCodes = async (h: World) =>
   (await h.events())
@@ -337,9 +354,10 @@ describe("the DPoP rules of a delegation (plan 14a Task 6)", () => {
     expect(await grantOf(h, gidOf(child))).toMatchObject({ dpopJkt: k.jkt, parentId: gidOf(root) });
   });
 
-  it("bound parent (D4), defense (state core cannot reach): a grant row and its token of different keys answer invalid_dpop_proof for each key", async () => {
+  it("bound parent (D4), defense (state core cannot reach): a grant row and its token of different keys answer invalid_request for each key", async () => {
     // A defense row. No path of core makes this state: a grant token carries the cnf of its row.
-    // The test changes the row, so that the check of the row key stands alone.
+    // Since plan 14a Task 8, resolveAccessToken refuses such a token before the key check of
+    // the delegation, so the subject is not valid (RFC 8693 section 2.2.2).
     const h = world();
     const [k, k2] = [await dpopKey(), await dpopKey()];
     const s = await clientOf(h, "confidential");
@@ -350,14 +368,15 @@ describe("the DPoP rules of a delegation (plan 14a Task 6)", () => {
     await h.storage.update("agentGrant", [{ field: "id", op: "eq", value: gidOf(root) }], {
       dpopJkt: k2.jkt,
     });
-    await refusedProof(h, delegatePost(s, root.access_token, await proofOf(h, k)));
-    await refusedProof(h, delegatePost(s, root.access_token, await proofOf(h, k2)));
+    await refusedSubject(h, delegatePost(s, root.access_token, await proofOf(h, k)));
+    await refusedSubject(h, delegatePost(s, root.access_token, await proofOf(h, k2)));
     expect(await grants(h)).toHaveLength(1);
   });
 
-  it("bound parent (D4), defense against a later defect: a token of a grant of K with no cnf needs a proof of K", async () => {
+  it("bound parent (D4), defense against a later defect: a token of a grant of K with no cnf is no subject and no caller", async () => {
     // A defense row. A later path that issues grant tokens from the row (the refresh of
-    // Task 8) can drop cnf by a defect. The product signer makes that token here.
+    // Task 8) can drop cnf by a defect. The product signer makes that token here. Since
+    // plan 14a Task 8 the resolve refuses it: as a Bearer it would pass each resource.
     const h = world();
     const k = await dpopKey();
     const s = await clientOf(h, "confidential");
@@ -370,11 +389,13 @@ describe("the DPoP rules of a delegation (plan 14a Task 6)", () => {
     const bare = recordCredential(await signToken(h.config, ACCESS_TOKEN_TYPE, claims));
     expect(claimsOf(bare).cnf).toBeUndefined();
     expect((await grantOf(h, gidOf(root))).dpopJkt).toBe(k.jkt);
-    expect(await refusedProof(h, delegatePost(s, bare, null))).toEqual([]);
+    await refusedSubject(h, delegatePost(s, bare, null));
+    await refusedSubject(h, delegatePost(s, bare, await proofOf(h, k)));
     expect((await grantOf(h, gidOf(root))).children).toBe(0);
-    // The refusal comes from the row key alone: a proof of K passes, and the child binds to K.
-    const child = await tokens(await h.auth.handle(delegatePost(s, bare, await proofOf(h, k))));
-    expect((await grantOf(h, gidOf(child))).dpopJkt).toBe(k.jkt);
+    const atResource = new Request(`${RESOURCE}/tools`, {
+      headers: { authorization: `Bearer ${bare}` },
+    });
+    expect(await h.auth.caller(atResource)).toBeNull();
   });
 
   it("replay: one proof sent to two exchanges; the second answers invalid_dpop_proof", async () => {
