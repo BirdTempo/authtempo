@@ -129,7 +129,7 @@ describe("Verifier.agentUse (plan 14a Task 12)", () => {
     });
   });
 
-  it("strict read: only the known answers pass; each other 200 body reads as deny invalid_token", async () => {
+  it("T12-R2 read: a known decision passes, an extra key is ignored; each other 200 body reads as deny invalid_token", async () => {
     const { server, agent, rs } = await world();
     const known: [string, unknown][] = [
       ['{"decision":"allow"}', { decision: "allow" }],
@@ -137,16 +137,22 @@ describe("Verifier.agentUse (plan 14a Task 12)", () => {
         JSON.stringify({ decision: "deny", reason }),
         { decision: "deny", reason },
       ]),
+      // An extra key of a newer core: no key of an allow narrows the allow.
+      ['{"decision":"allow","receipt":"r_1"}', { decision: "allow" }],
+      ['{"decision":"allow","reason":"budget_exhausted"}', { decision: "allow" }],
+      [
+        '{"decision":"deny","reason":"rate_limited","retry":1}',
+        { decision: "deny", reason: "rate_limited" },
+      ],
     ];
     const invalid = { decision: "deny", reason: "invalid_token" };
     const other: string[] = [
       // Review focus 11: a newer core answers a decision that this package does not know.
       '{"decision":"wait"}',
+      '{"decision":"wait","reason":"budget_exhausted"}',
       '{"decision":"deny","reason":"approval_needed"}',
+      '{"decision":"deny","reason":"approval_needed","units":3}',
       '{"decision":"deny"}',
-      '{"decision":"allow","reason":"budget_exhausted"}',
-      '{"decision":"allow","units":3}',
-      '{"decision":"deny","reason":"rate_limited","retry":1}',
       '{"decision":"ALLOW"}',
       '{"decision":true}',
       '{"decision":["allow"]}',
@@ -157,7 +163,8 @@ describe("Verifier.agentUse (plan 14a Task 12)", () => {
       '"allow"',
       "x",
       "",
-      `{"decision":"allow","pad":"${"a".repeat(USE_ANSWER_MAX_BYTES)}"}`,
+      // M4: valid JSON of a known allow above the cap, so only the cap refuses it.
+      `{"decision":"allow"}${" ".repeat(USE_ANSWER_MAX_BYTES)}`,
     ];
     for (const [body, value] of known) {
       const v = verifierOf(
@@ -208,6 +215,30 @@ describe("Verifier.agentUse (plan 14a Task 12)", () => {
       }),
     );
     expect(await down.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: false,
+      code: "network",
+      status: 0,
+    });
+    // M5: a 200 whose body stream fails in the read is network, never a decision.
+    const torn = verifierOf(
+      server,
+      rs,
+      answering(
+        server,
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(new TextEncoder().encode('{"decision":'));
+              },
+              pull(c) {
+                c.error(new Error("the connection reset"));
+              },
+            }),
+          ),
+      ),
+    );
+    expect(await torn.agentUse?.({ token: agent.token, ...USE })).toEqual({
       ok: false,
       code: "network",
       status: 0,

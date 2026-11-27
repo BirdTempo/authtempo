@@ -41,6 +41,14 @@ export type { UseDenyReason };
 export const USE_RULE_ORDER = ["live", "rate", "budget"] as const;
 export type UseRule = (typeof USE_RULE_ORDER)[number];
 
+/**
+ * The answer of one use. THE SEAM RULE (ruling T12-R2 of plan 14a, for
+ * plans 14b and 14c): no key of an allow answer narrows the allow. A new
+ * condition is a new decision value. `@authtempo/verify` ignores an extra
+ * key and reads an unknown decision as a deny, so a resource server can run
+ * an older verifier than core. The test "seam T12-R2" of
+ * `test/agent-use.test.ts` pins the key set of each answer.
+ */
 export type UseAnswer = { decision: "allow" } | { decision: "deny"; reason: UseDenyReason };
 
 /** One tool call. `units` is a whole number from 0 to 2147483647, default 1. */

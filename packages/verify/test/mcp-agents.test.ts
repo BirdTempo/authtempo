@@ -742,4 +742,24 @@ describe("failed: each failure of the use check gives 503, and the handler does 
       expect(r.seen).toEqual([]);
     }
   });
+
+  it("T12-R2: an allow with an extra key runs the handler; a deny with an extra key keeps its reason", async () => {
+    const w = await world();
+    const answers: [unknown, number | string][] = [
+      [{ decision: "allow", receipt: "r_1" }, 200],
+      [{ decision: "deny", reason: "grant_ended", retry: 1 }, "grant_ended"],
+    ];
+    for (const [value, want] of answers) {
+      const core = coreSource(w.server, async () => ({ ok: true, value }));
+      const verifier = verifierSource(w.server, w.rs, { answer: () => Response.json(value) });
+      for (const { source } of [core, verifier]) {
+        const r = recorder();
+        const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+        const res = await route(post(w.agent.token, callBody("search")));
+        if (typeof want === "number") expect(res.status).toBe(want);
+        else await expectDenied(res, want);
+        expect(r.seen).toHaveLength(typeof want === "number" ? 1 : 0);
+      }
+    }
+  });
 });

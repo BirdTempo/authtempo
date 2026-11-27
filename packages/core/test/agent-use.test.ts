@@ -10,7 +10,9 @@ import {
 import type { Caller } from "../src/engine/tokens.js";
 import { LIMITS_FROM_SETTINGS } from "../src/limiter/limits-config.js";
 import { STAMP_FIELDS } from "../src/observe/port.js";
+import { USE_DENY_REASONS } from "../src/schema.js";
 import {
+  answerOf,
   atResource,
   callsOf,
   delegated,
@@ -20,6 +22,7 @@ import {
   grantOf,
   grantWorld,
   useEvents,
+  usePost,
   userToken,
   type World,
   world,
@@ -413,4 +416,37 @@ describe("the use check in process (plan 14a Task 9)", () => {
     expect(h.auth.api.agents).toBeUndefined();
     expect("agents" in h.auth.api).toBe(false);
   });
+
+  // A new key here forces a read of the seam rule at `UseAnswer` (engine/agent-use.ts):
+  // no key of an allow narrows the allow, and a new condition is a new decision value.
+  it("seam T12-R2: the key set of the allow and of each deny of the route and of the api", async () => {
+    const { h, rs, t, gid } = await grantWorld({ units: 1, per_minute: 2 });
+    const caller = await callerOf(h, t.access_token);
+    const route = async () =>
+      (
+        await answerOf(
+          await h.auth.handle(usePost(routeUse(t.access_token), { authorization: rs.auth })),
+        )
+      ).body;
+    const seen = [await route(), await route(), await route()];
+    await ended(h, gid);
+    seen.push(await route());
+    const api = await use(h, caller);
+    if (!api.ok) throw new Error("the api failed");
+    seen.push(api.value as unknown as Record<string, unknown>);
+    expect(seen.map((a) => [Object.keys(a).sort(), a.decision, a.reason ?? null])).toEqual([
+      [["decision"], "allow", null],
+      [["decision", "reason"], "deny", "budget_exhausted"],
+      [["decision", "reason"], "deny", "rate_limited"],
+      [["decision", "reason"], "deny", "invalid_token"],
+      [["decision", "reason"], "deny", "grant_ended"],
+    ]);
+    // Each reason of the list has its row above.
+    expect(new Set(seen.map((a) => a.reason).filter((r) => r !== undefined))).toEqual(
+      new Set(USE_DENY_REASONS),
+    );
+  });
 });
+
+/** The form of one route use of `token`. */
+const routeUse = (token: string) => ({ token, tool: "search", effect: "read" });

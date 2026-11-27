@@ -43,18 +43,23 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
 /**
- * The strict read of a use answer. Only `{ "decision": "allow" }` is an
- * allow, and only `{ "decision": "deny", "reason": <a known reason> }` is
- * that deny. Each other value, also one with an extra key, is a deny
- * `invalid_token`. So a decision of a newer core never reads as an allow.
+ * The read of a use answer (ruling T12-R2). `decision` `"allow"` is an
+ * allow, and `"deny"` with a known reason is that deny; an extra key of
+ * either is ignored. A deny with an unknown or no reason, an unknown or no
+ * decision, and a value that is not one object are deny `invalid_token`.
+ * So a decision of a newer core never reads as an allow.
+ *
+ * THE SEAM RULE (plans 14b and 14c): core never adds a key to an allow
+ * answer that narrows the allow. A new condition is a new decision value.
+ * An older verifier reads a new decision as a deny, and it ignores a new
+ * key, so a resource server can run an older verifier than core.
+ * `UseAnswer` in core's `engine/agent-use.ts` holds the same rule.
  */
 export function readUseAnswer(value: unknown): UseAnswer {
   if (!isObject(value)) return UNKNOWN;
-  const keys = Object.keys(value).length;
-  if (value.decision === "allow" && keys === 1) return { decision: "allow" };
+  if (value.decision === "allow") return { decision: "allow" };
   const reason = AGENT_DENY_REASONS.find((r) => r === value.reason);
-  if (value.decision === "deny" && keys === 2 && reason !== undefined)
-    return { decision: "deny", reason };
+  if (value.decision === "deny" && reason !== undefined) return { decision: "deny", reason };
   return UNKNOWN;
 }
 
