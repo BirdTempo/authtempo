@@ -7,9 +7,9 @@ import {
   deleteTreesPage,
   endGrants,
   endGrantsOfClient,
+  endHeldOf,
   endTreesOf,
   grantLive,
-  TooManySubtrees,
 } from "../src/engine/agent-grants.js";
 import { idTime } from "../src/primitives/ids.js";
 import { AGENT_CHILDREN_MAX, type AgentGrantRow } from "../src/schema.js";
@@ -258,7 +258,7 @@ describe("endTreesOf", () => {
   });
 });
 
-describe("endGrantsOfClient (rulings T10-R1 and T10-R4)", () => {
+describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
   const ended = { endedAt: at, endReason: "operator", endedBy: null, updatedAt: at };
   const byClient = (field: "rootClientId" | "clientId") => [
     "update",
@@ -267,11 +267,12 @@ describe("endGrantsOfClient (rulings T10-R1 and T10-R4)", () => {
       { field: "endedAt", op: "eq", value: null },
     ],
   ];
+  // The live rows that the client holds, by the index [clientId] (T10-R6).
   const heldRead = [
     "findMany",
     [
       { field: "clientId", op: "eq", value: "cl_C" },
-      { field: "rootClientId", op: "ne", value: "cl_C" },
+      { field: "endedAt", op: "eq", value: null },
     ],
   ];
 
@@ -297,9 +298,10 @@ describe("endGrantsOfClient (rulings T10-R1 and T10-R4)", () => {
       expect(await read(memory, row.id)).toEqual({ ...row, ...ended });
     expect(await read(memory, "ag_ER")).toEqual(er);
     expect(await read(memory, "ag_CD")).toEqual(done);
+    // One update by rootClientId, then the held pages until a page is empty. No update by
+    // clientId: each live row of C is in a tree of C or below a held row (T10-R6 item 3).
     expect(calls.map((c) => [c.method, c.where])).toEqual([
       byClient("rootClientId"),
-      byClient("clientId"),
       heldRead,
       [
         "update",
@@ -309,6 +311,7 @@ describe("endGrantsOfClient (rulings T10-R1 and T10-R4)", () => {
           { field: "endedAt", op: "eq", value: null },
         ],
       ],
+      heldRead,
     ]);
   });
 
@@ -323,11 +326,11 @@ describe("endGrantsOfClient (rulings T10-R1 and T10-R4)", () => {
     expect(await endGrantsOfClient(storage, { clientId: "cl_C" }, { reason: "operator", at })).toBe(
       3,
     );
-    expect(calls.filter((c) => c.method === "update")).toHaveLength(3);
+    expect(calls.filter((c) => c.method === "update")).toHaveLength(2);
     expect(await read(memory, "ag_EG")).toEqual({ ...eg, ...ended });
   });
 
-  it("more held subtrees than one page: reads 2 pages and ends each subtree, with its row of a third client", async () => {
+  it("more held subtrees than one page: reads 3 pages, the last one empty, and ends each subtree, with its row of a third client", async () => {
     const memory = createMemoryAdapter();
     const rows: AgentGrantRow[] = [];
     for (let i = 0; i <= AGENT_DELETE_PAGE; i++) {
@@ -342,8 +345,8 @@ describe("endGrantsOfClient (rulings T10-R1 and T10-R4)", () => {
     const n = await endGrantsOfClient(storage, { clientId: "cl_C" }, { reason: "operator", at });
 
     expect(n).toBe(2 * (AGENT_DELETE_PAGE + 1));
-    expect(calls.filter((c) => c.method === "findMany")).toHaveLength(2);
-    expect(calls.filter((c) => c.method === "update")).toHaveLength(2 + AGENT_DELETE_PAGE + 1);
+    expect(calls.filter((c) => c.method === "findMany")).toHaveLength(3);
+    expect(calls.filter((c) => c.method === "update")).toHaveLength(1 + AGENT_DELETE_PAGE + 1);
     expect(
       await memory.findMany("agentGrant", [
         { field: "clientId", op: "eq", value: "cl_G" },
@@ -352,17 +355,88 @@ describe("endGrantsOfClient (rulings T10-R1 and T10-R4)", () => {
     ).toEqual([]);
   });
 
-  it("maxTops: more held subtrees than the caller allows throw before any subtree update", async () => {
+  it("endHeldOf with maxCalls: stops at its room, keeps what it ended, and a later call reads only the rows left", async () => {
     const memory = createMemoryAdapter();
     const er = grant("ag_ER", null, { clientId: "cl_E" });
-    const s1 = grant("ag_S1", er, { clientId: "cl_C" });
-    const s2 = grant("ag_S2", er, { clientId: "cl_C" });
-    await seed(memory, [er, s1, s2]);
+    const tops = ["ag_S1", "ag_S2", "ag_S3"].map((id) => grant(id, er, { clientId: "cl_C" }));
+    await seed(memory, [er, ...tops]);
+    const end = { reason: "operator" as const, at };
+    // 1 read and 2 updates fit in 3 calls.
+    const first = await endHeldOf(memory, { clientId: "cl_C" }, end, { maxCalls: 3 });
+    expect(first).toEqual({ count: 2, calls: 3, done: false });
     const { storage, calls } = recording(memory);
-    await expect(
-      endGrantsOfClient(storage, { clientId: "cl_C" }, { reason: "operator", at }, { maxTops: 1 }),
-    ).rejects.toBeInstanceOf(TooManySubtrees);
-    expect(calls.filter((c) => c.method === "update")).toHaveLength(2);
+    const second = await endHeldOf(storage, { clientId: "cl_C" }, end);
+    expect(second).toEqual({ count: 1, calls: 3, done: true });
+    // The second call reads the one row that is left, then an empty page.
+    expect(calls.filter((c) => c.method === "findMany")).toHaveLength(2);
+    for (const top of tops) expect((await read(memory, top.id))?.endReason).toBe("operator");
+  });
+
+  it("T10-R6: a call that D1 stops keeps each subtree that it ended, and no ended row is read again", async () => {
+    const memory = createMemoryAdapter();
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < 120; i++) {
+      const tag = String(i).padStart(3, "0");
+      const er = grant(`ag_E${tag}`, null, { clientId: "cl_E" });
+      const es = grant(`ag_S${tag}`, er, { clientId: "cl_C" });
+      rows.push(er, es);
+      // A row of a third client below a subtree in a late page.
+      if (i === 110) rows.push(grant("ag_G110", es, { clientId: "cl_G" }));
+    }
+    await seed(memory, rows);
+    const readIds: string[][] = [];
+    // As D1 at its query limit: each call stops at its 31st storage call.
+    const limited = (): StorageAdapter => {
+      let n = 0;
+      const ids: string[] = [];
+      readIds.push(ids);
+      return new Proxy(memory, {
+        get(target, prop, receiver) {
+          const value = Reflect.get(target, prop, receiver);
+          if (typeof value !== "function") return value;
+          return async (...args: unknown[]) => {
+            n++;
+            if (n > 30) throw new Error("D1: too many API requests by single worker invocation");
+            const out = await value.apply(target, args);
+            if (prop === "findMany" && Array.isArray(out))
+              for (const r of out as AgentGrantRow[]) ids.push(r.id);
+            return out;
+          };
+        },
+      });
+    };
+    const end = { reason: "operator" as const, at };
+    const live = async () =>
+      (
+        await memory.findMany("agentGrant", [
+          { field: "clientId", op: "ne", value: "cl_E" },
+          { field: "endedAt", op: "eq", value: null },
+        ])
+      ).length;
+    const counts = [await live()];
+    let finished = false;
+    for (let call = 0; call < 10 && !finished; call++) {
+      try {
+        await endGrantsOfClient(limited(), { clientId: "cl_C" }, end);
+        finished = true;
+      } catch {
+        // The call stopped; the next one goes on.
+      }
+      counts.push(await live());
+    }
+    expect(finished).toBe(true);
+    // 121 live rows, about 28 subtrees a call: 5 calls, and each call ends rows.
+    expect(counts.at(-1)).toBe(0);
+    for (let i = 1; i < counts.length; i++) expect(counts[i] ?? 0).toBeLessThan(counts[i - 1] ?? 0);
+    // A row that an earlier call ended is never read again.
+    for (let i = 1; i < readIds.length; i++) {
+      const before = new Set(readIds.slice(0, i).flat());
+      const again = (readIds[i] ?? []).filter((id) => before.has(id));
+      // Only the rows of the stopped page that the stop left live come back: at most one page.
+      expect(again.length).toBeLessThanOrEqual(AGENT_DELETE_PAGE);
+      for (const id of again) expect(readIds[i - 1]).toContain(id);
+    }
+    expect((await read(memory, "ag_G110"))?.endReason).toBe("operator");
   });
 });
 

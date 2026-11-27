@@ -5,12 +5,7 @@ import { AGENT_GRANT_KEEP_DAYS, type VerificationRow } from "../schema.js";
 import { listChunks } from "../storage/batch.js";
 import { type Meter, meterOf } from "../storage/meter.js";
 import type { StorageAdapter, Where } from "../storage/port.js";
-import {
-  AGENT_DELETE_PAGE,
-  CLIENT_END_CALLS,
-  endGrantsOfClient,
-  TooManySubtrees,
-} from "./agent-grants.js";
+import { endHeldOf, endTreesOfClient } from "./agent-grants.js";
 import { ANONYMOUS_PAGE_CALLS, sweepAnonymous } from "./anonymous.js";
 import { deliverDueLogouts } from "./oauth-logout.js";
 import { writeLogoutPage } from "./oauth-outbox.js";
@@ -185,30 +180,40 @@ export const RECHECK_SHARE = 7;
 /**
  * The most calls of one idle client before plan 14a: the consent read, the
  * token read, and the update or the delete. With plan 14a (rulings T10-R2,
- * T10-R4, and T10-R5: with `agents` on or off), the D1 count of one idle client:
- * - 1 consent read, 1 token read (the kept check);
- * - 2 reads at most: one live grant row by `clientId`, then one by `rootClientId`;
- * - no live grant row: 1 delete of the client row. So 5 (7 before this rule);
- * - a grant row: in one transaction 1 delete (RETURNING), 2 updates of the
- *   end, each an undo read and the update (4), and 1 read of the held rows;
- *   after the commit the second run (R18): 2 updates and 1 read. So 13, and 3
- *   more for each subtree that the client holds in a tree of another root
- *   client (2 in the transaction, 1 after).
- * The grant reads pay for themselves: an idle client seldom holds a grant,
- * and without them each idle client costs 11. A grant that a request writes
- * after the reads hangs on this client row, and the delegation reads its
- * client again after its insert (CR1; Task 7 for a grant of another client).
+ * T10-R4, T10-R5, and T10-R6: with `agents` on or off), the D1 count of one
+ * idle client:
+ * - kept: 1 consent read, 1 token read, and 1 `keep` update. So 3 at most;
+ * - not kept: the 2 reads, then 2 reads at most of a live grant row, by
+ *   `clientId` and then by `rootClientId`;
+ * - no live grant row: 1 delete of the client row. So 5 (3 before);
+ * - a grant row: the 4 reads; 1 update of the trees of the client; the held
+ *   loop, 1 for each read (the last one empty) and 1 for each held top; in
+ *   one transaction the delete (1, RETURNING) and the update of the trees
+ *   again with its undo read (2); after the commit the second run (R18), 1
+ *   update and 1 held read. So 11 with no held row, and 11 + R + T for R
+ *   held reads with rows and T held tops;
+ * - a held loop that does not fit: the 4 reads, the update, the loop, and 1
+ *   `keep` when the loop made no progress.
+ * So the step reserves 5 for each client, and for a client with a grant row
+ * 1 + `FIXED_END_CALLS` + 1 more before its loop: the step stays at or under
+ * `limit` in each case. The held loop gets `limit` - (calls before) - 4 - 7
+ * calls: 1 read for each page and 1 for each top. With a limit of 50 and 1
+ * call before, one sweep ends a client of 36 held subtrees. A whole D1 sweep
+ * gives this step 50 - 24 = 26 calls, and the steps before take 19 (measured
+ * 2026-11-27, adapter-d1 agent-sweep-budget): no room is left for the end,
+ * so a whole D1 sweep keeps each idle client with a live grant.
+ * The grant reads pay for themselves: an idle client seldom holds a grant.
+ * A grant that a request writes after the reads hangs on this client row,
+ * and the delegation reads its client again after its insert (CR1; Task 7
+ * for a grant of another client).
  */
 const CLIENT_CALLS = 3;
 
 /** The calls of one idle client with no live grant row: 5, with `agents` on or off (T10-R5). */
 const CLIENT_STEP_CALLS = CLIENT_CALLS + 2;
 
-/** The calls that an idle client with a grant row adds: the end in its transaction and its second run. */
-const GRANT_END_CALLS = CLIENT_END_CALLS + 3;
-
-/** The calls of each held subtree of an idle client: 2 in the transaction and 1 after the commit. */
-const SUBTREE_CALLS = 3;
+/** The D1 calls of the end after the held loop: the delete and the update in one transaction (3), and the second run (2). */
+const FIXED_END_CALLS = 5;
 
 /**
  * The port has no join, so each idle client costs two reads. The delete
@@ -217,17 +222,21 @@ const SUBTREE_CALLS = 3;
  * with clientId, and the refresh token index on clientId.
  *
  * A grant can outlive both reads: a root that another client gave this one
- * holds no consent of it, and can hold no refresh row. So with `agents` on,
- * the delete ends each grant of the client and each grant below one that it
- * holds, in the same transaction, and again after the commit, with reason
- * `operator` and one `agents.end`. It deletes no grant row: the grant step of
- * the sweep removes the ended rows later (`sweepAgentGrants`). A client with
- * grant rows when the calls left do not hold the end, and a client that holds
- * more subtrees than the calls left allow, keep the row as a kept client does,
- * and their grants stay as they are. After the 90 days the grants have run out
- * (at most 720 hours of `agents.maxLifeHours`) and the grant sweep has removed
- * them 30 days later (`AGENT_GRANT_KEEP_DAYS`), so the plain delete takes such
- * a client then. No client row goes with a live grant.
+ * holds no consent of it, and can hold no refresh row. So the step ends each
+ * grant of the client first, with `agents` on or off (T10-R5): the update of
+ * the trees of the client, then the held loop (`endHeldOf`), each update
+ * alone. Only when the loop is done, one transaction deletes the client row
+ * and ends the trees again, and after the commit both run again (R18). One
+ * `agents.end` holds the count. It deletes no grant row: the grant step of
+ * the sweep removes the ended rows later (`sweepAgentGrants`).
+ *
+ * A loop that does not fit the calls left keeps what it ended (T10-R6). When
+ * it made progress, the client stays idle and the step stops: the next sweep
+ * reads it again and goes on. When it made none, the client stays as a kept
+ * client does, out of the idle set for 90 days, so it cannot stop the step of
+ * each later sweep. After the 90 days the grants have run out (at most 720
+ * hours of `agents.maxLifeHours`), so the plain delete takes such a client
+ * then. No client row goes with a live grant.
  * Exported for the tests of the end, which give it the room that a whole
  * sweep seldom leaves.
  */
@@ -299,39 +308,46 @@ export async function sweepClients(
       n += await storage.delete("oauthClient", guard);
       continue;
     }
-    // The end and its second run, then the held subtrees that the calls left allow,
-    // at most one page. On D1 the meter reads the real count. With no room for the
-    // end, the client stays as a kept client does, in the slot of its delete.
-    if (meter.used + GRANT_END_CALLS > limit) {
+    // The room of the held loop: the calls left after the update of the trees, the fixed
+    // end, and a keep. On D1 the meter reads the real count. With no room, the client
+    // stays as a kept client does, in the slot of its delete.
+    const room = limit - meter.used - 1 - FIXED_END_CALLS - 1;
+    if (room < 1) {
       await keep();
       continue;
     }
-    const maxTops = Math.min(
-      AGENT_DELETE_PAGE,
-      Math.floor((limit - meter.used - GRANT_END_CALLS) / SUBTREE_CALLS),
-    );
-    meter.step(GRANT_END_CALLS);
     const end = { reason: "operator" as const, at: now };
-    let done: { gone: number; ended: number };
-    try {
-      done = await storage.transaction(async (tx) => {
-        const gone = await tx.delete("oauthClient", guard);
-        return {
-          gone,
-          ended: gone > 0 ? await endGrantsOfClient(tx, { clientId: c.id }, end, { maxTops }) : 0,
-        };
-      });
-    } catch (e) {
-      if (!(e instanceof TooManySubtrees)) throw e;
-      // The undo put the client row back: it stays, as a kept client does.
+    const byId = { clientId: c.id };
+    let ended = await endTreesOfClient(storage, byId, end);
+    meter.step(1);
+    const held = await endHeldOf(storage, byId, end, { maxCalls: room });
+    meter.step(held.calls);
+    ended += held.count;
+    if (!held.done) {
+      if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
+      // Progress: the next sweep reads this client again and goes on. No progress: a keep.
+      if (held.count > 0) break;
       await keep();
       continue;
     }
+    meter.step(FIXED_END_CALLS);
+    const done = await storage.transaction(async (tx) => {
+      const gone = await tx.delete("oauthClient", guard);
+      return { gone, ended: gone > 0 ? await endTreesOfClient(tx, byId, end) : 0 };
+    });
     n += done.gone;
-    // The second run (R18): a grant that a request of the client inserted during the transaction.
-    const again = done.gone > 0 ? await endGrantsOfClient(storage, { clientId: c.id }, end) : 0;
-    if (done.ended + again > 0)
-      config.observe.emit({ name: "agents.end", reason: "operator", count: done.ended + again });
+    ended += done.ended;
+    // The second run (R18): a grant that a request of the client inserted during the
+    // transaction. Its held loop gets the calls that are left: a race row past them hangs
+    // on the gone client row, and its delegation reads the client again (CR1).
+    if (done.gone > 0) {
+      ended += await endTreesOfClient(storage, byId, end);
+      const late = await endHeldOf(storage, byId, end, {
+        maxCalls: Math.max(1, limit - meter.used),
+      });
+      ended += late.count;
+    }
+    if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
   }
   return n;
 }

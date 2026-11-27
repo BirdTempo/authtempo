@@ -19,7 +19,7 @@ import { randomBase64Url, sha256Hex } from "../src/primitives/crypto.js";
 import { decodeJws } from "../src/primitives/jwk.js";
 import type { AgentGrantRow } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
-import type { StorageAdapter } from "../src/storage/port.js";
+import { type StorageAdapter, StorageError } from "../src/storage/port.js";
 import { USER_CHILD_MODELS } from "../src/storage/sql.js";
 import { BASE_URL, post, recordCredential } from "./helpers.js";
 import {
@@ -63,11 +63,15 @@ type Tokens = TokenAnswer;
  * while it is not null. `txs` holds the writes of each outer transaction.
  * `afterTreeCommit` runs one time after the commit of the first outer
  * transaction that writes an `agentGrant` row: a rival request at that time.
+ * `failAfterTree` makes the next call of a transaction after its first
+ * `update:agentGrant` throw a unique key error on `identity`, one time: the
+ * loser of two resets that race (review M1).
  */
 interface Meter {
   calls: string[] | null;
   txs: string[][];
   afterTreeCommit: (() => Promise<void>) | null;
+  failAfterTree?: boolean;
 }
 
 function counted(base: StorageAdapter, meter: Meter) {
@@ -94,6 +98,10 @@ function counted(base: StorageAdapter, meter: Meter) {
         return (...args: unknown[]) => {
           const call = `${String(key)}:${typeof args[0] === "string" ? args[0] : ""}`;
           meter.calls?.push(call);
+          if (steps !== null && meter.failAfterTree && steps.includes("update:agentGrant")) {
+            meter.failAfterTree = false;
+            throw new StorageError("unique_violation", "identity");
+          }
           if (steps !== null && WRITES.has(String(key))) steps.push(call);
           return (value as (...a: unknown[]) => unknown).apply(target, args);
         };
@@ -689,6 +697,16 @@ describe("each end of all access of the user ends each tree of the user (plan 14
     );
   });
 
+  it("M1: a reset whose first attempt loses a unique key race counts the tree end of its last attempt only", async () => {
+    const s = await scene();
+    s.h.meter.failAfterTree = true;
+    await reset(s.h, s);
+    expect(s.h.meter.failAfterTree).toBe(false);
+    expect(await reasons(s.h, s.g as Grants)).toEqual(allOfU("reset"));
+    // The 4 rows of U, one time: the rolled-back attempt adds nothing.
+    expect(await s.h.ends()).toMatchObject([{ reason: "reset", count: 4 }]);
+  });
+
   it("role revoke, the retry of a revoke that left sessions: the second call ends a root made after the first", async () => {
     const s = await scene();
     const act = {
@@ -943,8 +961,8 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
   /**
    * The `agentGrant` calls of each end for a user with no grant: one end in
    * the transaction and one after the commit. The client delete ends the
-   * grants of the client in 2 updates and 1 read of the held rows (T10-R1,
-   * T10-R4), then its page loop reads by `rootClientId` and then by
+   * trees of the client in 1 update, and its held loop reads one empty page
+   * (T10-R1, T10-R6). Then its page loop reads by `rootClientId` and then by
    * `clientId` and finds no row (CR19, I2). With `agents: false` each end
    * makes the same calls (ruling T10-R5).
    */
@@ -958,7 +976,6 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
     "end sessions": ["update:agentGrant", "update:agentGrant"],
     "user reuse": ["update:agentGrant", "update:agentGrant"],
     "client delete": [
-      "update:agentGrant",
       "update:agentGrant",
       "findMany:agentGrant",
       "findMany:agentGrant",
@@ -1316,28 +1333,142 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
     ).toBeNull();
   });
 
-  it("T10-R2: a whole sweep with no room for the end keeps the client row and its grants, as a kept client", async () => {
-    const s = await scene();
-    const { b, rows } = await idleHolder(s);
-    const swept = await sweepExpired(s.h.config);
-    expect(swept.oauthClients).toBe(0);
-    expect(
-      (await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]))?.lastSeenAt,
-    ).toEqual(s.h.clock.now());
-    for (const row of rows) expect((await grantOf(s.h.storage, row.id)).endReason).toBeNull();
+  /** An idle client B with one root of its own and no held row: the end is the fixed part only. */
+  async function idleOwner(s: Scene) {
+    const b = await registered(s.h);
+    const root = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: b,
+      refresh: false,
+    });
+    await s.h.storage.update("oauthClient", [{ field: "id", op: "eq", value: b }], {
+      lastSeenAt: new Date(s.h.clock.now().getTime() - 91 * DAY_MS),
+    });
+    return { b, root };
+  }
+
+  it("T10-R6: with no room for the fixed end the client is kept and its grants stay; one call more of room ends them and deletes it", async () => {
+    // The step keeps the root update 1, the fixed end 5 (its D1 count), and 1 for a keep. On
+    // the memory store the meter reads 4 calls at that point, so the held loop gets limit - 11
+    // calls (measured 2026-11-27). At 11 it gets none, at 12 one: the empty read.
+    for (const [limit, gone] of [
+      [11, false],
+      [12, true],
+    ] as const) {
+      const s = await scene({}, false);
+      const { b, root } = await idleOwner(s);
+      const storage = s.h.config.storage;
+      const n = await sweepClients(
+        s.h.config,
+        storage,
+        s.h.clock.now(),
+        meterOf(storage, 0),
+        limit,
+      );
+      expect(n, `limit ${limit}`).toBe(gone ? 1 : 0);
+      const row = await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]);
+      if (gone) expect(row).toBeNull();
+      else expect(row?.lastSeenAt).toEqual(s.h.clock.now());
+      expect((await grantOf(s.h.storage, root.id)).endReason).toBe(gone ? "operator" : null);
+    }
   });
 
-  it("T10-R2: more held subtrees than the calls left allow keep the client row and its grants", async () => {
-    const s = await scene();
-    const { b, rows } = await idleHolder(s);
+  it("T10-R6: the sweep ends the held subtrees of an idle client over several sweeps, then deletes the client", async () => {
+    const s = await scene({}, false);
+    const b = await registered(s.h);
+    const dRoot = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: s.d.id,
+      refresh: false,
+    });
+    let third: AgentGrantRow | null = null;
+    for (let i = 0; i < 30; i++) {
+      s.h.clock.advance(1);
+      const held = await seedGrant(s.h.storage, s.h.clock.now(), {
+        parent: dRoot,
+        userId: s.u.user.id,
+        clientId: b,
+        refresh: false,
+      });
+      // A row of a third client below a subtree of a late sweep.
+      if (i === 25)
+        third = await seedGrant(s.h.storage, s.h.clock.now(), {
+          parent: held,
+          userId: s.u.user.id,
+          clientId: s.c.id,
+          refresh: false,
+        });
+    }
+    await s.h.storage.update("oauthClient", [{ field: "id", op: "eq", value: b }], {
+      lastSeenAt: new Date(s.h.clock.now().getTime() - 91 * DAY_MS),
+    });
+    const live = async () =>
+      (
+        await s.h.storage.findMany("agentGrant", [
+          { field: "clientId", op: "in", value: [b, s.c.id] },
+          { field: "endedAt", op: "eq", value: null },
+        ])
+      ).length;
     const storage = s.h.config.storage;
-    // Room for the end and no held subtree: the sweep counts 5 + 8 calls, then 3 for each subtree.
-    const n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 15);
-    expect(n).toBe(0);
+    // A limit of 20: on the memory store the held loop of each sweep gets 9 calls, 1 read and
+    // 8 subtree updates (measured 2026-11-27). The fourth sweep ends the last 6 subtrees, with
+    // the row of the third client, reads an empty page, and deletes the client.
+    const counts = [await live()];
+    let n = 0;
+    while (n === 0 && counts.length < 12) {
+      n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 20);
+      counts.push(await live());
+    }
+    expect(n).toBe(1);
+    expect(counts).toEqual([31, 23, 15, 7, 0]);
     expect(
       await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
-    ).not.toBeNull();
-    for (const row of rows) expect((await grantOf(s.h.storage, row.id)).endReason).toBeNull();
+    ).toBeNull();
+    expect((await grantOf(s.h.storage, third?.id ?? "")).endReason).toBe("operator");
+    expect((await grantOf(s.h.storage, dRoot.id)).endReason).toBeNull();
+  });
+
+  it("T10-R6: an idle client with only expired grant rows, not ended, goes with the plain delete", async () => {
+    const s = await scene({}, false);
+    const { b, root } = await idleOwner(s);
+    await s.h.storage.update("agentGrant", [{ field: "id", op: "eq", value: root.id }], {
+      expiresAt: new Date(s.h.clock.now().getTime() - 1000),
+    });
+    const storage = s.h.config.storage;
+    s.h.meter.calls = [];
+    const n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 50);
+    const calls = s.h.meter.calls;
+    s.h.meter.calls = null;
+    expect(n).toBe(1);
+    expect(calls.filter((c) => c === "transaction" || c === "update:agentGrant")).toEqual([]);
+    expect(
+      await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
+    ).toBeNull();
+  });
+
+  it("M2: the second run of the sweep ends a root of the client that commits after its transaction", async () => {
+    const s = await scene({}, false);
+    const { b } = await idleOwner(s);
+    let rival: AgentGrantRow | null = null;
+    s.h.meter.afterTreeCommit = async () => {
+      rival = await seedGrant(s.h.storage, s.h.clock.now(), {
+        parent: null,
+        userId: s.u.user.id,
+        clientId: b,
+        refresh: false,
+      });
+    };
+    const storage = s.h.config.storage;
+    expect(await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 50)).toBe(
+      1,
+    );
+    expect(rival).not.toBeNull();
+    expect((await grantOf(s.h.storage, (rival as AgentGrantRow | null)?.id ?? "")).endReason).toBe(
+      "operator",
+    );
+    expect(await s.h.ends()).toMatchObject([{ reason: "operator", count: 2 }]);
   });
 
   it("T10-R2: an idle client with no grant row goes with the plain delete, 5 calls", async () => {
@@ -1533,7 +1664,99 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     for (let i = 1; i < counts.length; i++) expect(counts[i] ?? 0).toBeLessThan(counts[i - 1] ?? 0);
     expect(counts.at(-1)).toBe(0);
   });
+
+  it("T10-R6: a client that holds more subtrees than one call can end: each call ends or removes rows, and later calls finish", async () => {
+    const h = await world();
+    const c = await clientOf(h, "Mail app");
+    const d = await clientOf(h, "Files app");
+    const u = await signedIn(h);
+    const dRoot = await seedGrant(h.storage, h.clock.now(), {
+      parent: null,
+      userId: u.user.id,
+      clientId: d.id,
+      refresh: false,
+    });
+    // 120 subtrees of C below the D root, in the order of their ids, and a row of a third
+    // client below the 111th, so it sits in the third page of the held read.
+    let late: AgentGrantRow | null = null;
+    for (let i = 0; i < 120; i++) {
+      h.clock.advance(1);
+      const held = await seedGrant(h.storage, h.clock.now(), {
+        parent: dRoot,
+        userId: u.user.id,
+        clientId: c.id,
+        refresh: false,
+      });
+      if (i === 110)
+        late = await seedGrant(h.storage, h.clock.now(), {
+          parent: held,
+          userId: u.user.id,
+          clientId: "cl_third",
+          refresh: false,
+        });
+    }
+    const live = async () =>
+      (
+        await h.storage.findMany("agentGrant", [
+          { field: "clientId", op: "in", value: [c.id, "cl_third"] },
+          { field: "endedAt", op: "eq", value: null },
+        ])
+      ).length;
+    const rows = async () =>
+      (await h.storage.findMany("agentGrant", [{ field: "clientId", op: "eq", value: c.id }]))
+        .length;
+    const counts: [number, number][] = [[await live(), await rows()]];
+    let answer: unknown = null;
+    for (let call = 0; call < 40 && answer === null; call++) {
+      try {
+        answer = await deleteClient(
+          { ...h.config, storage: stopAt(h.storage, 50) },
+          { clientId: c.id },
+        );
+      } catch {
+        // The call stopped at its 51st storage call; the next one goes on.
+      }
+      counts.push([await live(), await rows()]);
+    }
+    expect(answer).not.toBeNull();
+    expect(counts.length).toBeGreaterThan(3);
+    // Each call ended live rows or deleted rows of C.
+    for (let i = 1; i < counts.length; i++) {
+      const [liveNow, rowsNow] = counts[i] ?? [0, 0];
+      const [liveBefore, rowsBefore] = counts[i - 1] ?? [0, 0];
+      expect(liveNow < liveBefore || rowsNow < rowsBefore, `call ${i}`).toBe(true);
+    }
+    expect(counts.at(-1)).toEqual([0, 0]);
+    // The held loop ends each live row before the page delete takes the rows (T10-R6).
+    expect(counts.some(([liveNow, rowsNow]) => liveNow === 0 && rowsNow > 0)).toBe(true);
+    expect(
+      await h.storage.findMany("agentGrant", [{ field: "id", op: "eq", value: late?.id ?? "" }]),
+    ).toEqual([]);
+    expect((await grantOf(h.storage, dRoot.id)).endReason).toBeNull();
+  });
 });
+
+/** A view of `storage` that throws at its call `n + 1`, as D1 at its query limit, with no undo of what committed. */
+function stopAt(storage: StorageAdapter, n: number): StorageAdapter {
+  let sent = 0;
+  const wrap = (st: StorageAdapter): StorageAdapter =>
+    new Proxy(st, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver) as unknown;
+        if (typeof value !== "function") return value;
+        if (key === "transaction")
+          return (fn: (tx: StorageAdapter) => Promise<unknown>) =>
+            (value as (f: typeof fn) => Promise<unknown>).call(target, (tx) => fn(wrap(tx)));
+        if (key === "statementsSent" || key === "rowsPerInsert") return value.bind(target);
+        return (...args: unknown[]) => {
+          sent++;
+          if (sent > n) throw new Error("D1: too many API requests by single worker invocation");
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      },
+    }) as StorageAdapter;
+  return wrap(storage);
+}
 
 /**
  * Ruling R19 and S-R4: each user-scoped delete of the refresh rows names the
@@ -1567,7 +1790,7 @@ const SITES: Record<string, { end: string } | { none: string }> = {
   },
   "engine/oauth-clients.ts refreshCimdRow deleteFamilies": {
     // A client that becomes public loses its refresh rows and its grants (T10-R3).
-    end: "endGrantsOfClient(tx, { clientId: url }, end)",
+    end: "endTreesOfClient(tx, byUrl, end)",
   },
   "engine/oauth-family.ts revokeFamily delete oauthToken": {
     none: "one family by its id: each caller ends its own trees",
@@ -1597,21 +1820,22 @@ const SITES: Record<string, { end: string } | { none: string }> = {
 };
 
 /**
- * CR20 and T10-R1: each delete of an `oauthClient` row ends the grants of the
- * client in a fixed count of statements, in the same transaction. The same
- * scan, for each `delete("oauthClient"` and `deleteRows("oauthClient"`.
+ * CR20, T10-R1, and T10-R6: each delete of an `oauthClient` row ends the
+ * trees of the client in a fixed count of statements, in the same
+ * transaction. The same scan, for each `delete("oauthClient"` and
+ * `deleteRows("oauthClient"`.
  */
 const CLIENT_SITES: Record<string, { end: string }> = {
   "engine/oauth-client-store.ts deleteClient delete oauthClient": {
-    end: "endGrantsOfClient(tx, { clientId: row.id }, grantEnd(config))",
+    end: "endTreesOfClient(tx, { clientId: row.id }, grantEnd(config))",
   },
   // T10-R2: the sweep deletes no grant row; the grant sweep removes the ended rows later.
-  // The first delete is the path of a client with no grant row (or `agents: false`).
+  // The first delete is the path of a client with no live grant row.
   "engine/sweep.ts sweepClients delete oauthClient": {
-    end: "endGrantsOfClient(tx, { clientId: c.id }, end, { maxTops })",
+    end: "endTreesOfClient(tx, byId, end)",
   },
   "engine/sweep.ts sweepClients delete oauthClient #2": {
-    end: "endGrantsOfClient(tx, { clientId: c.id }, end, { maxTops })",
+    end: "endTreesOfClient(tx, byId, end)",
   },
 };
 
@@ -1624,7 +1848,7 @@ const CONSENT_SITES: Record<string, { end: string }> = {
     end: 'endTreesIn(tx, config, ends, { userId: input.userId, rootClientId: input.clientId }, "consent")',
   },
   "engine/oauth-client-store.ts deleteClient delete oauthConsent": {
-    end: "endGrantsOfClient(tx, { clientId: row.id }, grantEnd(config))",
+    end: "endTreesOfClient(tx, { clientId: row.id }, grantEnd(config))",
   },
 };
 
@@ -1698,6 +1922,9 @@ describe("the call sites of a refresh row delete (R19, S-R4) and of a client del
   });
 
   it("the account delete takes each refresh, consent, and grant row of the user in its model loop (R23, review M4)", async () => {
+    // This pin fails when one of the three models leaves USER_CHILD_MODELS, when the loop or its
+    // delete by userId changes, or when a filter names a model as `m !== "<model>"`. A filter
+    // with another variable name passes it: the row "user delete" above runs the delete itself.
     const { readFileSync }: SourceFs = await import(/* @vite-ignore */ FS_MODULE);
     const text = squash(
       readFileSync(new URL("../src/engine/account-delete.ts", import.meta.url), "utf8"),

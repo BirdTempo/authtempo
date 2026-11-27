@@ -3,7 +3,7 @@ import { randomToken } from "../primitives/crypto.js";
 import { clientRef } from "../redact.js";
 import type { ClientAuthMethod, OAuthClientRow } from "../schema.js";
 import type { Where } from "../storage/port.js";
-import { deleteTreesOf, endGrantsOfClient } from "./agent-grants.js";
+import { deleteTreesOf, endHeldOf, endTreesOfClient } from "./agent-grants.js";
 import { newClientSecret } from "./oauth-client-secret.js";
 import { CLIENT_ID_PREFIX, type ClientFields, validClientMetadata } from "./oauth-clients.js";
 import { deleteFamilies, endFamilies, familyEnds } from "./oauth-family.js";
@@ -272,30 +272,33 @@ export async function updateClient(
  * with its mark (`endFamilies`, ruling 43 of plan 12e).
  *
  * The agent grants of the client go too (plan 14a Task 10, rulings R23,
- * T10-R1, and T10-R4). The client row goes first, so a delegation that reads
- * its client after its insert finds none and removes its own row (CR1, CR3).
- * The last statements of the transaction end each live grant of the client
- * and each grant below one that it holds (`endGrantsOfClient`), after the
- * refresh rows for the lock order (CR16). After the commit: `endFamilies`,
- * one delete of each refresh row of the client that a request in flight
- * wrote, and then the tree delete, one page in each transaction
- * (`deleteTreesOf`). The page loop runs until no row is left, so it also
- * takes a row that commits after the first transaction (R18). The grant
- * steps run also with `agents` off (ruling T10-R5).
+ * T10-R1, T10-R4, and T10-R6). The client row goes first, so a delegation that
+ * reads its client after its insert finds none and removes its own row (CR1,
+ * CR3). The last statement of the transaction ends each live row of the trees
+ * of the client (`endTreesOfClient`), after the refresh rows for the lock
+ * order (CR16). After the commit: `endFamilies`; the held loop (`endHeldOf`),
+ * which ends each live row that the client holds in a tree of another root
+ * client, with the rows below it; one delete of each refresh row of the
+ * client that a request in flight wrote; and the tree delete, one page in
+ * each transaction (`deleteTreesOf`). The page loop runs until no row is
+ * left, so it also takes a row that commits after the first transaction
+ * (R18). The grant steps run also with `agents` off (ruling T10-R5).
  *
- * D1 can stop a call at its 51st query. The two updates of the end come
- * before each step that grows, so a stop leaves the client gone and no grant
- * of it live, and each page that committed stays deleted. A delete of an id
- * with no client row runs the grant steps again and answers `invalid_client`
- * as before: each such call goes on with the work.
+ * D1 can stop a call at its 51st query. The fixed end comes first, each held
+ * update commits alone, and each page that committed stays deleted. So a
+ * stop leaves the client gone and keeps all that the call ended or deleted.
+ * A delete of an id with no client row runs the grant steps again and
+ * answers `invalid_client` as before: each such call goes on with the work,
+ * and its held read finds only the rows left.
  *
- * The D1 statements: 1 read of the client; 12 in the first transaction (6
- * deletes, the read of `deleteFamilies`, and the 5 of `endGrantsOfClient`,
- * plus 2 for each held subtree); 1 + 2F of `endFamilies` for F families; 1
- * delete; and the pages of `deleteTreesPage`: 3 for each 50 rows of trees, 4
- * for each page of a held subtree, 2 at the end. So 17 + 2F + P, and 19 + 2F
- * with no grant (9 + 2F before plan 14a). A call for an id with no client
- * row: 1 + 3 + 1 + P.
+ * The D1 statements: 1 read of the client; 9 in the first transaction (6
+ * deletes, the read of `deleteFamilies`, and the update of
+ * `endTreesOfClient` with its undo read); 1 + 2F of `endFamilies` for F
+ * families; H of the held loop (1 for each read, the last one empty, and 1
+ * for each held top); 1 delete; and P of `deleteTreesPage` (3 for each 50
+ * rows of trees, 5 for each page of a held subtree, 2 at the end). So
+ * 12 + 2F + H + P, and 15 + 2F with no grant (9 + 2F before plan 14a). A
+ * call for an id with no client row: 1 + 1 + H + 1 + P, so 6 with no grant.
  */
 export async function deleteClient(
   config: ResolvedConfig,
@@ -317,11 +320,10 @@ export async function deleteClient(
     await tx.delete("oauthDevice", byClient);
     await tx.delete("oauthSessionClient", byClient);
     await tx.delete("oauthLogout", byClient);
-    ended = await endGrantsOfClient(tx, { clientId: row.id }, grantEnd(config));
+    ended = await endTreesOfClient(tx, { clientId: row.id }, grantEnd(config));
   });
-  if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
   await endFamilies(config, ends);
-  await deleteGrantsOf(config, row.id, false);
+  await deleteGrantsOf(config, row.id, false, ended);
   return oauthOk({ ok: true });
 }
 
@@ -333,18 +335,23 @@ const grantEnd = (config: ResolvedConfig) => ({
 
 /**
  * The grant steps of a client delete after its first transaction: the end
- * of the grants with `fixed` (a call for an id with no client row), then the
- * delete of each refresh row of the client, then `deleteTreesOf`, one page in
- * each transaction. A statement outside a transaction commits alone, so no
- * lock order applies to it. One `agents.end` holds the count of the end,
- * when it is above 0.
+ * of the trees of the client with `fixed` (a call for an id with no client
+ * row), the held loop, the delete of each refresh row of the client, then
+ * `deleteTreesOf`, one page in each transaction. A statement outside a
+ * transaction commits alone, so no lock order applies to it. One
+ * `agents.end` holds the count of the ends with `before`, the count of the
+ * first transaction, when it is above 0. A call that D1 stops in the held
+ * loop emits none: the later call that ends the rest emits its own count.
  */
 async function deleteGrantsOf(
   config: ResolvedConfig,
   clientId: string,
   fixed: boolean,
+  before = 0,
 ): Promise<void> {
-  const count = fixed ? await endGrantsOfClient(config.storage, { clientId }, grantEnd(config)) : 0;
+  const end = grantEnd(config);
+  const trees = fixed ? await endTreesOfClient(config.storage, { clientId }, end) : 0;
+  const count = before + trees + (await endHeldOf(config.storage, { clientId }, end)).count;
   if (count > 0) config.observe.emit({ name: "agents.end", reason: "operator", count });
   await config.storage.delete("oauthToken", [{ field: "clientId", op: "eq", value: clientId }]);
   await deleteTreesOf(config.storage, { clientId });

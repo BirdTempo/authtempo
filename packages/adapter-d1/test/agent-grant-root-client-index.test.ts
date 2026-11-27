@@ -54,7 +54,7 @@ describe("the index of ta_agent_grant on root_client_id (plan 14a)", () => {
   });
 
   it("the update of the fixed end of a client (rootClientId eq, endedAt eq null) uses the index (CR25)", async () => {
-    // The `where` of `endGrantsOfClient` in core (plan 14a Task 10, ruling T10-R1).
+    // The `where` of `endTreesOfClient` in core (plan 14a Task 10, rulings T10-R1 and T10-R6).
     const { db, seen } = capturing(env.DB);
     const at = new Date("2026-11-27T10:00:00.000Z");
     await createD1Adapter(db).update(

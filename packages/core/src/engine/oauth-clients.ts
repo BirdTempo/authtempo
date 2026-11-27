@@ -11,7 +11,7 @@ import { hasControlChar } from "../primitives/text.js";
 import { clientRef } from "../redact.js";
 import type { ClientAuthMethod, OAuthClientRow } from "../schema.js";
 import { StorageError } from "../storage/port.js";
-import { endGrantsOfClient } from "./agent-grants.js";
+import { endGrantsOfClient, endHeldOf, endTreesOfClient } from "./agent-grants.js";
 import { newClientSecret } from "./oauth-client-secret.js";
 import { deleteFamilies, endFamilies, familyEnds } from "./oauth-family.js";
 import {
@@ -941,11 +941,22 @@ async function writeCimdRow(
  * names the client and the two methods, never a token.
  *
  * The drop also ends each grant of the client and each grant below one that
- * it holds (rulings T10-R3 and T10-R4 of plan 14a): its grants rest on the
- * client auth too, and a grant with no refresh row still delegates. The end
- * of `endGrantsOfClient` runs after the refresh rows, for the lock order
- * (CR16), and again after the commit (R18), with reason `operator` and one
- * `agents.end` for both runs. The end runs also with `agents` off (ruling T10-R5).
+ * it holds (rulings T10-R3, T10-R4, and T10-R6 of plan 14a): its grants rest
+ * on the client auth too, and a grant with no refresh row still delegates.
+ * Before the transaction, the held loop (`endHeldOf`) ends each live row that
+ * the client holds in a tree of another root client, with the rows below it,
+ * each update alone. In the transaction, the end of the trees of the client
+ * (`endTreesOfClient`) runs after the refresh rows, for the lock order
+ * (CR16). After the commit both run again (R18), with reason `operator` and
+ * one `agents.end` for all runs. The ends run also with `agents` off (ruling
+ * T10-R5).
+ *
+ * The new method is never written while a held subtree of the client is
+ * live. When D1 stops the held loop at its query limit, the call throws
+ * before the transaction, so the row keeps its old method, and a later fetch
+ * of the document goes on with the loop. In the transaction a read of one
+ * live held row comes first: a row that committed after the loop keeps the
+ * old method too, until a later fetch ends it.
  *
  * A drop takes the lock of the client row before the refresh delete
  * (`lockInOrder`, Postgres and MySQL). A client delete deletes the client
@@ -959,26 +970,37 @@ async function refreshCimdRow(
   const where = [{ field: "id" as const, op: "eq" as const, value: url }];
   const ends = familyEnds();
   const end = { reason: "operator" as const, at: config.clock.now() };
+  const byUrl = { clientId: url };
+  const drop = (row: OAuthClientRow) => row.authMethod !== "none" && data.authMethod === "none";
+  const before = await config.storage.findOne("oauthClient", where);
+  let held = before && drop(before) ? (await endHeldOf(config.storage, byUrl, end)).count : 0;
   let ended = 0;
   const done = await config.storage.transaction(async (tx) => {
     ended = 0;
     const current = await tx.findOne("oauthClient", where);
     if (!current) return null;
-    const drops = current.authMethod !== "none" && data.authMethod === "none";
+    const drops = drop(current);
     // The delete comes first. Memory and D1 do not isolate a transaction, so
     // another request sees each write at once. A row of none beside a live
     // token would let a client id alone refresh it (ruling 26 of plan 12e).
     if (drops) {
       await tx.lockInOrder?.("oauthClient", where);
+      const live = await tx.findOne("agentGrant", [
+        { field: "clientId", op: "eq", value: url },
+        { field: "endedAt", op: "eq", value: null },
+        { field: "rootClientId", op: "ne", value: url },
+      ]);
+      if (live) return { row: current, from: null };
       await deleteFamilies(tx, [{ field: "clientId", op: "eq", value: url }], ends);
       // Each device row began under the client auth, decided or not (ruling 48 of plan 12e).
       await tx.delete("oauthDevice", [{ field: "clientId", op: "eq", value: url }]);
-      ended = await endGrantsOfClient(tx, { clientId: url }, end);
+      ended = await endTreesOfClient(tx, byUrl, end);
     }
     await tx.update("oauthClient", where, data);
     return { row: { ...current, ...data }, from: drops ? current.authMethod : null };
   });
-  if (done?.from) ended += await endGrantsOfClient(config.storage, { clientId: url }, end);
+  if (done?.from) held += await endGrantsOfClient(config.storage, byUrl, end);
+  ended += held;
   if (ended > 0) config.observe.emit({ name: "agents.end", reason: "operator", count: ended });
   await endFamilies(config, ends);
   if (done?.from)

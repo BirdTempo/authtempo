@@ -6,7 +6,7 @@ import type { StorageAdapter } from "../storage/port.js";
 /**
  * The rows of the agent grants and the end of a subtree (plan 14a). No
  * function here emits an event. Only `deleteTreesOf` opens a transaction,
- * one for each page. Each caller runs an end again after its commit (ruling
+ * one for each page. `endHeldOf` sends each update alone. Each caller runs an end again after its commit (ruling
  * R18): on Postgres one update does not see a row that commits while it runs.
  */
 
@@ -86,79 +86,98 @@ export function endTreesOf(
 }
 
 /**
- * The D1 statements of `endGrantsOfClient` inside a transaction when the
- * client holds no row in a tree of another root client: 2 updates, each an
- * undo read and the update, and 1 read of the held rows. Outside a
- * transaction: 3. Each held subtree adds 1 update (2 in a D1 transaction).
+ * Ends each live grant of the trees of a client, in one update by
+ * `rootClientId` with `endedAt` eq null (rulings T10-R1 and T10-R6, step 1).
+ * Each row of such a tree has the root client of its root, so the update
+ * also ends the rows of each other client in them. A fixed cost: 1 statement,
+ * 2 in a D1 transaction (the undo read and the update). An end of core:
+ * `endedBy` is null. Answers the count of rows that it ended.
  */
-export const CLIENT_END_CALLS = 5;
+export function endTreesOfClient(
+  tx: StorageAdapter,
+  where: { clientId: string },
+  end: { reason: AgentEndReason; at: Date },
+): Promise<number> {
+  return tx.update(
+    "agentGrant",
+    [
+      { field: "rootClientId", op: "eq", value: where.clientId },
+      { field: "endedAt", op: "eq", value: null },
+    ],
+    { endedAt: end.at, endReason: end.reason, endedBy: null, updatedAt: end.at },
+  );
+}
 
-/** `endGrantsOfClient` found more held subtrees than its caller's `maxTops`, before it ended any subtree. */
-export class TooManySubtrees extends Error {
-  constructor() {
-    super("authtempo: the client holds more subtrees than this call can end");
-    this.name = "TooManySubtrees";
+/** The result of `endHeldOf`: the rows that it ended, the storage calls that it sent, and true when no live held row is left. */
+export interface HeldEnd {
+  count: number;
+  calls: number;
+  done: boolean;
+}
+
+/**
+ * Ends each live row that the client holds and each row below it (rulings
+ * T10-R4 and T10-R6, step 2). A loop: one read of a page of the live rows of
+ * the client (`clientId` eq, `endedAt` eq null, the index `[clientId]`), then
+ * one `endGrants` update for each top of the page (a top below another top
+ * goes with that top), then the next read. The loop ends at an empty page.
+ * No call opens a transaction, so each update commits alone.
+ *
+ * Each row of a page ends in the updates of its page, so no later read finds
+ * it again, and each page makes progress. A call that D1 stops at its query
+ * limit keeps each subtree that it ended, and a later call reads only the
+ * rows left. The D1 statements: 1 for each read and 1 for each top. With
+ * `maxCalls`, the loop stops before a call that does not fit, with `done`
+ * false. Do not call it inside a transaction.
+ */
+export async function endHeldOf(
+  storage: StorageAdapter,
+  where: { clientId: string },
+  end: { reason: AgentEndReason; at: Date },
+  opts: { maxCalls?: number } = {},
+): Promise<HeldEnd> {
+  const max = opts.maxCalls ?? Number.POSITIVE_INFINITY;
+  let count = 0;
+  let calls = 0;
+  for (;;) {
+    if (calls + 1 > max) return { count, calls, done: false };
+    calls++;
+    const page = await storage.findMany(
+      "agentGrant",
+      [
+        { field: "clientId", op: "eq", value: where.clientId },
+        { field: "endedAt", op: "eq", value: null },
+      ],
+      { sort: { field: "id", dir: "asc", notNull: true }, limit: AGENT_DELETE_PAGE },
+    );
+    if (page.length === 0) return { count, calls, done: true };
+    for (const top of outerTops(page)) {
+      if (calls + 1 > max) return { count, calls, done: false };
+      calls++;
+      count += await endGrants(
+        storage,
+        { rootId: top.rootId, path: top.path },
+        { ...end, by: null },
+      );
+    }
   }
 }
 
 /**
- * Ends each live grant of the trees of a client, each live grant that the
- * client holds, and each live grant below a grant that it holds (rulings
- * T10-R1 and T10-R4). First one update by `rootClientId` and one by
- * `clientId`, each with `endedAt` eq null. Then a read, in pages of
- * `AGENT_DELETE_PAGE` by the index `[clientId]`, of the rows that the client
- * holds in a tree of another root client. Each such row is the top of a
- * subtree, and one `endGrants` update ends the subtree, also its rows of a
- * third client. A top below another top goes with that top. An end of core:
- * `endedBy` is null. Answers the count of rows that it ended.
- *
- * So the cost is 2 updates, 1 read for each page of held rows, and 1 update
- * for each held subtree. The two updates come first, before the work that
- * grows: a call that D1 stops at its 51st query leaves no live grant of the
- * trees of the client and none that it holds. With `maxTops`, more held
- * subtrees than that throw `TooManySubtrees` before any subtree update; the
- * caller rolls back its transaction (the client sweep).
+ * Ends each live grant of a client: the trees of the client (`endTreesOfClient`),
+ * then each live row that it holds with the rows below (`endHeldOf`), with
+ * no bound. Each statement commits alone, so a stopped call keeps what it
+ * ended and a later call goes on. No update by `clientId` alone: each live
+ * row of the client is in a tree of the client, or a held row of step 2
+ * (ruling T10-R6 item 3). Do not call it inside a transaction.
  */
 export async function endGrantsOfClient(
-  tx: StorageAdapter,
+  storage: StorageAdapter,
   where: { clientId: string },
   end: { reason: AgentEndReason; at: Date },
-  opts: { maxTops?: number } = {},
 ): Promise<number> {
-  const data = { endedAt: end.at, endReason: end.reason, endedBy: null, updatedAt: end.at };
-  let n = 0;
-  for (const field of ["rootClientId", "clientId"] as const)
-    n += await tx.update(
-      "agentGrant",
-      [
-        { field, op: "eq", value: where.clientId },
-        { field: "endedAt", op: "eq", value: null },
-      ],
-      data,
-    );
-  const tops: AgentGrantRow[] = [];
-  let after: string | null = null;
-  for (;;) {
-    const page: AgentGrantRow[] = await tx.findMany(
-      "agentGrant",
-      [
-        { field: "clientId", op: "eq", value: where.clientId },
-        // A filter on the rows of the index [clientId]: no read goes by this term.
-        { field: "rootClientId", op: "ne", value: where.clientId },
-        ...(after === null ? [] : [{ field: "id" as const, op: "gt" as const, value: after }]),
-      ],
-      { sort: { field: "id", dir: "asc", notNull: true }, limit: AGENT_DELETE_PAGE },
-    );
-    tops.push(...page);
-    if (opts.maxTops !== undefined && outerTops(tops).length > opts.maxTops)
-      throw new TooManySubtrees();
-    const last = page.at(-1);
-    if (last === undefined || page.length < AGENT_DELETE_PAGE) break;
-    after = last.id;
-  }
-  for (const top of outerTops(tops))
-    n += await endGrants(tx, { rootId: top.rootId, path: top.path }, { ...end, by: null });
-  return n;
+  const trees = await endTreesOfClient(storage, where, end);
+  return trees + (await endHeldOf(storage, where, end)).count;
 }
 
 /** The tops that no other top holds: a top below another top goes with that top. */
@@ -202,8 +221,9 @@ export async function deleteTreesOf(
  * client holds in a tree of another root client (index `[clientId]`): its
  * rows by `rootId` and `path`, the deepest first, so the top goes last and a
  * later page still finds it. The D1 statements: 3 for a page of a tree (the
- * read and 2 deletes), 4 for a page of a subtree, and 2 at the end. So N
- * rows of trees cost 3 * ceil(N / 50) + 2 in all.
+ * read and 2 deletes), 5 for a page of a subtree (the empty read by
+ * `rootClientId`, the top read, the subtree read, and 2 deletes), and 2 at
+ * the end. So N rows of trees cost 3 * ceil(N / 50) + 2 in all.
  */
 export async function deleteTreesPage(
   tx: StorageAdapter,
