@@ -691,13 +691,13 @@ async function familyMarks(): Promise<number> {
  * sessions it ended, the families it ended with their marks, and the queries
  * of each sweep (ruling 55 of plan 12d).
  *
- * Plan 14a Task 13 (run of 2026-11-27, 19:45, load 16.4): the agent grant step reads by
- * `endedAt` and by `expiresAt`, 2 queries in an idle sweep. It starts only while its 5 queries
- * fit, so a sweep of 48 queries or more sends none.
+ * Plan 14a Task 13 fix round 1 (run of 2026-11-27, 20:20, load 6.5): the agent grant step
+ * reads by `expiresAt`, 1 query in an idle sweep. It starts only while its 3 queries fit, so a
+ * sweep of 48 queries or more sends none.
  */
 const BAN_FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [50, 31, 0, [38]],
-  7: [50, 17, 7, [48, 25]],
+  0: [50, 31, 0, [37]],
+  7: [50, 17, 7, [48, 24]],
   20: [50, 1, 15, [48, 49]],
 };
 

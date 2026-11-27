@@ -540,12 +540,12 @@ describe("the OAuth families of a SCIM deactivate on D1 (ruling 55 of plan 12d)"
  * reads the due SAML rows and the due SCIM tokens, 1 query each, as the last step before the
  * anonymous step. A sweep sends 2 more, or 1 more when only 1 query stays in its 50.
  *
- * Plan 14a Task 13 (run of 2026-11-27, 19:45, load 16.4): the agent grant step reads by
- * `endedAt` and by `expiresAt`, 2 queries in an idle sweep. It starts only while its 5 queries
- * fit, so a sweep of 48 queries or more sends none.
+ * Plan 14a Task 13 fix round 1 (run of 2026-11-27, 20:20, load 6.5): the agent grant step
+ * reads by `expiresAt`, 1 query in an idle sweep. It starts only while its 3 queries fit, so a
+ * sweep of 48 queries or more sends none.
  */
 const FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [49, 10, 0, [50, 36]],
+  0: [49, 10, 0, [50, 35]],
   7: [49, 2, 4, [50, 48]],
   20: [49, 2, 4, [50, 50, 48]],
 };

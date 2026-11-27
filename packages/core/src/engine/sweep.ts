@@ -1,7 +1,7 @@
 import type { ResolvedConfig } from "../config.js";
 import type { Observer } from "../observe/observer.js";
 import { RETIRED_KEY_MS } from "../primitives/jwk.js";
-import { AGENT_GRANT_KEEP_DAYS, type AgentGrantRow, type VerificationRow } from "../schema.js";
+import { AGENT_GRANT_KEEP_DAYS, type VerificationRow } from "../schema.js";
 import { listChunks } from "../storage/batch.js";
 import { type Meter, meterOf } from "../storage/meter.js";
 import type { StorageAdapter, Where } from "../storage/port.js";
@@ -85,9 +85,9 @@ export interface SweepResult {
    */
   anonymousUsers: number;
   /**
-   * Agent grants that ended or expired more than 30 days ago, with their refresh rows (plan
-   * 14a Task 13). At most 100 per sweep, in the calls that stay. A grant stays while a grant
-   * below it stays. 0 while `agents` is off.
+   * Agent grants whose `expiresAt` is more than 30 days ago, ended or not, with their refresh
+   * rows (plan 14a Task 13, ruling T13-R1). At most 100 per sweep, in the calls that stay. 0
+   * while `agents` is off.
    */
   agentGrants: number;
 }
@@ -305,75 +305,57 @@ async function sweepLinks(
 export const AGENT_SWEEP_MAX = 100;
 
 /**
- * The most calls of `sweepAgentGrants`: the read by `endedAt`, the read by `expiresAt`, the
- * read of the rows below, the delete of the refresh rows, and the delete of the grants. At
- * most `AGENT_SWEEP_MAX` ids make one list of `listChunks`. An idle sweep sends 2 calls.
+ * The most calls of `sweepAgentGrants`: the read, the delete of the refresh rows, and the
+ * delete of the grants. At most `AGENT_SWEEP_MAX` ids make one list of `listChunks`. An idle
+ * step sends 1 call. Measured on D1 in packages/adapter-d1/test/agent-sweep-budget.test.ts.
  */
-export const AGENT_SWEEP_CALLS = 5;
+export const AGENT_SWEEP_CALLS = 3;
 
 const AGENT_KEEP_MS = AGENT_GRANT_KEEP_DAYS * 24 * 60 * 60 * 1000;
 
-/** Deepest first: a row below an old row comes before it in a read. */
-const DEEPEST = { field: "depth", dir: "desc", notNull: true } as const;
+/**
+ * The order of the read: oldest expiry first, and the deeper row first among rows of one
+ * expiry. A child never expires after its parent, so each row below a grant comes before it.
+ */
+const OLDEST_DEEPEST = [
+  { field: "expiresAt", dir: "asc", notNull: true },
+  { field: "depth", dir: "desc", notNull: true },
+] as const;
 
 /**
- * Deletes the agent grants that ended or expired more than `AGENT_GRANT_KEEP_DAYS` ago (ruling
- * R15), at most `AGENT_SWEEP_MAX`, and their refresh rows. No flow acts on such a grant: each
- * use, refresh, and delegation refuses an ended or an expired grant. The step reads no user and
- * no client, so a grant of a user or a client that is gone goes too.
+ * Deletes the agent grants whose `expiresAt` is more than `AGENT_GRANT_KEEP_DAYS` ago, ended or
+ * not (ruling T13-R1), at most `AGENT_SWEEP_MAX`, and their refresh rows. No flow acts on such
+ * a grant: each use, refresh, and delegation refuses an ended or an expired grant. The step
+ * reads no user and no client, so a grant of a user or a client that is gone goes too.
  *
- * The port has no OR, so there are two reads. The read by `expiresAt` uses the index
- * `[expiresAt]`. No index has `endedAt`, so the read by `endedAt` scans the table. A row that
- * both reads find counts one time.
+ * One read, by `expiresAt`, served by the index `[expiresAt]`. The reason: no index holds
+ * `endedAt`, so a read by `endedAt` scans the table in each sweep. The cost: an ended grant
+ * stays at most `maxLifeHours` longer than 30 days after its end, so 30 days more at the top.
  *
- * A row below a grant ends or expires no later than the grant, with one exception: a second
- * pass of ruling R18 ends a child that committed during the end, a little later. Such a child
- * can still be in the keep time when its parent is old. So one read by `parentId` (the index
- * `[parentId]`) finds each row below the old rows. When such a row is not old, the grants of
- * its path stay. So no row loses its parent. The reads go deepest first: the rows below come
- * before their parent, so a full read never holds only parents whose children it left out.
+ * A delegation never gives a child a life past its parent (narrow only). So the read order
+ * puts each row below a grant before the grant, and the cap of a page never takes a parent
+ * without each row below it. No row loses its parent.
  *
  * The refresh rows and the grants go in one transaction. The `in` lists come from `listChunks`,
- * as in `deleteTreesOf` (port.ts, the list rule).
+ * as in `deleteTreesOf` (port.ts, the list rule). `full` is true for a full page: rows can wait.
  */
 export async function sweepAgentGrants(
   storage: StorageAdapter,
   now: Date,
   meter: Meter,
-): Promise<number> {
+): Promise<{ deleted: number; full: boolean }> {
   const before = new Date(now.getTime() - AGENT_KEEP_MS);
-  const old = new Map<string, AgentGrantRow>();
-  for (const row of await storage.findMany(
+  const old = await storage.findMany(
     "agentGrant",
-    [{ field: "endedAt", op: "lt", value: before }],
-    { sort: DEEPEST, limit: AGENT_SWEEP_MAX },
-  ))
-    old.set(row.id, row);
+    [{ field: "expiresAt", op: "lt", value: before }],
+    { sort: [...OLDEST_DEEPEST], limit: AGENT_SWEEP_MAX },
+  );
   meter.step(1);
-  if (old.size < AGENT_SWEEP_MAX) {
-    for (const row of await storage.findMany(
-      "agentGrant",
-      [{ field: "expiresAt", op: "lt", value: before }],
-      { sort: DEEPEST, limit: AGENT_SWEEP_MAX - old.size },
-    ))
-      old.set(row.id, row);
-    meter.step(1);
-  }
-  // `children` never goes down, so a row with 0 has no row below it.
-  const parents = [...old.values()].filter((r) => r.children > 0).map((r) => r.id);
-  const read = new Set(old.keys());
-  for (const list of listChunks(parents)) {
-    const below = await storage.findMany("agentGrant", [
-      { field: "parentId", op: "in", value: list },
-    ]);
-    meter.step(1);
-    // A row below that stays keeps each grant of its path: its parent and each grant above.
-    for (const row of below)
-      if (!read.has(row.id)) for (const id of row.path.split("/")) old.delete(id);
-  }
-  const lists = listChunks([...old.keys()]);
-  if (lists.length === 0) return 0;
+  const full = old.length >= AGENT_SWEEP_MAX;
+  const lists = listChunks(old.map((r) => r.id));
+  if (lists.length === 0) return { deleted: 0, full };
   const deleted = await storage.transaction(async (tx) => {
+    // The order of the plan (state table of `agentGrant`): the refresh rows, then the grants.
     for (const list of lists)
       await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: list }]);
     let n = 0;
@@ -382,7 +364,7 @@ export async function sweepAgentGrants(
     return n;
   });
   meter.step(2 * lists.length);
-  return deleted;
+  return { deleted, full };
 }
 
 /** The fault event of each last step: its log line names the step. */
@@ -647,12 +629,16 @@ export async function sweepExpired(
     );
   // The old agent grants (plan 14a Task 13), in the calls that stay, and it keeps the share of
   // the anonymous step. An old grant waits for no flow, and an expiry notice has a date. So the
-  // step comes after the notices, and it starts only while its most calls fit. Else the next
-  // sweep takes the rows.
-  const agentsFit =
-    config.agents !== null && meter.used + AGENT_SWEEP_CALLS <= budget - anonymousShare;
+  // step comes after the notices, and it starts only while its most calls fit. It takes no
+  // calls from the steps before it, so a busy sweep can skip it.
+  const agentsOn = config.agents !== null;
+  const agentsFit = agentsOn && meter.used + AGENT_SWEEP_CALLS <= budget - anonymousShare;
   const agentGrants = agentsFit
-    ? await softStep(config.observe, "agent grants", sweepAgentGrants(storage, now, meter))
+    ? await softStep(
+        config.observe,
+        "agent grants",
+        sweepAgentGrants(storage, now, meter).then(({ deleted }) => deleted),
+      )
     : 0;
   // Last, in its share and every call that the steps above left. An anonymous user past its
   // days has no live session, so it waits for no other step.

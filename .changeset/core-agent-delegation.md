@@ -10,7 +10,7 @@ A public client delegates only from a DPoP-bound access token with a proof of th
 
 A refresh token of an agent grant refreshes while the grant is live, and its tokens never outlive the grant. Its revoke ends the grant and each grant below it. `auth.caller` of an agent token answers `agent` with the grant id and the purpose. Introspection of an agent token also answers `gid`, `purpose`, and `act`. A token of an ended grant passes neither.
 
-The sweep deletes agent grants 30 days after their end or expiry, counts them in `agentGrants`, and writes `sweep.agent_grants_stopped` on a fault.
+The sweep deletes agent grants 30 days after their expiry, ended or not, counts them in `agentGrants`, and writes `sweep.agent_grants_stopped` on a fault. With `agents` on, a D1 sweep sends 1 more query, and 3 more when old grants wait.
 
 A form body of the routes can now hold 256 pairs, not 128, because the token route reads 19 fields.
 
