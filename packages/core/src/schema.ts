@@ -1803,14 +1803,21 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
     // One path per grant: the path is the key of a subtree.
     unique: [["path"]],
     // rootId: each end of a subtree, because startsWith on path uses no index. parentId: the
-    // children of one grant. userId and rootClientId: the live roots of one user for one client.
+    // children of one grant. userId, rootClientId, depth, expiresAt: the live root count of the
+    // delegation (ruling T15-R4). A root has depth 1, and the range on expiresAt comes last, so
+    // the read takes only the roots that are not expired. Its prefix serves a read by userId, and
+    // by userId and rootClientId. The name is 61 bytes, under the 63 of Postgres and the 64 of
+    // MySQL. userId and id: the tree view of a user, newest first (ruling T11-R2). An id is ag_
+    // and a ULID, so id order is time order, and the index gives it with no sort step. The
+    // primary key is id alone, so it cannot give that order inside the rows of one user.
     // clientId: the client delete. rootClientId alone: the client delete, a fixed end of the
     // grants of a client, and the idle client sweep. These reads have no userId, so the index on
     // userId and rootClientId cannot serve them (ruling T10-R2). expiresAt: the sweep.
     indexes: [
       ["rootId"],
       ["parentId"],
-      ["userId", "rootClientId"],
+      ["userId", "rootClientId", "depth", "expiresAt"],
+      ["userId", "id"],
       ["clientId"],
       ["rootClientId"],
       ["expiresAt"],

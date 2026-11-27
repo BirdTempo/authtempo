@@ -313,7 +313,12 @@ export async function actOf(config: ResolvedConfig, row: AgentGrantRow): Promise
   return { sub: row.id, client_id: row.clientId, ...(act ? { act } : {}) };
 }
 
-/** The live roots of a user and a client of consent, at most `AGENT_ROOTS_MAX` plus one. */
+/**
+ * The live roots of a user under the consent of a root client, at most `AGENT_ROOTS_MAX` plus
+ * one. A root has depth 1. The index on userId, rootClientId, depth, and expiresAt serves the
+ * read (ruling T15-R4). So the rows read are the roots that are not expired: the live ones, and
+ * the roots that were ended before their expiry. The endedAt term filters those after the index.
+ */
 async function liveRoots(
   config: ResolvedConfig,
   userId: string,
@@ -325,7 +330,7 @@ async function liveRoots(
     [
       { field: "userId", op: "eq", value: userId },
       { field: "rootClientId", op: "eq", value: clientId },
-      { field: "parentId", op: "eq", value: null },
+      { field: "depth", op: "eq", value: 1 },
       { field: "endedAt", op: "eq", value: null },
       { field: "expiresAt", op: "gt", value: now },
     ],

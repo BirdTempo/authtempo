@@ -1547,7 +1547,8 @@ describe("migration 0016 (plan 14a)", () => {
       "ix_ta_agent_grant__parent_id (parent_id)",
       "ix_ta_agent_grant__root_client_id (root_client_id)",
       "ix_ta_agent_grant__root_id (root_id)",
-      "ix_ta_agent_grant__user_id__root_client_id (user_id, root_client_id)",
+      "ix_ta_agent_grant__user_id__id (user_id, id)",
+      "ix_ta_agent_grant__user_id__root_client_id__depth__expires_at (user_id, root_client_id, depth, expires_at)",
       "ux_ta_agent_grant__path unique (path)",
     ]);
     expect(indexes("ta_oauth_token")).toContain("ix_ta_oauth_token__grant_id (grant_id)");

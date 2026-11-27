@@ -900,6 +900,29 @@ describe("the delegation for the same client (plan 14a Task 5)", () => {
     expect(await grants(h)).toHaveLength(101);
   });
 
+  it("root count (ruling T15-R4): a child and an ended root are no live root; a root has depth 1, a child its parent's plus 1", async () => {
+    const { h, c, u } = await rootWorld();
+    const made: Tokens[] = [];
+    for (let i = 0; i < 100; i++) made.push(await delegated(h, c, u.access_token));
+    // One root ends, and one child and one grandchild of the user and the client go below another.
+    const ended = await grantOf(h, gidOf(made[0] as Tokens));
+    await endGrants(h.storage, ended, { reason: "user", by: "u", at: h.clock.now() });
+    const child = await delegated(h, c, (made[1] as Tokens).access_token);
+    await delegated(h, c, child.access_token);
+    // 99 live roots: the ended root and the two rows below a root do not count, so one more passes.
+    await delegated(h, c, u.access_token);
+    const rows = await grants(h);
+    expect(rows).toHaveLength(103);
+    // The rule of the read by depth: parentId null is depth 1, and a child is its parent's depth plus 1.
+    const byId = new Map(rows.map((r) => [r.id, r]));
+    for (const r of rows)
+      expect({ id: r.id, depth: r.depth }).toEqual({
+        id: r.id,
+        depth: r.parentId === null ? 1 : (byId.get(r.parentId)?.depth ?? 0) + 1,
+      });
+    expect(rows.filter((r) => r.depth > 1).map((r) => r.depth)).toEqual([2, 3]);
+  });
+
   it("root cap after the insert: a rival root that lands first makes the call delete its own row", async () => {
     const { h, c, u } = await rootWorld();
     for (let i = 0; i < 99; i++) await delegated(h.rival, c, u.access_token);

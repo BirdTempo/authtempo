@@ -82,7 +82,7 @@ result columns to `ta_sso_connection`, and `expiry_stage` and
 on `expiry_notice_at`. Each new column is nullable with no default, so a row of
 version 17 reads null in each. No step changes an audit row. `0007_schema_v19`
 adds `grant_id` and its key to `ta_oauth_token`, and the table
-`ta_agent_grant` with a unique key on `path` and six other keys. `grant_id` is
+`ta_agent_grant` with a unique key on `path` and seven other keys. `grant_id` is
 nullable with no default, so a refresh row of version 18 reads null in it. No
 column of `ta_agent_grant` has a default. `path` is `VARCHAR(150)` ascii: five
 path parts of 30 characters (a grant id and a slash). No step changes a row.

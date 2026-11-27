@@ -63,7 +63,7 @@ const versionOf = async (a: Sql) =>
 const REFRESH_OF_VERSION_18 = `INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ('r18', '2026-01-01T00:00:00Z', '2026-01-02T00:00:00Z', 'h-r18', 'f18', 'u1', 'c1', '["openid","offline_access"]', 'https://api.example.com', '2026-03-01T00:00:00Z', NULL, 'r17', 'jkt-r18')`;
 
 describe("schema version 19 on Postgres (plan 14a)", () => {
-  it("makes ta_agent_grant with the unique key on path and the six indexes on a fresh database", async () => {
+  it("makes ta_agent_grant with the unique key on path and the seven indexes on a fresh database", async () => {
     const { a, close } = await freshSchema();
     try {
       for (const m of MIGRATIONS) await a.unsafe(m.sql);
@@ -85,7 +85,8 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
         "ix_ta_agent_grant__parent_id btree (parent_id)",
         "ix_ta_agent_grant__root_client_id btree (root_client_id)",
         "ix_ta_agent_grant__root_id btree (root_id)",
-        "ix_ta_agent_grant__user_id__root_client_id btree (user_id, root_client_id)",
+        "ix_ta_agent_grant__user_id__id btree (user_id, id)",
+        "ix_ta_agent_grant__user_id__root_client_id__depth__expires_at btree (user_id, root_client_id, depth, expires_at)",
         "ix_ta_oauth_token__grant_id btree (grant_id)",
         "ta_agent_grant_pkey UNIQUE btree (id)",
         "ux_ta_agent_grant__path UNIQUE btree (path)",

@@ -1574,7 +1574,8 @@ CREATE TABLE ta_agent_grant (
 CREATE UNIQUE INDEX ux_ta_agent_grant__path ON ta_agent_grant (path);
 CREATE INDEX ix_ta_agent_grant__root_id ON ta_agent_grant (root_id);
 CREATE INDEX ix_ta_agent_grant__parent_id ON ta_agent_grant (parent_id);
-CREATE INDEX ix_ta_agent_grant__user_id__root_client_id ON ta_agent_grant (user_id, root_client_id);
+CREATE INDEX ix_ta_agent_grant__user_id__root_client_id__depth__expires_at ON ta_agent_grant (user_id, root_client_id, depth, expires_at);
+CREATE INDEX ix_ta_agent_grant__user_id__id ON ta_agent_grant (user_id, id);
 CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
 CREATE INDEX ix_ta_agent_grant__root_client_id ON ta_agent_grant (root_client_id);
 CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);`,
@@ -1608,7 +1609,8 @@ CREATE TABLE ta_agent_grant (
 CREATE UNIQUE INDEX ux_ta_agent_grant__path ON ta_agent_grant (path);
 CREATE INDEX ix_ta_agent_grant__root_id ON ta_agent_grant (root_id);
 CREATE INDEX ix_ta_agent_grant__parent_id ON ta_agent_grant (parent_id);
-CREATE INDEX ix_ta_agent_grant__user_id__root_client_id ON ta_agent_grant (user_id, root_client_id);
+CREATE INDEX ix_ta_agent_grant__user_id__root_client_id__depth__expires_at ON ta_agent_grant (user_id, root_client_id, depth, expires_at);
+CREATE INDEX ix_ta_agent_grant__user_id__id ON ta_agent_grant (user_id, id);
 CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
 CREATE INDEX ix_ta_agent_grant__root_client_id ON ta_agent_grant (root_client_id);
 CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);`,

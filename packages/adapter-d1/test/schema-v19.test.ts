@@ -62,14 +62,15 @@ const AGENT_GRANT_COLUMNS: Column[] = [
   col("children", "INTEGER", 1),
 ];
 
-/** The unique key on path and the six indexes, with the names of core's DDL. */
+/** The unique key on path and the seven indexes, with the names of core's DDL. */
 const AGENT_GRANT_INDEXES = [
   "ix_ta_agent_grant__client_id (client_id)",
   "ix_ta_agent_grant__expires_at (expires_at)",
   "ix_ta_agent_grant__parent_id (parent_id)",
   "ix_ta_agent_grant__root_client_id (root_client_id)",
   "ix_ta_agent_grant__root_id (root_id)",
-  "ix_ta_agent_grant__user_id__root_client_id (user_id, root_client_id)",
+  "ix_ta_agent_grant__user_id__id (user_id, id)",
+  "ix_ta_agent_grant__user_id__root_client_id__depth__expires_at (user_id, root_client_id, depth, expires_at)",
   "ux_ta_agent_grant__path (path)",
 ];
 
@@ -78,7 +79,7 @@ const REFRESH_OF_VERSION_18 =
   "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ('r18', 1, 2, 'h-r18', 'f18', 'u1', 'c1', '[\"openid\",\"offline_access\"]', 'https://api.example.com', 5000, NULL, 'r17', 'jkt-r18')";
 
 describe("schema version 19 on D1 (plan 14a)", () => {
-  it("makes ta_agent_grant with the unique key on path and the six indexes on a fresh database", async () => {
+  it("makes ta_agent_grant with the unique key on path and the seven indexes on a fresh database", async () => {
     // test/setup.ts applies every shipped file to env.DB.
     expect(await version(env.DB)).toBe("19");
     expect(await columns(env.DB, "ta_agent_grant")).toEqual(AGENT_GRANT_COLUMNS);
