@@ -29,6 +29,29 @@ const MEASURED: [number, number][] = [
   [10, 32],
 ];
 
+/** The most held subtrees that one revoke ends inside 50 queries: 12 + 2 * 19 = 50. */
+const STOP_FREE_MOST = 19;
+
+/**
+ * For H held subtrees: the answer of the first call, the consent rows of C left, the live rows
+ * of C for U left, the second call answered `{ ok: true }`, and the live rows left after it.
+ * Measured on the binding 2026-11-28, with no refresh family (review R2-M1):
+ * - H 20: the 51st query comes after the commit. The consent is gone, the call answers an
+ *   error, and the second runs do not run.
+ * - H 21: the consent stays, and each held row ended.
+ * - H 22: the stop comes inside the transaction, and the undo also hits the limit. The consent
+ *   is gone, and the call answers `rollback_failed`.
+ * - H 30: the stop comes in the held loop. The consent stays, and 24 subtrees ended.
+ * In each case the same call again answers `{ ok: true }`, and no live row of C for U stays.
+ */
+type Stopped = [number, string, number, number, boolean, number];
+const MEASURED_STOPS: Stopped[] = [
+  [20, "stopped", 0, 0, true, 0],
+  [21, "stopped", 1, 0, true, 0],
+  [22, "rollback_failed", 0, 0, true, 0],
+  [30, "stopped", 1, 6, true, 0],
+];
+
 function engine(db: D1Database) {
   return createAuth({
     baseURL: BASE,
@@ -137,6 +160,26 @@ async function liveHeld(clientId: string): Promise<number> {
   return r?.n ?? 0;
 }
 
+/** The live grant rows of `clientId` for U. */
+async function liveOfUser(clientId: string): Promise<number> {
+  const r = await env.DB.prepare(
+    "SELECT count(*) AS n FROM ta_agent_grant WHERE client_id = ? AND user_id = ? AND ended_at IS NULL",
+  )
+    .bind(clientId, "u1")
+    .first<{ n: number }>();
+  return r?.n ?? 0;
+}
+
+/** The consent rows of U for `clientId`. */
+async function consentOf(clientId: string): Promise<number> {
+  const r = await env.DB.prepare(
+    "SELECT count(*) AS n FROM ta_oauth_consent WHERE client_id = ? AND user_id = ?",
+  )
+    .bind(clientId, "u1")
+    .first<{ n: number }>();
+  return r?.n ?? 0;
+}
+
 describe("a consent revoke with held subtrees on D1 (ruling F-R2)", () => {
   beforeEach(async () => {
     await env.DB.batch(Object.values(TABLES).map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
@@ -185,5 +228,39 @@ describe("a consent revoke with held subtrees on D1 (ruling F-R2)", () => {
     // Measured on the binding 2026-11-28: each stopped call ends 24 tops with both runs, and
     // the third call ends the last 12 and the consent.
     expect(lefts).toEqual([36, 12, 0]);
+  });
+
+  it("R2-M1: the most held subtrees that one call ends with no stop", async () => {
+    const { c } = await seed(STOP_FREE_MOST);
+    const { db, count } = countingD1(env.DB, 50);
+    const done = await engine(db).api.oauth?.revoke({ userId: "u1", clientId: c });
+    expect([done?.ok, count.queries, await liveOfUser(c)]).toEqual([true, 50, 0]);
+  });
+
+  it("R2-M1: what a call that D1 stops leaves, and what the same call again answers", async () => {
+    const seen: Stopped[] = [];
+    for (const held of [20, 21, 22, 30]) {
+      await env.DB.batch(Object.values(TABLES).map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
+      const { c } = await seed(held);
+      const first = await Promise.resolve(
+        engine(countingD1(env.DB, 50).db).api.oauth?.revoke({ userId: "u1", clientId: c }),
+      ).then(
+        (r) => (r?.ok === true ? "ok" : "refused"),
+        (e: unknown) =>
+          String(e).includes("Too many API requests")
+            ? "stopped"
+            : String(e).includes("rollback_failed")
+              ? "rollback_failed"
+              : String(e),
+      );
+      const consent = await consentOf(c);
+      const live = await liveOfUser(c);
+      const again = await engine(countingD1(env.DB, 50).db).api.oauth?.revoke({
+        userId: "u1",
+        clientId: c,
+      });
+      seen.push([held, first, consent, live, again?.ok === true, await liveOfUser(c)]);
+    }
+    expect(seen).toEqual(MEASURED_STOPS);
   });
 });
