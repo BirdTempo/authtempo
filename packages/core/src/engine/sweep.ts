@@ -339,7 +339,8 @@ export async function sweepClients(
     // trees, the fixed end, and a keep. On D1 the meter reads the real count. With no room,
     // the client stays as a kept client does, in the slot of its delete.
     const room = limit - meter.used - 1 - 1 - FIXED_END_CALLS - 1;
-    if (room < 1) {
+    // Also a room that is not a number keeps the client: a counter that answers no number.
+    if (!(room >= 1)) {
       await keep();
       continue;
     }

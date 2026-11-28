@@ -803,7 +803,11 @@ describe("the revoke of one grant (plan 14a Task 11, review focus line 10)", () 
       endedBy: u.user.id,
       live: false,
     });
-    expect((await treeEnds(h)).slice(before)).toMatchObject([{ reason: "user", count: 3 }]);
+    // One event for each committed run: the first (2) and the second (1) (final review M3).
+    expect((await treeEnds(h)).slice(before)).toMatchObject([
+      { reason: "user", count: 2 },
+      { reason: "user", count: 1 },
+    ]);
   });
 
   it("cross user (review line 10): V sends the grant id of A, then reads its grants: ok, A live, no row of U, no event, one read", async () => {

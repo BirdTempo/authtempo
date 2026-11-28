@@ -824,8 +824,11 @@ describe("the revoke of an agent grant by its holder (plan 14a Task 8)", () => {
     );
     expect(await grantOf(h, id)).toMatchObject({ endReason: "holder", endedBy: c.id });
     const ends = (await h.events()).filter((e) => e.name === "agents.end");
+    // One event for each committed run: the first run (1) and the second run (1), so a stop
+    // after the first keeps its count (plan 14a final review M3).
     expect(ends.map(({ reason, count }) => ({ reason, count }))).toEqual([
-      { reason: "holder", count: 2 },
+      { reason: "holder", count: 1 },
+      { reason: "holder", count: 1 },
     ]);
   });
 

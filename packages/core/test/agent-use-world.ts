@@ -94,6 +94,9 @@ export function world(extra: Partial<AuthConfig> = {}) {
             meter.calls?.push("transaction");
             return (value as (f: typeof fn) => Promise<unknown>).call(target, (tx) => fn(wrap(tx)));
           };
+        // The counters answer a number at once. An async wrapper would give the call meter of
+        // the sweep a promise, and its room a NaN (plan 14a final fix wave).
+        if (key === "statementsSent" || key === "rowsPerInsert") return value.bind(target);
         return async (...args: unknown[]) => {
           const call = `${String(key)}:${typeof args[0] === "string" ? args[0] : ""}`;
           meter.calls?.push(call);
