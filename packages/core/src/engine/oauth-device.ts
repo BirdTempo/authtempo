@@ -376,7 +376,16 @@ export async function decideDevice(
   const delegateText = showsDelegateText(config, row.scopes);
   const consentStep: DeviceStep = { kind: "consent", userCode, row, client, delegateText };
   if (input.decision === null) return consentStep;
-  const approved = input.decision === "allow";
+  // Ruling T19-R6: an allow gives no scope that this instance does not serve.
+  // A row can hold one from a time with another config, for example
+  // `delegate` from a time with `agents` on, shown here with its bare name.
+  // The authorize refuses such a request at its check and sends the error to
+  // the client. Here the allow decides as a deny: the row is denied, no
+  // consent is written, the page says that the device is not connected, and
+  // the poll answers `access_denied`. Dropping the scope would give the
+  // device less than it asked with no sign. This reads nothing more.
+  const served = row.scopes.every((s) => oauthOf(config).scopes.has(s));
+  const approved = input.decision === "allow" && served;
   const marked = input.delegateText === true;
   // The mark of the device page lives in the posted form (ruling T19-R3), not
   // in the device row, which has no field for it. The authorize keeps its own
@@ -471,6 +480,10 @@ export async function pollDevice(
   // A parallel poll moved `lastPolledAt` first: this one came too early too.
   if (early || polled !== 1) return oauthFail("slow_down");
   if (row.status === "pending" || row.userId === null) return oauthFail("authorization_pending");
+  // Ruling T19-R6: a row allowed before, polled on an instance that does not
+  // serve one of its scopes, gives no token. The row stays approved and
+  // unspent, so a poll on an instance that serves each scope again succeeds.
+  if (!row.scopes.every((s) => oauthOf(config).scopes.has(s))) return oauthFail("invalid_scope");
   const spent = await config.storage.update(
     "oauthDevice",
     [

@@ -86,6 +86,8 @@ function shared() {
     on: make(true, SCOPES),
     off: make(false, OWN),
     bare: make(false, SCOPES),
+    // `narrow`: agents on, and the config dropped the app scope `write` (ruling T19-R6).
+    narrow: make(true, { read: SCOPES.read }),
     storage: base,
     clock: outer.clock,
     log,
@@ -469,13 +471,13 @@ describe("the consent to the built-in delegate (plan 14a, ruling T17-R1)", () =>
     codeOf(await authorize(w.bare, s.cookie, c, "read"));
     await approved(w.bare, s.cookie, c, "read write", "consent");
     expect((await consentOf(w, s.user.id, c.id)).delegateAt).toEqual(at);
-    // A device row of delegate from the time of agents on, allowed with no
-    // mark while there is no app scope: the page showed no app text, so the date stays.
+    // A device row of delegate from the time of agents on: this instance does
+    // not serve the scope, so the allow is refused (ruling T19-R6), and the date stays.
     const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
     await approved(w.on, s.cookie, d, "read delegate");
     const dated = (await consentOf(w, s.user.id, d.id)).delegateAt;
     const { userCode } = await deviceStart(w.on, d, "read delegate");
-    await deviceAllow(w.bare, s.cookie, (await deviceConsent(w.bare, s.cookie, userCode)).fields);
+    await deviceRefused(w.bare, s.cookie, (await deviceConsent(w.bare, s.cookie, userCode)).fields);
     expect((await consentOf(w, s.user.id, d.id)).delegateAt).toEqual(dated);
     // Agents on again: no page, and the token gives B a grant.
     const step = await authorize(w.on, s.cookie, c, "read delegate");
@@ -724,6 +726,100 @@ describe("the delegate consent of a device approve (ruling T19-R3)", () => {
     expect((await tokens(await poll(w.off, d, deviceCode))).scope).toBe("read delegate");
   });
 });
+
+/** The allow of a device page that core refuses: the page says that the device is not connected. */
+async function deviceRefused(h: Handle, cookie: string, fields: Record<string, string>) {
+  const res = await devicePost(
+    h,
+    cookie,
+    new URLSearchParams({ ...fields, decision: "allow" }).toString(),
+  );
+  expect(res.status).toBe(200);
+  expect(await res.text()).toContain("The device is not connected.");
+}
+
+/**
+ * The device allow gives no scope that this instance does not serve (ruling
+ * T19-R6), as the authorize refuses such a request at its check.
+ */
+describe("a device row of a scope that the config does not serve (ruling T19-R6)", () => {
+  it("the finding: agents off and no app scope: the allow of read delegate is refused, the row is denied, and no consent is written; agents on again: a new device request works with the built-in page", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
+    const old = await deviceStart(w.on, d, "read delegate");
+    const page = await deviceConsent(w.bare, s.cookie, old.userCode);
+    expect(page.html).not.toContain(DELEGATE_SCOPE_TEXT);
+    await deviceRefused(w.bare, s.cookie, page.fields);
+    expect(await w.storage.findMany("oauthConsent", [])).toEqual([]);
+    expect((await deviceRows(w, d)).map((r) => r.status)).toEqual(["denied"]);
+    w.clock.advance(6_000);
+    expect(await answer(await poll(w.on, d, old.deviceCode))).toEqual({
+      status: 400,
+      body: { error: "access_denied" },
+    });
+    const { deviceCode, userCode } = await deviceStart(w.on, d, "read delegate");
+    const fresh = await deviceConsent(w.on, s.cookie, userCode);
+    expect(fresh.html).toContain(DELEGATE_SCOPE_TEXT);
+    await deviceAllow(w.on, s.cookie, fresh.fields);
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toEqual(w.clock.now());
+    w.clock.advance(6_000);
+    expect((await tokens(await poll(w.on, d, deviceCode))).scope).toBe("read delegate");
+  });
+
+  it("an app scope that the config dropped: the allow is refused and writes no consent; a row allowed before is refused at the poll with invalid_scope and no token, and polls again when the scope comes back", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
+    const dropped = await deviceStart(w.on, d, "read write");
+    await deviceRefused(
+      w.narrow,
+      s.cookie,
+      (await deviceConsent(w.narrow, s.cookie, dropped.userCode)).fields,
+    );
+    expect(await w.storage.findMany("oauthConsent", [])).toEqual([]);
+    // A row allowed by an instance that serves `write`, polled by one that does not.
+    const before = await deviceStart(w.on, d, "read write");
+    await deviceAllow(
+      w.on,
+      s.cookie,
+      (await deviceConsent(w.on, s.cookie, before.userCode)).fields,
+    );
+    w.clock.advance(6_000);
+    expect(await answer(await poll(w.narrow, d, before.deviceCode))).toEqual({
+      status: 400,
+      body: { error: "invalid_scope" },
+    });
+    expect(await w.storage.findMany("oauthToken", [])).toEqual([]);
+    w.clock.advance(6_000);
+    expect((await tokens(await poll(w.on, d, before.deviceCode))).scope).toBe("read write");
+  });
+
+  it("a plain device allow sends the calls of the base", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
+    const { userCode } = await deviceStart(w.on, d, "read");
+    const page = await deviceConsent(w.on, s.cookie, userCode);
+    w.log.calls = [];
+    await deviceAllow(w.on, s.cookie, page.fields);
+    const calls = w.log.calls;
+    w.log.calls = null;
+    expect(calls).toEqual(DEVICE_ALLOW_CALLS);
+  });
+});
+
+/** The calls of a plain device allow on the base 10c155911, read 2026-11-28. */
+const DEVICE_ALLOW_CALLS = [
+  "findOne:session",
+  "findOne:user",
+  "findMany:verification",
+  "findOne:oauthDevice",
+  "findOne:oauthClient",
+  "findOne:oauthConsent",
+  "create:oauthConsent",
+  "update:oauthDevice",
+];
 
 /** A public client of the code grant and the device grant, registered through the route of `h`. */
 async function deviceClient(h: Handle): Promise<Client> {
