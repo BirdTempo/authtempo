@@ -228,7 +228,7 @@ export const FEATURES: Readonly<Record<RouteFeature, Feature>> = {
   // Plan 14a Task 9; the guide of plan 14a Task 16.
   agents: {
     title: "Agent grants",
-    line: "A client gives an agent a narrow part of the access of a person, and core checks each tool call.",
+    line: "An agent gets a budget, not a key: units, a rate per minute, a scope, a resource, and an expiry. A user can end one grant.",
     icon: "oauth",
     guide: "/docs/guides/agent-grants/",
   },
