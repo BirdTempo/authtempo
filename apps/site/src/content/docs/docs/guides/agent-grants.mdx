@@ -121,7 +121,7 @@ A `requireMcpAuth` without `tools` answers 403 `tool_not_listed` to each agent t
 ## Three limits of the design
 
 - **A resource that checks the JWT alone takes a token of an ended grant until its `exp`.** That is at most `agents.accessTtlMinutes` after the token was issued. Ask the use check, or introspection, to see the end at once.
-- **`per_minute` is exact only with a shared limiter.** The default limiter counts in each isolate, so each isolate allows the full count. Set a shared limiter ([Set up a shared limiter](/docs/guides/limiter/)). The `units` count is in storage, and it is exact on every host.
+- **`per_minute` is exact only with a shared limiter.** Core builds and runs `per_minute` on a limiter for each isolate, with no refusal and no warning. The default limiter is such a limiter. Then the rate is for each isolate: each isolate allows the full `per_minute`. Set a shared limiter ([Set up a shared limiter](/docs/guides/limiter/)). The `units` count is in storage, and it is exact on every host.
 - **The units of a child do not go back to its parent.** The delegation takes the child's units from the parent at once. An end of the child, and the units that it did not spend, give the parent nothing.
 
 ## The guard and the JSON-RPC body
@@ -153,9 +153,19 @@ With `target_client_id`, the grant belongs to another client of the provider. Th
 
 A consent can hold `delegate` from a time when the app had its own scope of that name, with `agents: false`. While `agents` is on, core refuses each grant for another client under such a consent with `invalid_scope`. A token of that client can still list the scope name, also after a refresh. The next authorize that asks for `delegate` shows the consent page with the built-in text one time. After the approve, a new token of the client can make a grant for another client. The grants list shows that `delegate` only after the approve.
 
-The rule holds in the other direction too. Set `agents: false` and add an app scope `delegate`. A consent to the built-in text then does not cover the app scope. The next authorize or device approve shows the app text, and its approve clears the consent time. So when `agents` goes on again, the built-in page shows one time more. With `agents` off a refresh serves the stored scope name, and no delegation exists, so a token from before stays until its refresh family ends.
+The rule holds in the other direction too. Set `agents: false` and add an app scope `delegate`. A consent to the built-in text then does not cover the app scope. The next authorize or device approve shows the app text, and its approve clears the consent time. So when `agents` goes on again, the built-in page shows one time more.
 
-**Warning: a grant for another client lets the two clients link their subjects of the person.** The caller sees the `sub` of the other client. So a pairwise subject does not keep the person apart between the two clients.
+**Warning: a refresh family from before the config change serves the scope name `delegate` as the app scope.** A refresh reads no consent row. So when `agents` goes off and the app adds its own scope `delegate`, each token of such a family holds `delegate`. A resource of the app reads it as the app scope until the family ends. The built-in scope gave no right at a resource, so this is more than the person approved.
+
+- Use another name for an app scope when `agents` was ever on.
+- Or end the refresh families before you add the scope. `api.oauth.revoke({ userId, clientId })` ends the consent and each refresh token of one person and one client. The person then approves again.
+
+**Warning: the client that makes a grant for another client can act as that client.** The caller gets the tokens of the target client first, and it chooses their key in `dpop_jkt`. Core cannot check whose key it is.
+
+- The caller can keep the tokens and call a resource as the target client, with the `sub` of the person at that client. So a pairwise subject gives no separation between the two clients.
+- The `act` claim names the grant and the target client. A nested `act` names the caller only below a grant of the caller. The token of a root grant for another client names the caller in no claim.
+- So a resource that keys data by `sub` or by the client id cannot tell from the token which client made a root grant. Treat a caller with `agent` not null as a grant that another client can hold.
+- Bind the grant to a key that only the target client holds, when the caller must not use the grant. The target client then gives the caller its thumbprint for `dpop_jkt`.
 
 ## DPoP and public clients
 
@@ -171,6 +181,7 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - `client.oauth.revoke({ clientId })` ends the consent of a client, its refresh tokens, and each agent tree of the consent. It also ends each subtree that the client holds for the person below a root of another app.
 - `client.oauth.grants()` and `GET /auth/oauth/grants` show the trees of each consent. The answer holds at most 200 nodes in all. Then `agentsTruncated` is true on each grant.
 - A revoke of the refresh token of a grant ends that grant and each grant below it, with the reason `holder`.
+- A party can hold a copy of a key-bound refresh token and not its key. It can still end the grant and each grant below it at `POST /auth/oauth/revoke`. It can never use the grant: the refresh route refuses the copy.
 - Each end of a user grant ends the agent trees of that grant. These ends are a consent revoke, a ban, a SCIM deactivate, and a password reset or change.
 - A reuse of a refresh token, a revoke of the platform role, and an end of the sessions by an operator end the trees too.
 - A delete of the user and a delete of the client end the trees too.

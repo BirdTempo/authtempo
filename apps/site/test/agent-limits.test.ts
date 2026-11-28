@@ -108,6 +108,18 @@ const facts: [string, () => number, [string, RegExp][]][] = [
     [[LIMITS, /\| Tries of one reserve of units at a delegation \| (\d+)\./]],
   ],
   [
+    "the queries that each end of a user grant keeps for the agent trees",
+    () => {
+      const m = /inTx: (\d+),\s*after: (\d+),/.exec(source("engine/oauth-family.ts"));
+      if (!m) throw new Error("no treeEndCalls in oauth-family.ts");
+      return Number(m[1]) + Number(m[2]);
+    },
+    [
+      ["reference/config.md", /Each end of a user grant keeps (\d+) D1 queries/],
+      ["reference/routes.md", /Each round keeps (\d+) queries for the end of the agent grants/],
+    ],
+  ],
+  [
     "the fields of the token route",
     () => fieldsOf("http/contract/oauth.ts", "tokenBody"),
     [[LIMITS, /The OAuth token route has the most fields, (\d+), and/]],
