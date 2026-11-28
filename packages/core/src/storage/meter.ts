@@ -7,6 +7,12 @@ import type { StorageAdapter } from "./port.js";
  * counter, each `step` adds its worst case. `add` counts a call that the
  * counter cannot see, such as a fetch or a query of the limiter: it adds
  * in both cases.
+ *
+ * The counter counts only while it answers a finite number of 0 or more, at
+ * the start and now, and not less now than at the start. Else each `step`
+ * adds its worst case, as with no counter (review N4 of the plan 14a fix
+ * wave): a wrapper of the app that answers a promise or NaN would make each
+ * check of the meter false, and the sweep would run with no bound.
  */
 export interface Meter {
   /** A storage step: its worst case counts only when the storage has no counter. */
@@ -16,8 +22,11 @@ export interface Meter {
   readonly used: number;
 }
 
+/** A count that a counter may answer: a finite number of 0 or more. */
+const isCount = (n: unknown): n is number => typeof n === "number" && Number.isFinite(n) && n >= 0;
+
 export function meterOf(storage: StorageAdapter, fixed: number): Meter {
-  const start = storage.statementsSent?.();
+  const start: unknown = storage.statementsSent?.();
   let outside = fixed;
   let assumed = 0;
   return {
@@ -28,8 +37,8 @@ export function meterOf(storage: StorageAdapter, fixed: number): Meter {
       outside += n;
     },
     get used(): number {
-      const now = storage.statementsSent?.();
-      return outside + (start === undefined || now === undefined ? assumed : now - start);
+      const now: unknown = storage.statementsSent?.();
+      return outside + (isCount(start) && isCount(now) && now >= start ? now - start : assumed);
     },
   };
 }
