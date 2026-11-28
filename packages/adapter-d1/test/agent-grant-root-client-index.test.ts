@@ -1,6 +1,7 @@
 import { env } from "cloudflare:test";
 import { createAuth, type FindManyOptions } from "@authtempo/core";
-import { describe, expect, it } from "vitest";
+import { TABLES } from "@authtempo/core/sql";
+import { beforeEach, describe, expect, it } from "vitest";
 import { createD1Adapter } from "../src/index.js";
 
 // The index of ta_agent_grant on root_client_id alone (plan 14a Task 1b, ruling T10-R2). The
@@ -205,133 +206,187 @@ describe("the index of ta_agent_grant on root_client_id (plan 14a)", () => {
 });
 
 const CLIENT_INDEX = "ix_ta_agent_grant__client_id__user_id";
-const AT = new Date("2026-11-28T00:00:00.000Z");
-/** The terms of `endHeldOf` in core (engine/agent-grants.ts), with no userId term. */
-const held = (clientId: string) => [
-  { field: "clientId" as const, op: "eq" as const, value: clientId },
-  { field: "endedAt" as const, op: "eq" as const, value: null },
-  { field: "expiresAt" as const, op: "gt" as const, value: AT },
-  { field: "rootClientId" as const, op: "ne" as const, value: clientId },
-];
+const BASE = "https://api.example.com";
+const NOW = new Date("2026-11-28T00:00:00.000Z");
+const DAY = 86_400_000;
 
-// Ruling F-R4. core does not export endHeldOf, the sweep, or deleteTreesPage to a package, so
-// each row sends the `where` and the limit of the function through the D1 adapter, and reads
-// the plan of the SQL that the adapter sends. AGENT_DELETE_PAGE is 50.
+/** An engine on `db` with OAuth on, its clock at `now`. */
+function engineAt(db: D1Database, now: Date) {
+  return createAuth({
+    baseURL: BASE,
+    secret: "0123456789abcdef0123456789abcdef",
+    trustedOrigins: [],
+    storage: createD1Adapter(db),
+    clock: { now: () => now },
+    limiter: { allow: async () => true },
+    mail: { send: async () => {} },
+    oauth: { resources: [`${BASE}/mcp`], scopes: { read: "Read" }, registration: { cimd: false } },
+  });
+}
+
+/**
+ * Clients C and D as real rows (each seen at NOW), user u1, a tree of C, and a subtree that C
+ * holds for u1 below a root of D. Each grant lives `life` ms from NOW. With `consent`, the
+ * consent of u1 for C. With `registered`, C is of the kind that a registration makes: the
+ * idle client sweep passes over each client of the kind "api", which the create makes.
+ */
+async function clientWorld(opts: { consent: boolean; life: number; registered?: boolean }) {
+  const store = createD1Adapter(env.DB);
+  const create = async (name: string) => {
+    const made = await engineAt(env.DB, NOW).api.oauth?.clients.create({
+      name,
+      authMethod: "none",
+      redirectUris: ["https://client.example.com/cb"],
+    });
+    if (!made?.ok) throw new Error("the client create failed");
+    return made.value.client.id;
+  };
+  const c = await create("Mail app");
+  const d = await create("Files app");
+  if (opts.registered)
+    await store.update("oauthClient", [{ field: "id", op: "eq", value: c }], {
+      kind: "registered",
+    });
+  await store.create("user", {
+    id: "u1",
+    email: "ada@example.com",
+    emailVerified: true,
+    name: null,
+    image: null,
+    bannedAt: null,
+    banReason: null,
+    banUntil: null,
+    username: null,
+    displayUsername: null,
+    phone: null,
+    isAnonymous: false,
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+  if (opts.consent)
+    await store.create("oauthConsent", {
+      id: "consent-1",
+      userId: "u1",
+      clientId: c,
+      scopes: ["read"],
+      delegateAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+  const grant = (id: string, parent: string | null, clientId: string, rootClientId: string) =>
+    store.create("agentGrant", {
+      id,
+      rootId: parent ?? id,
+      parentId: parent,
+      path: parent === null ? `${id}/` : `${parent}/${id}/`,
+      depth: parent === null ? 1 : 2,
+      userId: "u1",
+      clientId,
+      rootClientId,
+      agentName: "sorter",
+      purpose: "sort mail",
+      scopes: ["read"],
+      resource: `${BASE}/mcp`,
+      expiresAt: new Date(NOW.getTime() + opts.life),
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: parent === null ? 1 : 0,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+  await grant("ag_C0", null, c, c);
+  await grant("ag_C1", "ag_C0", c, c);
+  await grant("ag_D0", null, d, d);
+  await grant("ag_D1", "ag_D0", c, d);
+  return { c };
+}
+
+type Seen = { sql: string; values: unknown[] };
+
+/** The plan text of one captured statement. */
+async function planOfSeen(s: Seen): Promise<string> {
+  const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${s.sql}`)
+    .bind(...s.values)
+    .all<{ detail: string }>();
+  return plan.results.map((r) => r.detail).join("; ");
+}
+
+/** The filter of a statement: its text after WHERE, with no column list. */
+const whereOf = (sql: string) => sql.split(" WHERE ")[1] ?? "";
+
+/** The captured reads of ta_agent_grant whose filter starts with `client_id = ?`. */
+const clientReads = (seen: readonly Seen[]) =>
+  seen.filter((s) => /^SELECT\b.*\bFROM ta_agent_grant WHERE client_id = \?/.test(s.sql));
+
+// Ruling F-R4: each row runs the real call of core through the capturing binding, finds the
+// read that it sends, and reads its plan. A row fails when the call sends no such read.
 describe("the index of ta_agent_grant on client_id and user_id (plan 14a, ruling F-R4)", () => {
-  it("the held read of a consent revoke searches the index with client_id and user_id, with no sort step", async () => {
-    const r = await sqlAndPlanOf((db) =>
-      createD1Adapter(db).findMany(
-        "agentGrant",
-        [...held("cl_c"), { field: "userId", op: "eq", value: "u1" }],
-        { limit: 50 },
-      ),
-    );
-    expect(r.sql).toMatch(/WHERE client_id = \?.* AND user_id = \? LIMIT \?$/);
-    expect(r.plan).toBe(
-      `SEARCH ta_agent_grant USING INDEX ${CLIENT_INDEX} (client_id=? AND user_id=?)`,
-    );
+  beforeEach(async () => {
+    await env.DB.batch(Object.values(TABLES).map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
   });
 
-  it("the reads by client_id alone still search that index", async () => {
-    const forms: [string, (db: D1Database) => Promise<unknown>][] = [
-      // endHeldOf with no userId: the held read of a client.
-      ["held", (db) => createD1Adapter(db).findMany("agentGrant", held("cl_c"), { limit: 50 })],
-      // The first holds read of the idle client sweep (engine/sweep.ts).
-      [
-        "holds",
-        (db) =>
-          createD1Adapter(db).findOne("agentGrant", [
-            { field: "clientId", op: "eq", value: "cl_c" },
-            { field: "endedAt", op: "eq", value: null },
-            { field: "expiresAt", op: "gt", value: AT },
-          ]),
-      ],
-      // The top read of deleteTreesPage (engine/agent-grants.ts).
-      [
-        "top",
-        (db) =>
-          createD1Adapter(db).findMany(
-            "agentGrant",
-            [
-              { field: "clientId", op: "eq", value: "cl_c" },
-              { field: "rootClientId", op: "ne", value: "cl_c" },
-            ],
-            { limit: 1 },
-          ),
-      ],
-    ];
-    for (const [name, read] of forms)
-      expect({ name, plan: (await sqlAndPlanOf(read)).plan }).toEqual({
-        name,
+  it("the held read of a consent revoke searches the index with client_id and user_id, with no sort step", async () => {
+    const { c } = await clientWorld({ consent: true, life: 3_600_000 });
+    const { db, seen } = capturing(env.DB);
+    expect((await engineAt(db, NOW).api.oauth?.revoke({ userId: "u1", clientId: c }))?.ok).toBe(
+      true,
+    );
+    const held = clientReads(seen).filter((s) => /\buser_id = \?/.test(s.sql));
+    expect(held.length).toBeGreaterThan(0);
+    for (const read of held)
+      expect({ sql: read.sql, plan: await planOfSeen(read) }).toEqual({
+        sql: read.sql,
+        plan: `SEARCH ta_agent_grant USING INDEX ${CLIENT_INDEX} (client_id=? AND user_id=?)`,
+      });
+  });
+
+  it("the idle client sweep reads the grants that a client holds by the prefix of that index", async () => {
+    // C was seen at NOW, has no consent and no refresh row, and is idle 91 days later. Its
+    // grants live 200 days, so the first holds read of the sweep finds one.
+    await clientWorld({ consent: false, life: 200 * DAY, registered: true });
+    const { db, seen } = capturing(env.DB);
+    await engineAt(db, new Date(NOW.getTime() + 91 * DAY)).api.sweepExpired();
+    const holds = clientReads(seen).filter(
+      (s) => /\bended_at IS NULL\b/.test(s.sql) && !/\broot_client_id\b/.test(whereOf(s.sql)),
+    );
+    expect(holds.length).toBeGreaterThan(0);
+    for (const read of holds)
+      expect({ sql: read.sql, plan: await planOfSeen(read) }).toEqual({
+        sql: read.sql,
         plan: `SEARCH ta_agent_grant USING INDEX ${CLIENT_INDEX} (client_id=?)`,
       });
+  });
+
+  it("the held read of a client document refresh searches the prefix of that index (a hand copy)", async () => {
+    // A copy of the `live` read of refreshCimdRow (core engine/oauth-clients.ts): a refresh of
+    // a client document needs a fetch of the document, which this world cannot reach in a few
+    // lines. A change of that read must change this copy.
+    const r = await sqlAndPlanOf((db) =>
+      createD1Adapter(db).findOne("agentGrant", [
+        { field: "clientId", op: "eq", value: "https://client.example.com/doc.json" },
+        { field: "endedAt", op: "eq", value: null },
+        { field: "expiresAt", op: "gt", value: NOW },
+        { field: "rootClientId", op: "ne", value: "https://client.example.com/doc.json" },
+      ]),
+    );
+    expect(r.plan).toBe(`SEARCH ta_agent_grant USING INDEX ${CLIENT_INDEX} (client_id=?)`);
   });
 });
 
 describe("the page reads of a client delete sort no row of the client (final review M2)", () => {
+  beforeEach(async () => {
+    await env.DB.batch(Object.values(TABLES).map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
+  });
+
   it("each read by root_client_id or client_id that a client delete sends searches its index with no temp B-tree", async () => {
-    const BASE = "https://api.example.com";
-    const NOW = new Date("2026-11-28T00:00:00.000Z");
+    const { c } = await clientWorld({ consent: false, life: 3_600_000 });
     const { db, seen } = capturing(env.DB);
-    const auth = createAuth({
-      baseURL: BASE,
-      secret: "0123456789abcdef0123456789abcdef",
-      trustedOrigins: [],
-      storage: createD1Adapter(db),
-      clock: { now: () => NOW },
-      limiter: { allow: async () => true },
-      mail: { send: async () => {} },
-      oauth: {
-        resources: [`${BASE}/mcp`],
-        scopes: { read: "Read" },
-        registration: { cimd: false },
-      },
-    });
-    const create = async (name: string) => {
-      const made = await auth.api.oauth?.clients.create({
-        name,
-        authMethod: "none",
-        redirectUris: ["https://client.example.com/cb"],
-      });
-      if (!made?.ok) throw new Error("the client create failed");
-      return made.value.client.id;
-    };
-    const c = await create("Mail app");
-    const d = await create("Files app");
-    const store = createD1Adapter(env.DB);
-    const grant = (id: string, parent: string | null, clientId: string, rootClientId: string) =>
-      store.create("agentGrant", {
-        id,
-        rootId: parent ?? id,
-        parentId: parent,
-        path: parent === null ? `${id}/` : `${parent}/${id}/`,
-        depth: parent === null ? 1 : 2,
-        userId: "u1",
-        clientId,
-        rootClientId,
-        agentName: "sorter",
-        purpose: "sort mail",
-        scopes: ["read"],
-        resource: `${BASE}/mcp`,
-        expiresAt: new Date(NOW.getTime() + 3_600_000),
-        endedAt: null,
-        endReason: null,
-        endedBy: null,
-        dpopJkt: null,
-        unitsTotal: null,
-        unitsLeft: null,
-        perMinute: null,
-        children: parent === null ? 1 : 0,
-        createdAt: NOW,
-        updatedAt: NOW,
-      });
-    // A tree of C, and a subtree that C holds below a root of D.
-    await grant("ag_C0", null, c, c);
-    await grant("ag_C1", "ag_C0", c, c);
-    await grant("ag_D0", null, d, d);
-    await grant("ag_D1", "ag_D0", c, d);
-    seen.length = 0;
-    expect((await auth.api.oauth?.clients.delete({ clientId: c }))?.ok).toBe(true);
+    expect((await engineAt(db, NOW).api.oauth?.clients.delete({ clientId: c }))?.ok).toBe(true);
     const reads = seen.filter(
       (s) =>
         /^SELECT\b.*\bFROM ta_agent_grant\b/.test(s.sql) &&
@@ -339,12 +394,20 @@ describe("the page reads of a client delete sort no row of the client (final rev
     );
     expect(reads.length).toBeGreaterThan(0);
     for (const read of reads) {
-      const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${read.sql}`)
-        .bind(...read.values)
-        .all<{ detail: string }>();
-      const text = plan.results.map((r) => r.detail).join("; ");
+      const text = await planOfSeen(read);
       expect(text, read.sql).toMatch(/SEARCH ta_agent_grant USING INDEX/);
       expect(text, read.sql).not.toMatch(/TEMP B-TREE/);
     }
+    // Ruling F-R4: the held read of endHeldOf and the top read of deleteTreesPage, each by
+    // client_id alone, search the prefix of the index on client_id and user_id.
+    const byClient = clientReads(seen);
+    const held = byClient.filter((s) => /\bended_at IS NULL\b/.test(s.sql));
+    const top = byClient.filter((s) => /\broot_client_id <> \?/.test(s.sql) && !held.includes(s));
+    expect({ held: held.length > 0, top: top.length > 0 }).toEqual({ held: true, top: true });
+    for (const read of byClient)
+      expect({ sql: read.sql, plan: await planOfSeen(read) }).toEqual({
+        sql: read.sql,
+        plan: `SEARCH ta_agent_grant USING INDEX ${CLIENT_INDEX} (client_id=?)`,
+      });
   });
 });
