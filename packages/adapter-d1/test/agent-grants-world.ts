@@ -125,7 +125,8 @@ export function counting(db: D1Database): { db: D1Database; count: Count } {
 /** Hooks of a storage wrapper. Each writes through `raw`, so it adds no counted statement. */
 export interface Hooks {
   beforeUpdate?: (model: string) => Promise<void>;
-  beforeCreate?: (model: string) => Promise<void>;
+  /** Runs before each `create`, with the row that the create writes. */
+  beforeCreate?: (model: string, data: Record<string, unknown>) => Promise<void>;
   afterCreate?: (model: string) => Promise<void>;
 }
 
@@ -141,7 +142,7 @@ function hooked(s: StorageAdapter, hooks: Hooks): StorageAdapter {
       return async (...args: unknown[]) => {
         const model = typeof args[0] === "string" ? args[0] : "";
         if (key === "update") await hooks.beforeUpdate?.(model);
-        if (key === "create") await hooks.beforeCreate?.(model);
+        if (key === "create") await hooks.beforeCreate?.(model, args[1] as Record<string, unknown>);
         const out = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
         if (key === "create") await hooks.afterCreate?.(model);
         return out;

@@ -89,7 +89,7 @@ export const BUDGET_TRIES = 18;
  * worst delegation to another client" of test/agent-delegate-other.test.ts
  * holds that list. So 14 before and 7 after.
  *
- * Ten subrequests come on top of these port calls in the worst combination:
+ * Twelve subrequests come on top of these port calls in the worst combination:
  *
  * - +1 limiter upsert of the token route (`oauth-token:ip`) on D1;
  * - +1 schema check of a cold adapter (`SELECT ta_meta`);
@@ -100,26 +100,42 @@ export const BUDGET_TRIES = 18;
  *   isolate (`unique_violation`), and one read takes it;
  * - +2 when W does not open (ruling T15-R5): an isolate with a newer secret
  *   version wrote it, in the middle of a deploy. jwt.ts `signWithKid` retires
- *   W, reads the empty slot, and creates a key: 8 key queries in all. The
- *   other branch, a reseal of W under an older version (`resealKey`), sends
- *   6, so it is inside the bound too;
+ *   W, reads the empty slot, and creates a key. The other branch, a reseal of
+ *   W under an older version (`resealKey`), sends 1 query less;
+ * - +1 for a second lost race (fix wave, lane BUDGET): an isolate of this
+ *   version that also retired W writes its key W2 first. One read takes W2,
+ *   which opens: 9 key queries in all;
+ * - +1 for a lost race on the pairwise subject of B (ruling T15-R6):
+ *   `subjectFor` (oauth-subject.ts) reads, meets the row of a parallel first
+ *   write (`unique_violation`), and reads the winner: 3 calls, not 2;
  * - +1 fetch of the `jwks_uri` of a `private_key_jwt` caller on a cold isolate.
  *
  * A reserve of k tries that wins at the last try sends 2k - 1 calls. So
- * 21 + 2k - 1 + 10 <= 50 gives k = 10: 40 port calls and 50 subrequests. The
- * same client then sends 16 + 19 = 35 calls, 45 subrequests. A reserve that
- * loses each try sends 2k calls and stops before the insert and the
- * signature: 14 + 20 = 34 calls, 37 subrequests. The core pins hold at most
- * 40 calls; adapter-d1/test/agent-grants-budget.test.ts measures the D1
- * queries and the fetches of the worst cases, and holds the bound of 50.
+ * 21 + 2k - 1 + 12 <= 50 gives k = 9: 38 port calls and 50 subrequests. The
+ * same client has no subject of B, so 11 come on top: 16 + 17 = 33 calls, 44
+ * subrequests. A reserve that loses each try sends 2k calls and stops before
+ * the insert and the signature: 14 + 18 = 32 calls, 36 subrequests with the
+ * subject race. The core pins hold at most 38 calls for another client and at
+ * most 39 for the same client; adapter-d1/test/agent-grants-budget.test.ts
+ * measures the D1 queries and the fetches of the worst cases, and holds 50.
+ *
+ * Each other call of the path sends one statement and no retry: the client
+ * read and its lastSeenAt write (`findClient`), the assertion `jti` and the
+ * proof `jti` (a `unique_violation` refuses the request), each limiter
+ * upsert (one statement), the resolve reads, the reserve (counted above),
+ * the insert, the refresh row (`writeRefresh`, no catch), and the reads and
+ * deletes of `standsAfterInsert`. Outside the bound: a signature in which
+ * more than two isolates race on the signing key, or a third secret version
+ * is live at once. The loops of jwt.ts then allow up to 14 key queries. That
+ * needs the ruling of the controller.
  *
  * A CIMD client goes above no bound (review of Task 15, round 2, point 3). A
  * CIMD caller refreshes its document in `authenticateClient`
- * (oauth-client-auth.ts 152 and 229) and is refused after about 10
- * subrequests. A CIMD target B is only read, by `holderOf` and after the
- * insert (agent-delegate.ts 512 and 384), and no read starts a refresh.
+ * (oauth-client-auth.ts) and is refused after about 10 subrequests. A CIMD
+ * target B is only read, by `holderOf` and by `standsAfterInsert`
+ * (agent-delegate.ts), and no read starts a refresh.
  */
-export const RESERVE_TRIES = 10;
+export const RESERVE_TRIES = 9;
 
 /** True for a whole number from `min` to `COUNT_MAX`, the top of the Postgres `integer` column. */
 function whole(n: unknown, min: number): n is number {

@@ -62,6 +62,18 @@ function listOf(file: string, name: string): string[] {
   return [...(m[1] ?? "").matchAll(/"([a-z_]+)"/g)].map((x) => x[1] ?? "");
 }
 
+/**
+ * The count of the fields of `NAME = z.object({ ... })` in `file`: each key at the first level
+ * of the object, at two spaces of indent.
+ */
+function fieldsOf(file: string, name: string): number {
+  const m = new RegExp(`const ${name} = z\\.object\\(\\{\\n([\\s\\S]*?)\\n\\}\\);`).exec(
+    source(file),
+  );
+  if (!m) throw new Error(`no object ${name} in ${file}`);
+  return [...(m[1] ?? "").matchAll(/^ {2}[a-z_]+:/gm)].length;
+}
+
 /** The text of the `## <heading>` part of a page, up to the next `## ` heading. */
 function part(file: string, heading: string): string {
   const text = page(file);
@@ -94,6 +106,11 @@ const facts: [string, () => number, [string, RegExp][]][] = [
     "the tries of one reserve",
     () => constant("engine/agent-budget.ts", "RESERVE_TRIES"),
     [[LIMITS, /\| Tries of one reserve of units at a delegation \| (\d+)\./]],
+  ],
+  [
+    "the fields of the token route",
+    () => fieldsOf("http/contract/oauth.ts", "tokenBody"),
+    [[LIMITS, /The OAuth token route has the most fields, (\d+), and/]],
   ],
   [
     "the tries of one spend",

@@ -538,10 +538,11 @@ describe("a grant for another client (plan 14a Task 7)", () => {
         ask(w.c, root.access_token, { target_client_id: w.b.id, dpop_jkt: w.k.jkt }),
       ),
     );
-    // The consent read of this task refuses with invalid_scope. Once the revoke
-    // ends the tree (Task 10), the subject check refuses first with invalid_request.
+    // The revoke ends the tree (Task 10), so the subject token of the root no
+    // longer resolves, and the subject check refuses first: invalid_request.
+    // The consent read of `holderOf` (invalid_scope) never runs.
     expect(res.status).toBe(400);
-    expect(["invalid_scope", "invalid_request"]).toContain(res.body.error);
+    expect(res.body.error).toBe("invalid_request");
     expect(await grants(w.h)).toHaveLength(1);
   });
 
@@ -996,7 +997,7 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
     "update:agentGrant",
   ];
 
-  it("P7: the worst delegation to another client with a parent end after the insert sends 39 calls: the end of the parent stops the check before the read of B", async () => {
+  it("P7: the worst delegation to another client with a parent end after the insert sends 37 calls: the end of the parent stops the check before the read of B", async () => {
     const { h, b, parentId, res, calls, lost } = await worstOther(async ({ h, parentId }) => {
       await h.storage.update("agentGrant", [{ field: "id", op: "eq", value: parentId }], {
         endedAt: h.clock.now(),
@@ -1017,10 +1018,10 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
       "update:agentGrant",
       "delete:oauthToken",
     ]);
-    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 6 after it: 39, one less than the
-    // delete of B (ruling T15-R5). The bound of 40 holds both branches.
-    expect(calls.length).toBe(39);
-    expect(calls.length).toBeLessThanOrEqual(40);
+    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 6 after it: 37, one less than the
+    // delete of B (ruling T15-R6). The bound of 38 holds both branches.
+    expect(calls.length).toBe(37);
+    expect(calls.length).toBeLessThanOrEqual(38);
     // The own row ends with the reason of the parent, and no refresh row of B stays.
     const [own] = (await grants(h)).filter((r) => r.parentId === parentId);
     expect(own).toMatchObject({ clientId: b.id, endReason: "user", endedBy: "u" });
@@ -1076,12 +1077,12 @@ describe("the storage calls of a grant for another client (ruling T5-R1)", () =>
       "delete:oauthToken",
       "delete:agentGrant",
     ]);
-    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 7 after it: 40 (ruling T15-R5).
-    expect(calls.length).toBe(40);
-    // At most 40: the subrequests of agent-budget.ts add 10 (the limit, the schema check, a
-    // key rotation that loses its race to a key that does not open, a jwks_uri fetch).
-    // adapter-d1/test/agent-grants-budget.test.ts holds the bound of 50.
-    expect(calls.length).toBeLessThanOrEqual(40);
+    // 14 before the reserve, 2 * RESERVE_TRIES - 1 in it, and 7 after it: 38 (ruling T15-R6).
+    expect(calls.length).toBe(38);
+    // At most 38: the subrequests of agent-budget.ts add 12 (the limit, the schema check, a
+    // key rotation that loses two races to keys that do not open or open, a lost race on the
+    // subject of B, a jwks_uri fetch). adapter-d1/test/agent-grants-budget.test.ts holds 50.
+    expect(calls.length).toBeLessThanOrEqual(38);
     expect((await grants(h)).filter((r) => r.parentId === parentId)).toEqual([]);
     expect(
       await h.storage.findMany("oauthToken", [{ field: "clientId", op: "eq", value: b.id }]),
