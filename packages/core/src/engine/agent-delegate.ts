@@ -476,10 +476,11 @@ async function plainFamily(
  *
  * - D1. A bound subject token needs a proof of its key. A bound parent
  *   grant needs one too (D4: a bound parent never gives an unbound child).
- *   The resolve refuses a token of a grant whose `cnf` is not the key of
- *   its row (plan 14a Task 8), so the term of the parent row cannot fail
- *   today, and no test reaches it. It stays as a defense at no cost: a later
- *   change of the resolve then still gives no unbound child.
+ *   The control is the term of the subject token. The resolve refuses a
+ *   token of a bound grant whose `cnf` is not the key of its row
+ *   (`grantOfToken`, plan 14a Task 8), so the term of the parent row cannot
+ *   fail today, and no test reaches it. It stays as a defense at no cost: a
+ *   later change of the resolve then still gives no unbound child.
  * - D2 (R5). A client with no client auth needs a bound subject token: else
  *   a stolen bearer token becomes a grant (RFC 8693 section 2.1). The rule
  *   reads `confidential`, the method of this request, not the `authMethod`
@@ -507,6 +508,9 @@ function keyHolds(
   const proof = input.dpop?.jkt ?? null;
   if (agents.dpop === "required" && proof === null) return false;
   if (!input.client.confidential && access.dpopJkt === null) return false;
+  // The parent term is a second guard that no request reaches today: grantOfToken (in
+  // oauth-token.ts) refuses a token whose cnf differs from the key of its bound grant, so
+  // access.dpopJkt already equals the key of a bound parent.
   for (const bound of [access.dpopJkt, parent?.dpopJkt ?? null])
     if (bound !== null && proof !== bound) return false;
   return true;
