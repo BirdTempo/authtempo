@@ -13,6 +13,10 @@ import type { StorageAdapter } from "./port.js";
  * adds its worst case, as with no counter (review N4 of the plan 14a fix
  * wave): a wrapper of the app that answers a promise or NaN would make each
  * check of the meter false, and the sweep would run with no bound.
+ *
+ * The meter keeps the largest count that the counter gave so far, so a fall
+ * of the counter never lowers `used` (review R2-M3): a lower `used` would
+ * show a later check room that is not there.
  */
 export interface Meter {
   /** A storage step: its worst case counts only when the storage has no counter. */
@@ -29,6 +33,7 @@ export function meterOf(storage: StorageAdapter, fixed: number): Meter {
   const start: unknown = storage.statementsSent?.();
   let outside = fixed;
   let assumed = 0;
+  let most = isCount(start) ? start : 0;
   return {
     step(worst: number) {
       assumed += worst;
@@ -38,7 +43,9 @@ export function meterOf(storage: StorageAdapter, fixed: number): Meter {
     },
     get used(): number {
       const now: unknown = storage.statementsSent?.();
-      return outside + (isCount(start) && isCount(now) && now >= start ? now - start : assumed);
+      if (!(isCount(start) && isCount(now) && now >= start)) return outside + assumed;
+      most = Math.max(most, now);
+      return outside + most - start;
     },
   };
 }

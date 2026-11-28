@@ -66,6 +66,16 @@ describe("the call meter of the sweep with a counter that answers no count (revi
     });
 });
 
+describe("a counter that falls (review R2-M3)", () => {
+  it("a fall that stays at or above the start never lowers the count of the meter", () => {
+    // The counter answers 5 at the start, then 10, then 8.
+    const reads = [5, 10, 8];
+    const { storage } = view(createMemoryAdapter(), () => reads.shift());
+    const meter = meterOf(storage, 1);
+    expect([meter.used, meter.used]).toEqual([6, 6]);
+  });
+});
+
 describe("the reserve of an idle client (review N5)", () => {
   it("with no counter, a kept client counts its 3 calls, so 6 kept clients fit a limit of 20", async () => {
     const h = makeAuth();
