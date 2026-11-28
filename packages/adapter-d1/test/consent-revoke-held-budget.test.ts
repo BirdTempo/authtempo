@@ -81,12 +81,13 @@ async function seed(held: number) {
     createdAt: NOW,
     updatedAt: NOW,
   });
-  // Each root of D needs the consent of U for D, with the delegate text (review N6).
+  // Each root of D needs the consent of U for D (review N6). A held grant for C needs its
+  // `delegate` scope with the date of the delegate text (`holderOf`, review R2-M2).
   await store.create("oauthConsent", {
     id: "consent-d",
     userId: "u1",
     clientId: d,
-    scopes: ["read"],
+    scopes: ["read", "delegate"],
     delegateAt: NOW,
     createdAt: NOW,
     updatedAt: NOW,

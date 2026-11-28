@@ -427,6 +427,28 @@ async function seedGrant(
   return row;
 }
 
+/**
+ * Gives the consent of (`userId`, `clientId`) the `delegate` scope and its date, as an approval
+ * of the delegate text writes it. A grant for another client needs both on the consent of its
+ * root client (`holderOf`, review R2-M2).
+ */
+async function delegateConsent(
+  storage: StorageAdapter,
+  userId: string,
+  clientId: string,
+  at: Date,
+): Promise<void> {
+  const row = await storage.findOne("oauthConsent", [
+    { field: "userId", op: "eq", value: userId },
+    { field: "clientId", op: "eq", value: clientId },
+  ]);
+  if (row === null) throw new Error(`delegateConsent: no consent of ${userId} for ${clientId}`);
+  await storage.update("oauthConsent", [{ field: "id", op: "eq", value: row.id }], {
+    scopes: [...row.scopes.filter((s) => s !== "delegate"), "delegate"],
+    delegateAt: at,
+  });
+}
+
 /** The live grant rows of `where`. */
 async function liveOf(storage: StorageAdapter, where: { clientId: string }): Promise<number> {
   return (
@@ -496,6 +518,7 @@ async function scene(extra: Partial<AuthConfig> = {}, grants = true) {
   const cKid = await delegated(h, c, cRoot.access_token);
   const dRoot = await delegated(h, d, ud.access_token);
   const vRoot = await delegated(h, c, vc.access_token);
+  await delegateConsent(h.storage, u.user.id, d.id, h.clock.now());
   const held = await seedGrant(h.storage, h.clock.now(), {
     parent: await grantOf(h.storage, gidOf(dRoot)),
     userId: u.user.id,
@@ -771,6 +794,7 @@ describe("the consent revoke ends the trees of the user and the client (plan 14a
 
   /** A root that C gives to D from a user token of U (Task 7), with a child: it hangs on the consent of U and C. */
   const givenRoot = async (s: Scene) => {
+    await delegateConsent(s.h.storage, s.u.user.id, s.c.id, s.h.clock.now());
     const root = await seedGrant(s.h.storage, s.h.clock.now(), {
       parent: null,
       userId: s.u.user.id,

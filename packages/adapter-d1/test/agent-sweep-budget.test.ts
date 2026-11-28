@@ -188,7 +188,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       id: "consent-d",
       userId: "u1",
       clientId: rootClient,
-      scopes: ["read"],
+      // A grant for another client needs `delegate` with its date (`holderOf`, review R2-M2).
+      scopes: ["read", "delegate"],
       delegateAt: NOW,
       createdAt: NOW,
       updatedAt: NOW,
