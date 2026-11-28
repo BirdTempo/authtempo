@@ -880,7 +880,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="oauth-invalid_scope"><code>invalid_scope</code> 400</h3>
 
-- **Meaning:** A scope is unknown, the list is empty, or a refresh asks for more than the grant. A `client_credentials` request asks for a scope that is not in both the client's `credentialsScopes` and `oauth.scopes`, or no such scope is left.
+- **Meaning:** A scope is unknown, the list is empty, or a refresh asks for more than the grant. A `client_credentials` request asks for a scope that is not in both the client's `credentialsScopes` and `oauth.scopes`, or no such scope is left. A device code holds a scope that the config does not serve now.
 - **Do:** Ask for known scopes only.
 
 | Routes |
@@ -907,7 +907,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="oauth-access_denied"><code>access_denied</code> 400</h3>
 
-- **Meaning:** The person refused, or the user has no verified address. At the token route, the person denied the device code (RFC 8628 section 3.5).
+- **Meaning:** The person refused, or the user has no verified address. At the token route, the person denied the device code (RFC 8628 section 3.5). An allow of a code with a scope that the config does not serve counts as a deny too.
 - **Do:** Show that access was refused. A device stops its poll.
 
 | Routes |
