@@ -395,6 +395,22 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
     expect(await read(memory, "ag_S2")).toEqual(old);
   });
 
+  it("N3: the second run of each top comes right after its first run", async () => {
+    const memory = createMemoryAdapter();
+    const er = grant("ag_ER", null, { clientId: "cl_E" });
+    const tops = ["ag_S1", "ag_S2"].map((id) => grant(id, er, { clientId: "cl_C" }));
+    await seed(memory, [er, ...tops]);
+    const { storage, calls } = recording(memory);
+    await endHeldOf(storage, { clientId: "cl_C" }, { reason: "operator", at });
+    const paths = calls
+      .filter((c) => c.method === "update")
+      .map(
+        (c) =>
+          (c.where as { field: string; value: unknown }[]).find((w) => w.field === "path")?.value,
+      );
+    expect(paths).toEqual(["ag_ER/ag_S1/", "ag_ER/ag_S1/", "ag_ER/ag_S2/", "ag_ER/ag_S2/"]);
+  });
+
   it("endHeldOf with maxCalls: stops at its room, keeps what it ended, and a later call reads only the rows left", async () => {
     const memory = createMemoryAdapter();
     const er = grant("ag_ER", null, { clientId: "cl_E" });

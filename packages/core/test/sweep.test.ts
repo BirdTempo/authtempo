@@ -345,7 +345,7 @@ describe("sweepExpired", () => {
 
       // Each sweep reaches the clients that its call budget allows (ruling 37 of plan 12f).
       const counts: number[] = [];
-      while (counts.length < 80 && !counts.includes(1))
+      while (counts.length < 150 && !counts.includes(1))
         counts.push((await sweepExpired(config)).oauthClients);
       // 102 idle clients, 4 of them in each sweep: the deletable one goes in sweep 26. The
       // single-statement steps run before the client step, so it gets fewer calls (review m1).
@@ -354,7 +354,9 @@ describe("sweepExpired", () => {
       // grant too, also with no `oauth`. So 3 go in each sweep, and the deletable one in sweep 34.
       // Final review I1 (2026-11-28): each idle client keeps 2 more for the end after a plain
       // delete, 7 in all. So 2 go in each sweep, and the deletable one in sweep 51.
-      expect([counts.length, counts.reduce((a, b) => a + b, 0)]).toEqual([51, 1]);
+      // Review N2 (2026-11-28): the end after the delete keeps room for one top, 9 in all. So 1
+      // goes in each sweep, and the deletable one in sweep 102.
+      expect([counts.length, counts.reduce((a, b) => a + b, 0)]).toEqual([102, 1]);
       const left = await storage.findMany("oauthClient", []);
       expect(left.map((r) => r.id).sort()).toEqual(kept);
       // A kept client counts as seen by the sweep.

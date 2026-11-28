@@ -1576,13 +1576,13 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
   }
 
   it("T10-R6: with no room for the fixed end the client is kept and its grants stay; one call more of room ends them and deletes it", async () => {
-    // The step keeps the guard read 1 (final review M1), the root update 1, the fixed end 5 (its
-    // D1 count), and 1 for a keep. On the memory store the meter reads 4 calls at that point, so
-    // the held loop gets limit - 12 calls (measured 2026-11-28). At 12 it gets none, at 13 one:
-    // the empty read.
+    // The step keeps the guard read 1 (final review M1), the root update 1, the fixed end 7 (its
+    // D1 count, with the second run of review N2), and 1 for a keep. On the memory store the
+    // meter reads 4 calls at that point, so the held loop gets limit - 14 calls (measured
+    // 2026-11-28). At 14 it gets none, at 15 one: the empty read.
     for (const [limit, gone] of [
-      [12, false],
-      [13, true],
+      [14, false],
+      [15, true],
     ] as const) {
       const s = await scene({}, false);
       const { b, root } = await idleOwner(s);
@@ -1646,17 +1646,17 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
         ])
       ).length;
     const storage = s.h.config.storage;
-    // A limit of 20: on the memory store the held loop of each sweep gets 8 calls, 1 read and
-    // the two runs of 3 subtrees (final reviews I2 and M1; measured 2026-11-28). The tenth sweep
-    // ends the last 3 subtrees, reads an empty page, and deletes the client.
+    // A limit of 20: on the memory store the held loop of each sweep gets 6 calls, 1 read and
+    // the two runs of 2 subtrees (final reviews I2 and M1, review N2; measured 2026-11-28). The
+    // fifteenth sweep ends the last 2 subtrees, reads an empty page, and deletes the client.
     const counts = [await live()];
     let n = 0;
-    while (n === 0 && counts.length < 14) {
+    while (n === 0 && counts.length < 30) {
       n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 20);
       counts.push(await live());
     }
     expect(n).toBe(1);
-    expect(counts).toEqual([31, 28, 25, 22, 19, 16, 13, 10, 7, 3, 0]);
+    expect(counts).toEqual([31, 29, 27, 25, 23, 21, 19, 17, 15, 13, 11, 9, 7, 4, 2, 0]);
     expect(
       await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
     ).toBeNull();
@@ -1788,6 +1788,42 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
     expect(await liveOf(s.h.storage, { clientId: b })).toBe(0);
   });
 
+  it("N2: at the least limit that deletes the idle client, the end after the delete still ends the raced grant", async () => {
+    let checked = false;
+    for (let limit = 1; limit <= 30 && !checked; limit++) {
+      const s = await scene({}, false);
+      const b = await registered(s.h);
+      await s.h.storage.update("oauthClient", [{ field: "id", op: "eq", value: b }], {
+        lastSeenAt: new Date(s.h.clock.now().getTime() - 91 * DAY_MS),
+      });
+      s.h.meter.around = {
+        before: (call) => call === "delete:oauthClient",
+        run: async () => {
+          await seedGrant(s.h.storage, s.h.clock.now(), {
+            parent: null,
+            userId: s.u.user.id,
+            clientId: b,
+            consent: s.c.id,
+            refresh: false,
+          });
+        },
+      };
+      const storage = s.h.config.storage;
+      const n = await sweepClients(
+        s.h.config,
+        storage,
+        s.h.clock.now(),
+        meterOf(storage, 0),
+        limit,
+      );
+      if (n === 0) continue;
+      // The first limit with room for the delete: the held read of the end has room for one top.
+      expect(await liveOf(s.h.storage, { clientId: b }), `limit ${limit}`).toBe(0);
+      checked = true;
+    }
+    expect(checked).toBe(true);
+  });
+
   it("I2: a child of a third client below a held top, inserted between the two ends of the top, ends in the sweep", async () => {
     const s = await scene({}, false);
     const { b } = await idleOwner(s);
@@ -1844,8 +1880,8 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
     const s = await scene();
     const { b, rows } = await idleHolder(s);
     const storage = s.h.config.storage;
-    // On the memory store the held loop gets limit - 12 calls: 1 here, the read only.
-    const n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 13);
+    // On the memory store the held loop gets limit - 14 calls: 1 here, the read only.
+    const n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 15);
     expect(n).toBe(0);
     const row = await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]);
     expect(row?.lastSeenAt).toEqual(s.h.clock.now());

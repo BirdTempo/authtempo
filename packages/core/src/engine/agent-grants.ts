@@ -135,13 +135,18 @@ export interface HeldEnd {
  * limit keeps each subtree that it ended, and a later call reads only the
  * rows left.
  *
- * After the updates of a page, the same `endGrants` runs again for each top
- * of the page: the second run of ruling R18. A delegation below a top can
- * read the top live before its first update commits, and commit its child
- * after the snapshot of that update. The child can belong to a third client,
- * so no later read by `clientId` finds it (final review I2). The second run
- * starts after the first committed, so it sees that child. The list of tops
- * is one page.
+ * Right after the first `endGrants` of a top, the same update runs again: the
+ * second run of ruling R18, in the order T1, T1, T2, T2, and so on. A
+ * delegation below a top can read the top live before its first update
+ * commits, and commit its child after the snapshot of that update. The child
+ * can belong to a third client, so no later read by `clientId` finds it
+ * (final review I2). The child passed its parent check before the first
+ * update committed, so its insert committed before the second run starts,
+ * and the second run sees it. A child that commits after the second run read
+ * the ended top in its check after the insert, and ends itself
+ * (`standsAfterInsert` in agent-delegate.ts). A stop between the two runs
+ * leaves at most one top with no second run (review N3). The same count of
+ * statements as two passes over the page.
  *
  * The D1 statements: 1 for each read and 2 for each top. With `maxCalls`,
  * the loop stops before a call that does not fit, with `done` false.
@@ -185,8 +190,8 @@ export async function endHeldOf(
     // A top starts only with room for both of its runs, so no ended top misses its second run.
     const tops = all.slice(0, Math.max(0, Math.floor((max - calls) / 2)));
     try {
-      // The first run, then the second run of the same tops (R18).
-      for (const top of [...tops, ...tops]) {
+      // The first run of each top, and its second run right after it (R18, review N3).
+      for (const top of tops.flatMap((t) => [t, t])) {
         calls++;
         pageCount += await endGrants(
           storage,

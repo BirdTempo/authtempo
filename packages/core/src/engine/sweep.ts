@@ -210,14 +210,21 @@ export const RECHECK_SHARE = 7;
 const CLIENT_CALLS = 3;
 
 /**
- * The calls of one idle client with no live grant row: the 2 reads of a live grant, and after a
- * plain delete that removed the row, the end of the trees and one held read (final review I1).
- * So 7, with `agents` on or off (T10-R5).
+ * The calls of the second run of a client that goes: the end of the trees (1), and a held read
+ * with room for one top, its two runs (3). A held read with less room finds a raced row and
+ * cannot end it (review N2).
  */
-const CLIENT_STEP_CALLS = CLIENT_CALLS + 2 + 2;
+const AGAIN_CALLS = 4;
 
-/** The D1 calls of the end after the held loop: the delete and the update in one transaction (3), and the second run (2). */
-const FIXED_END_CALLS = 5;
+/**
+ * The calls of one idle client with no live grant row: the 2 reads of a live grant, and after a
+ * plain delete that removed the row, the second run (final review I1, review N2). So 9, with
+ * `agents` on or off (T10-R5).
+ */
+const CLIENT_STEP_CALLS = CLIENT_CALLS + 2 + AGAIN_CALLS;
+
+/** The D1 calls of the end after the held loop: the delete and the update in one transaction (3), and the second run. */
+const FIXED_END_CALLS = 3 + AGAIN_CALLS;
 
 /**
  * The port has no join, so each idle client costs two reads. The delete
@@ -318,12 +325,12 @@ export async function sweepClients(
       if (count > 0) config.observe.emit({ name: "agents.end", reason: "operator", count });
     };
     // The second run (R18): a grant that a request of the client inserted after the reads.
-    // Its held loop gets the calls that are left: a race row past them hangs on the gone
-    // client row, and its delegation reads the client again (CR1).
+    // Its held loop gets the calls that are left, and at least room for one top (review N2):
+    // the reserve counts them in `AGAIN_CALLS`.
     const again = async () => {
       emit(await endTreesOfClient(storage, byId, end));
       await endHeldOf(storage, byId, end, {
-        maxCalls: Math.max(1, limit - meter.used),
+        maxCalls: Math.max(AGAIN_CALLS - 1, limit - meter.used),
         committed: emit,
       });
     };
