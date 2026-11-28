@@ -122,10 +122,12 @@ export interface HeldEnd {
  * only the rows of that user: the end of a consent of (user, client), ruling
  * F-R2. A loop: one read of a page of the live held rows (`clientId` eq,
  * `endedAt` eq null, `expiresAt` after `end.at`, `rootClientId` ne the
- * client, and `userId` eq when it is given; the index `[clientId]`), then one
+ * client, and `userId` eq when it is given), then one
  * `endGrants` update for each top of the page (a top below another top goes
- * with that top), then the next read. The rows of the trees of the client
- * are not read: one update by `rootClientId` ends them.
+ * with that top), then the next read. The read of a client uses the prefix
+ * `clientId` of the index `[clientId, userId]`. The read of a consent revoke,
+ * with the `userId` term, uses both columns. The rows of the trees of the
+ * client are not read: one update by `rootClientId` ends them.
  * The loop ends at an empty page. No call opens a transaction, so each
  * update commits alone. An expired row is not read: a child never expires
  * after its parent, so no live row is below it (review R3-M3).
@@ -265,7 +267,8 @@ export async function deleteTreesOf(
  * First the rows of the trees of the consent of the client, by the index
  * `[rootClientId]`: each row of such a tree has it, also a root that another
  * client holds (Task 7). Then, when none is left, one subtree that the
- * client holds in a tree of another root client (index `[clientId]`): its
+ * client holds in a tree of another root client (the prefix `clientId` of
+ * the index `[clientId, userId]`): its
  * rows by `rootId` and `path`, the deepest first, so the top goes last and a
  * later page still finds it. The D1 statements: 3 for a page of a tree (the
  * read and 2 deletes), 5 for a page of a subtree (the empty read by
