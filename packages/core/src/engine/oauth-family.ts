@@ -173,29 +173,36 @@ export async function deleteFamilies(
  * row that the delete did not see. The mark of `revokeFamily` commits
  * before its own delete, so its argument covers that row too.
  *
- * Then each end of `ends.trees` runs again (ruling R18 of plan 14a), and
- * emits one `agents.end` with the count of both runs, when it is above 0.
- * The trees come after the families. A root of a delegation stays long only
+ * The first run of each end of `ends.trees` committed with the caller's
+ * transaction, so its count goes out at once in one `agents.end`. Then each
+ * end runs again (ruling R18 of plan 14a), and its count goes out in one more
+ * event (final review M3). No event for a count of 0. The trees come after
+ * the families. A root of a delegation stays long only
  * while its read after the insert finds a live plain family (T5-R2). When
  * that read found a family that `revokeFamily` deletes here, the root
  * committed before this delete, so the second run sees it. The second run
  * also runs when a family end throws, and the throw then passes on.
  */
 export async function endFamilies(config: ResolvedConfig, ends: FamilyEnds): Promise<void> {
+  // The list empties first, so a second call runs and emits no end again.
+  const trees = ends.trees.splice(0);
+  const emit = (reason: AgentEndReason, count: number) => {
+    if (count > 0) config.observe.emit({ name: "agents.end", reason, count });
+  };
+  for (const end of trees) emit(end.reason, end.count);
   try {
     for (const where of ends.scopes)
       for (const row of await config.storage.findMany("oauthToken", where))
         ends.ids.add(row.familyId);
     for (const id of ends.ids) await revokeFamily(config, id);
   } finally {
-    // The list empties first, so a second call runs and emits no end again.
-    for (const end of ends.trees.splice(0)) {
-      end.count += await endTreesOf(config.storage, end.where, {
-        reason: end.reason,
-        at: config.clock.now(),
-      });
-      if (end.count > 0)
-        config.observe.emit({ name: "agents.end", reason: end.reason, count: end.count });
-    }
+    for (const end of trees)
+      emit(
+        end.reason,
+        await endTreesOf(config.storage, end.where, {
+          reason: end.reason,
+          at: config.clock.now(),
+        }),
+      );
   }
 }

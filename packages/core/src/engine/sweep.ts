@@ -335,14 +335,18 @@ export async function sweepClients(
       if (gone > 0) await again();
       continue;
     }
-    // The room of the held loop: the calls left after the update of the trees, the fixed
-    // end, and a keep. On D1 the meter reads the real count. With no room, the client
-    // stays as a kept client does, in the slot of its delete.
-    const room = limit - meter.used - 1 - FIXED_END_CALLS - 1;
+    // The room of the held loop: the calls left after the guard read, the update of the
+    // trees, the fixed end, and a keep. On D1 the meter reads the real count. With no room,
+    // the client stays as a kept client does, in the slot of its delete.
+    const room = limit - meter.used - 1 - 1 - FIXED_END_CALLS - 1;
     if (room < 1) {
       await keep();
       continue;
     }
+    // A request can see the client after the idle read: then it is in use, and its grants
+    // stay (final review M1). One read of the guard before the first end.
+    meter.step(1);
+    if ((await storage.findOne("oauthClient", guard)) === null) continue;
     const first = await endTreesOfClient(storage, byId, end);
     emit(first);
     meter.step(1);

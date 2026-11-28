@@ -295,8 +295,8 @@ const GRANT_ID_RE = new RegExp(`^${AGENT_GRANT_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`);
  *
  * The end runs two times (ruling R18): on Postgres one update does not see a
  * child that commits while it runs. A child that passed its parent check
- * committed before the first end, so the second run sees it. One
- * `agents.end` holds the count of both runs, none at 0. Each update commits
+ * committed before the first end, so the second run sees it. Each run that
+ * ended rows emits one `agents.end` (final review M3). Each update commits
  * alone and writes `agentGrant` rows only, so no lock order applies (CR16).
  * The refresh rows of the grants stay until the sweep: a refresh of an ended
  * grant answers `invalid_grant`, and each reader refuses its access token.
@@ -318,8 +318,11 @@ export async function revokeAgentGrant(
       by: input.userId,
       at: config.clock.now(),
     });
-  const count = (await end()) + (await end());
-  if (count > 0) config.observe.emit({ name: "agents.end", reason: "user", count });
+  // One `agents.end` for each run that ended rows, at once (final review M3).
+  for (let run = 0; run < 2; run++) {
+    const count = await end();
+    if (count > 0) config.observe.emit({ name: "agents.end", reason: "user", count });
+  }
   return ok({ ok: true });
 }
 

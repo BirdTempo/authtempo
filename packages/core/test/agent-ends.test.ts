@@ -1044,6 +1044,55 @@ describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
   });
 });
 
+describe("a committed end emits its count also when the call stops after it (final review M3)", () => {
+  /** After the first end of a tree (`after`), the next storage call throws, as a D1 stop. */
+  const stopAfterFirstEnd = (h: World, after: (call: string) => boolean) => {
+    h.meter.around = {
+      after,
+      run: async () => {
+        h.meter.around = {
+          before: () => true,
+          run: async () => {
+            throw new Error("D1: too many API requests by single worker invocation");
+          },
+        };
+      },
+    };
+  };
+
+  it("a refresh reuse: the end before the family end goes out", async () => {
+    const s = await scene();
+    await tokens(await s.h.auth.handle(refreshPost(s.c, s.uc.refresh_token ?? "")));
+    stopAfterFirstEnd(s.h, (call) => call === "update:agentGrant");
+    await s.h.auth.handle(refreshPost(s.c, s.uc.refresh_token ?? "")).catch(() => null);
+    expect(await s.h.ends()).toMatchObject([{ reason: "reuse", count: 2 }]);
+  });
+
+  it("the revoke of one grant: the first of its two runs goes out", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    stopAfterFirstEnd(s.h, (call) => call === "update:agentGrant");
+    await s.h.auth.api.oauth
+      ?.revoke({ userId: s.u.user.id, grantId: gidOf(g.cRoot) })
+      .catch(() => null);
+    expect(await s.h.ends()).toMatchObject([{ reason: "user", count: 2 }]);
+  });
+
+  it("endFamilies: the end in the transaction goes out before the second run", async () => {
+    const s = await scene();
+    s.h.meter.afterTreeCommit = async () => {
+      s.h.meter.around = {
+        before: (call) => call === "update:agentGrant",
+        run: async () => {
+          throw new Error("D1: too many API requests by single worker invocation");
+        },
+      };
+    };
+    await reset(s.h, s).catch(() => null);
+    expect(await s.h.ends()).toMatchObject([{ reason: "reset", count: 4 }]);
+  });
+});
+
 describe("each end runs two times (rulings R18 and CR10)", () => {
   /** A root of U and C that a delegation inserts after the commit of the first end. */
   const lateRoot = (s: Scene) => async () => {
@@ -1065,10 +1114,11 @@ describe("each end runs two times (rulings R18 and CR10)", () => {
     ]);
     expect(live).toEqual([]);
     // The held page before the transaction (1, the subtree of C below the D root), then the
-    // trees of C with both runs (3).
+    // trees of C: the run in the transaction (2) and the second run (1), one event each (M3).
     expect(await s.h.ends()).toMatchObject([
       { reason: "consent", count: 1 },
-      { reason: "consent", count: 3 },
+      { reason: "consent", count: 2 },
+      { reason: "consent", count: 1 },
     ]);
   });
 
@@ -1081,7 +1131,11 @@ describe("each end runs two times (rulings R18 and CR10)", () => {
       { field: "endedAt", op: "eq", value: null },
     ]);
     expect(live).toEqual([]);
-    expect(await s.h.ends()).toMatchObject([{ reason: "reset", count: 5 }]);
+    // One event for the run in the transaction (4) and one for the second run (1) (M3).
+    expect(await s.h.ends()).toMatchObject([
+      { reason: "reset", count: 4 },
+      { reason: "reset", count: 1 },
+    ]);
   });
 });
 
@@ -1408,7 +1462,11 @@ describe("a SCIM deactivate ends each tree of the user with deprovision (plan 14
     });
     await endFamilies(s.w.config, families);
     expect(await reasonOf(s.w, late.row)).toBe("deprovision");
-    expect(await s.ends()).toMatchObject([{ reason: "deprovision", count: 3 }]);
+    // One event for the run in the transaction (2) and one for the second run (1) (M3).
+    expect(await s.ends()).toMatchObject([
+      { reason: "deprovision", count: 2 },
+      { reason: "deprovision", count: 1 },
+    ]);
   });
 });
 
@@ -1502,12 +1560,13 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
   }
 
   it("T10-R6: with no room for the fixed end the client is kept and its grants stay; one call more of room ends them and deletes it", async () => {
-    // The step keeps the root update 1, the fixed end 5 (its D1 count), and 1 for a keep. On
-    // the memory store the meter reads 4 calls at that point, so the held loop gets limit - 11
-    // calls (measured 2026-11-27). At 11 it gets none, at 12 one: the empty read.
+    // The step keeps the guard read 1 (final review M1), the root update 1, the fixed end 5 (its
+    // D1 count), and 1 for a keep. On the memory store the meter reads 4 calls at that point, so
+    // the held loop gets limit - 12 calls (measured 2026-11-28). At 12 it gets none, at 13 one:
+    // the empty read.
     for (const [limit, gone] of [
-      [11, false],
-      [12, true],
+      [12, false],
+      [13, true],
     ] as const) {
       const s = await scene({}, false);
       const { b, root } = await idleOwner(s);
@@ -1565,18 +1624,17 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
         ])
       ).length;
     const storage = s.h.config.storage;
-    // A limit of 20: on the memory store the held loop of each sweep gets 9 calls, 1 read and
-    // the two runs of 4 subtrees (final review I2; measured 2026-11-28). The eighth sweep ends
-    // the last 2 subtrees and the row of the third client, reads an empty page, and deletes the
-    // client.
+    // A limit of 20: on the memory store the held loop of each sweep gets 8 calls, 1 read and
+    // the two runs of 3 subtrees (final reviews I2 and M1; measured 2026-11-28). The tenth sweep
+    // ends the last 3 subtrees, reads an empty page, and deletes the client.
     const counts = [await live()];
     let n = 0;
-    while (n === 0 && counts.length < 12) {
+    while (n === 0 && counts.length < 14) {
       n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 20);
       counts.push(await live());
     }
     expect(n).toBe(1);
-    expect(counts).toEqual([31, 27, 23, 19, 15, 11, 7, 2, 0]);
+    expect(counts).toEqual([31, 28, 25, 22, 19, 16, 13, 10, 7, 3, 0]);
     expect(
       await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
     ).toBeNull();
@@ -1658,6 +1716,27 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
       "operator",
     );
     expect((await grantOf(s.h.storage, dRoot.id)).endReason).toBeNull();
+  });
+
+  it("M1: a client that a request sees after the idle read keeps its grants and its row", async () => {
+    const s = await scene({}, false);
+    const { b, root } = await idleOwner(s);
+    s.h.meter.around = {
+      before: (call) => call === "findOne:agentGrant",
+      run: async () => {
+        await s.h.storage.update("oauthClient", [{ field: "id", op: "eq", value: b }], {
+          lastSeenAt: s.h.clock.now(),
+        });
+      },
+    };
+    const storage = s.h.config.storage;
+    expect(await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 50)).toBe(
+      0,
+    );
+    expect((await grantOf(s.h.storage, root.id)).endReason).toBeNull();
+    expect(
+      await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
+    ).not.toBeNull();
   });
 
   it("I1: a grant for the client that commits between the grant reads and the plain delete ends after the delete", async () => {
@@ -1743,8 +1822,8 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
     const s = await scene();
     const { b, rows } = await idleHolder(s);
     const storage = s.h.config.storage;
-    // On the memory store the held loop gets limit - 11 calls: 1 here, the read only.
-    const n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 12);
+    // On the memory store the held loop gets limit - 12 calls: 1 here, the read only.
+    const n = await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 13);
     expect(n).toBe(0);
     const row = await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]);
     expect(row?.lastSeenAt).toEqual(s.h.clock.now());
@@ -2373,11 +2452,15 @@ const CONSENT_SITES: Record<string, { end: string }> = {
  */
 const FAMILY_SITES: Record<string, { end: string } | { none: string }> = {
   "engine/oauth-family.ts endFamilies revokeFamily": {
-    end: "for (const end of ends.trees.splice(0))",
+    end: "for (const end of trees)",
   },
-  "engine/oauth-token.ts revokeReusedCode revokeFamily": { end: "count += await end()" },
-  "engine/oauth-token.ts reuse revokeFamily": { end: "count += await end()" },
-  "engine/oauth-token.ts revokeToken revokeFamily": { end: "count += await end()" },
+  "engine/oauth-token.ts revokeReusedCode revokeFamily": {
+    end: 'endedEvent(config, "reuse", await end())',
+  },
+  "engine/oauth-token.ts reuse revokeFamily": { end: 'endedEvent(config, "reuse", await end())' },
+  "engine/oauth-token.ts revokeToken revokeFamily": {
+    end: 'endedEvent(config, "holder", await end())',
+  },
   "engine/operator/access-end.ts endPendingFamilies revokeFamily": {
     none: "the families of a pending-end row: the act that wrote the row ended the trees",
   },

@@ -15,6 +15,7 @@ import { tokenHashClaim } from "../primitives/jwk.js";
 import { namedResource, resourceOf } from "../primitives/resource.js";
 import { clientRef } from "../redact.js";
 import type {
+  AgentEndReason,
   AgentGrantRow,
   OAuthClientRow,
   OAuthDeviceRow,
@@ -678,7 +679,7 @@ async function verifierMatches(verifier: string | null, challenge: string | null
  * client that the request authenticated, is the client of the code: a spent
  * code sent by another client ends no tree of the code's client (review M8).
  * The end runs before and again after the family end, with one `agents.end`
- * for both runs.
+ * for each run that ended rows (final review M3).
  */
 async function revokeReusedCode(
   config: ResolvedConfig,
@@ -696,10 +697,14 @@ async function revokeReusedCode(
     data === null || data.clientId !== clientId
       ? Promise.resolve(0)
       : endTreesOf(config.storage, { userId: data.userId, rootClientId: data.clientId }, at);
-  let count = await end();
+  endedEvent(config, "reuse", await end());
   await revokeFamily(config, row.id);
-  count += await end();
-  if (count > 0) config.observe.emit({ name: "agents.end", reason: "reuse", count });
+  endedEvent(config, "reuse", await end());
+}
+
+/** One `agents.end` for one committed end that ended rows (final review M3). */
+function endedEvent(config: ResolvedConfig, reason: AgentEndReason, count: number): void {
+  if (count > 0) config.observe.emit({ name: "agents.end", reason, count });
 }
 
 /**
@@ -708,8 +713,9 @@ async function revokeReusedCode(
  * A plain row ends each tree of its user and client, the client of the
  * consent. A row of a grant ends that grant and each grant below it. The
  * end runs before and again after the family end (R18), as the holder
- * revoke does, and one `agents.end` holds the count of both runs. No
- * transaction holds two calls here, so no lock order applies (CR16).
+ * revoke does, and one `agents.end` holds the count of each run that ended
+ * rows (final review M3). No transaction holds two calls here, so no lock
+ * order applies (CR16).
  *
  * `trees` false: a refusal at the door (a banned user, a family that an act
  * revoked) ends the family only. The act already ended those trees, and a
@@ -721,10 +727,9 @@ async function reuse(
   trees = true,
 ): Promise<OAuthResult<never>> {
   const end = trees ? await reuseEnd(config, row) : () => Promise.resolve(0);
-  let count = await end();
+  endedEvent(config, "reuse", await end());
   await revokeFamily(config, row.familyId);
-  count += await end();
-  if (count > 0) config.observe.emit({ name: "agents.end", reason: "reuse", count });
+  endedEvent(config, "reuse", await end());
   return oauthFail("invalid_grant");
 }
 
@@ -923,7 +928,8 @@ export async function refreshGrant(
  * and each grant below it, with reason `holder` and `endedBy` the grant's
  * client. The refresh row's client is the grant's client, so the check
  * above is the right of the holder. The end runs again after the family
- * delete (R18), and one `agents.end` holds the count of both runs.
+ * delete (R18), and each run that ended rows emits one `agents.end` at once
+ * (final review M3).
  */
 export async function revokeToken(
   config: ResolvedConfig,
@@ -958,15 +964,14 @@ export async function revokeToken(
             { rootId: holder.rootId, path: holder.path },
             { reason: "holder", by: holder.clientId, at: config.clock.now() },
           );
-    let count = await end();
+    endedEvent(config, "holder", await end());
     await revokeFamily(config, row.familyId);
-    count += await end();
+    endedEvent(config, "holder", await end());
     config.observe.emit({
       name: "oauth.revoke",
       clientRef: await clientRef(row.clientId),
       outcome: "success",
     });
-    if (count > 0) config.observe.emit({ name: "agents.end", reason: "holder", count });
   }
   return oauthOk({ revoked: true });
 }

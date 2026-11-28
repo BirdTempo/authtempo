@@ -175,7 +175,9 @@ export async function endHeldOf(
           ? []
           : [{ field: "userId" as const, op: "eq" as const, value: where.userId }]),
       ],
-      { sort: { field: "id", dir: "asc", notNull: true }, limit: AGENT_DELETE_PAGE },
+      // No order: each row of a page ends in it, so the next read never finds it again. A
+      // sort would read each row of the client into a temp B-tree on SQLite (final review M2).
+      { limit: AGENT_DELETE_PAGE },
     );
     if (page.length === 0) return { count, calls, done: true };
     let pageCount = 0;
@@ -269,10 +271,12 @@ export async function deleteTreesPage(
   tx: StorageAdapter,
   where: { clientId: string },
 ): Promise<number> {
+  // No order on the two reads by client: each row of a page goes in it, so the next read never
+  // finds it again, and a sort would read each row of the client (final review M2).
   let rows: AgentGrantRow[] = await tx.findMany(
     "agentGrant",
     [{ field: "rootClientId", op: "eq", value: where.clientId }],
-    { sort: { field: "id", dir: "asc", notNull: true }, limit: AGENT_DELETE_PAGE },
+    { limit: AGENT_DELETE_PAGE },
   );
   if (rows.length === 0) {
     const [top] = await tx.findMany(
@@ -281,7 +285,7 @@ export async function deleteTreesPage(
         { field: "clientId", op: "eq", value: where.clientId },
         { field: "rootClientId", op: "ne", value: where.clientId },
       ],
-      { sort: { field: "id", dir: "asc", notNull: true }, limit: 1 },
+      { limit: 1 },
     );
     if (top === undefined) return 0;
     rows = await tx.findMany(

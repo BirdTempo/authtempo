@@ -1,5 +1,5 @@
 import { env } from "cloudflare:test";
-import type { FindManyOptions } from "@authtempo/core";
+import { createAuth, type FindManyOptions } from "@authtempo/core";
 import { describe, expect, it } from "vitest";
 import { createD1Adapter } from "../src/index.js";
 
@@ -201,5 +201,86 @@ describe("the index of ta_agent_grant on root_client_id (plan 14a)", () => {
     expect(plan.results.map((r) => r.detail).join("; ")).toMatch(
       /SEARCH ta_agent_grant USING INDEX ix_ta_agent_grant__root_client_id \(root_client_id=\?\)/,
     );
+  });
+});
+
+describe("the page reads of a client delete sort no row of the client (final review M2)", () => {
+  it("each read by root_client_id or client_id that a client delete sends searches its index with no temp B-tree", async () => {
+    const BASE = "https://api.example.com";
+    const NOW = new Date("2026-11-28T00:00:00.000Z");
+    const { db, seen } = capturing(env.DB);
+    const auth = createAuth({
+      baseURL: BASE,
+      secret: "0123456789abcdef0123456789abcdef",
+      trustedOrigins: [],
+      storage: createD1Adapter(db),
+      clock: { now: () => NOW },
+      limiter: { allow: async () => true },
+      mail: { send: async () => {} },
+      oauth: {
+        resources: [`${BASE}/mcp`],
+        scopes: { read: "Read" },
+        registration: { cimd: false },
+      },
+    });
+    const create = async (name: string) => {
+      const made = await auth.api.oauth?.clients.create({
+        name,
+        authMethod: "none",
+        redirectUris: ["https://client.example.com/cb"],
+      });
+      if (!made?.ok) throw new Error("the client create failed");
+      return made.value.client.id;
+    };
+    const c = await create("Mail app");
+    const d = await create("Files app");
+    const store = createD1Adapter(env.DB);
+    const grant = (id: string, parent: string | null, clientId: string, rootClientId: string) =>
+      store.create("agentGrant", {
+        id,
+        rootId: parent ?? id,
+        parentId: parent,
+        path: parent === null ? `${id}/` : `${parent}/${id}/`,
+        depth: parent === null ? 1 : 2,
+        userId: "u1",
+        clientId,
+        rootClientId,
+        agentName: "sorter",
+        purpose: "sort mail",
+        scopes: ["read"],
+        resource: `${BASE}/mcp`,
+        expiresAt: new Date(NOW.getTime() + 3_600_000),
+        endedAt: null,
+        endReason: null,
+        endedBy: null,
+        dpopJkt: null,
+        unitsTotal: null,
+        unitsLeft: null,
+        perMinute: null,
+        children: parent === null ? 1 : 0,
+        createdAt: NOW,
+        updatedAt: NOW,
+      });
+    // A tree of C, and a subtree that C holds below a root of D.
+    await grant("ag_C0", null, c, c);
+    await grant("ag_C1", "ag_C0", c, c);
+    await grant("ag_D0", null, d, d);
+    await grant("ag_D1", "ag_D0", c, d);
+    seen.length = 0;
+    expect((await auth.api.oauth?.clients.delete({ clientId: c }))?.ok).toBe(true);
+    const reads = seen.filter(
+      (s) =>
+        /^SELECT\b.*\bFROM ta_agent_grant\b/.test(s.sql) &&
+        /\b(root_client_id|client_id) = \?/.test(s.sql),
+    );
+    expect(reads.length).toBeGreaterThan(0);
+    for (const read of reads) {
+      const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${read.sql}`)
+        .bind(...read.values)
+        .all<{ detail: string }>();
+      const text = plan.results.map((r) => r.detail).join("; ");
+      expect(text, read.sql).toMatch(/SEARCH ta_agent_grant USING INDEX/);
+      expect(text, read.sql).not.toMatch(/TEMP B-TREE/);
+    }
   });
 });
