@@ -64,7 +64,7 @@ const AGENT_GRANT_COLUMNS: Column[] = [
 
 /** The unique key on path and the seven indexes, with the names of core's DDL. */
 const AGENT_GRANT_INDEXES = [
-  "ix_ta_agent_grant__client_id (client_id)",
+  "ix_ta_agent_grant__client_id__user_id (client_id, user_id)",
   "ix_ta_agent_grant__expires_at (expires_at)",
   "ix_ta_agent_grant__parent_id (parent_id)",
   "ix_ta_agent_grant__root_client_id (root_client_id)",

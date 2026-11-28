@@ -488,12 +488,13 @@ for (const server of MYSQL_SERVERS) {
         // plan branch. Task 1c (ruling T15-R4, 2026-11-28) put the key on user_id,
         // root_client_id, depth, and expires_at in place of the key on user_id and
         // root_client_id, and added the key on user_id and id (ruling T11-R2). Task 1d (ruling
-        // T17-R1, 2026-11-28) added the column delegate_at of ta_oauth_consent as step 4. No
-        // runner records the text of a migration, only its name and step. So a database that ran
+        // T17-R1, 2026-11-28) added the column delegate_at of ta_oauth_consent as step 4. Task 1e
+        // (ruling F-R4, 2026-11-28) put the key on client_id and user_id in place of the key on
+        // client_id. No runner records the text of a migration, only its name and step. So a database that ran
         // an old text of a version 19 file skips each change: it has the old keys and no
         // delegate_at. `authtempo check --schema` reports each key and column that differs. Such
         // a database exists only where this branch ran before the change, and it needs a reset.
-        ["0007_schema_v19", "f4274da935f0c939e08aab6449b177ab5e978853ef6283546bcd1a75b3902e29"],
+        ["0007_schema_v19", "cd264318597888ea5c28e8ecf38b52a84a9c9c6076c04272484895435913537d"],
       ]);
     });
   });

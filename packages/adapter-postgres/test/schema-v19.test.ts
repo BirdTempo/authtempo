@@ -98,7 +98,7 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
           (r) => `${r.indexname} ${r.indexdef.replace(/^CREATE (UNIQUE )?INDEX .* USING /, "$1")}`,
         ),
       ).toEqual([
-        "ix_ta_agent_grant__client_id btree (client_id)",
+        "ix_ta_agent_grant__client_id__user_id btree (client_id, user_id)",
         "ix_ta_agent_grant__expires_at btree (expires_at)",
         "ix_ta_agent_grant__parent_id btree (parent_id)",
         "ix_ta_agent_grant__root_client_id btree (root_client_id)",

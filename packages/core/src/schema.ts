@@ -1839,15 +1839,19 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
     // MySQL. userId and id: the tree view of a user, newest first (ruling T11-R2). An id is ag_
     // and a ULID, so id order is time order, and the index gives it with no sort step. The
     // primary key is id alone, so it cannot give that order inside the rows of one user.
-    // clientId: the client delete. rootClientId alone: the client delete, a fixed end of the
-    // grants of a client, and the idle client sweep. These reads have no userId, so the indexes
-    // that start with userId cannot serve them (ruling T10-R2). expiresAt: the sweep.
+    // clientId and userId: the held read of a consent revoke of one user and one client (ruling
+    // F-R4). It reads the rows that the client holds for that user only, not each row of the
+    // client. Its prefix serves each read by clientId alone: the client delete, the idle client
+    // sweep, and the refresh of a client document. rootClientId alone: the client delete, a
+    // fixed end of the grants of a client, and the idle client sweep. These reads have no
+    // userId, so the indexes that start with userId cannot serve them (ruling T10-R2).
+    // expiresAt: the sweep.
     indexes: [
       ["rootId"],
       ["parentId"],
       ["userId", "rootClientId", "depth", "expiresAt"],
       ["userId", "id"],
-      ["clientId"],
+      ["clientId", "userId"],
       ["rootClientId"],
       ["expiresAt"],
     ],

@@ -116,7 +116,7 @@ describe("schema version 19 (plan 14a)", () => {
       ["parentId"],
       ["userId", "rootClientId", "depth", "expiresAt"],
       ["userId", "id"],
-      ["clientId"],
+      ["clientId", "userId"],
       ["rootClientId"],
       ["expiresAt"],
     ]);

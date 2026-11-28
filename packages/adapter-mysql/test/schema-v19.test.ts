@@ -131,7 +131,7 @@ for (const server of MYSQL_SERVERS) {
         "SELECT INDEX_NAME AS i, MIN(NON_UNIQUE) AS u, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS c FROM information_schema.statistics WHERE TABLE_SCHEMA = DATABASE() AND (TABLE_NAME = 'ta_agent_grant' OR INDEX_NAME = 'ix_ta_oauth_token__grant_id') GROUP BY INDEX_NAME ORDER BY INDEX_NAME",
       );
       expect(keys.map((r) => `${r.i} ${Number(r.u) === 0 ? "unique " : ""}(${r.c})`)).toEqual([
-        "ix_ta_agent_grant__client_id (client_id)",
+        "ix_ta_agent_grant__client_id__user_id (client_id,user_id)",
         "ix_ta_agent_grant__expires_at (expires_at)",
         "ix_ta_agent_grant__parent_id (parent_id)",
         "ix_ta_agent_grant__root_client_id (root_client_id)",

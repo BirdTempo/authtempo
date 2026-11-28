@@ -204,6 +204,70 @@ describe("the index of ta_agent_grant on root_client_id (plan 14a)", () => {
   });
 });
 
+const CLIENT_INDEX = "ix_ta_agent_grant__client_id__user_id";
+const AT = new Date("2026-11-28T00:00:00.000Z");
+/** The terms of `endHeldOf` in core (engine/agent-grants.ts), with no userId term. */
+const held = (clientId: string) => [
+  { field: "clientId" as const, op: "eq" as const, value: clientId },
+  { field: "endedAt" as const, op: "eq" as const, value: null },
+  { field: "expiresAt" as const, op: "gt" as const, value: AT },
+  { field: "rootClientId" as const, op: "ne" as const, value: clientId },
+];
+
+// Ruling F-R4. core does not export endHeldOf, the sweep, or deleteTreesPage to a package, so
+// each row sends the `where` and the limit of the function through the D1 adapter, and reads
+// the plan of the SQL that the adapter sends. AGENT_DELETE_PAGE is 50.
+describe("the index of ta_agent_grant on client_id and user_id (plan 14a, ruling F-R4)", () => {
+  it("the held read of a consent revoke searches the index with client_id and user_id, with no sort step", async () => {
+    const r = await sqlAndPlanOf((db) =>
+      createD1Adapter(db).findMany(
+        "agentGrant",
+        [...held("cl_c"), { field: "userId", op: "eq", value: "u1" }],
+        { limit: 50 },
+      ),
+    );
+    expect(r.sql).toMatch(/WHERE client_id = \?.* AND user_id = \? LIMIT \?$/);
+    expect(r.plan).toBe(
+      `SEARCH ta_agent_grant USING INDEX ${CLIENT_INDEX} (client_id=? AND user_id=?)`,
+    );
+  });
+
+  it("the reads by client_id alone still search that index", async () => {
+    const forms: [string, (db: D1Database) => Promise<unknown>][] = [
+      // endHeldOf with no userId: the held read of a client.
+      ["held", (db) => createD1Adapter(db).findMany("agentGrant", held("cl_c"), { limit: 50 })],
+      // The first holds read of the idle client sweep (engine/sweep.ts).
+      [
+        "holds",
+        (db) =>
+          createD1Adapter(db).findOne("agentGrant", [
+            { field: "clientId", op: "eq", value: "cl_c" },
+            { field: "endedAt", op: "eq", value: null },
+            { field: "expiresAt", op: "gt", value: AT },
+          ]),
+      ],
+      // The top read of deleteTreesPage (engine/agent-grants.ts).
+      [
+        "top",
+        (db) =>
+          createD1Adapter(db).findMany(
+            "agentGrant",
+            [
+              { field: "clientId", op: "eq", value: "cl_c" },
+              { field: "rootClientId", op: "ne", value: "cl_c" },
+            ],
+            { limit: 1 },
+          ),
+      ],
+    ];
+    for (const [name, read] of forms)
+      expect({ name, plan: (await sqlAndPlanOf(read)).plan }).toEqual({
+        name,
+        plan: `SEARCH ta_agent_grant USING INDEX ${CLIENT_INDEX} (client_id=?)`,
+      });
+  });
+});
+
 describe("the page reads of a client delete sort no row of the client (final review M2)", () => {
   it("each read by root_client_id or client_id that a client delete sends searches its index with no temp B-tree", async () => {
     const BASE = "https://api.example.com";

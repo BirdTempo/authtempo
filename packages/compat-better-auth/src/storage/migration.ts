@@ -1576,7 +1576,7 @@ CREATE INDEX ix_ta_agent_grant__root_id ON ta_agent_grant (root_id);
 CREATE INDEX ix_ta_agent_grant__parent_id ON ta_agent_grant (parent_id);
 CREATE INDEX ix_ta_agent_grant__user_id__root_client_id__depth__expires_at ON ta_agent_grant (user_id, root_client_id, depth, expires_at);
 CREATE INDEX ix_ta_agent_grant__user_id__id ON ta_agent_grant (user_id, id);
-CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
+CREATE INDEX ix_ta_agent_grant__client_id__user_id ON ta_agent_grant (client_id, user_id);
 CREATE INDEX ix_ta_agent_grant__root_client_id ON ta_agent_grant (root_client_id);
 CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);
 ALTER TABLE ta_oauth_consent ADD COLUMN delegate_at timestamptz;`,
@@ -1612,7 +1612,7 @@ CREATE INDEX ix_ta_agent_grant__root_id ON ta_agent_grant (root_id);
 CREATE INDEX ix_ta_agent_grant__parent_id ON ta_agent_grant (parent_id);
 CREATE INDEX ix_ta_agent_grant__user_id__root_client_id__depth__expires_at ON ta_agent_grant (user_id, root_client_id, depth, expires_at);
 CREATE INDEX ix_ta_agent_grant__user_id__id ON ta_agent_grant (user_id, id);
-CREATE INDEX ix_ta_agent_grant__client_id ON ta_agent_grant (client_id);
+CREATE INDEX ix_ta_agent_grant__client_id__user_id ON ta_agent_grant (client_id, user_id);
 CREATE INDEX ix_ta_agent_grant__root_client_id ON ta_agent_grant (root_client_id);
 CREATE INDEX ix_ta_agent_grant__expires_at ON ta_agent_grant (expires_at);
 ALTER TABLE ta_oauth_consent ADD COLUMN delegate_at INTEGER;`,

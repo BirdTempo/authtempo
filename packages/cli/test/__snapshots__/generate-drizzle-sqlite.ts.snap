@@ -794,7 +794,7 @@ export const taAgentGrant = sqliteTable(
     index("ix_ta_agent_grant__parent_id").on(t.parentId),
     index("ix_ta_agent_grant__user_id__root_client_id__depth__expires_at").on(t.userId, t.rootClientId, t.depth, t.expiresAt),
     index("ix_ta_agent_grant__user_id__id").on(t.userId, t.id),
-    index("ix_ta_agent_grant__client_id").on(t.clientId),
+    index("ix_ta_agent_grant__client_id__user_id").on(t.clientId, t.userId),
     index("ix_ta_agent_grant__root_client_id").on(t.rootClientId),
     index("ix_ta_agent_grant__expires_at").on(t.expiresAt),
   ],

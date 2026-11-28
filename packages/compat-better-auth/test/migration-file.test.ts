@@ -1561,7 +1561,7 @@ describe("migration 0016 (plan 14a)", () => {
         })
         .sort();
     expect(indexes("ta_agent_grant")).toEqual([
-      "ix_ta_agent_grant__client_id (client_id)",
+      "ix_ta_agent_grant__client_id__user_id (client_id, user_id)",
       "ix_ta_agent_grant__expires_at (expires_at)",
       "ix_ta_agent_grant__parent_id (parent_id)",
       "ix_ta_agent_grant__root_client_id (root_client_id)",
