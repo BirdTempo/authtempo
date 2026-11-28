@@ -17,7 +17,7 @@ import { sweepClients, sweepExpired } from "../src/engine/sweep.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { randomBase64Url, sha256Hex } from "../src/primitives/crypto.js";
 import { decodeJws } from "../src/primitives/jwk.js";
-import type { AgentGrantRow } from "../src/schema.js";
+import { AGENT_CHILDREN_MAX, type AgentGrantRow } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import { type StorageAdapter, StorageError } from "../src/storage/port.js";
 import { USER_CHILD_MODELS } from "../src/storage/sql.js";
@@ -65,13 +65,35 @@ type Tokens = TokenAnswer;
  * transaction that writes an `agentGrant` row: a rival request at that time.
  * `failAfterTree` makes the next call of a transaction after its first
  * `update:agentGrant` throw a unique key error on `identity`, one time: the
- * loser of two resets that race (review M1).
+ * loser of two resets that race (review M1). `around` runs one time before
+ * the first call that its `before` matches, or after the first call that its
+ * `after` matches, as `method:model` with the arguments: a rival request at
+ * that point of the flow (final review I1 and I2). A transaction counts as
+ * the call `transaction:`.
  */
 interface Meter {
   calls: string[] | null;
   txs: string[][];
   afterTreeCommit: (() => Promise<void>) | null;
   failAfterTree?: boolean;
+  around?: {
+    before?: (call: string, args: unknown[]) => boolean;
+    after?: (call: string, args: unknown[]) => boolean;
+    run: () => Promise<void>;
+  } | null;
+}
+
+/** Runs the hook of `meter.around` one time when `pick` matches the call. */
+async function aroundCall(
+  meter: Meter,
+  side: "before" | "after",
+  call: string,
+  args: unknown[],
+): Promise<void> {
+  const hook = meter.around;
+  if (!hook?.[side]?.(call, args)) return;
+  meter.around = null;
+  await hook.run();
 }
 
 function counted(base: StorageAdapter, meter: Meter) {
@@ -82,6 +104,7 @@ function counted(base: StorageAdapter, meter: Meter) {
         if (typeof value !== "function") return value;
         if (key === "transaction")
           return async (fn: (tx: StorageAdapter) => Promise<unknown>) => {
+            await aroundCall(meter, "before", "transaction:", []);
             meter.calls?.push("transaction");
             const own: string[] = [];
             if (steps === null) meter.txs.push(own);
@@ -95,15 +118,20 @@ function counted(base: StorageAdapter, meter: Meter) {
             }
             return out;
           };
-        return (...args: unknown[]) => {
+        // The counters answer a number at once: no hook, no log.
+        if (key === "statementsSent" || key === "rowsPerInsert") return value.bind(target);
+        return async (...args: unknown[]) => {
           const call = `${String(key)}:${typeof args[0] === "string" ? args[0] : ""}`;
+          await aroundCall(meter, "before", call, args);
           meter.calls?.push(call);
           if (steps !== null && meter.failAfterTree && steps.includes("update:agentGrant")) {
             meter.failAfterTree = false;
             throw new StorageError("unique_violation", "identity");
           }
           if (steps !== null && WRITES.has(String(key))) steps.push(call);
-          return (value as (...a: unknown[]) => unknown).apply(target, args);
+          const out = await (value as (...a: unknown[]) => unknown).apply(target, args);
+          await aroundCall(meter, "after", call, args);
+          return out;
         };
       },
     }) as StorageAdapter;
@@ -375,6 +403,49 @@ async function seedGrant(
     updatedAt: now,
   });
   return row;
+}
+
+/** The live grant rows of `where`. */
+async function liveOf(storage: StorageAdapter, where: { clientId: string }): Promise<number> {
+  return (
+    await storage.findMany("agentGrant", [
+      { field: "clientId", op: "eq", value: where.clientId },
+      { field: "endedAt", op: "eq", value: null },
+    ])
+  ).length;
+}
+
+/** The live rows below `top` (its own row left out). */
+async function liveBelow(storage: StorageAdapter, top: AgentGrantRow): Promise<number> {
+  const rows = await storage.findMany("agentGrant", [
+    { field: "rootId", op: "eq", value: top.rootId },
+    { field: "path", op: "startsWith", value: top.path },
+    { field: "endedAt", op: "eq", value: null },
+  ]);
+  return rows.filter((r) => r.id !== top.id).length;
+}
+
+/**
+ * The race of final review I2: right after the first update that ends `top`,
+ * a delegation of the holder under `top` for client E commits its child. The
+ * child read `top` live before that update committed (R18).
+ */
+function raceBelow(storage: StorageAdapter, top: AgentGrantRow, userId: string) {
+  return {
+    after: (call: string, args: unknown[]) =>
+      call === "update:agentGrant" &&
+      (args[1] as { field: string; value: unknown }[]).some(
+        (w) => w.field === "path" && w.value === top.path,
+      ),
+    run: async () => {
+      await seedGrant(storage, new Date(top.createdAt.getTime() + 1), {
+        parent: top,
+        userId,
+        clientId: "cl_E",
+        refresh: false,
+      });
+    },
+  };
 }
 
 /**
@@ -1420,8 +1491,9 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
       ).length;
     const storage = s.h.config.storage;
     // A limit of 20: on the memory store the held loop of each sweep gets 9 calls, 1 read and
-    // 8 subtree updates (measured 2026-11-27). The fourth sweep ends the last 6 subtrees, with
-    // the row of the third client, reads an empty page, and deletes the client.
+    // the two runs of 4 subtrees (final review I2; measured 2026-11-28). The eighth sweep ends
+    // the last 2 subtrees and the row of the third client, reads an empty page, and deletes the
+    // client.
     const counts = [await live()];
     let n = 0;
     while (n === 0 && counts.length < 12) {
@@ -1429,7 +1501,7 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
       counts.push(await live());
     }
     expect(n).toBe(1);
-    expect(counts).toEqual([31, 23, 15, 7, 0]);
+    expect(counts).toEqual([31, 27, 23, 19, 15, 11, 7, 2, 0]);
     expect(
       await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
     ).toBeNull();
@@ -1449,7 +1521,10 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
     const calls = s.h.meter.calls;
     s.h.meter.calls = null;
     expect(n).toBe(1);
-    expect(calls.filter((c) => c === "transaction" || c === "update:agentGrant")).toEqual([]);
+    // No transaction, and only the one tree update after the plain delete (final review I1).
+    expect(calls.filter((c) => c === "transaction" || c === "update:agentGrant")).toEqual([
+      "update:agentGrant",
+    ]);
     expect(
       await s.h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: b }]),
     ).toBeNull();
@@ -1508,6 +1583,85 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
       "operator",
     );
     expect((await grantOf(s.h.storage, dRoot.id)).endReason).toBeNull();
+  });
+
+  it("I1: a grant for the client that commits between the grant reads and the plain delete ends after the delete", async () => {
+    const s = await scene({}, false);
+    const b = await registered(s.h);
+    await s.h.storage.update("oauthClient", [{ field: "id", op: "eq", value: b }], {
+      lastSeenAt: new Date(s.h.clock.now().getTime() - 91 * DAY_MS),
+    });
+    // C gives B a root (Task 7) after the sweep read that B holds no grant.
+    s.h.meter.around = {
+      before: (call) => call === "delete:oauthClient",
+      run: async () => {
+        await seedGrant(s.h.storage, s.h.clock.now(), {
+          parent: null,
+          userId: s.u.user.id,
+          clientId: b,
+          consent: s.c.id,
+          refresh: false,
+        });
+      },
+    };
+    const storage = s.h.config.storage;
+    expect(await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 50)).toBe(
+      1,
+    );
+    expect(s.h.meter.around).toBeNull();
+    expect(await liveOf(s.h.storage, { clientId: b })).toBe(0);
+  });
+
+  it("I2: a child of a third client below a held top, inserted between the two ends of the top, ends in the sweep", async () => {
+    const s = await scene({}, false);
+    const { b } = await idleOwner(s);
+    const dRoot = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: null,
+      userId: s.u.user.id,
+      clientId: s.d.id,
+      refresh: false,
+    });
+    const top = await seedGrant(s.h.storage, s.h.clock.now(), {
+      parent: dRoot,
+      userId: s.u.user.id,
+      clientId: b,
+      refresh: false,
+    });
+    s.h.meter.around = raceBelow(s.h.storage, top, s.u.user.id);
+    const storage = s.h.config.storage;
+    expect(await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 50)).toBe(
+      1,
+    );
+    expect(s.h.meter.around).toBeNull();
+    expect(await liveBelow(s.h.storage, top)).toBe(0);
+  });
+
+  it("I2: the second run runs when the first ended rows, also when the guarded delete finds no row", async () => {
+    const s = await scene({}, false);
+    const { b } = await idleOwner(s);
+    let rival: AgentGrantRow | null = null;
+    // A request sees B before the transaction, and B delegates once more.
+    s.h.meter.around = {
+      before: (call) => call === "transaction:",
+      run: async () => {
+        await s.h.storage.update("oauthClient", [{ field: "id", op: "eq", value: b }], {
+          lastSeenAt: s.h.clock.now(),
+        });
+        rival = await seedGrant(s.h.storage, s.h.clock.now(), {
+          parent: null,
+          userId: s.u.user.id,
+          clientId: b,
+          refresh: false,
+        });
+      },
+    };
+    const storage = s.h.config.storage;
+    expect(await sweepClients(s.h.config, storage, s.h.clock.now(), meterOf(storage, 0), 50)).toBe(
+      0,
+    );
+    expect((await grantOf(s.h.storage, (rival as AgentGrantRow | null)?.id ?? "")).endReason).toBe(
+      "operator",
+    );
   });
 
   it("T10-R6: a held loop with room that ends nothing keeps the client, out of the idle set", async () => {
@@ -1793,15 +1947,14 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     const d = await clientOf(h, "Files app");
     const u = await signedIn(h);
     const at = { userId: u.user.id, refresh: false as const };
-    const dRoot = await seedGrant(h.storage, h.clock.now(), {
-      ...at,
-      parent: null,
-      clientId: d.id,
-    });
     await seedGrant(h.storage, h.clock.now(), { ...at, parent: null, clientId: c.id });
-    let last: AgentGrantRow = dRoot;
+    // At most AGENT_CHILDREN_MAX subtrees below each root of D (final review I-T1).
+    let dRoot: AgentGrantRow | null = null;
+    let last: AgentGrantRow | null = null;
     for (let i = 0; i < n; i++) {
       h.clock.advance(1);
+      if (i % AGENT_CHILDREN_MAX === 0)
+        dRoot = await seedGrant(h.storage, h.clock.now(), { ...at, parent: null, clientId: d.id });
       last = await seedGrant(h.storage, h.clock.now(), { ...at, parent: dRoot, clientId: c.id });
     }
     await seedGrant(h.storage, h.clock.now(), { ...at, parent: last, clientId: "cl_third" });
@@ -1815,8 +1968,30 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     const clientLeft = async () =>
       (await h.storage.findOne("oauthClient", [{ field: "id", op: "eq", value: c.id }])) !== null;
     const counted = async () => (await h.ends()).reduce((sum, e) => sum + Number(e.count), 0);
-    return { h, c, live, clientLeft, counted };
+    return { h, c, u, last, live, clientLeft, counted };
   }
+
+  it("I2: a child of a third client below a held top, inserted between the two ends of the top, ends before the client row goes", async () => {
+    const { h, c, u, last } = await heldWorld(1);
+    const top = last as AgentGrantRow;
+    let below = -1;
+    const race = raceBelow(h.storage, top, u.user.id);
+    h.meter.around = {
+      ...race,
+      run: async () => {
+        await race.run();
+        // The check at the start of the transaction that deletes the client row.
+        h.meter.around = {
+          before: (call) => call === "transaction:",
+          run: async () => {
+            below = await liveBelow(h.storage, top);
+          },
+        };
+      },
+    };
+    expect((await h.auth.api.oauth?.clients.delete({ clientId: c.id }))?.ok).toBe(true);
+    expect(below).toBe(0);
+  });
 
   it("R3-M1: a client delete that D1 stops in its held loop leaves the client row while a held subtree is live; a later call goes on", async () => {
     const { h, c, live, clientLeft } = await heldWorld(60);
@@ -2094,9 +2269,10 @@ const CLIENT_SITES: Record<string, { end: string }> = {
     end: "endTreesOfClient(tx, { clientId: row.id }, end)",
   },
   // T10-R2: the sweep deletes no grant row; the grant sweep removes the ended rows later.
-  // The first delete is the path of a client with no live grant row.
+  // The first delete is the plain delete of a client with no live grant row: the end after it
+  // (final review I1). The scan reads each site only up to the next client delete.
   "engine/sweep.ts sweepClients delete oauthClient": {
-    end: "endTreesOfClient(tx, byId, end)",
+    end: "if (gone > 0) await again()",
   },
   "engine/sweep.ts sweepClients delete oauthClient #2": {
     end: "endTreesOfClient(tx, byId, end)",
@@ -2140,7 +2316,7 @@ describe("the call sites of a refresh row delete (R19, S-R4) and of a client del
   const FS_MODULE = "node:fs";
 
   /** Each match of `call` in the source, by file, top-level function, and `name`, with the text from the match on. */
-  async function sitesOf(call: RegExp, name: (match: string) => string) {
+  async function sitesOf(call: RegExp, name: (match: string) => string, untilNext = false) {
     const { readdirSync, readFileSync }: SourceFs = await import(/* @vite-ignore */ FS_MODULE);
     const src = new URL("../src/", import.meta.url);
     const found = new Map<string, string>();
@@ -2149,11 +2325,15 @@ describe("the call sites of a refresh row delete (R19, S-R4) and of a client del
       for (const part of text.split(/\n(?=(?:export )?(?:async )?function )/)) {
         const fn = /^(?:export )?(?:async )?function (\w+)/.exec(part)?.[1] ?? "(top)";
         const seen = new Map<string, number>();
-        for (const m of part.matchAll(call)) {
+        const matches = [...part.matchAll(call)];
+        for (const [i, m] of matches.entries()) {
           const what = name(m[0]);
           const n = (seen.get(what) ?? 0) + 1;
           seen.set(what, n);
-          found.set(`${file} ${fn} ${what}${n > 1 ? ` #${n}` : ""}`, part.slice(m.index));
+          // With `untilNext`, the text of a site stops at the next match, so the end of a
+          // later site cannot stand in for it (final review I1).
+          const stop = untilNext ? matches[i + 1]?.index : undefined;
+          found.set(`${file} ${fn} ${what}${n > 1 ? ` #${n}` : ""}`, part.slice(m.index, stop));
         }
       }
     }
@@ -2209,7 +2389,7 @@ describe("the call sites of a refresh row delete (R19, S-R4) and of a client del
   });
 
   it("each client row delete has an entry, and each entry names the fixed end after the delete", async () => {
-    const found = await sitesOf(deletesOf("oauthClient"), () => "delete oauthClient");
+    const found = await sitesOf(deletesOf("oauthClient"), () => "delete oauthClient", true);
     expect([...found.keys()].sort()).toEqual(Object.keys(CLIENT_SITES).sort());
     for (const [key, entry] of Object.entries(CLIENT_SITES))
       expect(squash(found.get(key) ?? ""), key).toContain(squash(entry.end));

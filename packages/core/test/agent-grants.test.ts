@@ -301,22 +301,25 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
     expect(await read(memory, "ag_CD")).toEqual(done);
     // One update by rootClientId, then the held pages until a page is empty. No update by
     // clientId: each live row of C is in a tree of C or below a held row (T10-R6 item 3).
+    // Each held top gets its second run after its page (final review I2).
+    const topEnd = [
+      "update",
+      [
+        { field: "rootId", op: "eq", value: "ag_ER" },
+        { field: "path", op: "startsWith", value: "ag_ER/ag_ES/" },
+        { field: "endedAt", op: "eq", value: null },
+      ],
+    ];
     expect(calls.map((c) => [c.method, c.where])).toEqual([
       byClient("rootClientId"),
       heldRead,
-      [
-        "update",
-        [
-          { field: "rootId", op: "eq", value: "ag_ER" },
-          { field: "path", op: "startsWith", value: "ag_ER/ag_ES/" },
-          { field: "endedAt", op: "eq", value: null },
-        ],
-      ],
+      topEnd,
+      topEnd,
       heldRead,
     ]);
   });
 
-  it("a held row below another held row goes with the upper one: one update", async () => {
+  it("a held row below another held row goes with the upper one: one top, two runs", async () => {
     const memory = createMemoryAdapter();
     const er = grant("ag_ER", null, { clientId: "cl_E" });
     const es = grant("ag_ES", er, { clientId: "cl_C" });
@@ -327,7 +330,8 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
     expect(await endGrantsOfClient(storage, { clientId: "cl_C" }, { reason: "operator", at })).toBe(
       3,
     );
-    expect(calls.filter((c) => c.method === "update")).toHaveLength(2);
+    // The update by rootClientId, and the two runs of the one top.
+    expect(calls.filter((c) => c.method === "update")).toHaveLength(3);
     expect(await read(memory, "ag_EG")).toEqual({ ...eg, ...ended });
   });
 
@@ -347,7 +351,9 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
 
     expect(n).toBe(2 * (AGENT_DELETE_PAGE + 1));
     expect(calls.filter((c) => c.method === "findMany")).toHaveLength(3);
-    expect(calls.filter((c) => c.method === "update")).toHaveLength(1 + AGENT_DELETE_PAGE + 1);
+    expect(calls.filter((c) => c.method === "update")).toHaveLength(
+      1 + 2 * (AGENT_DELETE_PAGE + 1),
+    );
     expect(
       await memory.findMany("agentGrant", [
         { field: "clientId", op: "eq", value: "cl_G" },
@@ -364,8 +370,9 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
     await seed(memory, [er, live, old]);
     const { storage, calls } = recording(memory);
     const done = await endHeldOf(storage, { clientId: "cl_C" }, { reason: "operator", at });
-    expect(done).toEqual({ count: 1, calls: 3, done: true });
-    expect(calls.filter((c) => c.method === "update")).toHaveLength(1);
+    expect(done).toEqual({ count: 1, calls: 4, done: true });
+    // The two runs of the live top only.
+    expect(calls.filter((c) => c.method === "update")).toHaveLength(2);
     expect(await read(memory, "ag_S2")).toEqual(old);
   });
 
@@ -375,12 +382,12 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
     const tops = ["ag_S1", "ag_S2", "ag_S3"].map((id) => grant(id, er, { clientId: "cl_C" }));
     await seed(memory, [er, ...tops]);
     const end = { reason: "operator" as const, at };
-    // 1 read and 2 updates fit in 3 calls.
-    const first = await endHeldOf(memory, { clientId: "cl_C" }, end, { maxCalls: 3 });
-    expect(first).toEqual({ count: 2, calls: 3, done: false });
+    // 1 read and the two runs of 2 tops fit in 5 calls.
+    const first = await endHeldOf(memory, { clientId: "cl_C" }, end, { maxCalls: 5 });
+    expect(first).toEqual({ count: 2, calls: 5, done: false });
     const { storage, calls } = recording(memory);
     const second = await endHeldOf(storage, { clientId: "cl_C" }, end);
-    expect(second).toEqual({ count: 1, calls: 3, done: true });
+    expect(second).toEqual({ count: 1, calls: 4, done: true });
     // The second call reads the one row that is left, then an empty page.
     expect(calls.filter((c) => c.method === "findMany")).toHaveLength(2);
     for (const top of tops) expect((await read(memory, top.id))?.endReason).toBe("operator");

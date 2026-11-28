@@ -129,11 +129,21 @@ export interface HeldEnd {
  * Each row of a page ends in the updates of its page, so no later read finds
  * it again, and each page makes progress. A call that D1 stops at its query
  * limit keeps each subtree that it ended, and a later call reads only the
- * rows left. The D1 statements: 1 for each read and 1 for each top. With
- * `maxCalls`, the loop stops before a call that does not fit, with `done`
- * false. `committed` gets the count of each page that ended rows, also of a
- * page that a stop or `maxCalls` cut short, so the caller can emit it at
- * once (review R3-M2). Do not call it inside a transaction.
+ * rows left.
+ *
+ * After the updates of a page, the same `endGrants` runs again for each top
+ * of the page: the second run of ruling R18. A delegation below a top can
+ * read the top live before its first update commits, and commit its child
+ * after the snapshot of that update. The child can belong to a third client,
+ * so no later read by `clientId` finds it (final review I2). The second run
+ * starts after the first committed, so it sees that child. The list of tops
+ * is one page.
+ *
+ * The D1 statements: 1 for each read and 2 for each top. With `maxCalls`,
+ * the loop stops before a call that does not fit, with `done` false.
+ * `committed` gets the count of each page that ended rows, also of a page
+ * that a stop or `maxCalls` cut short, so the caller can emit it at once
+ * (review R3-M2). Do not call it inside a transaction.
  */
 export async function endHeldOf(
   storage: StorageAdapter,
@@ -161,9 +171,12 @@ export async function endHeldOf(
     );
     if (page.length === 0) return { count, calls, done: true };
     let pageCount = 0;
+    const all = outerTops(page);
+    // A top starts only with room for both of its runs, so no ended top misses its second run.
+    const tops = all.slice(0, Math.max(0, Math.floor((max - calls) / 2)));
     try {
-      for (const top of outerTops(page)) {
-        if (calls + 1 > max) return { count: count + pageCount, calls, done: false };
+      // The first run, then the second run of the same tops (R18).
+      for (const top of [...tops, ...tops]) {
         calls++;
         pageCount += await endGrants(
           storage,
@@ -175,6 +188,7 @@ export async function endHeldOf(
       committed(pageCount);
     }
     count += pageCount;
+    if (tops.length < all.length) return { count, calls, done: false };
   }
 }
 

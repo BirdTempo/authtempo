@@ -419,10 +419,12 @@ describe("the logouts of the operator acts and the sweep on D1 with a cap of 50 
       links: number;
       clients: number;
       waiting: number;
+      outbox: number;
     }[] = [];
     for (let i = 0; i < 60; i++) {
       current = new Date(current.getTime() + HOUR_MS);
       const waiting = await rows("ta_oauth_session_client");
+      const outbox = await rows("ta_oauth_logout");
       const { db, count } = counting(env.DB, 50);
       const before = posts.length;
       // The limiter on D1 adds its delete to the count of the sweep.
@@ -439,9 +441,11 @@ describe("the logouts of the operator acts and the sweep on D1 with a cap of 50 
         links: swept.oauthSessionLinks,
         clients: swept.oauthClients,
         waiting,
+        outbox,
       });
-      // Plan 14a Task 10 (review I2 round, 2026-11-27): the links can finish before the last idle
-      // client, so the run also waits until only the public and the pairwise client stay.
+      // Plan 14a Task 10 (review I2 round, 2026-11-27): each idle client costs more calls, so the
+      // links finish before the last idle client goes. The run waits until only the public and
+      // the pairwise client stay, so the count of idle clients below is whole.
       const done = (await rows("ta_oauth_session_client")) + (await rows("ta_oauth_logout")) === 0;
       if (done && (await rows("ta_oauth_client")) === 2) break;
     }
@@ -452,12 +456,11 @@ describe("the logouts of the operator acts and the sweep on D1 with a cap of 50 
     // with the count of idle clients. So the 90 links go out within 90 sweeps for any count.
     expect(sweeps.reduce((n, s) => n + s.clients, 0)).toBe(30);
     expect(sweeps[0]?.clients).toBeGreaterThan(0);
-    // The floors hold while rows wait: the sweeps after the last post run for idle clients only.
-    let posted = 0;
+    // The floors hold for each sweep that starts with rows waiting, links or outbox rows (final
+    // review I-T3). A sweep after the last post has nothing to send: it runs for idle clients only.
     for (const [i, s] of sweeps.entries()) {
       expect(s.links, `sweep ${i + 1}`).toBeGreaterThanOrEqual(Math.min(4, s.waiting));
-      if (posted < 90) expect(s.posts, `sweep ${i + 1}`).toBeGreaterThanOrEqual(1);
-      posted += s.posts;
+      if (s.waiting + s.outbox > 0) expect(s.posts, `sweep ${i + 1}`).toBeGreaterThanOrEqual(1);
     }
     expect(sweeps.length).toBeLessThanOrEqual(90);
     // Measured 2026-10-21: 7 link rows and 3 idle clients a sweep, at most 46 calls, and the last row
@@ -467,8 +470,9 @@ describe("the logouts of the operator acts and the sweep on D1 with a cap of 50 
     // 2026-11-27, review I2 round): with `agents` on, an idle client with no grant row takes 5
     // calls (3 before plan 14a: the two grant reads), so the step ends one client a sweep. The
     // links get 9 rows a sweep and go out by sweep 28, and the last idle client goes at sweep 30.
-    // The margin moves from 30 to 35 with it.
-    expect(sweeps.length).toBe(30);
+    // The margin moves from 30 to 35 with it. Final review I1 (run of 2026-11-28): an idle
+    // client keeps 7 calls, the end after its plain delete too, so the last one goes at sweep 31.
+    expect(sweeps.length).toBe(31);
     expect(sweeps.length).toBeLessThanOrEqual(35);
     const sent = posts.map((p) => `${p.aud}:${p.sid}`);
     expect(sent).toHaveLength(90);

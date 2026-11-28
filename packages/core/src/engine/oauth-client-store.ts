@@ -288,17 +288,20 @@ export async function updateClient(
  *
  * D1 can stop a call at its 51st query. A stop in the first held loop leaves
  * the client row in place, with each subtree that the call ended, and the
- * next delete call reads only the live rows left and goes on. A stop after
- * the transaction leaves the client gone and no grant of it live; each page
- * that committed stays deleted. A delete of an id with no client row runs
- * the grant steps again and answers `invalid_client` as before.
+ * next delete call reads only the live rows left and goes on. Each held top
+ * gets its second run right after its page, so a child of a third client
+ * that raced its first update ends too (final review I2). A stop after the
+ * transaction leaves the client gone and each page that committed deleted.
+ * A grant that a delegation commits after the first held loop can stay live
+ * until a later delete call for the same id ends it: such a call runs the
+ * grant steps again and answers `invalid_client` as before.
  *
  * One `agents.end` for each committed step that ended rows, at once: the
  * first tree update, each held page, the transaction, and each step after it
  * (review R3-M2). So a call that D1 stops loses no count.
  *
  * The D1 statements: 1 read of the client; 1 tree update and H of the held
- * loop (1 for each read, the last one empty, and 1 for each held top); 9 in
+ * loop (1 for each read, the last one empty, and 2 for each held top); 9 in
  * the transaction (6 deletes, the read of `deleteFamilies`, and the tree
  * update with its undo read); 1 + 2F of `endFamilies` for F families; 1
  * delete; 1 held read; and P of `deleteTreesPage` (3 for each 50 rows of

@@ -665,6 +665,8 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
   type Hooks = {
     inTx?: (() => Promise<unknown>) | undefined;
     after?: (() => Promise<unknown>) | undefined;
+    /** Runs one time after the first call outside a transaction that `match` takes (final review I2). */
+    outside?: { match: (call: string, args: unknown[]) => boolean; run: () => Promise<unknown> };
   };
 
   function watchedPair(url: string, first: unknown, then: unknown, hooks: Hooks) {
@@ -698,11 +700,24 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
         const value = Reflect.get(target, key, receiver) as unknown;
         if (typeof value !== "function") return value;
         // A call outside a transaction: logged too, as `out:method:model`.
-        if (key !== "transaction")
-          return (...args: unknown[]) => {
-            log.push(`out:${String(key)}:${String(args[0])}`);
-            return (value as (...a: unknown[]) => unknown).apply(target, args);
+        if (key !== "transaction") {
+          const hook = hooks.outside;
+          if (hook === undefined || key === "statementsSent" || key === "rowsPerInsert")
+            return (...args: unknown[]) => {
+              log.push(`out:${String(key)}:${String(args[0])}`);
+              return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+          return async (...args: unknown[]) => {
+            const call = `${String(key)}:${String(args[0])}`;
+            log.push(`out:${call}`);
+            const out = await (value as (...a: unknown[]) => unknown).apply(target, args);
+            if (hooks.outside === hook && hook.match(call, args)) {
+              delete hooks.outside;
+              await hook.run();
+            }
+            return out;
           };
+        }
         return async (fn: (tx: StorageAdapter) => Promise<unknown>) => {
           const own: string[] = [];
           const out = await (value as (f: typeof fn) => Promise<unknown>).call(target, (tx) =>
@@ -855,6 +870,51 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
       { field: "endReason", op: "eq", value: "operator" },
     ]);
     expect(ended).toHaveLength(3);
+  });
+
+  it("I2: a child of a third client below a held top, inserted between the two ends of the top, ends at the drop", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const hooks: Hooks = {};
+    const { a, b } = watchedPair(url, keyDoc, publicDoc, hooks);
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    const userId = own?.userId ?? "";
+    await grantRow(a.storage, a.clock.now(), userId, {
+      id: "ag_P",
+      clientId: url,
+      rootClientId: "cl_other",
+    });
+    const [top] = await a.storage.findMany("agentGrant", [
+      { field: "id", op: "eq", value: "ag_P" },
+    ]);
+    if (!top) throw new Error("no top");
+    await a.storage.update("agentGrant", [{ field: "id", op: "eq", value: "ag_P" }], {
+      children: 1,
+    });
+    hooks.outside = {
+      match: (call, args) =>
+        call === "update:agentGrant" &&
+        (args[1] as { field: string; value: unknown }[]).some(
+          (w) => w.field === "path" && w.value === "ag_P/",
+        ),
+      run: () =>
+        a.storage.create("agentGrant", {
+          ...top,
+          id: "ag_PE",
+          parentId: "ag_P",
+          path: "ag_P/ag_PE/",
+          depth: 2,
+          clientId: "cl_E",
+          children: 0,
+        }),
+    };
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    expect(hooks.outside).toBeUndefined();
+    const [child] = await a.storage.findMany("agentGrant", [
+      { field: "id", op: "eq", value: "ag_PE" },
+    ]);
+    expect(child?.endReason).toBe("operator");
   });
 
   it("M2: the held part of the second run of the drop ends a held row that commits after its transaction", async () => {

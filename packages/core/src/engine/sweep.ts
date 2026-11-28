@@ -209,8 +209,12 @@ export const RECHECK_SHARE = 7;
  */
 const CLIENT_CALLS = 3;
 
-/** The calls of one idle client with no live grant row: 5, with `agents` on or off (T10-R5). */
-const CLIENT_STEP_CALLS = CLIENT_CALLS + 2;
+/**
+ * The calls of one idle client with no live grant row: the 2 reads of a live grant, and after a
+ * plain delete that removed the row, the end of the trees and one held read (final review I1).
+ * So 7, with `agents` on or off (T10-R5).
+ */
+const CLIENT_STEP_CALLS = CLIENT_CALLS + 2 + 2;
 
 /** The D1 calls of the end after the held loop: the delete and the update in one transaction (3), and the second run (2). */
 const FIXED_END_CALLS = 5;
@@ -307,8 +311,28 @@ export async function sweepClients(
           { field: "rootClientId", op: "eq", value: c.id },
           ...live,
         ]))) !== null;
+    const end = { reason: "operator" as const, at: now };
+    const byId = { clientId: c.id };
+    // One `agents.end` for each committed step that ended rows, at once (review R3-M2).
+    const emit = (count: number) => {
+      if (count > 0) config.observe.emit({ name: "agents.end", reason: "operator", count });
+    };
+    // The second run (R18): a grant that a request of the client inserted after the reads.
+    // Its held loop gets the calls that are left: a race row past them hangs on the gone
+    // client row, and its delegation reads the client again (CR1).
+    const again = async () => {
+      emit(await endTreesOfClient(storage, byId, end));
+      await endHeldOf(storage, byId, end, {
+        maxCalls: Math.max(1, limit - meter.used),
+        committed: emit,
+      });
+    };
     if (!holds) {
-      n += await storage.delete("oauthClient", guard);
+      const gone = await storage.delete("oauthClient", guard);
+      n += gone;
+      // A delegation can commit a grant for this client between the reads and the delete
+      // (final review I1). The 2 calls are in `CLIENT_STEP_CALLS`.
+      if (gone > 0) await again();
       continue;
     }
     // The room of the held loop: the calls left after the update of the trees, the fixed
@@ -319,13 +343,8 @@ export async function sweepClients(
       await keep();
       continue;
     }
-    const end = { reason: "operator" as const, at: now };
-    const byId = { clientId: c.id };
-    // One `agents.end` for each committed step that ended rows, at once (review R3-M2).
-    const emit = (count: number) => {
-      if (count > 0) config.observe.emit({ name: "agents.end", reason: "operator", count });
-    };
-    emit(await endTreesOfClient(storage, byId, end));
+    const first = await endTreesOfClient(storage, byId, end);
+    emit(first);
     meter.step(1);
     const held = await endHeldOf(storage, byId, end, { maxCalls: room, committed: emit });
     meter.step(held.calls);
@@ -342,16 +361,9 @@ export async function sweepClients(
     });
     n += done.gone;
     emit(done.ended);
-    // The second run (R18): a grant that a request of the client inserted during the
-    // transaction. Its held loop gets the calls that are left: a race row past them hangs
-    // on the gone client row, and its delegation reads the client again (CR1).
-    if (done.gone > 0) {
-      emit(await endTreesOfClient(storage, byId, end));
-      await endHeldOf(storage, byId, end, {
-        maxCalls: Math.max(1, limit - meter.used),
-        committed: emit,
-      });
-    }
+    // Also when the guarded delete found no row: the first run ended rows, and a
+    // delegation can have raced it (final review I2).
+    if (done.gone > 0 || first + held.count > 0) await again();
   }
   return n;
 }
