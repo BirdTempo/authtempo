@@ -21,6 +21,7 @@ const HOUR = 3_600_000;
  * after its commit. With H held tops in one page: 12 + 2H, 1 more read and 2 updates for each
  * top (its first run and its second run). So one call ends at most 19 held tops: from 20 held
  * tops (52 queries) the call stops in its held loop, keeps the consent, and a retry goes on.
+ * Measured again 2026-11-28 with the consent of U for D (review N6): the counts did not change.
  */
 const MEASURED: [number, number][] = [
   [0, 11],
@@ -41,7 +42,7 @@ function engine(db: D1Database) {
   });
 }
 
-/** User U, clients C and D as real rows, the consent of U for C, and `held` subtrees of C below roots of D. */
+/** User U, clients C and D as real rows, the consents of U for C and D, and `held` subtrees of C below roots of D. */
 async function seed(held: number) {
   const store = createD1Adapter(env.DB);
   const client = async (name: string) => {
@@ -77,6 +78,16 @@ async function seed(held: number) {
     clientId: c,
     scopes: ["read"],
     delegateAt: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+  // Each root of D needs the consent of U for D, with the delegate text (review N6).
+  await store.create("oauthConsent", {
+    id: "consent-d",
+    userId: "u1",
+    clientId: d,
+    scopes: ["read"],
+    delegateAt: NOW,
     createdAt: NOW,
     updatedAt: NOW,
   });

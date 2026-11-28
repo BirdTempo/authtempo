@@ -102,6 +102,8 @@ async function seedTree(id: string) {
 /** The queries of each sweep, the live held rows after it, and the clients it deleted, for the idle client of 80 held subtrees. */
 // Measured again 2026-11-28 on a state that the product can reach: 4 roots of a real client,
 // 20 held children each, true counters (final review I-T2). The counts did not change.
+// Measured again 2026-11-28 with the user row and the consent of the user for D (review N6):
+// the counts did not change.
 const MEASURED_HELD: [number, number, number][] = [
   [23, 80, 0],
   [19, 80, 0],
@@ -164,6 +166,33 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     // The root client D is a real client row that a request saw now (final review I-T2).
     const rootClient = await create("Files app");
     const store = createD1Adapter(env.DB);
+    // The user of the roots, and the consent of the user for D that each root of D needs
+    // (review N6).
+    await store.create("user", {
+      id: "u1",
+      email: "ada@example.com",
+      emailVerified: true,
+      name: null,
+      image: null,
+      bannedAt: null,
+      banReason: null,
+      banUntil: null,
+      username: null,
+      displayUsername: null,
+      phone: null,
+      isAnonymous: false,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    await store.create("oauthConsent", {
+      id: "consent-d",
+      userId: "u1",
+      clientId: rootClient,
+      scopes: ["read"],
+      delegateAt: NOW,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
     // A client of the register route: the sweep keeps each client of kind `api`.
     await store.update("oauthClient", [{ field: "id", op: "eq", value: id }], {
       kind: "registered",

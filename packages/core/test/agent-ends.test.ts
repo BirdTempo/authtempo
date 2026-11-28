@@ -5,6 +5,7 @@ import { spendUnits } from "../src/engine/agent-budget.js";
 import { agentGrantId, childPath } from "../src/engine/agent-grants.js";
 import { confirmEmailChange, requestEmailChange } from "../src/engine/email-change.js";
 import { createClient, deleteClient } from "../src/engine/oauth-client-store.js";
+import { publicClientFields } from "../src/engine/oauth-clients.js";
 import { endFamilies, familyEnds } from "../src/engine/oauth-family.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import { revokeGrant } from "../src/engine/oauth-grants.js";
@@ -384,7 +385,10 @@ async function seedGrant(
     purpose: "sort mail",
     scopes: ["read"],
     resource: RESOURCE,
-    expiresAt: new Date(now.getTime() + DAY_MS),
+    // A child never expires after its parent (review N6).
+    expiresAt: new Date(
+      Math.min(parent?.expiresAt.getTime() ?? Number.POSITIVE_INFINITY, now.getTime() + DAY_MS),
+    ),
     endedAt: null,
     endReason: null,
     endedBy: null,
@@ -456,12 +460,19 @@ function raceBelow(storage: StorageAdapter, top: AgentGrantRow, userId: string) 
         (w) => w.field === "path" && w.value === top.path,
       ),
     run: async () => {
-      await seedGrant(storage, new Date(top.createdAt.getTime() + 1), {
-        parent: top,
-        userId,
-        clientId: "cl_E",
-        refresh: false,
+      // E is a real client: the product makes no live grant of a missing client (review N6).
+      const at = new Date(top.createdAt.getTime() + 1);
+      await storage.create("oauthClient", {
+        id: "cl_E",
+        kind: "registered",
+        name: "Notes app",
+        redirectUris: ["https://notes.example.com/cb"],
+        lastSeenAt: at,
+        createdAt: at,
+        updatedAt: at,
+        ...publicClientFields(),
       });
+      await seedGrant(storage, at, { parent: top, userId, clientId: "cl_E", refresh: false });
     },
   };
 }
@@ -2089,6 +2100,7 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     const h = await world();
     const c = await clientOf(h, "Mail app");
     const d = await clientOf(h, "Files app");
+    const third = await clientOf(h, "Notes app");
     const u = await signedIn(h);
     // 120 subtrees of C below 6 roots of D, 20 each (the cap, final review I-T1), and a row of a
     // third client below the 111th, so it sits in the third page of the held read.
@@ -2116,14 +2128,14 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
         late = await seedGrant(h.storage, h.clock.now(), {
           parent: held,
           userId: u.user.id,
-          clientId: "cl_third",
+          clientId: third.id,
           refresh: false,
         });
     }
     const live = async () =>
       (
         await h.storage.findMany("agentGrant", [
-          { field: "clientId", op: "in", value: [c.id, "cl_third"] },
+          { field: "clientId", op: "in", value: [c.id, third.id] },
           { field: "endedAt", op: "eq", value: null },
         ])
       ).length;
@@ -2165,6 +2177,7 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     const h = await world();
     const c = await clientOf(h, "Mail app");
     const d = await clientOf(h, "Files app");
+    const third = await clientOf(h, "Notes app");
     const u = await signedIn(h);
     const at = { userId: u.user.id, refresh: false as const };
     await seedGrant(h.storage, h.clock.now(), { ...at, parent: null, clientId: c.id });
@@ -2177,11 +2190,11 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
         dRoot = await seedGrant(h.storage, h.clock.now(), { ...at, parent: null, clientId: d.id });
       last = await seedGrant(h.storage, h.clock.now(), { ...at, parent: dRoot, clientId: c.id });
     }
-    await seedGrant(h.storage, h.clock.now(), { ...at, parent: last, clientId: "cl_third" });
+    await seedGrant(h.storage, h.clock.now(), { ...at, parent: last, clientId: third.id });
     const live = async () =>
       (
         await h.storage.findMany("agentGrant", [
-          { field: "clientId", op: "in", value: [c.id, "cl_third"] },
+          { field: "clientId", op: "in", value: [c.id, third.id] },
           { field: "endedAt", op: "eq", value: null },
         ])
       ).length;
