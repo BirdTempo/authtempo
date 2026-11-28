@@ -124,10 +124,15 @@ export const BUDGET_TRIES = 18;
  * proof `jti` (a `unique_violation` refuses the request), each limiter
  * upsert (one statement), the resolve reads, the reserve (counted above),
  * the insert, the refresh row (`writeRefresh`, no catch), and the reads and
- * deletes of `standsAfterInsert`. Outside the bound: a signature in which
- * more than two isolates race on the signing key, or a third secret version
- * is live at once. The loops of jwt.ts then allow up to 14 key queries. That
- * needs the ruling of the controller.
+ * deletes of `standsAfterInsert`. Outside the bound (ruling T15-R7): a
+ * signature in which more than two isolates race on the signing key, or a
+ * third secret version is live at once. The loops of jwt.ts then allow up
+ * to 14 key queries, and the call can meet the query limit. It is safe then
+ * (ruling T15-R8, test/agent-delegate-stop.test.ts): no token is answered
+ * before the checks after the insert pass, so a call that the query limit
+ * stops after its insert answers an error. It can leave one grant row and
+ * one refresh row whose token was never answered: the row holds only the
+ * hash. They end with the tree, and the sweep removes them.
  *
  * A CIMD client goes above no bound (review of Task 15, round 2, point 3). A
  * CIMD caller refreshes its document in `authenticateClient`
