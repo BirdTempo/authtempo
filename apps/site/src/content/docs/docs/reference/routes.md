@@ -1595,7 +1595,7 @@ These routes exist when the config sets `oauth`. They answer the codes of the OA
 | --- | --- |
 | Needs | A session cookie, or a `ts_` bearer token. A token of another form answers 401 |
 | Input | JSON `{ clientId?, grantId? }`. Exactly one of `clientId` and `grantId`. Both keys, or neither, answer `invalid_body` |
-| Answer | `{ ok: true }`, also when nothing existed. `clientId` ends the consent of the client, its refresh tokens, and its agent trees. `grantId` ends one agent grant of the person and each grant below it, with the end reason `user`. A grant id of another user, an unknown id, and an id of another form answer `{ ok: true }` and end nothing |
+| Answer | `{ ok: true }`, also when nothing existed. `clientId` ends the consent of the client, its refresh tokens, and its agent trees. It also ends each subtree that the client holds for the person below a root of another client, with the end reason `consent`. On D1 one call ends at most 19 such subtrees, and a call again ends the rest (measured 2026-11-28). `grantId` ends one agent grant of the person and each grant below it, with the end reason `user`. A grant id of another user, an unknown id, and an id of another form answer `{ ok: true }` and end nothing |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`unauthorized`](/docs/reference/errors/#unauthorized), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
 <h3 id="get-oauth-end-session"><code>GET /oauth/end-session</code></h3>

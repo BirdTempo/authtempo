@@ -168,7 +168,7 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 ## How a grant ends
 
 - The person ends one grant with `client.oauth.revoke({ grantId })` or `POST /auth/oauth/grants/revoke`. Each grant below it ends too, with the reason `user`.
-- `client.oauth.revoke({ clientId })` ends the consent of a client, its refresh tokens, and each agent tree of the consent.
+- `client.oauth.revoke({ clientId })` ends the consent of a client, its refresh tokens, and each agent tree of the consent. It also ends each subtree that the client holds for the person below a root of another app.
 - `client.oauth.grants()` and `GET /auth/oauth/grants` show the trees of each consent. The answer holds at most 200 nodes in all. Then `agentsTruncated` is true on each grant.
 - A revoke of the refresh token of a grant ends that grant and each grant below it, with the reason `holder`.
 - Each end of a user grant ends the agent trees of that grant. These ends are a consent revoke, a ban, a SCIM deactivate, and a password reset or change.

@@ -7,6 +7,7 @@ import { confirmEmailChange, requestEmailChange } from "../src/engine/email-chan
 import { createClient, deleteClient } from "../src/engine/oauth-client-store.js";
 import { endFamilies, familyEnds } from "../src/engine/oauth-family.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
+import { revokeGrant } from "../src/engine/oauth-grants.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
 import { markAllAccessEnd } from "../src/engine/operator/access-end.js";
 import { grantPlatformRole, revokePlatformRole } from "../src/engine/operator/platform-role.js";
@@ -43,7 +44,8 @@ import { acmeWithSso, ssoSignInWorld } from "./sso/sign-in-helpers.js";
  * The existing ends of a user grant reach the agent grant tree (plan 14a
  * Task 10, rulings R6, R18, R19, R23). User U holds a tree under client C
  * (a root and a child) and a root under client D. A subtree that C holds
- * sits below the D root (ruling T3-R2): it hangs on the consent of U and D.
+ * sits below the D root (ruling T3-R2): it hangs on the consent of U and D,
+ * and a revoke of the consent of U and C ends it too (ruling F-R2).
  * The test seeds that row through the storage, with the fields that Task 7
  * writes; Task 7 makes the state reachable. User V holds a tree under C.
  */
@@ -627,7 +629,7 @@ const USER_ENDS: Record<string, string> = {
 };
 
 describe("the consent revoke ends the trees of the user and the client (plan 14a Task 10)", () => {
-  it("consent: api.oauth.revoke ends each C row of U with consent; the D rows and V stay live; one agents.end", async () => {
+  it("consent: api.oauth.revoke ends each C row of U with consent, also the subtree that C holds below the D root (F-R2); the D root and V stay live", async () => {
     const s = await scene();
     const g = s.g as Grants;
     await FLOWS.consent?.(s.h, s);
@@ -635,10 +637,63 @@ describe("the consent revoke ends the trees of the user and the client (plan 14a
       cRoot: "consent",
       cKid: "consent",
       dRoot: null,
-      held: null,
+      held: "consent",
       vRoot: null,
     });
-    expect(await s.h.ends()).toMatchObject([{ reason: "consent", count: 2 }]);
+    // One event for the held page before the transaction, and one for the trees of C.
+    expect(await s.h.ends()).toMatchObject([
+      { reason: "consent", count: 1 },
+      { reason: "consent", count: 2 },
+    ]);
+  });
+
+  it("F-R2: a consent revoke that D1 stops in its held loop keeps the consent; a retry ends the rest", async () => {
+    const s = await scene({}, false);
+    const at = { userId: s.u.user.id, refresh: false as const };
+    // 30 subtrees that C holds for U below roots of D, at most 20 below each root.
+    for (let r = 0; r < 2; r++) {
+      const dRoot = await seedGrant(s.h.storage, s.h.clock.now(), {
+        ...at,
+        parent: null,
+        clientId: s.d.id,
+      });
+      for (let i = 0; i < 15; i++) {
+        s.h.clock.advance(1);
+        await seedGrant(s.h.storage, s.h.clock.now(), { ...at, parent: dRoot, clientId: s.c.id });
+      }
+    }
+    const consent = () =>
+      s.h.storage.findOne("oauthConsent", [
+        { field: "userId", op: "eq", value: s.u.user.id },
+        { field: "clientId", op: "eq", value: s.c.id },
+      ]);
+    const input = { userId: s.u.user.id, clientId: s.c.id };
+    await expect(
+      revokeGrant({ ...s.h.config, storage: stopAt(s.h.storage, 20) }, input),
+    ).rejects.toThrow("D1");
+    expect(await consent()).not.toBeNull();
+    expect(await liveOf(s.h.storage, { clientId: s.c.id })).toBeGreaterThan(0);
+    expect((await revokeGrant(s.h.config, input)).ok).toBe(true);
+    expect(await consent()).toBeNull();
+    expect(await liveOf(s.h.storage, { clientId: s.c.id })).toBe(0);
+  });
+
+  it("F-R2: the second run of a consent revoke ends a held subtree that commits after its transaction", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    let late: AgentGrantRow | null = null;
+    s.h.meter.afterTreeCommit = async () => {
+      late = await seedGrant(s.h.storage, s.h.clock.now(), {
+        parent: await grantOf(s.h.storage, gidOf(g.dRoot)),
+        userId: s.u.user.id,
+        clientId: s.c.id,
+        refresh: false,
+      });
+    };
+    await FLOWS.consent?.(s.h, s);
+    expect((await grantOf(s.h.storage, (late as AgentGrantRow | null)?.id ?? "")).endReason).toBe(
+      "consent",
+    );
   });
 
   it("consent: the route POST /oauth/grants/revoke ends the same rows", async () => {
@@ -651,7 +706,7 @@ describe("the consent revoke ends the trees of the user and the client (plan 14a
       cRoot: "consent",
       cKid: "consent",
       dRoot: null,
-      held: null,
+      held: "consent",
       vRoot: null,
     });
   });
@@ -703,16 +758,24 @@ describe("the consent revoke ends the trees of the user and the client (plan 14a
     return { root, kid };
   };
 
-  it("CR19: the revoke of U and C ends a root that D holds under the consent of C; the revoke of U and D does not", async () => {
+  it("CR19: the revoke of U and C ends a root that D holds under the consent of C", async () => {
+    const s = await scene();
+    const { root, kid } = await givenRoot(s);
+    const reasonOf = async (row: AgentGrantRow) => (await grantOf(s.h.storage, row.id)).endReason;
+    const byC = await s.h.auth.api.oauth?.revoke({ userId: s.u.user.id, clientId: s.c.id });
+    expect(byC?.ok).toBe(true);
+    expect([await reasonOf(root), await reasonOf(kid)]).toEqual(["consent", "consent"]);
+  });
+
+  it("F-R2: the revoke of U and D ends a root that D holds under the consent of C: the revoke takes its refresh rows", async () => {
     const s = await scene();
     const { root, kid } = await givenRoot(s);
     const reasonOf = async (row: AgentGrantRow) => (await grantOf(s.h.storage, row.id)).endReason;
     const byD = await s.h.auth.api.oauth?.revoke({ userId: s.u.user.id, clientId: s.d.id });
     expect(byD?.ok).toBe(true);
-    expect([await reasonOf(root), await reasonOf(kid)]).toEqual([null, null]);
-    const byC = await s.h.auth.api.oauth?.revoke({ userId: s.u.user.id, clientId: s.c.id });
-    expect(byC?.ok).toBe(true);
     expect([await reasonOf(root), await reasonOf(kid)]).toEqual(["consent", "consent"]);
+    // The C tree of U stays live.
+    expect((await grantOf(s.h.storage, gidOf((s.g as Grants).cRoot))).endReason).toBeNull();
   });
 
   it("CR19: deleteClient of C removes a root that D holds under the consent of C, each row below it, and their refresh rows", async () => {
@@ -1001,7 +1064,12 @@ describe("each end runs two times (rulings R18 and CR10)", () => {
       { field: "endedAt", op: "eq", value: null },
     ]);
     expect(live).toEqual([]);
-    expect(await s.h.ends()).toMatchObject([{ reason: "consent", count: 3 }]);
+    // The held page before the transaction (1, the subtree of C below the D root), then the
+    // trees of C with both runs (3).
+    expect(await s.h.ends()).toMatchObject([
+      { reason: "consent", count: 1 },
+      { reason: "consent", count: 3 },
+    ]);
   });
 
   it("CR10: a root that a delegation inserts between the two ends of a reset ends at the second", async () => {
@@ -1040,10 +1108,17 @@ describe("the lock order and the cost of each end (CR16, plan 14a Task 10)", () 
    * transaction, updates the trees again in it, and reads one empty held page
    * after it (T10-R1, T10-R6, R3-M1). Then its page loop reads by
    * `rootClientId` and then by `clientId` and finds no row (CR19, I2). With
-   * `agents: false` each end makes the same calls (ruling T10-R5).
+   * `agents: false` each end makes the same calls (ruling T10-R5). The
+   * consent revoke reads one empty held page before its transaction and one
+   * after it (ruling F-R2).
    */
   const ZERO_GRANT_CALLS: Record<string, string[]> = {
-    consent: ["update:agentGrant", "update:agentGrant"],
+    consent: [
+      "findMany:agentGrant",
+      "update:agentGrant",
+      "update:agentGrant",
+      "findMany:agentGrant",
+    ],
     reset: ["update:agentGrant", "update:agentGrant"],
     "password change": ["update:agentGrant", "update:agentGrant"],
     "change of address": ["update:agentGrant", "update:agentGrant"],

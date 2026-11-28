@@ -9,7 +9,7 @@ import {
 } from "../schema.js";
 import { findManyIn, listChunks } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
-import { endGrants } from "./agent-grants.js";
+import { endGrants, endHeldOf } from "./agent-grants.js";
 import { consentScopes } from "./oauth-authorize.js";
 import {
   deleteFamilies,
@@ -337,6 +337,14 @@ export async function revokeAgentGrant(
  * A user id or a client id that is not a string answers `invalid_body` and
  * writes nothing. With no client id the tree end would take each tree of the
  * user (review M6 of plan 14a Task 10).
+ *
+ * The subtrees that the client holds for the user below a root of another
+ * client end too, with the reason `consent` (ruling F-R2): the delete takes
+ * their refresh rows, and no end leaves a live grant with no refresh row
+ * (S-R4). The held loop (`endHeldOf` with the user) runs before the
+ * transaction, each update alone, so a call that D1 stops keeps the consent
+ * and a retry goes on. It runs again after the commit (R18). One
+ * `agents.end` for each committed page that ended rows.
  */
 export async function revokeGrant(
   config: ResolvedConfig,
@@ -344,6 +352,11 @@ export async function revokeGrant(
 ): Promise<Result<{ ok: true }>> {
   if (typeof input?.userId !== "string" || typeof input.clientId !== "string")
     return fail("invalid_body");
+  const held = { clientId: input.clientId, userId: input.userId };
+  const end = { reason: "consent" as const, at: config.clock.now() };
+  const committed = (count: number) =>
+    config.observe.emit({ name: "agents.end", reason: "consent", count });
+  await endHeldOf(config.storage, held, end, { committed });
   // One transaction: a failed token delete leaves the consent in place, so
   // the grants list still shows the grant and the person can try again
   // (round 2 re-review). The consent first: a code exchange that runs
@@ -369,7 +382,7 @@ export async function revokeGrant(
     ]);
     // The agent trees of the consent: each tree whose root client is this
     // client (plan 14a Task 10). A subtree of this client below a root of
-    // another client hangs on the consent of that client (ruling T3-R2).
+    // another client ended in the held loop above (ruling F-R2).
     await endTreesIn(
       tx,
       config,
@@ -379,6 +392,8 @@ export async function revokeGrant(
     );
   });
   await endFamilies(config, ends);
+  // The second run of the held loop (R18): a held row that committed during the first one.
+  await endHeldOf(config.storage, held, end, { committed });
   config.observe.emit({
     name: "oauth.revoke",
     clientRef: await clientRef(input.clientId),

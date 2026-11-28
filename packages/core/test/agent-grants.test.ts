@@ -267,13 +267,15 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
       { field: "endedAt", op: "eq", value: null },
     ],
   ];
-  // The live rows that the client holds, by the index [clientId] (T10-R6, R3-M3).
+  // The live rows that the client holds in trees of other root clients, by the index
+  // [clientId] (T10-R6, R3-M3, F-R2).
   const heldRead = [
     "findMany",
     [
       { field: "clientId", op: "eq", value: "cl_C" },
       { field: "endedAt", op: "eq", value: null },
       { field: "expiresAt", op: "gt", value: at },
+      { field: "rootClientId", op: "ne", value: "cl_C" },
     ],
   ];
 

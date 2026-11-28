@@ -117,11 +117,15 @@ export interface HeldEnd {
 }
 
 /**
- * Ends each live row that the client holds and each row below it (rulings
- * T10-R4 and T10-R6, step 2). A loop: one read of a page of the live rows of
- * the client (`clientId` eq, `endedAt` eq null, `expiresAt` after `end.at`,
- * the index `[clientId]`), then one `endGrants` update for each top of the
- * page (a top below another top goes with that top), then the next read.
+ * Ends each live row that the client holds in a tree of another root client,
+ * and each row below it (rulings T10-R4 and T10-R6, step 2). With `userId`,
+ * only the rows of that user: the end of a consent of (user, client), ruling
+ * F-R2. A loop: one read of a page of the live held rows (`clientId` eq,
+ * `endedAt` eq null, `expiresAt` after `end.at`, `rootClientId` ne the
+ * client, and `userId` eq when it is given; the index `[clientId]`), then one
+ * `endGrants` update for each top of the page (a top below another top goes
+ * with that top), then the next read. The rows of the trees of the client
+ * are not read: one update by `rootClientId` ends them.
  * The loop ends at an empty page. No call opens a transaction, so each
  * update commits alone. An expired row is not read: a child never expires
  * after its parent, so no live row is below it (review R3-M3).
@@ -147,7 +151,7 @@ export interface HeldEnd {
  */
 export async function endHeldOf(
   storage: StorageAdapter,
-  where: { clientId: string },
+  where: { clientId: string; userId?: string },
   end: { reason: AgentEndReason; at: Date },
   opts: { maxCalls?: number; committed?: (count: number) => void } = {},
 ): Promise<HeldEnd> {
@@ -166,6 +170,10 @@ export async function endHeldOf(
         { field: "clientId", op: "eq", value: where.clientId },
         { field: "endedAt", op: "eq", value: null },
         { field: "expiresAt", op: "gt", value: end.at },
+        { field: "rootClientId", op: "ne", value: where.clientId },
+        ...(where.userId === undefined
+          ? []
+          : [{ field: "userId" as const, op: "eq" as const, value: where.userId }]),
       ],
       { sort: { field: "id", dir: "asc", notNull: true }, limit: AGENT_DELETE_PAGE },
     );
