@@ -153,6 +153,8 @@ With `target_client_id`, the grant belongs to another client of the provider. Th
 
 A consent can hold `delegate` from a time when the app had its own scope of that name, with `agents: false`. While `agents` is on, core refuses each grant for another client under such a consent with `invalid_scope`. A token of that client can still list the scope name, also after a refresh. The next authorize that asks for `delegate` shows the consent page with the built-in text one time. After the approve, a new token of the client can make a grant for another client. The grants list shows that `delegate` only after the approve.
 
+The rule holds in the other direction too. Set `agents: false` and add an app scope `delegate`. A consent to the built-in text then does not cover the app scope. The next authorize or device approve shows the app text, and its approve clears the consent time. So when `agents` goes on again, the built-in page shows one time more. With `agents` off a refresh serves the stored scope name, and no delegation exists, so a token from before stays until its refresh family ends.
+
 **Warning: a grant for another client lets the two clients link their subjects of the person.** The caller sees the `sub` of the other client. So a pairwise subject does not keep the person apart between the two clients.
 
 ## DPoP and public clients

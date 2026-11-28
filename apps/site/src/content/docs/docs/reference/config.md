@@ -353,6 +353,7 @@ Another key of `agents` is refused. While `agents` is on, a client of `api.oauth
 - With `agents: false`, the token route answers `unsupported_grant_type` to a delegation, and the sweep removes no grant row.
 - Each end of a user grant ends its agent trees also while `agents` is off. So a grant does not work again when `agents` goes on.
 - A consent from a time of `agents: false` can hold an app scope `delegate`. Core does not take it as the built-in scope. The person sees the consent page with the built-in text one time. Until then, each grant for another client under that consent answers `invalid_scope`. A token of the client can still list the scope name, also after a refresh, but `GET /oauth/grants` does not show it. An authorization code or a device row with `delegate` from that time answers `invalid_grant`. An approve of a page that showed the app text writes no consent time, so the page shows again. On the device page this comes at once: the allow answers the consent step with the built-in text, and the device row stays pending.
+- The reverse holds with `agents: false` and an app scope `delegate`. A consent to the built-in text does not cover the app scope, and `GET /oauth/grants` does not show it. The next page shows the app text, and its approve clears the consent time. A refresh still serves the stored scope name, so a token from before stays until its refresh family ends. With `agents: false` and no app scope of that name, nothing serves `delegate`, and the consent time stays.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |

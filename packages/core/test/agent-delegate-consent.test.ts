@@ -66,11 +66,12 @@ function shared() {
       };
     },
   }) as StorageAdapter;
-  const make = (agents: boolean): Handle => ({
+  // `bare`: agents off and no app scope `delegate` (ruling T19-R5).
+  const make = (agents: boolean, scopes: Record<string, string>): Handle => ({
     ...oauthHandle({
       oauth: {
         resources: [RESOURCE],
-        scopes: agents ? SCOPES : OWN,
+        scopes,
         registration: { cimd: false, dynamic: true },
         device: {},
       },
@@ -81,7 +82,14 @@ function shared() {
     storage: base,
     clock: outer.clock,
   });
-  return { on: make(true), off: make(false), storage: base, clock: outer.clock, log };
+  return {
+    on: make(true, SCOPES),
+    off: make(false, OWN),
+    bare: make(false, SCOPES),
+    storage: base,
+    clock: outer.clock,
+    log,
+  };
 }
 type World = ReturnType<typeof shared>;
 
@@ -415,7 +423,40 @@ describe("the consent to the built-in delegate (plan 14a, ruling T17-R1)", () =>
     });
   });
 
-  it("agents off after a date, then on again: the date still counts, and agents off writes none", async () => {
+  it("T19-R5, the finding: agents off with an app scope delegate after a date: the page shows the app text, its approve clears the date; agents on again: the built-in page shows, and B is refused until its approve", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const c = await clientOf(w.on, FULL);
+    const b = await clientOf(w.on, PLAIN, "public", OTHER_REDIRECT);
+    const built = await approved(w.on, s.cookie, c, "read delegate");
+    w.clock.advance(2_000);
+    // Agents off and the app scope: the dated row gives no app delegate, and the list hides it.
+    expect(await listed(w.off, s.cookie)).toEqual([["read"]]);
+    const page = await authorize(w.off, s.cookie, c, "read delegate");
+    expect(page.status).toBe(200);
+    expect(page.html).toContain("Hand work to a helper");
+    const app = await tokens(
+      await exchange(w.off, c, await allow(w.off, s.cookie, page.html), page.verifier),
+    );
+    expect(app.scope).toBe("read delegate");
+    expect((await consentOf(w, s.user.id, c.id)).delegateAt).toBeNull();
+    expect(await listed(w.off, s.cookie)).toEqual([["read", "delegate"]]);
+    // Agents on again: the token of the built-in approve gives B nothing now.
+    w.clock.advance(2_000);
+    expect(await answer(await forB(w.on, c, b, built.access_token))).toEqual({
+      status: 400,
+      body: { error: "invalid_scope" },
+    });
+    const again = await authorize(w.on, s.cookie, c, "read delegate");
+    expect(again.status).toBe(200);
+    expect(again.html).toContain(DELEGATE_SCOPE_TEXT);
+    const t = await tokens(
+      await exchange(w.on, c, await allow(w.on, s.cookie, again.html), again.verifier),
+    );
+    expect((await forB(w.on, c, b, t.access_token)).status).toBe(200);
+  });
+
+  it("T19-R5: agents off with no app scope delegate: the scope is not served, and the date stays; agents on again: the date counts", async () => {
     const w = shared();
     const s = await signedIn(w.on);
     const c = await clientOf(w.on, FULL);
@@ -423,14 +464,41 @@ describe("the consent to the built-in delegate (plan 14a, ruling T17-R1)", () =>
     await approved(w.on, s.cookie, c, "read delegate");
     const at = (await consentOf(w, s.user.id, c.id)).delegateAt;
     w.clock.advance(2_000);
-    // Agents off: the app scope delegate is covered by the row, and an approve keeps the date.
-    codeOf(await authorize(w.off, s.cookie, c, "read delegate"));
-    await approved(w.off, s.cookie, c, "read delegate write", "consent");
+    const refused = await authorize(w.bare, s.cookie, c, "read delegate");
+    expect(refused.location?.searchParams.get("error")).toBe("invalid_scope");
+    codeOf(await authorize(w.bare, s.cookie, c, "read"));
+    await approved(w.bare, s.cookie, c, "read write", "consent");
     expect((await consentOf(w, s.user.id, c.id)).delegateAt).toEqual(at);
+    // A device row of delegate from the time of agents on, allowed with no
+    // mark while there is no app scope: the page showed no app text, so the date stays.
+    const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
+    await approved(w.on, s.cookie, d, "read delegate");
+    const dated = (await consentOf(w, s.user.id, d.id)).delegateAt;
+    const { userCode } = await deviceStart(w.on, d, "read delegate");
+    await deviceAllow(w.bare, s.cookie, (await deviceConsent(w.bare, s.cookie, userCode)).fields);
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toEqual(dated);
     // Agents on again: no page, and the token gives B a grant.
     const step = await authorize(w.on, s.cookie, c, "read delegate");
     const t = await tokens(await exchange(w.on, c, codeOf(step), step.verifier));
     expect((await forB(w.on, c, b, t.access_token)).status).toBe(200);
+  });
+
+  it("T19-R5, mixed deploy: a page that agents on showed and agents off took writes the date of the built-in text; the code then answers invalid_grant, and the next page shows the app text", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const c = await clientOf(w.on, FULL);
+    const page = await authorize(w.on, s.cookie, c, "read delegate");
+    expect(page.html).toContain(DELEGATE_SCOPE_TEXT);
+    const code = await allow(w.off, s.cookie, page.html);
+    // The person saw the built-in text, and the date says so.
+    expect((await consentOf(w, s.user.id, c.id)).delegateAt).toEqual(w.clock.now());
+    expect(await answer(await exchange(w.off, c, code, page.verifier))).toEqual({
+      status: 400,
+      body: { error: "invalid_grant" },
+    });
+    const next = await authorize(w.off, s.cookie, c, "read delegate");
+    expect(next.status).toBe(200);
+    expect(next.html).toContain("Hand work to a helper");
   });
 });
 
@@ -606,6 +674,54 @@ describe("the delegate consent of a device approve (ruling T19-R3)", () => {
       body: { error: "invalid_request" },
     });
     expect(await w.storage.findMany("oauthConsent", [])).toEqual([]);
+  });
+
+  it("T19-R5, the finding: a device approve of the app text with agents off clears the date; its poll gives the app scope; agents on again: the built-in page shows", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
+    const first = await deviceStart(w.on, d, "read delegate");
+    await deviceAllow(w.on, s.cookie, (await deviceConsent(w.on, s.cookie, first.userCode)).fields);
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toEqual(w.clock.now());
+    w.clock.advance(2_000);
+    const { deviceCode, userCode } = await deviceStart(w.off, d, "read delegate");
+    const page = await deviceConsent(w.off, s.cookie, userCode);
+    expect(page.html).toContain("Hand work to a helper");
+    expect(page.fields).toEqual({ user_code: userCode });
+    await deviceAllow(w.off, s.cookie, page.fields);
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toBeNull();
+    w.clock.advance(6_000);
+    expect((await tokens(await poll(w.off, d, deviceCode))).scope).toBe("read delegate");
+    const again = await authorize(w.on, s.cookie, d, "read delegate");
+    expect(again.status).toBe(200);
+    expect(again.html).toContain(DELEGATE_SCOPE_TEXT);
+  });
+
+  it("T19-R5, mixed deploy: a device page that agents on showed and agents off took answers the consent step again with the app text; the row stays pending, and the post of that page connects", async () => {
+    const w = shared();
+    const s = await signedIn(w.on);
+    const d = await clientOf(w.on, [...FULL, DEVICE_GRANT]);
+    const { deviceCode, userCode } = await deviceStart(w.on, d, "read delegate");
+    const page = await deviceConsent(w.on, s.cookie, userCode);
+    expect(page.fields).toEqual({ user_code: userCode, delegate_text: "1" });
+    const res = await devicePost(
+      w.off,
+      s.cookie,
+      new URLSearchParams({ ...page.fields, decision: "allow" }).toString(),
+    );
+    const html = await res.text();
+    expect([
+      res.status,
+      html.includes("connected"),
+      html.includes("Hand work to a helper"),
+    ]).toEqual([200, false, true]);
+    expect(hiddenFields(html)).toEqual({ user_code: userCode });
+    expect((await deviceRows(w, d)).map((r) => r.status)).toEqual(["pending"]);
+    expect(await w.storage.findMany("oauthConsent", [])).toEqual([]);
+    await deviceAllow(w.off, s.cookie, hiddenFields(html));
+    expect((await consentOf(w, s.user.id, d.id)).delegateAt).toBeNull();
+    w.clock.advance(6_000);
+    expect((await tokens(await poll(w.off, d, deviceCode))).scope).toBe("read delegate");
   });
 });
 

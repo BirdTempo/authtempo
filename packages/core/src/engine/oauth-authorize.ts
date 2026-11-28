@@ -160,6 +160,13 @@ export const showsDelegateText = (config: ResolvedConfig, scopes: readonly strin
   config.agents !== null && scopes.includes(DELEGATE_SCOPE);
 
 /**
+ * True while `agents` is off and the config defines an app scope named
+ * `delegate` (ruling T19-R5): a page of `delegate` then shows the app text.
+ */
+export const appDelegate = (config: ResolvedConfig) =>
+  config.agents === null && oauthOf(config).scopes.has(DELEGATE_SCOPE);
+
+/**
  * The time of the session's last sign-in, in epoch milliseconds: `freshAt`,
  * else `createdAt` (a session of schema 9 or older). With 12a, a
  * re-authentication counts as a sign-in. A handoff session holds the
@@ -323,16 +330,32 @@ export async function checkAuthorize(
  * hold the string from an app scope of that name of the time of
  * `agents: false`, and that user never saw the built-in text. With `at` (the
  * `iat` of a token), the approve must be at or before it, in whole seconds,
- * as for `createdAt` in `consentGives` (`agent-delegate.ts`). With `agents`
- * off the date plays no part. The consent check, the delegation, and the
- * grants list read it.
+ * as for `createdAt` in `consentGives` (`agent-delegate.ts`). The consent
+ * check, the delegation, and the grants list read it.
+ *
+ * One rule for both directions (ruling T19-R5): the string `delegate` with a
+ * date is the consent to the built-in scope, and with no date the consent to
+ * an app scope of that name. So while `agents` is off and the config defines
+ * an app scope `delegate`, the row gives it only with no date: a person who
+ * approved the built-in text never saw the app text. With `agents` off and
+ * no app scope of that name, no request can ask for `delegate`, and the date
+ * stays as it is.
+ *
+ * A refresh reads no consent (ruling T19-R1). With `agents` off it serves the
+ * stored string, as before. With `agents` off no delegation exists, so the
+ * string in a token is only a scope name that a resource of the app reads.
+ * Its gate is the consent page of the next authorize. A token from before
+ * stays until its family ends.
  */
 export function consentScopes(
   config: ResolvedConfig,
   row: Pick<OAuthConsentRow, "scopes" | "delegateAt">,
   at?: Date,
 ): string[] {
-  if (config.agents === null) return [...row.scopes];
+  if (config.agents === null)
+    return appDelegate(config) && row.delegateAt !== null
+      ? row.scopes.filter((s) => s !== DELEGATE_SCOPE)
+      : [...row.scopes];
   const approved = row.delegateAt;
   const dated =
     approved !== null &&
@@ -346,7 +369,9 @@ export function consentScopes(
  * and no date does not cover a request for `delegate`. So the authorize
  * shows the consent page again (`prompt=none` answers `consent_required`),
  * and the code exchange and the device poll of such a request answer
- * `invalid_grant`. The other scopes behave as before.
+ * `invalid_grant`. The other scopes behave as before. While `agents` is off
+ * and the config defines an app scope `delegate`, a row with a date does not
+ * cover it, and the same three answers follow (ruling T19-R5).
  */
 export async function consentCovers(
   config: ResolvedConfig,
@@ -372,13 +397,19 @@ export async function consentCovers(
  * held request on the server (`OAuthRequestData.delegateText`), and its form
  * posts only the request id. The device page posts it in its form
  * (`DEVICE_DELEGATE_FIELD`, ruling T19-R3), because the device row has no
- * field for it. Then, while `agents` is on, an approve that holds `delegate`
- * writes `delegateAt` (ruling T17-R1, review M3 of Task 19): in the create,
- * and in the merge when the row has no date. The merge only
- * adds scopes, and its patch names `delegateAt` only then, so an approve
- * without `delegate` keeps the date. No path removes `delegate` from a row:
- * a revoke deletes the row, and the date goes with it. With `agents` off, no
- * path writes a date, and an existing date stays.
+ * field for it.
+ *
+ * The date of an approve that holds `delegate` says which text the person
+ * saw (rulings T17-R1 and T19-R5). A page of the built-in text writes
+ * `delegateAt` in the create, and in the merge when the row has no date, so
+ * the first date stays. This holds also when an instance with `agents` off
+ * takes the post: the person saw the built-in text. A page of no built-in
+ * text, posted with `agents` off, showed the app text: the approve clears
+ * the date, so the next time `agents` goes on the built-in page shows again.
+ * Such a page posted with `agents` on writes nothing, and its next authorize
+ * shows the built-in page. An approve without `delegate` keeps the date. No
+ * path removes `delegate` from a row: a revoke deletes the row, and the date
+ * goes with it.
  */
 export async function grantConsent(
   config: ResolvedConfig,
@@ -392,14 +423,18 @@ export async function grantConsent(
     { field: "clientId" as const, op: "eq" as const, value: clientId },
   ];
   const now = config.clock.now();
-  const delegates = delegateText && showsDelegateText(config, scopes);
+  const asked = scopes.includes(DELEGATE_SCOPE);
+  // The built-in text: a date. The app text with agents off: no date. Else: as it is.
+  const builtIn = asked && delegateText;
+  const app = asked && !delegateText && appDelegate(config);
   const merge = async () => {
     const row = await config.storage.findOne("oauthConsent", where);
     if (!row) return false;
     await config.storage.update("oauthConsent", [{ field: "id", op: "eq", value: row.id }], {
       scopes: [...new Set([...row.scopes, ...scopes])],
       updatedAt: now,
-      ...(delegates && row.delegateAt === null ? { delegateAt: now } : {}),
+      ...(builtIn && row.delegateAt === null ? { delegateAt: now } : {}),
+      ...(app && row.delegateAt !== null ? { delegateAt: null } : {}),
     });
     return true;
   };
@@ -410,7 +445,7 @@ export async function grantConsent(
       userId,
       clientId,
       scopes: [...scopes],
-      delegateAt: delegates ? now : null,
+      delegateAt: builtIn ? now : null,
       createdAt: now,
       updatedAt: now,
     });

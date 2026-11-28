@@ -11,7 +11,13 @@ import type { OAuthClientRow, OAuthDeviceRow } from "../schema.js";
 import { StorageError } from "../storage/port.js";
 import { provedAccount } from "./address.js";
 import { issuerOf } from "./jwt.js";
-import { authTimeOf, consentCovers, grantConsent, showsDelegateText } from "./oauth-authorize.js";
+import {
+  appDelegate,
+  authTimeOf,
+  consentCovers,
+  grantConsent,
+  showsDelegateText,
+} from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
 import { DEVICE_GRANT } from "./oauth-clients.js";
 import { DELEGATE_SCOPE, type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
@@ -393,6 +399,14 @@ export async function decideDevice(
     !marked &&
     !(await consentCovers(config, user.id, client.id, [DELEGATE_SCOPE]))
   )
+    return consentStep;
+  // The mirror (ruling T19-R5): an allow with the mark of the built-in text,
+  // taken while `agents` is off and the config defines an app scope
+  // `delegate`. The date of the approve would say "built-in", and the poll
+  // here would then refuse the app scope. So the answer is the consent step
+  // again, as this instance shows it, with the app text and no field. The row
+  // stays pending and nothing is written. This path reads nothing more.
+  if (approved && marked && appDelegate(config) && row.scopes.includes(DELEGATE_SCOPE))
     return consentStep;
   // The consent first: a poll that sees `approved` then finds it.
   if (approved) await grantConsent(config, user.id, client.id, row.scopes, marked);
