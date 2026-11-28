@@ -366,3 +366,159 @@ describe("a delegation that stops after its insert (rulings T15-R7 and T15-R8 of
     },
   );
 });
+
+/**
+ * The two refusal branches of `standsAfterInsert` (review N1 of the fix lane). `dropOwn`: B
+ * is gone after the insert, so the call deletes the refresh rows of its own row, then the
+ * row. The parent end: the parent ended after the insert, so the call ends its own row with
+ * `endGrants`, then deletes its refresh rows. `setup` runs on the base storage just before the
+ * first call after the insert. Measured 2026-11-28 with no stop, red at an empty list first.
+ */
+const BRANCHES = {
+  dropOwn: {
+    kind: "other" as Kind,
+    after: [...MEASURED_AFTER.other, "delete:oauthToken", "delete:agentGrant"],
+    setup: async (w: Awaited<ReturnType<typeof treeWorld>>, orphan: { clientId: string }) => {
+      await w.h.storage.delete("oauthClient", [{ field: "id", op: "eq", value: orphan.clientId }]);
+    },
+  },
+  parentEnd: {
+    kind: "same" as Kind,
+    after: [...MEASURED_AFTER.same, "update:agentGrant", "delete:oauthToken"],
+    setup: async (w: Awaited<ReturnType<typeof treeWorld>>) => {
+      await w.h.storage.update("agentGrant", [{ field: "id", op: "eq", value: w.rootId }], {
+        endedAt: w.h.clock.now(),
+        endReason: "user",
+        endedBy: w.s.user.id,
+      });
+    },
+  },
+} as const;
+type Branch = keyof typeof BRANCHES;
+
+/** The child request of a branch, with `setup` before the first call after the insert. */
+async function branchRun(branch: Branch, at: number, kind: Kind = BRANCHES[branch].kind) {
+  const w = await treeWorld(kind);
+  const b = BRANCHES[branch];
+  const { res, after } = await stopped(w, {
+    at,
+    before: async (n) => {
+      if (n !== 1) return;
+      const [child] = await w.h.storage.findMany("agentGrant", [
+        { field: "parentId", op: "eq", value: w.rootId },
+      ]);
+      if (!child) throw new Error("no child row after the insert");
+      await b.setup(w, child);
+    },
+  });
+  const children = await w.h.storage.findMany("agentGrant", [
+    { field: "parentId", op: "eq", value: w.rootId },
+  ]);
+  const refresh = await Promise.all(children.map((c) => refreshOf(w.h, c.id)));
+  return { w, res, after, children, refresh: refresh.flat() };
+}
+
+/** The stop positions of each branch, and what each leaves: [at, grant row, its end, refresh rows]. */
+const BRANCH_STOPS: Record<Branch, [number, "row" | "none", "live" | "ended" | null, number][]> = {
+  dropOwn: [
+    // Before the delete of the refresh rows: the grant row and its refresh row stay.
+    [5, "row", "live", 1],
+    // Between the two deletes: the refresh row is gone, the grant row stays.
+    [6, "row", "live", 0],
+  ],
+  parentEnd: [
+    // Before the end of the own row: the row stays live, with its refresh row.
+    [4, "row", "live", 1],
+    // Between the end and the delete: the row is ended, and its refresh row stays.
+    [5, "row", "ended", 1],
+  ],
+};
+
+describe("a stop at each call of the two refusal branches after the insert (review N1)", () => {
+  it.each(Object.keys(BRANCHES) as Branch[])(
+    "the branch %s with no stop is the pinned list, and it refuses with no row left",
+    async (branch) => {
+      const { res, after, children, refresh } = await branchRun(branch, 0);
+      expect(after).toEqual(BRANCHES[branch].after);
+      expect([res.status, res.body]).toEqual([400, { error: "invalid_request" }]);
+      expect({
+        rows: children.length,
+        ended: children.every((c) => c.endedAt !== null),
+        refresh: refresh.length,
+      }).toEqual(
+        branch === "dropOwn"
+          ? { rows: 0, ended: true, refresh: 0 }
+          : { rows: 1, ended: true, refresh: 0 },
+      );
+    },
+  );
+
+  // [branch, the stop position, the call of the pinned list at it, what stays].
+  const cases: [Branch, number, string, string][] = [
+    [
+      "dropOwn",
+      5,
+      "delete:oauthToken",
+      "a stop before the delete of the refresh rows leaves the live grant row and its refresh row",
+    ],
+    [
+      "dropOwn",
+      6,
+      "delete:agentGrant",
+      "a stop between the two deletes of dropOwn leaves the live grant row and no refresh row",
+    ],
+    [
+      "parentEnd",
+      4,
+      "update:agentGrant",
+      "a stop at the end of the own row leaves the live grant row and its refresh row",
+    ],
+    [
+      "parentEnd",
+      5,
+      "delete:oauthToken",
+      "a stop at the delete after the end leaves the ended grant row and its refresh row",
+    ],
+  ];
+  it.each(cases)(
+    "%s at call %i (%s): %s, an error with no token, and no outside token maps to them",
+    async (branch, at, call) => {
+      const stop = BRANCH_STOPS[branch].find((s) => s[0] === at);
+      if (!stop) throw new Error("no such stop");
+      // The throw sits at the call of the pinned list.
+      expect(BRANCHES[branch].after[at - 1]).toBe(call);
+      const { w, res, children, refresh } = await branchRun(branch, at);
+      expect([res.status, res.body]).toEqual([500, { error: "internal" }]);
+      expect(JSON.stringify(res.body)).not.toMatch(/token|eyJ|or_/);
+      const [, row, end, refreshRows] = stop;
+      expect({
+        rows: children.length,
+        end: children[0] ? (children[0].endedAt === null ? "live" : "ended") : null,
+        refresh: refresh.length,
+      }).toEqual({ rows: row === "row" ? 1 : 0, end, refresh: refreshRows });
+      // Each refresh token outside the process maps to its own row, never to the new row's.
+      const own = await rowOfToken(w.h, w.u.refresh_token);
+      const rootOwn = await rowOfToken(w.h, w.root.refresh_token);
+      expect([own?.grantId, rootOwn?.grantId]).toEqual([null, w.rootId]);
+      for (const r of refresh) expect([own?.id, rootOwn?.id]).not.toContain(r.id);
+      // The reserve stays spent.
+      expect((await grantOf(w.h, w.rootId)).unitsLeft).toBe(99);
+    },
+  );
+
+  it.each(["other", "same"] as const)(
+    "the parent-end branch of a child (%s) stops the same way at the end and at the delete",
+    async (kind) => {
+      for (const [at, , end, refreshRows] of BRANCH_STOPS.parentEnd) {
+        const { res, children, refresh } = await branchRun("parentEnd", at, kind);
+        expect([at, res.body]).toEqual([at, { error: "internal" }]);
+        expect([
+          at,
+          children.length,
+          children[0]?.endedAt === null ? "live" : "ended",
+          refresh.length,
+        ]).toEqual([at, 1, end, refreshRows]);
+      }
+    },
+  );
+});
