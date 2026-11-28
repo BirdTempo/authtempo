@@ -151,6 +151,10 @@ export async function listGrants(
       // the built-in text, which the person did not approve. So a `delegate` with no
       // `delegateAt` does not show. The gap: the tokens of the client can still list
       // the name until the person approves the built-in text or revokes the client.
+      // The other direction (ruling T19-R5 of plan 14a): while `agents` is off and the
+      // config has an app scope `delegate`, a `delegate` with a date is the built-in
+      // consent, so it does not show. The gate is then the next consent page, with
+      // the app text. A token from before still lists the name until its family ends.
       scopes: consentScopes(config, c),
       createdAt: c.createdAt,
       refreshTokens: counts.get(c.clientId) ?? 0,

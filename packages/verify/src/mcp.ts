@@ -24,7 +24,10 @@ export interface McpCaller {
   /**
    * The token's subject: the user id for a public client, the pairwise
    * subject for a pairwise client (ruling 34 of plan 12e). Both sources
-   * answer this one value, so data that a server keys by it stays its own.
+   * answer this one value, so a server that moves between them keeps its
+   * data keys. It gives no separation from a client that made an agent
+   * grant for this client (plan 14a): that client got this token first and
+   * can act with it. For a root grant no claim names that client.
    */
   userId: string;
   clientId: string;

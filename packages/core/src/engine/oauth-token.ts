@@ -251,6 +251,10 @@ export function familyRevoked(
  * that the user gave. The capability of `delegate` is a grant for another
  * client, and its gate is the delegation (`consentGives` in
  * `agent-delegate.ts`). That gate reads the consent row and needs the date.
+ * The other direction (ruling T19-R5 of plan 14a): with `agents` off and an
+ * app scope `delegate`, a row with a date does not cover the app scope, and
+ * the gate is the next consent page. A refresh still serves the name, so a
+ * token from before holds the app scope until its family ends.
  */
 export function servedGrantScopes(
   config: ResolvedConfig,
