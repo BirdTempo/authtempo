@@ -18,7 +18,7 @@ Each idle OAuth client of the sweep costs 4 more queries, with `agents` on or of
 
 A form body of the routes can now hold 256 pairs, not 128, because the token route reads 19 fields.
 
-`GET /oauth/grants` and `api.oauth.grants` add the agent trees in `agents` and `agentsTruncated`, and the revoke takes `clientId` or `grantId`, exactly one. A revoke by `clientId` also ends each subtree that the client holds for the user below a root of another client: the revoke takes the refresh rows of those subtrees. The answer holds at most 200 agent grant nodes in all, the newest. When the user has more, `agentsTruncated` is true on each grant.
+`GET /oauth/grants` and `api.oauth.grants` add the agent trees in `agents` and `agentsTruncated`, and the revoke takes `clientId` or `grantId`, exactly one. A revoke by `clientId` also ends each subtree that the client holds for the user below a root of another client. The revoke takes the refresh rows of those subtrees. The answer holds at most 200 agent grant nodes in all, the newest. When the user has more, `agentsTruncated` is true on each grant.
 
 Breaking: `OAuthGrantSummary` has two new required fields, `agents` and `agentsTruncated`. Code that builds an `OAuthGrantSummary` value, such as a test double of `api.oauth.grants`, must add them.
 

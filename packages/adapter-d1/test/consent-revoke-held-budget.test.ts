@@ -76,6 +76,7 @@ async function seed(held: number) {
     userId: "u1",
     clientId: c,
     scopes: ["read"],
+    delegateAt: null,
     createdAt: NOW,
     updatedAt: NOW,
   });
