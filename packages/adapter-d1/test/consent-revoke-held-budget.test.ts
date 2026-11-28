@@ -162,10 +162,9 @@ describe("a consent revoke with held subtrees on D1 (ruling F-R2)", () => {
     const { c } = await seed(60);
     const lefts: number[] = [];
     for (let call = 0; call < 5; call++) {
-      const made = engine(countingD1(env.DB, 50).db).api.oauth?.revoke({
-        userId: "u1",
-        clientId: c,
-      });
+      const made = Promise.resolve(
+        engine(countingD1(env.DB, 50).db).api.oauth?.revoke({ userId: "u1", clientId: c }),
+      );
       const ok = await made.then(
         (r) => r?.ok === true,
         (e: unknown) => {
