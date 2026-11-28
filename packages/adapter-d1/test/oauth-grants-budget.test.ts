@@ -3,6 +3,7 @@ import { createAuth } from "@authtempo/core";
 import { TABLES } from "@authtempo/core/sql";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createD1Adapter, createD1Limiter } from "../src/index.js";
+import { countingD1 } from "./d1-counter.js";
 
 // The queries of GET /oauth/grants on the D1 binding (plan 14a Task 11, ruling T11-R1).
 // D1 Free allows 50 queries per invocation (D1 limits page updated 21 April 2026, read
@@ -15,7 +16,6 @@ import { createD1Adapter, createD1Limiter } from "../src/index.js";
 const BASE = "https://api.example.com";
 const APP_ORIGIN = "https://app.example.com";
 const BUDGET = 50;
-const RAW = Symbol("raw");
 const NOW = new Date("2026-11-28T00:00:00.000Z");
 
 /**
@@ -41,43 +41,7 @@ const MEASURED: [string, number, number][] = [
 ];
 
 /** A view of `db` that counts each statement, and each statement of a batch. Query `BUDGET + 1` throws. */
-function counting(db: D1Database) {
-  const count = { queries: 0 };
-  const tick = (n: number) => {
-    if (count.queries + n > BUDGET)
-      throw new Error("Too many API requests by single worker invocation.");
-    count.queries += n;
-  };
-  const wrap = (s: D1PreparedStatement): D1PreparedStatement =>
-    new Proxy(s, {
-      get(target, key) {
-        if (key === RAW) return target;
-        if (key === "bind") return (...values: unknown[]) => wrap(target.bind(...values));
-        if (key === "run" || key === "all" || key === "first" || key === "raw")
-          return (...args: unknown[]) => {
-            tick(1);
-            return (target[key] as (...a: unknown[]) => unknown).apply(target, args);
-          };
-        const value = Reflect.get(target, key);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-  const counted = new Proxy(db, {
-    get(target, key) {
-      if (key === "prepare") return (sql: string) => wrap(target.prepare(sql));
-      if (key === "batch")
-        return (statements: D1PreparedStatement[]) => {
-          tick(statements.length);
-          return target.batch(
-            statements.map((s) => (s as unknown as Record<symbol, D1PreparedStatement>)[RAW] ?? s),
-          );
-        };
-      const value = Reflect.get(target, key);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  return { db: counted as D1Database, count };
-}
+const counting = (db: D1Database) => countingD1(db, BUDGET);
 
 /** The engine on a counting view of the binding, with the D1 limiter on the same view. */
 function make(agents: boolean) {

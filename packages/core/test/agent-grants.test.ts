@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   AGENT_DELETE_PAGE,
   agentGrantId,
@@ -152,10 +152,17 @@ describe("childPath and agentGrantId", () => {
 });
 
 describe("endGrants", () => {
-  const root = grant("ag_R", null);
-  const a = grant("ag_A", root);
-  const b = grant("ag_B", root);
-  const a1 = grant("ag_A1", a);
+  // Fresh rows for each test: `grant` adds a child to its parent row (final review M-T4).
+  let root: AgentGrantRow;
+  let a: AgentGrantRow;
+  let b: AgentGrantRow;
+  let a1: AgentGrantRow;
+  beforeEach(() => {
+    root = grant("ag_R", null);
+    a = grant("ag_A", root);
+    b = grant("ag_B", root);
+    a1 = grant("ag_A1", a);
+  });
   const end = { reason: "user" as const, by: "u1", at };
   const ended = { endedAt: at, endReason: "user", endedBy: "u1", updatedAt: at };
 
@@ -217,13 +224,23 @@ describe("endGrants", () => {
 });
 
 describe("endTreesOf", () => {
-  const c1 = grant("ag_C1", null, { userId: "U", clientId: "cl_C" });
-  const c1x = grant("ag_C1X", c1, { clientId: "cl_F" });
-  const c2 = grant("ag_C2", null, { userId: "U", clientId: "cl_C" });
-  const d1 = grant("ag_D1", null, { userId: "U", clientId: "cl_D" });
-  const d1x = grant("ag_D1X", d1);
-  const v1 = grant("ag_V1", null, { userId: "V", clientId: "cl_C" });
-  const rows = [c1, c1x, c2, d1, d1x, v1];
+  // Fresh rows for each test (final review M-T4).
+  let c1: AgentGrantRow;
+  let c1x: AgentGrantRow;
+  let c2: AgentGrantRow;
+  let d1: AgentGrantRow;
+  let d1x: AgentGrantRow;
+  let v1: AgentGrantRow;
+  let rows: AgentGrantRow[];
+  beforeEach(() => {
+    c1 = grant("ag_C1", null, { userId: "U", clientId: "cl_C" });
+    c1x = grant("ag_C1X", c1, { clientId: "cl_F" });
+    c2 = grant("ag_C2", null, { userId: "U", clientId: "cl_C" });
+    d1 = grant("ag_D1", null, { userId: "U", clientId: "cl_D" });
+    d1x = grant("ag_D1X", d1);
+    v1 = grant("ag_V1", null, { userId: "V", clientId: "cl_C" });
+    rows = [c1, c1x, c2, d1, d1x, v1];
+  });
   const ended = { endedAt: at, endReason: "consent", endedBy: null, updatedAt: at };
 
   it("trees of a client: ends each row of the C trees, keeps the D trees", async () => {
@@ -400,7 +417,8 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
     const rows: AgentGrantRow[] = [];
     for (let i = 0; i < 120; i++) {
       const tag = String(i).padStart(3, "0");
-      const er = grant(`ag_E${tag}`, null, { clientId: "cl_E" });
+      // 2 users, 60 live roots each: inside the cap of 100 roots (final review I-T1).
+      const er = grant(`ag_E${tag}`, null, { clientId: "cl_E", userId: `u${i % 2}` });
       const es = grant(`ag_S${tag}`, er, { clientId: "cl_C" });
       rows.push(er, es);
       // A row of a third client below a subtree in a late page.
@@ -451,7 +469,9 @@ describe("endGrantsOfClient (rulings T10-R1, T10-R4, and T10-R6)", () => {
     // 121 live rows, about 28 subtrees a call: 5 calls, and each call ends rows.
     expect(counts.at(-1)).toBe(0);
     for (let i = 1; i < counts.length; i++) expect(counts[i] ?? 0).toBeLessThan(counts[i - 1] ?? 0);
-    // A row that an earlier call ended is never read again.
+    // A row that an earlier call ended is never read again. More than one call ran, so the loop
+    // below compares at least one pair (final review M-T4).
+    expect(readIds.length).toBeGreaterThan(1);
     for (let i = 1; i < readIds.length; i++) {
       const before = new Set(readIds.slice(0, i).flat());
       const again = (readIds[i] ?? []).filter((id) => before.has(id));

@@ -18,7 +18,7 @@ import { sweepClients, sweepExpired } from "../src/engine/sweep.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { randomBase64Url, sha256Hex } from "../src/primitives/crypto.js";
 import { decodeJws } from "../src/primitives/jwk.js";
-import { AGENT_CHILDREN_MAX, type AgentGrantRow } from "../src/schema.js";
+import { AGENT_CHILDREN_MAX, AGENT_ROOTS_MAX, type AgentGrantRow } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import { type StorageAdapter, StorageError } from "../src/storage/port.js";
 import { USER_CHILD_MODELS } from "../src/storage/sql.js";
@@ -339,7 +339,10 @@ async function grantOf(storage: StorageAdapter, id: string): Promise<AgentGrantR
  * A grant row below `parent`, as a delegation writes it: the path, the
  * depth, the root fields, and one more child on the parent. Then its
  * refresh row, as `writeRefresh` writes it. With `parent` null, a root of
- * `clientId` for `userId`.
+ * `clientId` for `userId`. It keeps the caps of the product (final review
+ * I-T1): it throws for a parent with `AGENT_CHILDREN_MAX` children and for a
+ * user with `AGENT_ROOTS_MAX` live roots under the consent of one client.
+ * The child count comes from the stored parent row, so it stays true.
  */
 async function seedGrant(
   storage: StorageAdapter,
@@ -355,7 +358,19 @@ async function seedGrant(
   },
 ): Promise<AgentGrantRow> {
   const id = agentGrantId(now);
-  const { parent } = at;
+  const parent = at.parent === null ? null : await grantOf(storage, at.parent.id);
+  if (parent !== null && parent.children >= AGENT_CHILDREN_MAX)
+    throw new Error(`seedGrant: ${parent.id} has ${AGENT_CHILDREN_MAX} children`);
+  if (parent === null) {
+    const roots = await storage.findMany("agentGrant", [
+      { field: "userId", op: "eq", value: at.userId },
+      { field: "rootClientId", op: "eq", value: at.consent ?? at.clientId },
+      { field: "depth", op: "eq", value: 1 },
+      { field: "endedAt", op: "eq", value: null },
+    ]);
+    if (roots.length >= AGENT_ROOTS_MAX)
+      throw new Error(`seedGrant: ${at.userId} has ${AGENT_ROOTS_MAX} live roots`);
+  }
   const row: AgentGrantRow = {
     id,
     rootId: parent?.rootId ?? id,
@@ -386,6 +401,7 @@ async function seedGrant(
     await storage.update("agentGrant", [{ field: "id", op: "eq", value: parent.id }], {
       children: parent.children + 1,
     });
+  if (at.parent !== null) at.parent.children = (parent?.children ?? 0) + 1;
   if (at.refresh === false) return row;
   const token = randomBase64Url(32);
   await storage.create("oauthToken", {
@@ -1589,17 +1605,23 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
   it("T10-R6: the sweep ends the held subtrees of an idle client over several sweeps, then deletes the client", async () => {
     const s = await scene({}, false);
     const b = await registered(s.h);
-    const dRoot = await seedGrant(s.h.storage, s.h.clock.now(), {
-      parent: null,
-      userId: s.u.user.id,
-      clientId: s.d.id,
-      refresh: false,
-    });
+    // 30 held subtrees below 2 roots of D, 15 each: inside the cap of 20 children (I-T1).
+    const dRoots: AgentGrantRow[] = [];
+    for (let r = 0; r < 2; r++)
+      dRoots.push(
+        await seedGrant(s.h.storage, s.h.clock.now(), {
+          parent: null,
+          userId: s.u.user.id,
+          clientId: s.d.id,
+          refresh: false,
+        }),
+      );
+    const dRoot = dRoots[0] as AgentGrantRow;
     let third: AgentGrantRow | null = null;
     for (let i = 0; i < 30; i++) {
       s.h.clock.advance(1);
       const held = await seedGrant(s.h.storage, s.h.clock.now(), {
-        parent: dRoot,
+        parent: dRoots[i % 2] as AgentGrantRow,
         userId: s.u.user.id,
         clientId: b,
         refresh: false,
@@ -1973,16 +1995,19 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
   it("three calls finish a client of more rows than one call can delete, and each call removes rows", async () => {
     const h = await world();
     const c = await clientOf(h, "Mail app");
-    const u = await signedIn(h);
     const now = h.clock.now();
-    // 300 one-row trees of C, as delegations write them.
-    for (let i = 0; i < 300; i++)
-      await seedGrant(h.storage, now, {
-        parent: null,
-        userId: u.user.id,
-        clientId: c.id,
-        refresh: false,
-      });
+    // 300 one-row trees of C, as delegations write them: 100 live roots for each of 3 users,
+    // the cap of one user under one consent (final review I-T1).
+    for (const email of ["ada@example.com", "bob@example.com", "cy@example.com"]) {
+      const u = await signedIn(h, email);
+      for (let i = 0; i < 100; i++)
+        await seedGrant(h.storage, now, {
+          parent: null,
+          userId: u.user.id,
+          clientId: c.id,
+          refresh: false,
+        });
+    }
     const left = async () =>
       (await h.storage.findMany("agentGrant", [{ field: "rootClientId", op: "eq", value: c.id }]))
         .length;
@@ -2029,19 +2054,24 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     const c = await clientOf(h, "Mail app");
     const d = await clientOf(h, "Files app");
     const u = await signedIn(h);
-    const dRoot = await seedGrant(h.storage, h.clock.now(), {
-      parent: null,
-      userId: u.user.id,
-      clientId: d.id,
-      refresh: false,
-    });
-    // 120 subtrees of C below the D root, in the order of their ids, and a row of a third
-    // client below the 111th, so it sits in the third page of the held read.
+    // 120 subtrees of C below 6 roots of D, 20 each (the cap, final review I-T1), and a row of a
+    // third client below the 111th, so it sits in the third page of the held read.
+    const dRoots: AgentGrantRow[] = [];
+    for (let r = 0; r < 6; r++)
+      dRoots.push(
+        await seedGrant(h.storage, h.clock.now(), {
+          parent: null,
+          userId: u.user.id,
+          clientId: d.id,
+          refresh: false,
+        }),
+      );
+    const dRoot = dRoots[0] as AgentGrantRow;
     let late: AgentGrantRow | null = null;
     for (let i = 0; i < 120; i++) {
       h.clock.advance(1);
       const held = await seedGrant(h.storage, h.clock.now(), {
-        parent: dRoot,
+        parent: dRoots[Math.floor(i / 20)] as AgentGrantRow,
         userId: u.user.id,
         clientId: c.id,
         refresh: false,
@@ -2577,9 +2607,11 @@ describe("a client of a metadata document can come back with the same id (CR20)"
     // A root that the url client gives to C, an ended row, and a subtree of url below the D root.
     await seedGrant(s.h.storage, now, { parent: null, userId, clientId: s.c.id, consent: url });
     const ended = await seedGrant(s.h.storage, now, { parent: null, userId, clientId: url });
+    // An end of the user, as `revokeAgentGrant` writes it: `endedBy` is the user id (M-T1).
     await s.h.storage.update("agentGrant", [{ field: "id", op: "eq", value: ended.id }], {
       endedAt: now,
       endReason: "user",
+      endedBy: userId,
     });
     const dRoot = await grantOf(s.h.storage, gidOf((s.g as Grants).dRoot));
     await seedGrant(s.h.storage, now, { parent: dRoot, userId, clientId: url });

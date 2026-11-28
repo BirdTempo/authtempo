@@ -3,6 +3,7 @@ import { createAuth } from "@authtempo/core";
 import { TABLES } from "@authtempo/core/sql";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createD1Adapter } from "../src/index.js";
+import { countingD1 } from "./d1-counter.js";
 
 // The queries of the agent grant step of the sweep on D1 (plan 14a Task 13, finding M3 of the
 // review). D1 Free allows 50 queries per invocation (D1 limits page updated 21 April 2026,
@@ -11,49 +12,11 @@ import { createD1Adapter } from "../src/index.js";
 // refuses query 51, as D1 Free does. The file holds no user delete pin.
 
 const BASE = "https://api.example.com";
-const RAW = Symbol("raw");
 const DAY = 86_400_000;
 const NOW = new Date("2026-11-27T00:00:00.000Z");
 
 /** A view of `db` that counts each statement and keeps its SQL. Query 51 throws. */
-function counting(db: D1Database) {
-  const count = { queries: 0, sql: [] as string[] };
-  const tick = (sql: string[]) => {
-    if (count.queries + sql.length > 50)
-      throw new Error("Too many API requests by single worker invocation.");
-    count.queries += sql.length;
-    count.sql.push(...sql);
-  };
-  const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement =>
-    new Proxy(s, {
-      get(target, key) {
-        if (key === RAW) return target;
-        if (key === "bind") return (...values: unknown[]) => wrap(target.bind(...values), sql);
-        if (key === "run" || key === "all" || key === "first" || key === "raw")
-          return (...args: unknown[]) => {
-            tick([sql]);
-            return (target[key] as (...a: unknown[]) => unknown).apply(target, args);
-          };
-        const value = Reflect.get(target, key);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
-  const counted = new Proxy(db, {
-    get(target, key) {
-      if (key === "prepare") return (sql: string) => wrap(target.prepare(sql), sql);
-      if (key === "batch")
-        return (statements: D1PreparedStatement[]) => {
-          tick(statements.map(() => "(batch)"));
-          return target.batch(
-            statements.map((s) => (s as unknown as Record<symbol, D1PreparedStatement>)[RAW] ?? s),
-          );
-        };
-      const value = Reflect.get(target, key);
-      return typeof value === "function" ? value.bind(target) : value;
-    },
-  });
-  return { db: counted as D1Database, count };
-}
+const counting = (db: D1Database) => countingD1(db, 50);
 
 function engine(db: D1Database, agents: boolean) {
   return createAuth({
@@ -137,6 +100,8 @@ async function seedTree(id: string) {
 }
 
 /** The queries of each sweep, the live held rows after it, and the clients it deleted, for the idle client of 80 held subtrees. */
+// Measured again 2026-11-28 on a state that the product can reach: 4 roots of a real client,
+// 20 held children each, true counters (final review I-T2). The counts did not change.
 const MEASURED_HELD: [number, number, number][] = [
   [23, 80, 0],
   [19, 80, 0],
@@ -186,20 +151,25 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     // (the shares of the links and the outbox), and the steps before it take 19. So after its
     // reads no room for the end is left: the step keeps the client (1 update), and no grant
     // changes. After 90 days its grants have run out, and the plain delete takes it.
-    const made = await engine(env.DB, true).api.oauth?.clients.create({
-      name: "Idle agent",
-      authMethod: "none",
-      redirectUris: ["https://client.example.com/cb"],
-    });
-    if (!made?.ok) throw new Error("the client create failed");
-    const id = made.value.client.id;
+    const create = async (name: string) => {
+      const made = await engine(env.DB, true).api.oauth?.clients.create({
+        name,
+        authMethod: "none",
+        redirectUris: ["https://client.example.com/cb"],
+      });
+      if (!made?.ok) throw new Error("the client create failed");
+      return made.value.client.id;
+    };
+    const id = await create("Idle agent");
+    // The root client D is a real client row that a request saw now (final review I-T2).
+    const rootClient = await create("Files app");
     const store = createD1Adapter(env.DB);
     // A client of the register route: the sweep keeps each client of kind `api`.
     await store.update("oauthClient", [{ field: "id", op: "eq", value: id }], {
       kind: "registered",
       lastSeenAt: new Date(NOW.getTime() - 91 * DAY),
     });
-    const grant = (gid: string, parent: string | null, clientId: string) =>
+    const grant = (gid: string, parent: string | null, clientId: string, children = 0) =>
       store.create("agentGrant", {
         id: gid,
         rootId: parent ?? gid,
@@ -208,7 +178,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
         depth: parent === null ? 1 : 2,
         userId: "u1",
         clientId,
-        rootClientId: "cl_D",
+        rootClientId: rootClient,
         agentName: "sorter",
         purpose: "sort mail",
         scopes: ["read"],
@@ -221,12 +191,17 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
         unitsTotal: null,
         unitsLeft: null,
         perMinute: null,
-        children: 0,
+        children,
         createdAt: NOW,
         updatedAt: NOW,
       });
-    await grant("ag_D", null, "cl_D");
-    for (let i = 0; i < 80; i++) await grant(`ag_H${String(i).padStart(3, "0")}`, "ag_D", id);
+    // 4 roots of D, each with the cap of 20 children, all held by the idle client, with true
+    // counters (final review I-T2).
+    for (let r = 0; r < 4; r++) {
+      await grant(`ag_D${r}`, null, rootClient, 20);
+      for (let i = 0; i < 20; i++)
+        await grant(`ag_H${r}${String(i).padStart(2, "0")}`, `ag_D${r}`, id);
+    }
     const live = async () =>
       (
         await env.DB.prepare(
