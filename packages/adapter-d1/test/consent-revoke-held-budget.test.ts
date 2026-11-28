@@ -145,24 +145,34 @@ describe("a consent revoke with held subtrees on D1 (ruling F-R2)", () => {
     expect(counts).toEqual(MEASURED);
   });
 
-  it("a revoke with more held subtrees than one call can end keeps the consent, and a retry ends the rest", async () => {
-    // 60 held tops: the first runs end the most that fit, and the call stops in the loop.
+  it("a revoke with more held subtrees than one call can end keeps the consent, and each retry ends more until one ends the rest", async () => {
+    // 60 held tops: each call ends the tops that fit, both runs of each (review N3), and
+    // stops in the loop. The consent stays until the call that ends the last tops.
     const { c } = await seed(60);
-    await expect(
-      engine(countingD1(env.DB, 50).db).api.oauth?.revoke({ userId: "u1", clientId: c }),
-    ).rejects.toThrow("Too many API requests");
-    const consent = await env.DB.prepare("SELECT count(*) AS n FROM ta_oauth_consent").first<{
-      n: number;
-    }>();
-    expect(consent?.n).toBe(1);
-    const left = await liveHeld(c);
-    expect(left).toBeGreaterThan(0);
-    expect(left).toBeLessThan(60);
-    const again = await engine(countingD1(env.DB, 50).db).api.oauth?.revoke({
-      userId: "u1",
-      clientId: c,
-    });
-    expect(again?.ok).toBe(true);
-    expect(await liveHeld(c)).toBe(0);
+    const lefts: number[] = [];
+    for (let call = 0; call < 5; call++) {
+      const made = engine(countingD1(env.DB, 50).db).api.oauth?.revoke({
+        userId: "u1",
+        clientId: c,
+      });
+      const ok = await made.then(
+        (r) => r?.ok === true,
+        (e: unknown) => {
+          expect(String(e)).toContain("Too many API requests");
+          return false;
+        },
+      );
+      lefts.push(await liveHeld(c));
+      if (ok) break;
+      const consent = await env.DB.prepare(
+        "SELECT count(*) AS n FROM ta_oauth_consent WHERE client_id = ?",
+      )
+        .bind(c)
+        .first<{ n: number }>();
+      expect(consent?.n).toBe(1);
+    }
+    // Measured on the binding 2026-11-28: each stopped call ends 24 tops with both runs, and
+    // the third call ends the last 12 and the consent.
+    expect(lefts).toEqual([36, 12, 0]);
   });
 });

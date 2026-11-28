@@ -356,7 +356,10 @@ describe("sweepExpired", () => {
       // delete, 7 in all. So 2 go in each sweep, and the deletable one in sweep 51.
       // Review N2 (2026-11-28): the end after the delete keeps room for one top, 9 in all. So 1
       // goes in each sweep, and the deletable one in sweep 102.
-      expect([counts.length, counts.reduce((a, b) => a + b, 0)]).toEqual([102, 1]);
+      // Review N5 (2026-11-28): a kept client reserves its 3 calls only, and the 7 more of a
+      // client that goes are checked before its grant reads. So 4 go in each sweep again, and
+      // the deletable one in sweep 27 (measured on the memory store).
+      expect([counts.length, counts.reduce((a, b) => a + b, 0)]).toEqual([27, 1]);
       const left = await storage.findMany("oauthClient", []);
       expect(left.map((r) => r.id).sort()).toEqual(kept);
       // A kept client counts as seen by the sweep.

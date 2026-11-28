@@ -472,6 +472,8 @@ describe("the logouts of the operator acts and the sweep on D1 with a cap of 50 
     // links get 9 rows a sweep and go out by sweep 28, and the last idle client goes at sweep 30.
     // The margin moves from 30 to 35 with it. Final review I1 (run of 2026-11-28): an idle
     // client keeps 7 calls, the end after its plain delete too, so the last one goes at sweep 31.
+    // Reviews N2 and N5 (run of 2026-11-28): a client that goes checks 3 calls and then 7, and
+    // sends 9 at most. The last one still goes at sweep 31.
     expect(sweeps.length).toBe(31);
     expect(sweeps.length).toBeLessThanOrEqual(35);
     const sent = posts.map((p) => `${p.aud}:${p.sid}`);

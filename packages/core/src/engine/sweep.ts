@@ -185,20 +185,22 @@ export const RECHECK_SHARE = 7;
  * - kept: 1 consent read, 1 token read, and 1 `keep` update. So 3 at most;
  * - not kept: the 2 reads, then 2 reads at most of a live grant row, by
  *   `clientId` and then by `rootClientId`;
- * - no live grant row: 1 delete of the client row. So 5 (3 before);
- * - a grant row: the 4 reads; 1 update of the trees of the client; the held
- *   loop, 1 for each read (the last one empty) and 1 for each held top; in
- *   one transaction the delete (1, RETURNING) and the update of the trees
- *   again with its undo read (2); after the commit the second run (R18), 1
- *   update and 1 held read. So 11 with no held row, and 11 + R + T for R
- *   held reads with rows and T held tops;
- * - a held loop that does not fit: the 4 reads, the update, the loop, and 1
- *   `keep` when the loop made no progress.
- * So the step reserves 5 for each client, and for a client with a grant row
- * 1 + `FIXED_END_CALLS` + 1 more before its loop: the step stays at or under
- * `limit` in each case. The held loop gets `limit` - (calls before) - 4 - 7
- * calls: 1 read for each page and 1 for each top. With a limit of 50 and 1
- * call before, one sweep ends a client of 36 held subtrees. A whole D1 sweep
+ * - no live grant row: 1 delete of the client row, and after a delete that
+ *   removed it the second run (`AGAIN_CALLS`: 1 update and a held read with
+ *   room for one top). So 9 at most (3 before);
+ * - a grant row: the 4 reads; 1 guard read; 1 update of the trees of the
+ *   client; the held loop, 1 for each read (the last one empty) and 2 for
+ *   each held top; in one transaction the delete (1, RETURNING) and the update
+ *   of the trees again with its undo read (2); after the commit the second
+ *   run. So 14 at most with no held row;
+ * - a held loop that does not fit: the 4 reads, the guard read, the update,
+ *   the loop, and 1 `keep` when the loop made no progress.
+ * So the step checks 3 at the start of each client, and 7 more before the
+ * grant reads (`GONE_CALLS`, review N5). A client with a grant row checks
+ * 1 + 1 + `FIXED_END_CALLS` + 1 more before its loop: the step stays at or
+ * under `limit` in each case. The held loop gets `limit` - (calls before) -
+ * 4 - 10 calls. With a limit of 50 and 1 call before, one sweep ends and
+ * deletes a client of 16 held subtrees. A whole D1 sweep
  * gives this step 50 - 24 = 26 calls, and the steps before take 19 (measured
  * 2026-11-27, adapter-d1 agent-sweep-budget): no room is left for the end,
  * so a whole D1 sweep keeps each idle client with a live grant.
@@ -217,11 +219,13 @@ const CLIENT_CALLS = 3;
 const AGAIN_CALLS = 4;
 
 /**
- * The calls of one idle client with no live grant row: the 2 reads of a live grant, and after a
- * plain delete that removed the row, the second run (final review I1, review N2). So 9, with
- * `agents` on or off (T10-R5).
+ * The calls of an idle client that is not kept, after the consent read and the token read: the
+ * 2 reads of a live grant, the delete, and after a plain delete that removed the row, the second
+ * run (final review I1, review N2). So 7, with `agents` on or off (T10-R5). The step checks
+ * them before the grant reads, not at the start of each client: a kept client sends only its
+ * `CLIENT_CALLS` (review N5).
  */
-const CLIENT_STEP_CALLS = CLIENT_CALLS + 2 + AGAIN_CALLS;
+const GONE_CALLS = 2 + 1 + AGAIN_CALLS;
 
 /** The D1 calls of the end after the held loop: the delete and the update in one transaction (3), and the second run. */
 const FIXED_END_CALLS = 3 + AGAIN_CALLS;
@@ -262,9 +266,8 @@ export async function sweepClients(
   limit: number,
 ): Promise<number> {
   const before = new Date(now.getTime() - CLIENT_IDLE_MS);
-  const calls = CLIENT_STEP_CALLS;
   let n = 0;
-  if (meter.used + 1 + calls > limit) return 0;
+  if (meter.used + 1 + CLIENT_CALLS > limit) return 0;
   const idle = await storage.findMany(
     "oauthClient",
     [
@@ -276,8 +279,8 @@ export async function sweepClients(
   meter.step(1);
   for (const c of idle) {
     // A client that does not fit waits for the next sweep, with the rest.
-    if (meter.used + calls > limit) break;
-    meter.step(calls);
+    if (meter.used + CLIENT_CALLS > limit) break;
+    meter.step(2);
     const kept =
       (await storage.findOne("oauthConsent", [{ field: "clientId", op: "eq", value: c.id }])) ??
       (await storage.findOne("oauthToken", [{ field: "clientId", op: "eq", value: c.id }]));
@@ -295,9 +298,13 @@ export async function sweepClients(
         { lastSeenAt: now },
       );
     if (kept) {
+      meter.step(1);
       await keep();
       continue;
     }
+    // With no room for the rest of a client that goes, it stays idle for the next sweep.
+    if (meter.used + GONE_CALLS > limit) break;
+    meter.step(2);
     const guard: Where<"oauthClient">[] = [
       { field: "id", op: "eq", value: c.id },
       { field: "lastSeenAt", op: "lt", value: before },
@@ -335,10 +342,11 @@ export async function sweepClients(
       });
     };
     if (!holds) {
+      meter.step(1 + AGAIN_CALLS);
       const gone = await storage.delete("oauthClient", guard);
       n += gone;
       // A delegation can commit a grant for this client between the reads and the delete
-      // (final review I1). The 2 calls are in `CLIENT_STEP_CALLS`.
+      // (final review I1). Its calls are in `GONE_CALLS`.
       if (gone > 0) await again();
       continue;
     }
@@ -349,6 +357,7 @@ export async function sweepClients(
     // The meter is always a finite number (review N4: `meterOf` drops a counter that answers
     // no count), so this check needs no NaN case.
     if (room < 1) {
+      meter.step(1);
       await keep();
       continue;
     }
