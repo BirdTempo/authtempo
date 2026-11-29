@@ -90,7 +90,7 @@ Each event has these fields too:
 | Event | Level | Fields | When |
 | --- | --- | --- | --- |
 | `limit.hit` | warn | `family: enum` | A limiter refuses a call. The event holds the family, never the key. |
-| `sweep` | info | `verificationExpired: count`, `verificationConsumed: count`, `invitations: count`, `sessions: count`, `pendingSessions: count`, `apiTokens: count`, `organizationTokens: count`, `trustedDevices: count`, `jwks: count`, `oauthTokens: count`, `oauthClients: count`, `totpSetups: count`, `limits: count`, `oauthDevices: count`, `oauthSessionLinks: count`, `oauthLogouts: count`, `oauthClientSecrets: count`, `ssoDomains: count`, `ssoPendingDomains: count`, `scimTokens: count`, `ssoSetupRows: count`, `ssoExpiryNotices: count`, `organizationRows: count`, `anonymousUsers: count`, `agentGrants: count`, `agentGrantsLeft: flag`, `durationMs: durationMs` | `api.sweepExpired()` ends. Each count is a key of its answer. |
+| `sweep` | info | `verificationExpired: count`, `verificationConsumed: count`, `invitations: count`, `sessions: count`, `pendingSessions: count`, `apiTokens: count`, `organizationTokens: count`, `trustedDevices: count`, `jwks: count`, `oauthTokens: count`, `oauthClients: count`, `totpSetups: count`, `limits: count`, `oauthDevices: count`, `oauthSessionLinks: count`, `oauthLogouts: count`, `oauthClientSecrets: count`, `ssoDomains: count`, `ssoPendingDomains: count`, `scimTokens: count`, `ssoSetupRows: count`, `ssoExpiryNotices: count`, `organizationRows: count`, `anonymousUsers: count`, `agentGrants: count`, `agentGrantsLeft: flag`, `goneUserGrants: count`, `goneUserGrantsLeft: flag`, `durationMs: durationMs` | `api.sweepExpired()` ends. Each count is a key of its answer. |
 | `observe.dropped` | warn | `buffer_full: count`, `sink_timeout: count`, `sink_threw: count` | The first event of a batch after a loss. Each count is the events lost since the last batch. |
 
 ### The fault events
@@ -177,6 +177,7 @@ Each event has these fields too:
 | `sweep.anonymous_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep anonymous step stopped` |
 | `sweep.sso_expiry_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep sso expiry step stopped` |
 | `sweep.agent_grants_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep agent grants step stopped` |
+| `sweep.gone_user_grants_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep gone user grants step stopped` |
 | `anonymous.cleanup_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: the anonymous upgrade cleanup failed` |
 | `sso.guard_refused` | error | `step: enum` | `authtempo: sso guard refused` |
 | `sso.failed` | error | `connectionId: id`, `organizationId?: id`, `step: enum` | `authtempo: sso failed` |

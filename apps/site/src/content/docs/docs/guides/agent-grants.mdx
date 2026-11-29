@@ -184,7 +184,8 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - A party can hold a copy of a key-bound refresh token and not its key. It can still end the grant and each grant below it at `POST /auth/oauth/revoke`. It can never use the grant: the refresh route refuses the copy.
 - Each end of a user grant ends the agent trees of that grant. These ends are a consent revoke, a ban, a SCIM deactivate, and a password reset or change.
 - A reuse of a refresh token, a revoke of the platform role, and an end of the sessions by an operator end the trees too.
-- A delete of the user and a delete of the client end the trees too.
+- A delete of the client ends the trees too.
+- A delete of the user keeps the grant rows, so the delete fits the 50 queries of D1 Free. No route accepts such a grant: the user row and the refresh rows are gone. The sweep deletes the rows (`goneUserGrants`).
 - These ends run also while `agents` is off. So a grant does not work again when `agents` goes on.
 - The idle client sweep keeps a client that holds a live grant, until no grant of that client is live.
 
@@ -197,7 +198,8 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
   - The step read a full page of 100 rows, so more rows can wait.
   - A storage fault stopped the step. The sweep writes `sweep.agent_grants_stopped`. Read the fault when the event comes again.
 - A sweep that always uses its whole budget never starts the step. Run the sweep more often, or raise `callBudget`.
-- With `agents` off, the sweep removes no grant row.
+- With `agents` off, the sweep removes no old grant row.
+- The sweep deletes the grant rows of a deleted user, with their refresh rows, with `agents` on or off. A cursor walks the grant rows by user id, 100 rows in each sweep. So with R grant rows, the rows of a deleted user go within at most R / 100 + 1 sweeps that run the step. `goneUserGrantsLeft` is true while the round goes on, and while the step did not start or a storage fault stopped it. The fault writes `sweep.gone_user_grants_stopped`.
 
 [Delete expired rows](/docs/guides/sweep/) lists each step of the sweep.
 

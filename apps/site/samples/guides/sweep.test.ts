@@ -15,6 +15,8 @@ describe("delete expired rows", () => {
       "agentGrantsLeft",
       "anonymousUsers",
       "apiTokens",
+      "goneUserGrants",
+      "goneUserGrantsLeft",
       "invitations",
       "jwks",
       "limits",
