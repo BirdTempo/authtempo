@@ -1240,7 +1240,11 @@ describe("the D1 queries of one record", () => {
   // The activation of the pending identity (2) came in by ruling 24, so the
   // Google count went from 12 to 14. Measured on 2026-11-05 at 10:54 CST
   // on the owner's Mac Studio, load 3.3.
-  const PINS = { password: 13, google: 14, repair: 16, verified: 7 };
+  // Ruling I1A-R4 of plan 14a (measured 2026-11-29 on the binding): a new user reads the old
+  // agent grants of its id first, 1 query: 13, 14, and 7 became 14, 15, and 8. A repair writes
+  // no user row, so it stays 16. A re-import of a deleted user with a grant row left for the
+  // sweep sends the 2 deletes more: `again`.
+  const PINS = { password: 14, google: 15, repair: 16, verified: 8, again: 10 };
 
   it("sends the pinned count for a new unverified user with a password", async () => {
     const { db, count } = counting(env.DB);
@@ -1287,5 +1291,52 @@ describe("the D1 queries of one record", () => {
     );
     expect(r.created.password).toBe(1);
     expect(count.queries).toBe(PINS.verified);
+  });
+
+  it("sends 2 queries more for a re-import of a deleted user whose grant row waits for the sweep", async () => {
+    const record = () => [user("he", { password: { hash: BCRYPT } })];
+    await importUsers(createD1Adapter(env.DB), listSource(record()), { formats: ["bcrypt"] });
+    const store = createD1Adapter(env.DB);
+    const [made] = await store.findMany("user", [
+      { field: "email", op: "eq", value: "he@example.com" },
+    ]);
+    if (!made) throw new Error("no user");
+    const at = new Date();
+    await store.create("agentGrant", {
+      id: "ag_he",
+      rootId: "ag_he",
+      parentId: null,
+      path: "ag_he/",
+      depth: 1,
+      userId: made.id,
+      clientId: "cl_C",
+      rootClientId: "cl_C",
+      agentName: "sorter",
+      purpose: "sort mail",
+      scopes: ["read"],
+      resource: `${BASE}/mcp`,
+      expiresAt: new Date(at.getTime() + 3_600_000),
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: 0,
+      createdAt: at,
+      updatedAt: at,
+    });
+    // The account delete took the user row and kept the grant row (ruling O-R7).
+    await env.DB.prepare("DELETE FROM ta_password WHERE user_id = ?").bind(made.id).run();
+    await env.DB.prepare("DELETE FROM ta_identity WHERE user_id = ?").bind(made.id).run();
+    await env.DB.prepare("DELETE FROM ta_user WHERE id = ?").bind(made.id).run();
+    const { db, count } = counting(env.DB);
+    const r = await importUsers(createD1Adapter(db), listSource(record()), { formats: ["bcrypt"] });
+    expect(r.created.user).toBe(1);
+    expect(count.queries).toBe(PINS.again);
+    expect(await store.findMany("agentGrant", [{ field: "id", op: "eq", value: "ag_he" }])).toEqual(
+      [],
+    );
   });
 });
