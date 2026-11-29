@@ -151,14 +151,24 @@ const MEASURED_HELD: [number, number, number][] = [
 ];
 
 /** The queries, the queries of the step, the count, and the flag of each sweep of the gone users case. */
+// Ruling I1A-R1 (2026-11-29): the page is 1000 rows, was 100. The calls do not change.
 const MEASURED_GONE: [number, number, number, boolean][] = [
-  [25, 6, 100, true],
+  [25, 6, 1000, true],
   [25, 6, 1, false],
   [21, 2, 0, false],
 ];
 
-/** A live grant row of the user `userId`, whose user row an account delete took. */
-async function goneGrant(id: string, userId: string) {
+/**
+ * The JSON bytes of a page of 1000 rows with the longest texts, and the rows that D1 read.
+ * Measured 2026-11-29 on the binding: 792 001 bytes and 1000 rows read.
+ */
+const MEASURED_PAGE = [792_001, 1000];
+
+/**
+ * A live grant row of the user `userId`, whose user row an account delete took. With `long`, the
+ * agent name and the purpose have their most characters (80 and 200), for the result size.
+ */
+async function goneGrant(id: string, userId: string, long = false) {
   await createD1Adapter(env.DB).create("agentGrant", {
     id,
     rootId: id,
@@ -168,8 +178,8 @@ async function goneGrant(id: string, userId: string) {
     userId,
     clientId: "cl_C",
     rootClientId: "cl_C",
-    agentName: "sorter",
-    purpose: "sort mail",
+    agentName: long ? "n".repeat(80) : "sorter",
+    purpose: long ? "p".repeat(200) : "sort mail",
     scopes: ["read"],
     resource: `${BASE}/mcp`,
     expiresAt: new Date(NOW.getTime() + DAY),
@@ -348,17 +358,26 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
 
   // The core guard trusts `GONE_USER_CALLS` (6, engine/sweep.ts), which core does not export.
   it("O-R7: a full page of gone users sends 6 queries, and the next sweeps take the rest", async () => {
-    // 101 users that an account delete took, each with one grant row, and one refresh row that a
-    // delegation wrote after the delete. No user row stands, and no cursor row exists yet.
-    for (let i = 0; i <= 100; i++) {
-      const id = `ag_g${String(i).padStart(3, "0")}`;
-      await goneGrant(id, `ug${String(i).padStart(3, "0")}`);
-    }
+    // 1001 users that an account delete took, each with one grant row, and one refresh row that
+    // a delegation wrote after the delete. No user row stands, and no cursor row exists yet. A
+    // page is 1000 rows (`GONE_USER_PAGE`, ruling I1A-R1). Each user id has 64 characters, the
+    // MySQL width, so the ids of a page make one list. Each row has the longest agent name and
+    // purpose.
+    const userOf = (i: number) => `ug${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    for (let i = 0; i <= 1000; i++)
+      await goneGrant(`ag_g${String(i).padStart(4, "0")}`, userOf(i), true);
+    // The result of one page, read as the step reads it: its JSON bytes and its rows read.
+    const page = await env.DB.prepare(
+      "SELECT * FROM ta_agent_grant WHERE user_id > ? ORDER BY user_id ASC, id ASC LIMIT ?",
+    )
+      .bind("", 1000)
+      .all();
+    expect([JSON.stringify(page.results).length, page.meta.rows_read]).toEqual(MEASURED_PAGE);
     await createD1Adapter(env.DB).create("oauthToken", {
       id: "rt_g000",
       tokenHash: "r-g000",
       familyId: "f-g000",
-      userId: "ug000",
+      userId: userOf(0),
       clientId: "cl_C",
       scopes: ["offline_access"],
       resource: `${BASE}/mcp`,
@@ -366,7 +385,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       usedAt: null,
       parentId: null,
       dpopJkt: null,
-      grantId: "ag_g000",
+      grantId: "ag_g0000",
       createdAt: NOW,
       updatedAt: NOW,
     });

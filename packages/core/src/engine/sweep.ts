@@ -3,9 +3,9 @@ import type { Observer } from "../observe/observer.js";
 import { sha256Hex } from "../primitives/crypto.js";
 import { RETIRED_KEY_MS } from "../primitives/jwk.js";
 import { AGENT_GRANT_KEEP_DAYS, type VerificationRow } from "../schema.js";
-import { findManyList, listCalls, listChunks } from "../storage/batch.js";
+import { listChunks } from "../storage/batch.js";
 import { type Meter, meterOf } from "../storage/meter.js";
-import type { StorageAdapter, Where } from "../storage/port.js";
+import { type StorageAdapter, StorageError, type Where } from "../storage/port.js";
 import { endHeldOf, endTreesOfClient } from "./agent-grants.js";
 import { ANONYMOUS_PAGE_CALLS, sweepAnonymous } from "./anonymous.js";
 import { deliverDueLogouts } from "./oauth-logout.js";
@@ -109,9 +109,11 @@ export interface SweepResult {
    */
   goneUserGrants: number;
   /**
-   * True when grants of deleted users can still wait: the step did not start because its calls
-   * did not fit, a storage fault stopped it, or it read a full page, so the round over the
-   * grant rows goes on at the next sweep. Then run the sweep again.
+   * Ruling I1A-R2: `goneUserGrantsLeft` is true while a round of the cursor over the grant rows
+   * is open. It is also true when the step did not run or a storage error stopped it. It is
+   * false at the run that ends a round. Each user who was gone when that round began has no
+   * grant row left. To erase each user who is gone now, run the sweep until the flag is false
+   * two times.
    */
   goneUserGrantsLeft: boolean;
 }
@@ -547,17 +549,31 @@ export async function sweepAgentGrants(
   return { deleted, full };
 }
 
-/** The grant rows of one page of `sweepGoneUserGrants` (ruling O-R7 of plan 14a). */
-export const GONE_USER_PAGE = 100;
+/**
+ * The grant rows of one page of `sweepGoneUserGrants` (ruling O-R7 of plan 14a; 1000 by ruling
+ * I1A-R1, 2026-11-29). The bounds of one run:
+ * - The user read and the two deletes bind one JSON list of the user ids, 1 bound parameter of
+ *   the 100 of a D1 query. `listChunks` holds at most `LIST_MAX` (2000) values and 90 000
+ *   bytes. 1000 ids of 64 characters (the MySQL width of a user id) are 67 002 bytes: one list.
+ *   Longer ids of a compat app make more lists, and a run takes the users of the first list
+ *   only, so the calls stay `GONE_USER_CALLS`.
+ * - The page is 1000 rows read and their result. Measured on the D1 binding 2026-11-29: 1000
+ *   rows with a purpose of 200 characters, an agent name of 80, and user ids of 64 are 792 001
+ *   bytes of JSON and 1000 rows read (adapter-d1 agent-sweep-budget.test.ts). No D1 limit of
+ *   the result size was found in the repo records; the limit of one row is 2 MB. `LIST_MAX`
+ *   would allow 2000 rows, but each run reads the whole page also when no user is gone, so
+ *   1000 keeps the rows read of one run at 1000.
+ */
+export const GONE_USER_PAGE = 1000;
 
 /** The purpose and the id of the one verification row that holds the cursor of `sweepGoneUserGrants`. */
 export const GONE_USER_CURSOR = "agent-user-cursor";
 
 /**
  * The most calls of `sweepGoneUserGrants`: the cursor read, the page read, the user read, the
- * delete of the refresh rows, the delete of the grants, and the cursor write. At most
- * `GONE_USER_PAGE` user ids make one list of `listChunks`. An idle step sends 2: the cursor
- * read and an empty page. Measured on D1 in packages/adapter-d1/test/agent-sweep-budget.test.ts.
+ * delete of the refresh rows, the delete of the grants, and the cursor write. An idle step
+ * sends 2: the cursor read and an empty page. Measured on D1 2026-11-29 with a page of 1000
+ * (packages/adapter-d1/test/agent-sweep-budget.test.ts): a full page 6, the last row 6, idle 2.
  */
 export const GONE_USER_CALLS = 6;
 
@@ -579,10 +595,17 @@ export const GONE_USER_CALLS = 6;
  * of the grant).
  *
  * The next cursor is the last user of a full page, so the next page starts after each row of
- * that user, and each sweep moves the cursor past at least one page of rows. A page that is not
- * full reached the end: the cursor goes back to the start, and `full` is false. So with R grant
- * rows, a user that goes is reached within one round of at most floor(R / 100) + 1 runs of the
- * step. One verification row holds the cursor between sweeps. Its expiry is far, as for a
+ * that user, and each run moves the cursor past at least one page of rows. A page that is not
+ * full reached the end: the cursor goes back to the start, the round ends, and `full` is false.
+ * The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go
+ * within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not
+ * run the step, and that sweep does not count as a run. The bound holds while the user ids of
+ * a page fit one list (64 characters each); a run with a cut list moves the cursor less far.
+ *
+ * `full` is the flag `goneUserGrantsLeft` (ruling I1A-R2, the text of `SweepResult`). A user
+ * who goes behind the cursor in a round waits for the next round, so one false does not show
+ * that each user who is gone now has no row. One verification row holds the cursor between
+ * sweeps. Its expiry is far, as for a
  * pending-end row, so the sweep of expired rows keeps it. Its identifier is no user id, so an
  * account delete does not take it. A fault before the cursor write leaves the cursor, so the
  * next run reads the same page again: no row is skipped.
@@ -608,26 +631,28 @@ export async function sweepGoneUserGrants(
     limit: GONE_USER_PAGE,
   });
   meter.step(1);
-  const full = page.length >= GONE_USER_PAGE;
-  const ids = [...new Set(page.map((r) => r.userId))];
+  // The users of this run: one list of `listChunks`, so each read and delete below is one
+  // statement. Ids of more bytes than one list holds leave the users past it to the next run.
+  const lists = listChunks([...new Set(page.map((r) => r.userId))]);
+  const users = lists[0] ?? [];
+  const cut = lists.length > 1;
+  const full = cut || page.length >= GONE_USER_PAGE;
   let deleted = 0;
-  if (ids.length > 0) {
-    const live = new Set((await findManyList(storage, "user", "id", ids)).map((u) => u.id));
-    meter.step(listCalls(ids));
-    const gone = listChunks(ids.filter((id) => !live.has(id)));
+  if (users.length > 0) {
+    const live = new Set(
+      (await storage.findMany("user", [{ field: "id", op: "in", value: users }])).map((u) => u.id),
+    );
+    meter.step(1);
+    const gone = users.filter((id) => !live.has(id));
     if (gone.length > 0) {
       deleted = await storage.transaction(async (tx) => {
-        for (const list of gone)
-          await tx.delete("oauthToken", [{ field: "userId", op: "in", value: list }]);
-        let n = 0;
-        for (const list of gone)
-          n += await tx.delete("agentGrant", [{ field: "userId", op: "in", value: list }]);
-        return n;
+        await tx.delete("oauthToken", [{ field: "userId", op: "in", value: gone }]);
+        return tx.delete("agentGrant", [{ field: "userId", op: "in", value: gone }]);
       });
-      meter.step(2 * gone.length);
+      meter.step(2);
     }
   }
-  const next = full ? (page.at(-1)?.userId ?? "") : "";
+  const next = cut ? (users.at(-1) ?? "") : full ? (page.at(-1)?.userId ?? "") : "";
   if (next === after) return { deleted, full };
   const write = { data: { userId: next }, expiresAt: new Date(now.getTime() + PENDING_END_MS) };
   if (cursorRow)
@@ -636,18 +661,24 @@ export async function sweepGoneUserGrants(
       updatedAt: now,
     });
   else
-    await storage.create("verification", {
-      id: GONE_USER_CURSOR,
-      purpose: GONE_USER_CURSOR,
-      identifier: GONE_USER_CURSOR,
-      // No code: the hash of the id fills the unique key.
-      valueHash: await sha256Hex(`${GONE_USER_CURSOR}:${GONE_USER_CURSOR}`),
-      consumedAt: null,
-      secretVersion: config.keyring.current,
-      createdAt: now,
-      updatedAt: now,
-      ...write,
-    });
+    try {
+      await storage.create("verification", {
+        id: GONE_USER_CURSOR,
+        purpose: GONE_USER_CURSOR,
+        identifier: GONE_USER_CURSOR,
+        // No code: the hash of the id fills the unique key.
+        valueHash: await sha256Hex(`${GONE_USER_CURSOR}:${GONE_USER_CURSOR}`),
+        consumedAt: null,
+        secretVersion: config.keyring.current,
+        createdAt: now,
+        updatedAt: now,
+        ...write,
+      });
+    } catch (err) {
+      // A parallel sweep made the row first (finding M3 of the review): its cursor stands, and
+      // the deletes of this run committed. A normal end, with the count of this run.
+      if (!(err instanceof StorageError && err.code === "unique_violation")) throw err;
+    }
   meter.step(1);
   return { deleted, full };
 }

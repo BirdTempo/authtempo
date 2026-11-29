@@ -11,6 +11,7 @@ import {
 import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
 import { EVENTS } from "../src/observe/events.js";
 import type { AgentGrantRow } from "../src/schema.js";
+import { listCalls, listChunks } from "../src/storage/batch.js";
 import { meterOf } from "../src/storage/meter.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import { makeAuth } from "./helpers.js";
@@ -126,7 +127,30 @@ async function grantUsers(w: W): Promise<string[]> {
   return (await w.storage.findMany("agentGrant", [])).map((r) => r.userId).sort();
 }
 
-const pad = (i: number) => String(i).padStart(3, "0");
+const pad = (i: number) => String(i).padStart(4, "0");
+
+/** A view of `store` that records each data call as `method:model`, inside a transaction too. */
+function countedStore(store: StorageAdapter, calls: string[]): StorageAdapter {
+  const out = { ...store } as Record<string, unknown>;
+  for (const method of ["findOne", "findMany", "create", "update", "delete"] as const) {
+    const original = store[method] as (...a: unknown[]) => unknown;
+    out[method] = (...args: unknown[]) => {
+      calls.push(`${method}:${String(args[0])}`);
+      return original.apply(store, args);
+    };
+  }
+  out.transaction = (work: (tx: StorageAdapter) => Promise<unknown>) =>
+    store.transaction((tx) => work(countedStore(tx, calls)));
+  return out as unknown as StorageAdapter;
+}
+
+/** One run of the step alone, with its data calls. */
+async function stepCalls(w: W) {
+  const calls: string[] = [];
+  const store = countedStore(w.storage, calls);
+  const r = await sweepGoneUserGrants(w.config, store, w.clock.now(), meterOf(store, 0));
+  return { r, calls };
+}
 
 describe("the sweep step of the agent grants of deleted users (ruling O-R7)", () => {
   it("gone: the rows of a gone user go with their refresh rows; the rows of a live user stay", async () => {
@@ -191,7 +215,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     const w = world();
     await user(w, "u_a");
     const rows: AgentGrantRow[] = [];
-    for (let i = 0; i < 250; i++) rows.push(grant(w, `ag_a${pad(i)}`, "u_a"));
+    for (let i = 0; i < GONE_USER_PAGE + 250; i++) rows.push(grant(w, `ag_a${pad(i)}`, "u_a"));
     rows.push(grant(w, "ag_z", "u_z"));
     await seed(w, rows);
     expect(await sweepExpired(w.config)).toMatchObject({
@@ -208,7 +232,8 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
   it("many live users before the gone user: the gone rows go at the sweep ceil(rows / page)", async () => {
     const w = world();
     const rows: AgentGrantRow[] = [];
-    for (let i = 0; i < 250; i++) {
+    const live = 2 * GONE_USER_PAGE + 50;
+    for (let i = 0; i < live; i++) {
       await user(w, `u_a${pad(i)}`);
       rows.push(grant(w, `ag_a${pad(i)}`, `u_a${pad(i)}`));
     }
@@ -219,13 +244,13 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       const r = await sweepExpired(w.config);
       counts.push([r.goneUserGrants, r.goneUserGrantsLeft]);
     }
-    // 251 rows: two full pages, then the last 51 rows with the gone row, and the cursor wraps.
+    // 2051 rows: two full pages, then the last 51 rows with the gone row, and the cursor wraps.
     expect(counts).toEqual([
       [0, true],
       [0, true],
       [1, false],
     ]);
-    expect(await grantUsers(w)).toHaveLength(250);
+    expect(await grantUsers(w)).toHaveLength(live);
   });
 
   it("the cursor wraps to the start after the end: a user that goes behind the cursor goes in the next round", async () => {
@@ -238,7 +263,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     await seed(w, rows);
     expect((await sweepExpired(w.config)).goneUserGrantsLeft).toBe(true);
     // The first user goes after the cursor passed it.
-    await w.storage.delete("user", [{ field: "id", op: "eq", value: "u000" }]);
+    await w.storage.delete("user", [{ field: "id", op: "eq", value: "u0000" }]);
     expect(await sweepExpired(w.config)).toMatchObject({
       goneUserGrants: 0,
       goneUserGrantsLeft: false,
@@ -247,7 +272,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       goneUserGrants: 1,
       goneUserGrantsLeft: true,
     });
-    expect(await grantUsers(w)).not.toContain("u000");
+    expect(await grantUsers(w)).not.toContain("u0000");
     expect(await grantUsers(w)).toHaveLength(GONE_USER_PAGE + 49);
     // One row holds the cursor between sweeps.
     expect(
@@ -361,6 +386,90 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       goneUserGrants: 1,
       goneUserGrantsLeft: false,
     });
+  });
+
+  it("the page is 1000 rows, and 1000 user ids of 64 characters make one list (ruling I1A-R1)", () => {
+    expect(GONE_USER_PAGE).toBe(1000);
+    const ids = Array.from({ length: GONE_USER_PAGE }, (_, i) => `u${pad(i)}`.padEnd(64, "x"));
+    expect(listCalls(ids)).toBe(1);
+  });
+
+  it("long user ids: a run takes the users of the first list only, in the same calls, and the next run goes on", async () => {
+    // A compat app can bring user ids of any length. 1000 ids of 120 characters pass the bytes
+    // of one list, so one run takes the users of the first list, and the cursor stops there.
+    const w = world();
+    const id = (i: number) => `u${pad(i)}`.padEnd(120, "x");
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < GONE_USER_PAGE; i++) rows.push(grant(w, `ag_${pad(i)}`, id(i)));
+    await seed(w, rows);
+    const first = listChunks(rows.map((r) => r.userId))[0] ?? [];
+    expect(first.length).toBeLessThan(GONE_USER_PAGE);
+    const one = await stepCalls(w);
+    expect(one).toMatchObject({ r: { deleted: first.length, full: true } });
+    expect(one.calls).toHaveLength(GONE_USER_CALLS);
+    const two = await stepCalls(w);
+    expect(two).toMatchObject({ r: { deleted: GONE_USER_PAGE - first.length, full: false } });
+    expect(two.calls).toHaveLength(GONE_USER_CALLS);
+    expect(await grantUsers(w)).toEqual([]);
+  });
+
+  it("M3: a cursor row that a parallel sweep made first is a normal end, with no event and with the count of this sweep", async () => {
+    const events: { name: string }[] = [];
+    const w = world({ observe: { sink: { write: (batch) => void events.push(...batch) } } });
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i <= GONE_USER_PAGE; i++) rows.push(grant(w, `ag_${pad(i)}`, `u${pad(i)}`));
+    await seed(w, rows);
+    const base = w.storage;
+    // The other sweep creates the cursor row between the read of this sweep and its create.
+    const racing: StorageAdapter = {
+      ...base,
+      create: async (model, data) => {
+        if (model === "verification" && (data as { id: string }).id === GONE_USER_CURSOR)
+          await base.create(model, { ...data, data: { userId: "u0500" } });
+        return base.create(model, data);
+      },
+    };
+    expect(await sweepExpired({ ...w.config, storage: racing })).toMatchObject({
+      goneUserGrants: GONE_USER_PAGE,
+      goneUserGrantsLeft: true,
+    });
+    await w.config.observe.flush();
+    expect(events.filter((e) => e.name === "sweep.gone_user_grants_stopped")).toEqual([]);
+    // The row of the other sweep stays.
+    const [cursor] = await base.findMany("verification", [
+      { field: "id", op: "eq", value: GONE_USER_CURSOR },
+    ]);
+    expect(cursor?.data).toEqual({ userId: "u0500" });
+  });
+
+  it("M1: the flag is true in each run of an open round and false at the run that ends it; run until it is false two times, and a user that went behind the cursor is gone", async () => {
+    const w = world();
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < 2 * GONE_USER_PAGE + 50; i++) {
+      await user(w, `u${pad(i)}`);
+      rows.push(grant(w, `ag_${pad(i)}`, `u${pad(i)}`));
+    }
+    await seed(w, rows);
+    const runs: [number, boolean][] = [];
+    const run = async () => {
+      const r = await sweepExpired(w.config);
+      runs.push([r.goneUserGrants, r.goneUserGrantsLeft]);
+      return r.goneUserGrantsLeft;
+    };
+    await run();
+    // The first user goes after the cursor passed it.
+    await w.storage.delete("user", [{ field: "id", op: "eq", value: "u0000" }]);
+    let falses = 0;
+    while (falses < 2) if (!(await run())) falses++;
+    expect(runs).toEqual([
+      [0, true],
+      [0, true],
+      [0, false],
+      [1, true],
+      [0, true],
+      [0, false],
+    ]);
+    expect(await grantUsers(w)).not.toContain("u0000");
   });
 
   it("SWEEP_KEYS holds goneUserGrants and goneUserGrantsLeft, and goneUserGrantsLeft is a flag", () => {

@@ -296,7 +296,7 @@ Off Workers, pass `clientIp`, as [Deploy](/docs/operations/deploy/) says. Withou
 | Recheck of a verified SSO domain | 30 days after its last check. Three failures that span 72 hours lose the domain |
 | SSO state of an OIDC start, and SAML request | 10 minutes |
 | SCIM token | `expiresInDays`, 1 to 730, or no end |
-| Agent grant row | `agents.maxLifeHours`, 24 hours by default. The sweep deletes the row 30 days after its expiry, also when the grant ended before. The row of a deleted user goes sooner. For R grant rows, the sweep reaches it within at most R / 100 + 1 runs of its step |
+| Agent grant row | `agents.maxLifeHours`, 24 hours by default. The sweep deletes the row 30 days after its expiry, also when the grant ended before. A step of the sweep also deletes the rows of a deleted user. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not run the step, and that sweep does not count as a run |
 
 ## Next
 

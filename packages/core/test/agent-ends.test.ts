@@ -2514,7 +2514,7 @@ const SITES: Record<string, { end: string } | { none: string }> = {
   },
   // The rows of users that are gone: the grants of the users go in the same transaction (O-R7).
   "engine/sweep.ts sweepGoneUserGrants delete oauthToken": {
-    end: 'tx.delete("agentGrant", [{ field: "userId", op: "in", value: list }])',
+    end: 'tx.delete("agentGrant", [{ field: "userId", op: "in", value: gone }])',
   },
   "storage/conformance.ts runAdapterConformance delete oauthToken": {
     none: "the conformance kit, not an end",
