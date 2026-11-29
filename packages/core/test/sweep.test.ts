@@ -216,6 +216,8 @@ describe("sweepExpired", () => {
       anonymousUsers: 0,
       agentGrants: 0,
       agentGrantsLeft: false,
+      goneUserGrants: 0,
+      goneUserGrantsLeft: false,
     });
 
     const ids = (await storage.findMany("verification", [])).map((r) => r.id).sort();
@@ -262,6 +264,8 @@ describe("sweepExpired", () => {
       anonymousUsers: 0,
       agentGrants: 0,
       agentGrantsLeft: false,
+      goneUserGrants: 0,
+      goneUserGrantsLeft: false,
     });
   });
 

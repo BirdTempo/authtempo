@@ -511,7 +511,10 @@ const ACCOUNT_DELETE_GROUPS = 120;
 // sweep sends 3 idle queries when `sso` is on, so the sweeps are 26, 26, and 39.
 // Plan 13b Task 10 (run of 2026-11-23, 22:46, load 16.3 8.9 8.3): the expiry step reads the due
 // SAML rows and the due SCIM tokens, 1 query each, so the sweeps are 28, 28, and 41.
-const MEASURED_ACCOUNT_DELETE = { accountDelete: 38, sweeps: [28, 28, 41] };
+// Plan 14a, ruling O-R7 (run of 2026-11-29 on the binding, load 6 to 8 on 18 CPUs): the step of
+// the agent grants of deleted users sends 2 idle queries in each sweep, so the sweeps are 30,
+// 30, and 43. The act stays 38.
+const MEASURED_ACCOUNT_DELETE = { accountDelete: 38, sweeps: [30, 30, 43] };
 const GROUPS = 500;
 
 /**

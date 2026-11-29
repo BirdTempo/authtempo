@@ -203,6 +203,15 @@ export type VerificationPurpose =
    */
   | "organization-rest"
   /**
+   * The cursor of the sweep step of the agent grants of deleted users
+   * (ruling O-R7 of plan 14a). One row: its id, its identifier, and its
+   * purpose are this text, and the valueHash is the SHA-256 hex of
+   * `agent-user-cursor:agent-user-cursor`. The data is { userId }, the last
+   * user of the page before, or empty text for the start. The row lives
+   * 3650 days from its last write.
+   */
+  | "agent-user-cursor"
+  /**
    * One SAML AuthnRequest that core sent (plan 12d). The ACS spends it
    * once, so one Response opens at most one session.
    */

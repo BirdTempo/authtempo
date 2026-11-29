@@ -87,7 +87,31 @@ function expiringAt(
   return grant(id, parent, { createdAt: new Date(at.getTime() - LIFE), expiresAt: at, endedAt });
 }
 
+/**
+ * The rows, and the user row of `u1` when a row names it. A grant of a deleted user goes at the
+ * step of the gone users first (ruling O-R7), so the rows of these cases have a user.
+ */
 async function seed(storage: StorageAdapter, rows: AgentGrantRow[]): Promise<void> {
+  const byId = [{ field: "id", op: "eq", value: "u1" } as const];
+  if (rows.some((r) => r.userId === "u1") && (await storage.findOne("user", byId)) === null) {
+    const at = new Date(Math.min(...rows.map((r) => r.createdAt.getTime())));
+    await storage.create("user", {
+      id: "u1",
+      email: "u1@example.com",
+      emailVerified: true,
+      name: null,
+      image: null,
+      bannedAt: null,
+      banReason: null,
+      banUntil: null,
+      username: null,
+      displayUsername: null,
+      phone: null,
+      isAnonymous: false,
+      createdAt: at,
+      updatedAt: at,
+    });
+  }
   for (const row of rows) await storage.create("agentGrant", row);
 }
 
@@ -255,7 +279,12 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
       agentGrants: 100,
       agentGrantsLeft: true,
     });
-    const grantReads = reads.mock.calls.filter(([model]) => model === "agentGrant");
+    // The read of this step is by expiresAt; the step of the gone users reads by userId.
+    const grantReads = reads.mock.calls.filter(
+      ([model, where]) =>
+        model === "agentGrant" &&
+        (where as { field: string }[]).some((w) => w.field === "expiresAt"),
+    );
     expect(grantReads).toHaveLength(1);
     expect(grantReads[0]?.[2]?.limit).toBe(AGENT_SWEEP_MAX);
     reads.mockRestore();
@@ -323,7 +352,20 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     expect(await grantIds(w.storage)).toEqual([]);
   });
 
-  it("a grant of a user and a client that are gone: the old row goes, the young row stays", async () => {
+  it("a grant of a client that is gone: the old row goes, the young row stays", async () => {
+    const w = world();
+    const now = w.clock.now();
+    const gone = { clientId: "cl_gone", rootClientId: "cl_gone" };
+    await seed(w.storage, [
+      { ...expiringAt("ag_old", ago(now, KEEP + 1)), ...gone },
+      { ...expiringAt("ag_young", ago(now, DAY)), ...gone },
+    ]);
+    expect(await w.storage.findMany("oauthClient", [])).toEqual([]);
+    expect((await sweepExpired(w.config)).agentGrants).toBe(1);
+    expect(await grantIds(w.storage)).toEqual(["ag_young"]);
+  });
+
+  it("a grant of a user that is gone: the step of the gone users takes the old and the young row first (O-R7)", async () => {
     const w = world();
     const now = w.clock.now();
     const gone = { userId: "u_gone", clientId: "cl_gone", rootClientId: "cl_gone" };
@@ -332,20 +374,20 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
       { ...expiringAt("ag_young", ago(now, DAY)), ...gone },
     ]);
     expect(await w.storage.findMany("user", [])).toEqual([]);
-    expect(await w.storage.findMany("oauthClient", [])).toEqual([]);
-    expect((await sweepExpired(w.config)).agentGrants).toBe(1);
-    expect(await grantIds(w.storage)).toEqual(["ag_young"]);
+    expect(await sweepExpired(w.config)).toMatchObject({ goneUserGrants: 2, agentGrants: 0 });
+    expect(await grantIds(w.storage)).toEqual([]);
   });
 
   for (const [name, extra] of [
     ["agents: false", { agents: false }],
     ["oauth off", { oauth: false }],
   ] as const)
-    it(`off (${name}): no call to agentGrant, agentGrants 0, and agentGrantsLeft false`, async () => {
+    it(`off (${name}): no call of this step to agentGrant, agentGrants 0, and agentGrantsLeft false`, async () => {
       const w = name === "oauth off" ? makeAuth() : world(extra);
       const now = w.clock.now();
       await seed(w.storage, [expiringAt("ag_old", ago(now, KEEP + 1))]);
-      // The model of each call of the store, outside a transaction and inside one.
+      // The model and the fields of the where of each call of the store, outside a
+      // transaction and inside one.
       const models: string[] = [];
       const methods = ["findMany", "findOne", "delete", "deleteRows", "update"] as const;
       const record = (store: StorageAdapter): StorageAdapter => {
@@ -354,7 +396,8 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
           const original = store[method] as ((...a: unknown[]) => unknown) | undefined;
           if (original)
             out[method] = (...args: unknown[]) => {
-              models.push(String(args[0]));
+              const fields = ((args[1] ?? []) as { field: string }[]).map((x) => x.field);
+              models.push(`${method}:${String(args[0])}:${fields.join(",")}`);
               return original.apply(store, args);
             };
         }
@@ -365,7 +408,11 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
       const result = await sweepExpired({ ...w.config, storage: record(w.storage) });
       expect(result).toMatchObject({ agentGrants: 0, agentGrantsLeft: false });
       expect(models.length).toBeGreaterThan(0);
-      expect(models).not.toContain("agentGrant");
+      // The one call to agentGrant is the page read of the gone users, with `agents` on or off
+      // (ruling O-R7). The user of the row stands, so it deletes nothing.
+      expect(models.filter((m) => m.includes(":agentGrant:"))).toEqual([
+        "findMany:agentGrant:userId",
+      ]);
       expect(await grantIds(w.storage)).toEqual(["ag_old"]);
     });
 
@@ -478,7 +525,8 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     // Each value is `true`: no key name takes a string, so a scan for secret names finds none
     // (ruling T13-R4, apps/demo/test/node/no-secret.test.ts).
     expect(new Set(Object.values(SWEEP_KEYS))).toEqual(new Set([true]));
-    expect(Object.keys(SWEEP_FLAG_KEYS)).toEqual(["agentGrantsLeft"]);
+    // Ruling O-R7 adds the flag of the step of the gone users.
+    expect(Object.keys(SWEEP_FLAG_KEYS)).toEqual(["agentGrantsLeft", "goneUserGrantsLeft"]);
     expect(EVENTS.sweep.fields).toMatchObject({
       agentGrants: { kind: "count" },
       agentGrantsLeft: { kind: "flag" },

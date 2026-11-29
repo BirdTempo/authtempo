@@ -356,9 +356,12 @@ async function sweepAll(sent: MailMessage[], extra: Partial<AuthConfig> = {}) {
  * Plan 13b Task 4 (run of 2026-11-23 on the binding, load 14.9 11.1 9.8): the removal writes its
  * audit row after the page, and the page keeps 1 call for it. So the page ends 1 session fewer,
  * and the sweep ends it: [47, 10, [47, 47, 28]] became [46, 9, [47, 47, 30]].
+ * Plan 14a, ruling O-R7 (run of 2026-11-29 on the binding, load 6 to 8 on 18 CPUs): the step
+ * of the agent grants of deleted users sends 2 idle queries in the last sweep, 44 to 46 and 30
+ * to 32. In a sweep of 47 its 6 calls do not fit, so it does not start. The acts do not change.
  */
-const DELETE_COUNTS: [number, number, number[]] = [46, 3, [47, 47, 44]];
-const REMOVE_COUNTS: [number, number, number[]] = [46, 9, [47, 47, 30]];
+const DELETE_COUNTS: [number, number, number[]] = [46, 3, [47, 47, 46]];
+const REMOVE_COUNTS: [number, number, number[]] = [46, 9, [47, 47, 32]];
 
 const asUser = (token: string) => ({ cookie: `__Host-tempo_session=${token}`, origin: BASE });
 
@@ -505,9 +508,11 @@ async function auditorPart(setup: Auth, byToken: string, email: string) {
  * audit row after the page, and the page keeps 1 call for it. The removal page ends 1 session
  * fewer, and the sweep ends it: [47, 9, [47, 47, 32]] became [46, 8, [47, 47, 34]]. The role
  * change page has room for the insert: [46, 10, ...] became [47, 10, ...].
+ * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
+ * 2 idle queries in the last sweep, 34 to 36 and 30 to 32. The acts do not change.
  */
-const DYNAMIC_REMOVE_COUNTS: [number, number, number[]] = [46, 8, [47, 47, 34]];
-const DYNAMIC_ROLE_COUNTS: [number, number, number[]] = [47, 10, [47, 47, 30]];
+const DYNAMIC_REMOVE_COUNTS: [number, number, number[]] = [46, 8, [47, 47, 36]];
+const DYNAMIC_ROLE_COUNTS: [number, number, number[]] = [47, 10, [47, 47, 32]];
 
 describe("the losses of an operator outside the operator acts on D1 (ruling 63 of plan 12f)", () => {
   beforeEach(async () => {
@@ -615,8 +620,11 @@ describe("the losses of an operator outside the operator acts on D1 (ruling 63 o
     }) satisfies Partial<AuthConfig>;
   // Plan 13b Task 10: the expiry step of the sweep reads the due SAML rows in 1 query while `sso`
   // is on, so each sweep sends 1 more. Measured on 2026-11-23 after Task 4 and Task 10 together (load about 9).
+  // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users
+  // sends 2 idle queries in a sweep with room for its 6 calls: the last removal sweep, 37 to 39.
+  // A sweep of 48 or 49 has no room, so the step does not start there.
   const DUE_DELETE_COUNTS: [number, number, number[]] = [48, 3, [49, 49, 48]];
-  const DUE_REMOVE_COUNTS: [number, number, number[]] = [48, 9, [49, 49, 37]];
+  const DUE_REMOVE_COUNTS: [number, number, number[]] = [48, 9, [49, 49, 39]];
 
   it("deletes an operator with a due refresh and sso.saml on in 50 queries, and the sweep ends the rest", async () => {
     const sent: MailMessage[] = [];
@@ -932,12 +940,17 @@ describe("the losses of an operator outside the operator acts on D1 (ruling 63 o
  * Plan 13b Task 10 (run of 2026-11-23, 22:46, load 16.3 8.9 8.3): the expiry step of the sweep
  * reads the due SAML rows in 1 query while `sso` is on. Each sweep of a scene with `sso` sends 1
  * more. The plain scene has no `sso`, so it stays. The acts do not change.
+ *
+ * Plan 14a, ruling O-R7 (run of 2026-11-29 on the binding, load 6 to 8 on 18 CPUs): the step of
+ * the agent grants of deleted users sends 2 idle queries in each sweep with room for its 6 calls.
+ * So the last sweeps send 33 to 35, 37 to 39, 37 to 39, and 43 to 45. A sweep of 47 to 49 has
+ * no room, so the step does not start there. The acts do not change.
  */
 const SOLO_COUNTS = {
-  plain: [42, [33]],
-  due: [44, [37]],
-  confirm: [45, [37]],
-  operator: [49, [48, 49, 49, 43]],
+  plain: [42, [35]],
+  due: [44, [39]],
+  confirm: [45, [39]],
+  operator: [49, [48, 49, 49, 45]],
   operatorConfirm0: [48, [48, 49, 49, 47]],
   operatorConfirm3: [48, [48, 49, 49, 49]],
 } as const satisfies Record<string, readonly [number, readonly number[]]>;

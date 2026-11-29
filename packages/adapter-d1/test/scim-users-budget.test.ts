@@ -292,6 +292,8 @@ describe("the SCIM Users on D1 (plan 12d Task 10, ruling 25 N1)", () => {
  * Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): this run has no `oauth`, and the
  * deactivate keeps 3 queries for the end of the agent trees also there. So its page ends 7
  * sessions (10 before), and the second sweep sends 36 (33 before).
+ * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
+ * 2 idle queries in the second sweep: 38. A sweep of 50 has no room for its 6 calls.
  */
 const MEASURED = {
   create: 20,
@@ -305,7 +307,7 @@ const MEASURED = {
     mint: [4, 1],
     read: [6, 1],
   },
-  sweeps: [50, 36],
+  sweeps: [50, 38],
   get: 5,
   list: 5,
   delete: 13,
@@ -551,9 +553,12 @@ describe("the OAuth families of a SCIM deactivate on D1 (ruling 55 of plan 12d)"
  * Plan 14a Task 10 (run of 2026-11-27): the end of the agent trees takes 3 queries, 2 in the
  * transaction and 1 after the commit. The page ends 3 sessions fewer, or one family fewer
  * and one session fewer.
+ *
+ * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
+ * 2 idle queries in each sweep with room for its 6 calls: 38 becomes 40.
  */
 const FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [49, 7, 0, [50, 38]],
+  0: [49, 7, 0, [50, 40]],
   7: [49, 1, 3, [50, 48]],
   20: [49, 1, 3, [50, 50, 50]],
 };

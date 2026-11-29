@@ -388,8 +388,12 @@ async function sweepAll(sent: MailMessage[]) {
 // Plan 13a Task 7 (three runs of 2026-11-23 on the binding, load averages 7 to 40 on 18 CPUs;
 // a query count does not change with the load): the rest also deletes the SSO test runs, so
 // the last sweep sends 39, was 38. The act does not change.
-const LOAD_COUNTS = { act: 49, inAct: 8, sweeps: [48, 48, 48, 48, 39] };
-const OPERATOR_COUNTS = { act: 48, inAct: 4, sweeps: [48, 48, 39] };
+// Plan 14a (CR18; run of 2026-11-29 on the binding, load 6 to 8 on 18 CPUs): the last sweep
+// sends 42, was 39. The step of old agent grants sends 1 idle query (Task 13), and the step of
+// the agent grants of deleted users sends 2 (ruling O-R7). A sweep of 48 has no room for them.
+// The acts do not change.
+const LOAD_COUNTS = { act: 49, inAct: 8, sweeps: [48, 48, 48, 48, 42] };
+const OPERATOR_COUNTS = { act: 48, inAct: 4, sweeps: [48, 48, 42] };
 
 /**
  * The solo organizations of the load. Until the move onto main each cost

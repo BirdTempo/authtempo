@@ -1,15 +1,21 @@
 import type { ResolvedConfig } from "../config.js";
 import type { Observer } from "../observe/observer.js";
+import { sha256Hex } from "../primitives/crypto.js";
 import { RETIRED_KEY_MS } from "../primitives/jwk.js";
 import { AGENT_GRANT_KEEP_DAYS, type VerificationRow } from "../schema.js";
-import { listChunks } from "../storage/batch.js";
+import { findManyList, listCalls, listChunks } from "../storage/batch.js";
 import { type Meter, meterOf } from "../storage/meter.js";
 import type { StorageAdapter, Where } from "../storage/port.js";
 import { endHeldOf, endTreesOfClient } from "./agent-grants.js";
 import { ANONYMOUS_PAGE_CALLS, sweepAnonymous } from "./anonymous.js";
 import { deliverDueLogouts } from "./oauth-logout.js";
 import { writeLogoutPage } from "./oauth-outbox.js";
-import { endPendingRows, PENDING_PAGE_RESERVE, readPendingEnds } from "./operator/access-end.js";
+import {
+  endPendingRows,
+  PENDING_END_MS,
+  PENDING_PAGE_RESERVE,
+  readPendingEnds,
+} from "./operator/access-end.js";
 import {
   ORGANIZATION_REST,
   ORGANIZATION_REST_CALLS,
@@ -97,6 +103,17 @@ export interface SweepResult {
    * sweep again. False while `agents` is off.
    */
   agentGrantsLeft: boolean;
+  /**
+   * Agent grants of deleted users, with their refresh rows (ruling O-R7 of plan 14a). The
+   * account delete keeps them. With `agents` on or off.
+   */
+  goneUserGrants: number;
+  /**
+   * True when grants of deleted users can still wait: the step did not start because its calls
+   * did not fit, a storage fault stopped it, or it read a full page, so the round over the
+   * grant rows goes on at the next sweep. Then run the sweep again.
+   */
+  goneUserGrantsLeft: boolean;
 }
 
 // The first delete removes every verification row past `expiresAt`,
@@ -530,6 +547,111 @@ export async function sweepAgentGrants(
   return { deleted, full };
 }
 
+/** The grant rows of one page of `sweepGoneUserGrants` (ruling O-R7 of plan 14a). */
+export const GONE_USER_PAGE = 100;
+
+/** The purpose and the id of the one verification row that holds the cursor of `sweepGoneUserGrants`. */
+export const GONE_USER_CURSOR = "agent-user-cursor";
+
+/**
+ * The most calls of `sweepGoneUserGrants`: the cursor read, the page read, the user read, the
+ * delete of the refresh rows, the delete of the grants, and the cursor write. At most
+ * `GONE_USER_PAGE` user ids make one list of `listChunks`. An idle step sends 2: the cursor
+ * read and an empty page. Measured on D1 in packages/adapter-d1/test/agent-sweep-budget.test.ts.
+ */
+export const GONE_USER_CALLS = 6;
+
+/**
+ * Deletes the agent grants of the users that are gone, with their refresh rows (ruling O-R7
+ * of plan 14a). The account delete and the operator delete keep the grant rows: on D1 their
+ * delete was 1 statement too many. No door gives access with such a row: each door reads the
+ * user row or the refresh row, and the act deleted both (agent-gone-user.test.ts). This step
+ * removes the purpose, the agent name, and the tree of the person. It runs with `agents` on or
+ * off: an app that had `agents` on keeps rows.
+ *
+ * A cursor walks the rows by `userId`, one page for each sweep, by the index `[userId, id]`.
+ * The page reads up to `GONE_USER_PAGE` rows with a `userId` after the cursor, and one read
+ * takes their user rows. For each user that is gone, one transaction deletes each refresh row
+ * and each grant row of the user by `userId`, also rows past the page. A tree holds rows of one
+ * user only, so no row loses its parent. The refresh rows go first: the lock order of plan 14a
+ * (CR16). The refresh rows of the user go by `userId`, not by `grantId`: the act deleted them,
+ * and a delegation that inserts a child after the delete writes one more (its user is the user
+ * of the grant).
+ *
+ * The next cursor is the last user of a full page, so the next page starts after each row of
+ * that user, and each sweep moves the cursor past at least one page of rows. A page that is not
+ * full reached the end: the cursor goes back to the start, and `full` is false. So with R grant
+ * rows, a user that goes is reached within one round of at most floor(R / 100) + 1 runs of the
+ * step. One verification row holds the cursor between sweeps. Its expiry is far, as for a
+ * pending-end row, so the sweep of expired rows keeps it. Its identifier is no user id, so an
+ * account delete does not take it. A fault before the cursor write leaves the cursor, so the
+ * next run reads the same page again: no row is skipped.
+ */
+export async function sweepGoneUserGrants(
+  config: ResolvedConfig,
+  storage: StorageAdapter,
+  now: Date,
+  meter: Meter,
+): Promise<{ deleted: number; full: boolean }> {
+  const cursorRow = await storage.findOne("verification", [
+    { field: "id", op: "eq", value: GONE_USER_CURSOR },
+  ]);
+  meter.step(1);
+  const at = cursorRow?.data?.userId;
+  const after = typeof at === "string" ? at : "";
+  // Every user id is after the empty text, so the start needs no other form of the read.
+  const page = await storage.findMany("agentGrant", [{ field: "userId", op: "gt", value: after }], {
+    sort: [
+      { field: "userId", dir: "asc", notNull: true },
+      { field: "id", dir: "asc", notNull: true },
+    ],
+    limit: GONE_USER_PAGE,
+  });
+  meter.step(1);
+  const full = page.length >= GONE_USER_PAGE;
+  const ids = [...new Set(page.map((r) => r.userId))];
+  let deleted = 0;
+  if (ids.length > 0) {
+    const live = new Set((await findManyList(storage, "user", "id", ids)).map((u) => u.id));
+    meter.step(listCalls(ids));
+    const gone = listChunks(ids.filter((id) => !live.has(id)));
+    if (gone.length > 0) {
+      deleted = await storage.transaction(async (tx) => {
+        for (const list of gone)
+          await tx.delete("oauthToken", [{ field: "userId", op: "in", value: list }]);
+        let n = 0;
+        for (const list of gone)
+          n += await tx.delete("agentGrant", [{ field: "userId", op: "in", value: list }]);
+        return n;
+      });
+      meter.step(2 * gone.length);
+    }
+  }
+  const next = full ? (page.at(-1)?.userId ?? "") : "";
+  if (next === after) return { deleted, full };
+  const write = { data: { userId: next }, expiresAt: new Date(now.getTime() + PENDING_END_MS) };
+  if (cursorRow)
+    await storage.update("verification", [{ field: "id", op: "eq", value: GONE_USER_CURSOR }], {
+      ...write,
+      updatedAt: now,
+    });
+  else
+    await storage.create("verification", {
+      id: GONE_USER_CURSOR,
+      purpose: GONE_USER_CURSOR,
+      identifier: GONE_USER_CURSOR,
+      // No code: the hash of the id fills the unique key.
+      valueHash: await sha256Hex(`${GONE_USER_CURSOR}:${GONE_USER_CURSOR}`),
+      consumedAt: null,
+      secretVersion: config.keyring.current,
+      createdAt: now,
+      updatedAt: now,
+      ...write,
+    });
+  meter.step(1);
+  return { deleted, full };
+}
+
 /** The fault event of each last step: its log line names the step. */
 const SOFT_STEPS = {
   link: "sweep.link_stopped",
@@ -545,6 +667,8 @@ const SOFT_STEPS = {
   "sso expiry": "sweep.sso_expiry_stopped",
   // The old agent grants of plan 14a Task 13.
   "agent grants": "sweep.agent_grants_stopped",
+  // The agent grants of deleted users (ruling O-R7 of plan 14a).
+  "gone user grants": "sweep.gone_user_grants_stopped",
 } as const;
 
 /**
@@ -791,6 +915,23 @@ export async function sweepExpired(
       "sso expiry",
       sweepExpiry(config, kind, now, meter, budget - anonymousShare),
     );
+  // The agent grants of deleted users (ruling O-R7 of plan 14a), with `agents` on or off, in the
+  // calls that stay, and it keeps the share of the anonymous step. It comes before the old
+  // grants: a person asked to erase these rows. It starts only while its most calls fit, and it
+  // takes no calls from the steps before it. So a busy sweep can skip it: then
+  // `goneUserGrantsLeft` is true, and the caller runs the sweep again.
+  const goneFit = meter.used + GONE_USER_CALLS <= budget - anonymousShare;
+  let goneUserGrantsLeft = true;
+  const goneUserGrants = goneFit
+    ? await softStep(
+        config.observe,
+        "gone user grants",
+        sweepGoneUserGrants(config, storage, now, meter).then(({ deleted, full }) => {
+          goneUserGrantsLeft = full;
+          return deleted;
+        }),
+      )
+    : 0;
   // The old agent grants (plan 14a Task 13), in the calls that stay, and it keeps the share of
   // the anonymous step. An old grant waits for no flow, and an expiry notice has a date. So the
   // step comes after the notices, and it starts only while its most calls fit. It takes no
@@ -841,6 +982,8 @@ export async function sweepExpired(
     anonymousUsers,
     agentGrants,
     agentGrantsLeft,
+    goneUserGrants,
+    goneUserGrantsLeft,
   };
   // One event with every count of the result (plan 12h Task 6). The api flushes it (spec 31 item 4).
   config.observe.emit({

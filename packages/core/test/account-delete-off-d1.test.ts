@@ -177,8 +177,11 @@ describe("the account delete with no per-invocation query limit (ruling 10 of pl
    * agentGrant, so the user delete has 1 more delete and the direct delete
    * spends its spare call. The run of 2026-11-27 15:50 (load 8.9): the
    * direct delete of 3 refuses, so its edge is 2. The confirm edge stays 2.
+   * Ruling O-R7 of plan 14a (run of 2026-11-29, load 12): the act keeps
+   * the agentGrant rows for the sweep, so the direct delete has its spare
+   * call again. Its edge is 3, as on main. The confirm edge stays 2.
    */
-  const EDGE = { direct: 2, confirm: 2 } as const;
+  const EDGE = { direct: 3, confirm: 2 } as const;
   for (const scene of ["direct", "confirm"] as const)
     for (const shared of [EDGE[scene], EDGE[scene] + 1])
       it(`${shared > EDGE[scene] ? "refuses" : "deletes"} a co-owner of ${shared} organizations with a parallel invocation: ${scene}`, async () => {

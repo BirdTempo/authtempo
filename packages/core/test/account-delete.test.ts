@@ -493,8 +493,12 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
       value: { ok: true },
     });
     expect(await userOf(w, me.user.id)).toBeNull();
+    // The act keeps the agent grant rows (ruling O-R7 of plan 14a): the sweep removes them.
     for (const model of USER_CHILD_MODELS)
-      expect(await childRows(w, model, me.user.id), model).toEqual([]);
+      if (model !== "agentGrant") expect(await childRows(w, model, me.user.id), model).toEqual([]);
+    expect((await childRows(w, "agentGrant", me.user.id)).map((r) => r.id)).toEqual([grantId]);
+    expect((await sweepExpired(w.auth.config)).goneUserGrants).toBe(1);
+    expect(await childRows(w, "agentGrant", me.user.id)).toEqual([]);
     // The delete sent the logout of its own session and the one that waited
     // for a retry. The outbox rows stay through the delete, and both were due.
     expect(backchannel.posts.map((t) => decodeJwt(t).sid).sort()).toEqual(

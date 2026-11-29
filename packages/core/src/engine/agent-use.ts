@@ -198,6 +198,15 @@ export async function useGrant(
     )
   )
     return denied(config, "invalid_token");
+  // The account delete keeps the grant rows for the sweep (ruling O-R7 of plan 14a). A caller
+  // from before the delete still holds the facts of the row, so one read of the user decides.
+  // The route needs no such read: its resolve read the user row.
+  if (
+    holder !== undefined &&
+    (await config.storage.findOne("user", [{ field: "id", op: "eq", value: holder.userId }])) ===
+      null
+  )
+    return denied(config, "invalid_token");
   return useRow(config, row, use);
 }
 

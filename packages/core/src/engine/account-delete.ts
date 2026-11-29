@@ -186,9 +186,23 @@ const SCIM_GROUP_CALLS = 2;
  * session ends and one round of `sweepLinks` over all links reaches it.
  * The D1 test of the operator delete sweeps until no link, no session, and
  * no outbox row of the user stays.
+ *
+ * The agent grants are not among them (ruling O-R7 of plan 14a, 2026-11-29).
+ * Their delete cost 1 statement in each delete, and on D1 a platform
+ * operator then fit no user who owns a solo organization in the 50 queries.
+ * So the act keeps the grant rows, and the sweep step `sweepGoneUserGrants`
+ * deletes the grant rows of a gone user with their refresh rows. Before the
+ * sweep no door gives access with such a row: each door reads the user row
+ * or the refresh row, and the act deleted both. `USER_CHILD_MODELS` keeps
+ * `agentGrant`, so the D1 undo of a user create still sees a grant row.
  */
 const LAST_MODELS = USER_CHILD_MODELS.filter(
-  (m) => m !== "session" && m !== "member" && m !== "oauthLogout" && m !== "oauthSessionClient",
+  (m) =>
+    m !== "session" &&
+    m !== "member" &&
+    m !== "oauthLogout" &&
+    m !== "oauthSessionClient" &&
+    m !== "agentGrant",
 );
 
 /**
@@ -606,8 +620,8 @@ export async function accountDeleted(
  * The deletes come in this order. First the user row, the solo
  * organizations, the invitations the user sent, and the member rows of the
  * user. After the owner recount, the self delete writes the leave rows
- * (`leaveRows`, plan 13c Task 2). Then the sessions, and every other row of
- * `USER_CHILD_MODELS`. The
+ * (`leaveRows`, plan 13c Task 2). Then the sessions, and every row of
+ * `LAST_MODELS`. The agent grants stay for the sweep (ruling O-R7). The
  * user row goes before the sessions: D1 has no lock, and a sign-in reads the
  * user row after its session insert. The sessions go before the
  * identities: a link in flight updates its session as its last statement,

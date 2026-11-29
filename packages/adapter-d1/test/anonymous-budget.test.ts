@@ -31,7 +31,9 @@ const PINS = {
 // The sweep of 101 anonymous users past their days, with no live session.
 // Plan 14a review N5 (run of 2026-11-28): the idle client step needs 3 calls to start a client
 // and checks the rest of a client that goes before its grant reads, so it sends its idle read.
-const SWEEP_PINS = { queries: 28, anonymousUsers: 100 };
+// Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
+// 2 idle queries before the anonymous step: 30. The anonymous step keeps its page.
+const SWEEP_PINS = { queries: 30, anonymousUsers: 100 };
 // The rows that one read of the anonymous step may take on D1. That is an
 // index entry and a row for each of the 50 users of a page (ANONYMOUS_PAGE).
 // It adds the one index entry that ends the range. The run of 2026-10-25
@@ -42,7 +44,9 @@ const PAGE_ROWS = 2 * 50 + 1;
 // its own, the step gets one page, 50 users, after the link and outbox steps.
 // Plan 14a review N5 (run of 2026-11-28): the idle client step sends its idle read with 4 calls
 // left, so the link step gets the rows of the run of 2026-10-24 again.
-const SHARE_PINS = { oauthSessionLinks: 10, oauthLogouts: 4, anonymousUsers: 60, queries: 48 };
+// Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users keeps
+// the anonymous share and sends 2 idle queries: 50. Each other count stays.
+const SHARE_PINS = { oauthSessionLinks: 10, oauthLogouts: 4, anonymousUsers: 60, queries: 50 };
 
 /** A view of `db` that counts each statement, and each statement of a batch. Query `BUDGET + 1` throws. */
 function counting(db: D1Database) {

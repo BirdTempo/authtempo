@@ -981,8 +981,9 @@ describe("the sweep event (plan 12h Task 6)", () => {
     expect(result.verificationExpired).toBe(1);
     // 17 counts of plan 12h, and ssoDomains, ssoPendingDomains, scimTokens, and organizationRows of plan 12d.
     // Plan 12i Task 6 adds anonymousUsers, plan 13a adds ssoSetupRows, plan 13b adds
-    // ssoExpiryNotices, and plan 14a adds agentGrants and agentGrantsLeft.
-    expect(Object.keys(result)).toHaveLength(26);
+    // ssoExpiryNotices, and plan 14a adds agentGrants, agentGrantsLeft, goneUserGrants, and
+    // goneUserGrantsLeft (ruling O-R7).
+    expect(Object.keys(result)).toHaveLength(28);
     expect(sweep?.durationMs).toBe(0);
     expect(sweep?.rejected).toBeUndefined();
     const fields = Object.keys(own(sweep)).filter((k) => k !== "name");

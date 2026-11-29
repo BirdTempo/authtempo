@@ -60,11 +60,15 @@ const lostTries = (n: number) => Array.from({ length: n }, () => [SPEND, GRANT])
 const BASIC_AUTH = ["SELECT ta_oauth_client"];
 const RESOLVE = ["SELECT ta_jwk", "SELECT ta_oauth_client", "SELECT ta_user"];
 
+// Plan 14a, ruling O-R7 (measured 2026-11-29 on Miniflare): the use of a caller reads the user
+// row after the grant, because the account delete keeps the grant rows for the sweep. Each
+// count is 1 more: 2 to 3, 3 to 4, and 4 to 5. The route reads the user in its resolve already.
+const USER = "SELECT ta_user";
 const MEASURED_USE = {
-  none: { queries: 2, list: [SCHEMA, GRANT] },
-  units: { queries: 3, list: [SCHEMA, GRANT, SPEND] },
+  none: { queries: 3, list: [SCHEMA, GRANT, USER] },
+  units: { queries: 4, list: [SCHEMA, GRANT, USER, SPEND] },
   // The rule `rate` asks the limiter for `agents-rate:grant` before the spend.
-  rate: { queries: 4, list: [SCHEMA, GRANT, LIMIT, SPEND] },
+  rate: { queries: 5, list: [SCHEMA, GRANT, USER, LIMIT, SPEND] },
 };
 
 /**

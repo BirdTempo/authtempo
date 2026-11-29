@@ -75,7 +75,8 @@ describe("the use check in process (plan 14a Task 9)", () => {
     const caller = await callerOf(h, t.access_token);
     const r = await callsOf(h, () => use(h, caller, { units: 0 }));
     expect(r.value).toEqual(ALLOW);
-    expect(r.calls).toEqual(["findOne:agentGrant"]);
+    // The user read of a caller: the account delete keeps the grant rows (ruling O-R7).
+    expect(r.calls).toEqual(["findOne:agentGrant", "findOne:user"]);
     expect((await grantOf(h, gid)).unitsLeft).toBe(10);
   });
 
@@ -99,7 +100,8 @@ describe("the use check in process (plan 14a Task 9)", () => {
     const caller = await callerOf(h, t.access_token);
     const r = await callsOf(h, () => use(h, caller, { units: 5 }));
     expect(r.value).toEqual(ALLOW);
-    expect(r.calls).toEqual(["findOne:agentGrant"]);
+    // The user read of a caller: the account delete keeps the grant rows (ruling O-R7).
+    expect(r.calls).toEqual(["findOne:agentGrant", "findOne:user"]);
     expect((await grantOf(h, gid)).unitsTotal).toBeNull();
   });
 

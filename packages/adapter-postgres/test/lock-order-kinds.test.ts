@@ -1373,6 +1373,10 @@ const SITES: Record<string, readonly string[] | string> = {
   "sweep sweepExpired": "one kind: ended session rows",
   // Plan 14a Task 13: the old agent grants. Their rows are of no kind of user-hold.ts.
   "sweep sweepAgentGrants": "no kind: the refresh rows of old agent grants, then the grant rows",
+  // Plan 14a ruling O-R7: the rows of users that are gone. Their rows are of no kind of
+  // user-hold.ts: the user row is gone, and no flow holds it.
+  "sweep sweepGoneUserGrants":
+    "no kind: the refresh rows of the users that are gone, then their grant rows",
   // Plan 14a Task 10 (ruling T10-R2): an idle client row, then the fixed end of its grants.
   "sweep sweepClients": "no kind: the delete of an idle client row, then the end of its grants",
   // Ruling 78 of plan 12d: the rows of the solo organizations of an account delete. The test
@@ -1526,8 +1530,9 @@ describe("the transaction sites of the engine (ruling 51 of plan 12k)", () => {
     // Plan 14a Task 13 adds the sweep of old agent grants (sweepAgentGrants): 100 (2026-11-27).
     // Plan 14a Task 10 adds the tree delete of a client, one page in each transaction
     // (agent-grants deleteTreesOf), and the end of the grants of an idle client
-    // (sweepClients): 102 (2026-11-27).
-    expect(found.length).toBe(102);
+    // (sweepClients): 102 (2026-11-27). Ruling O-R7 adds the sweep of the grants of users
+    // that are gone (sweepGoneUserGrants): 103 (2026-11-29).
+    expect(found.length).toBe(103);
     expect([...found].sort()).toEqual(Object.keys(SITES).sort());
     for (const [key, pin] of Object.entries(SITES))
       if (typeof pin !== "string") {

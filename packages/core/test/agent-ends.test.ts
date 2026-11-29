@@ -961,12 +961,12 @@ describe("a refresh reuse ends the trees of the family (plan 14a Task 10, R6)", 
 });
 
 describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
-  it("user delete: the account delete of U leaves no grant row of U and no refresh row of their ids", async () => {
+  it("user delete: the account delete of U leaves no refresh row of the grants of U, and the sweep takes the grant rows of U (O-R7)", async () => {
     const s = await scene();
     const g = s.g as Grants;
-    const ids = (
-      await s.h.storage.findMany("agentGrant", [{ field: "userId", op: "eq", value: s.u.user.id }])
-    ).map((r) => r.id);
+    const ofU = () =>
+      s.h.storage.findMany("agentGrant", [{ field: "userId", op: "eq", value: s.u.user.id }]);
+    const ids = (await ofU()).map((r) => r.id);
     expect(ids).toHaveLength(4);
     const done = await deleteAccount(s.h.config, {
       session: await resolved(s.h, s.u.token),
@@ -974,13 +974,15 @@ describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
       userAgent: null,
     });
     expect(done.ok).toBe(true);
-    expect(
-      await s.h.storage.findMany("agentGrant", [{ field: "userId", op: "eq", value: s.u.user.id }]),
-    ).toEqual([]);
+    // The act keeps the grant rows for the sweep (ruling O-R7): the user row is gone.
+    expect((await ofU()).map((r) => r.id).sort()).toEqual([...ids].sort());
     expect(
       await s.h.storage.findMany("oauthToken", [{ field: "grantId", op: "in", value: ids }]),
     ).toEqual([]);
     expect((await grantOf(s.h.storage, gidOf(g.vRoot))).endReason).toBeNull();
+    expect(lockBreaks(s.h)).toEqual([]);
+    expect((await sweepExpired(s.h.config)).goneUserGrants).toBe(4);
+    expect(await ofU()).toEqual([]);
     expect(lockBreaks(s.h)).toEqual([]);
   });
 
@@ -2462,8 +2464,8 @@ function stopAt(storage: StorageAdapter, n: number): StorageAdapter {
  * text of the tree end, after the call in the same function. The scan also
  * reads `deleteRows` and `deleteOnlyWhile`, a call that the formatter breaks
  * after its parenthesis, and a call of a module that names the function
- * (review M4). The user delete takes the agent grants through
- * `USER_CHILD_MODELS` (R23): a row below pins its model loop.
+ * (review M4). The user delete takes the refresh rows through its model
+ * loop and leaves the agent grants to the sweep (O-R7): a row below pins it.
  */
 const SITES: Record<string, { end: string } | { none: string }> = {
   "engine/oauth-grants.ts revokeGrant deleteFamilies": {
@@ -2509,6 +2511,10 @@ const SITES: Record<string, { end: string } | { none: string }> = {
   "engine/sweep.ts sweepExpired delete oauthToken": { none: "the expired rows of every user" },
   "engine/sweep.ts sweepAgentGrants delete oauthToken": {
     none: "the refresh rows of the old grants that the sweep deletes (Task 13)",
+  },
+  // The rows of users that are gone: the grants of the users go in the same transaction (O-R7).
+  "engine/sweep.ts sweepGoneUserGrants delete oauthToken": {
+    end: 'tx.delete("agentGrant", [{ field: "userId", op: "in", value: list }])',
   },
   "storage/conformance.ts runAdapterConformance delete oauthToken": {
     none: "the conformance kit, not an end",
@@ -2626,8 +2632,8 @@ describe("the call sites of a refresh row delete (R19, S-R4) and of a client del
       expect(squash(found.get(key) ?? ""), key).toContain(squash(entry.end));
   });
 
-  it("the account delete takes each refresh, consent, and grant row of the user in its model loop (R23, review M4)", async () => {
-    // This pin fails when one of the three models leaves USER_CHILD_MODELS, when the loop or its
+  it("the account delete takes each refresh and consent row of the user in its model loop, and leaves the grant rows to the sweep (R23, O-R7)", async () => {
+    // This pin fails when one of the models leaves USER_CHILD_MODELS, when the loop or its
     // delete by userId changes, or when a filter names a model as `m !== "<model>"`. A filter
     // with another variable name passes it: the row "user delete" above runs the delete itself.
     const { readFileSync }: SourceFs = await import(/* @vite-ignore */ FS_MODULE);
@@ -2638,15 +2644,14 @@ describe("the call sites of a refresh row delete (R19, S-R4) and of a client del
     expect(text).toContain(
       squash('await tx.delete(model, [{ field: "userId", op: "eq", value: user.id }]'),
     );
-    for (const model of ["oauthToken", "oauthConsent", "agentGrant"]) {
+    for (const model of ["oauthToken", "oauthConsent", "agentGrant"])
       expect(USER_CHILD_MODELS).toContain(model);
-      // LAST_MODELS drops a model by name: none of these three.
+    // LAST_MODELS drops a model by name: not the refresh and consent rows.
+    for (const model of ["oauthToken", "oauthConsent"])
       expect(text).not.toContain(`m!=="${model}"`);
-    }
-    // The refresh rows go before the grants: the lock order of plan 14a (CR16).
-    expect(USER_CHILD_MODELS.indexOf("oauthToken")).toBeLessThan(
-      USER_CHILD_MODELS.indexOf("agentGrant"),
-    );
+    // Ruling O-R7: the act keeps the grant rows, and the sweep step of the grants of deleted
+    // users removes them with their refresh rows (agent-gone-user-sweep.test.ts).
+    expect(text).toContain('m!=="agentGrant"');
   });
 
   it("each client row delete has an entry, and each entry names the fixed end after the delete", async () => {

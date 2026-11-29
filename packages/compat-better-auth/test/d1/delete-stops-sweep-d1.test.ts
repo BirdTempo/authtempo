@@ -179,8 +179,9 @@ describe("the stop rows of a cascading delete on the compat D1 storage (decision
     expect(await pendingOf(database.storage, scene.userId)).toEqual([]);
     // Run of 2026-11-04: the queries of the delete, the own sessions that its page ended with
     // the hook, and the queries of the sweep. The sweep's read of the stop rows (ruling 19 of
-    // plan 12o) made it 27, from 26.
-    expect([deleted.queries, deleted.ends.length, swept.queries]).toEqual([47, 14, 27]);
+    // plan 12o) made it 27, from 26. Plan 14a ruling O-R7 (run of 2026-11-29): the step of the
+    // agent grants of deleted users sends 2 idle queries, so the sweep sends 29. The act stays.
+    expect([deleted.queries, deleted.ends.length, swept.queries]).toEqual([47, 14, 29]);
   });
 
   it("writes the stop rows of 100 impersonation sessions of 5 operators over sweeps of 50 calls", {
@@ -212,9 +213,11 @@ describe("the stop rows of a cascading delete on the compat D1 storage (decision
     }
     // Run of 2026-11-04: the queries of the delete and the stop rows of its page. Then the
     // stop rows of each sweep, and the queries of each sweep. Each sweep reads the stop rows
-    // of the user once (ruling 19 of plan 12o), so it writes 25, not 26.
+    // of the user once (ruling 19 of plan 12o), so it writes 25, not 26. Plan 14a ruling O-R7
+    // (run of 2026-11-29): the step of the agent grants of deleted users sends 2 idle queries in
+    // the last sweep, 43 to 45. A sweep of 50 has no room for it. The act stays.
     expect([deleted.queries, inPage, ...written, ...queries]).toEqual([
-      47, 6, 25, 25, 25, 19, 50, 50, 50, 43,
+      47, 6, 25, 25, 25, 19, 50, 50, 50, 45,
     ]);
     const stops = await stopsOf(scene);
     expect(stops.map((r) => r.data?.sessionId).sort()).toEqual(

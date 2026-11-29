@@ -1,0 +1,375 @@
+import { describe, expect, it, vi } from "vitest";
+import type { AuthConfig } from "../src/config.js";
+import { childPath } from "../src/engine/agent-grants.js";
+import {
+  GONE_USER_CALLS,
+  GONE_USER_CURSOR,
+  GONE_USER_PAGE,
+  sweepExpired,
+  sweepGoneUserGrants,
+} from "../src/engine/sweep.js";
+import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
+import { EVENTS } from "../src/observe/events.js";
+import type { AgentGrantRow } from "../src/schema.js";
+import { meterOf } from "../src/storage/meter.js";
+import type { StorageAdapter } from "../src/storage/port.js";
+import { makeAuth } from "./helpers.js";
+import { RESOURCE, SCOPES } from "./oauth-helpers.js";
+
+/**
+ * The sweep step of the agent grants of deleted users (ruling O-R7 of plan
+ * 14a). The account delete keeps the grant rows. A grant row whose user row
+ * is gone is a state that the product reaches: the delete commits, and the
+ * rows wait for this step. A refresh row of such a grant is reachable too: a
+ * delegation that inserts its child after the delete writes one
+ * (agent-gone-user.test.ts). The step walks the rows by `userId` from a
+ * cursor, one page of `GONE_USER_PAGE` rows for each sweep.
+ */
+
+const HOUR = 3_600_000;
+
+const OAUTH: Exclude<AuthConfig["oauth"], false | undefined> = {
+  resources: [RESOURCE],
+  scopes: SCOPES,
+  registration: { cimd: false, dynamic: true },
+};
+
+type W = ReturnType<typeof makeAuth>;
+
+function world(extra: Partial<AuthConfig> = {}): W {
+  return makeAuth({ oauth: OAUTH, ...extra });
+}
+
+async function user(w: W, id: string): Promise<void> {
+  const now = w.clock.now();
+  await w.storage.create("user", {
+    id,
+    email: `${id}@example.com`,
+    emailVerified: true,
+    name: null,
+    image: null,
+    bannedAt: null,
+    banReason: null,
+    banUntil: null,
+    username: null,
+    displayUsername: null,
+    phone: null,
+    isAnonymous: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+/** A live grant of `userId`, below `parent` when given, as a delegation writes it. */
+function grant(
+  w: W,
+  id: string,
+  userId: string,
+  parent: AgentGrantRow | null = null,
+): AgentGrantRow {
+  const now = w.clock.now();
+  const row: AgentGrantRow = {
+    id,
+    rootId: parent?.rootId ?? id,
+    parentId: parent?.id ?? null,
+    path: childPath(parent, id),
+    depth: (parent?.depth ?? 0) + 1,
+    userId,
+    clientId: "cl_C",
+    rootClientId: "cl_C",
+    agentName: "sorter",
+    purpose: "sort mail",
+    scopes: ["mcp:read"],
+    resource: RESOURCE,
+    expiresAt: new Date(now.getTime() + 23 * HOUR),
+    endedAt: null,
+    endReason: null,
+    endedBy: null,
+    dpopJkt: null,
+    unitsTotal: null,
+    unitsLeft: null,
+    perMinute: null,
+    children: 0,
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (parent !== null) parent.children += 1;
+  return row;
+}
+
+async function seed(w: W, rows: AgentGrantRow[]): Promise<void> {
+  for (const row of rows) await w.storage.create("agentGrant", row);
+}
+
+/** A refresh row of the grant `of`, as `writeRefresh` writes it. */
+async function refresh(w: W, id: string, of: AgentGrantRow): Promise<void> {
+  await w.storage.create("oauthToken", {
+    id,
+    tokenHash: `r-${id}`,
+    familyId: `f-${id}`,
+    userId: of.userId,
+    clientId: of.clientId,
+    scopes: ["offline_access"],
+    resource: RESOURCE,
+    expiresAt: of.expiresAt,
+    usedAt: null,
+    parentId: null,
+    dpopJkt: null,
+    grantId: of.id,
+    createdAt: of.createdAt,
+    updatedAt: of.createdAt,
+  });
+}
+
+/** The user ids of the grant rows that stay, one entry for each row, sorted. */
+async function grantUsers(w: W): Promise<string[]> {
+  return (await w.storage.findMany("agentGrant", [])).map((r) => r.userId).sort();
+}
+
+const pad = (i: number) => String(i).padStart(3, "0");
+
+describe("the sweep step of the agent grants of deleted users (ruling O-R7)", () => {
+  it("gone: the rows of a gone user go with their refresh rows; the rows of a live user stay", async () => {
+    const w = world();
+    await user(w, "u_live");
+    const root = grant(w, "ag_g1", "u_gone");
+    const child = grant(w, "ag_g2", "u_gone", root);
+    const grandchild = grant(w, "ag_g3", "u_gone", child);
+    const live = grant(w, "ag_l1", "u_live");
+    await seed(w, [root, child, grandchild, live]);
+    await refresh(w, "rt_gone", child);
+    await refresh(w, "rt_live", live);
+    const result = await sweepExpired(w.config);
+    expect(result).toMatchObject({ goneUserGrants: 3, goneUserGrantsLeft: false });
+    expect(await grantUsers(w)).toEqual(["u_live"]);
+    expect((await w.storage.findMany("oauthToken", [])).map((r) => r.id)).toEqual(["rt_live"]);
+  });
+
+  for (const [name, extra] of [
+    ["agents: false", { agents: false }],
+    ["oauth off", { oauth: false }],
+  ] as const)
+    it(`off (${name}): the step runs, because a deployment that had agents on keeps rows`, async () => {
+      const w = name === "oauth off" ? makeAuth() : world(extra);
+      await user(w, "u_live");
+      await seed(w, [grant(w, "ag_g1", "u_gone"), grant(w, "ag_l1", "u_live")]);
+      expect(await sweepExpired(w.config)).toMatchObject({
+        goneUserGrants: 1,
+        goneUserGrantsLeft: false,
+        agentGrants: 0,
+        agentGrantsLeft: false,
+      });
+      expect(await grantUsers(w)).toEqual(["u_live"]);
+    });
+
+  it("more gone users than one page: a full page says that rows can stay, and the next sweep takes the rest", async () => {
+    const w = world();
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < GONE_USER_PAGE + 50; i++) rows.push(grant(w, `ag_${pad(i)}`, `u${pad(i)}`));
+    await seed(w, rows);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: GONE_USER_PAGE,
+      goneUserGrantsLeft: true,
+    });
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 50,
+      goneUserGrantsLeft: false,
+    });
+    expect(await grantUsers(w)).toEqual([]);
+  });
+
+  it("a gone user with more rows than one page: each row of the user goes in one sweep", async () => {
+    const w = world();
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < GONE_USER_PAGE + 50; i++) rows.push(grant(w, `ag_${pad(i)}`, "u_gone"));
+    await seed(w, rows);
+    expect((await sweepExpired(w.config)).goneUserGrants).toBe(GONE_USER_PAGE + 50);
+    expect(await grantUsers(w)).toEqual([]);
+  });
+
+  it("many live grants of one user before the gone user: the cursor goes past that user, and the second sweep takes the gone rows", async () => {
+    const w = world();
+    await user(w, "u_a");
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < 250; i++) rows.push(grant(w, `ag_a${pad(i)}`, "u_a"));
+    rows.push(grant(w, "ag_z", "u_z"));
+    await seed(w, rows);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 0,
+      goneUserGrantsLeft: true,
+    });
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 1,
+      goneUserGrantsLeft: false,
+    });
+    expect(new Set(await grantUsers(w))).toEqual(new Set(["u_a"]));
+  });
+
+  it("many live users before the gone user: the gone rows go at the sweep ceil(rows / page)", async () => {
+    const w = world();
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < 250; i++) {
+      await user(w, `u_a${pad(i)}`);
+      rows.push(grant(w, `ag_a${pad(i)}`, `u_a${pad(i)}`));
+    }
+    rows.push(grant(w, "ag_z", "u_z"));
+    await seed(w, rows);
+    const counts: [number, boolean][] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await sweepExpired(w.config);
+      counts.push([r.goneUserGrants, r.goneUserGrantsLeft]);
+    }
+    // 251 rows: two full pages, then the last 51 rows with the gone row, and the cursor wraps.
+    expect(counts).toEqual([
+      [0, true],
+      [0, true],
+      [1, false],
+    ]);
+    expect(await grantUsers(w)).toHaveLength(250);
+  });
+
+  it("the cursor wraps to the start after the end: a user that goes behind the cursor goes in the next round", async () => {
+    const w = world();
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < GONE_USER_PAGE + 50; i++) {
+      await user(w, `u${pad(i)}`);
+      rows.push(grant(w, `ag_${pad(i)}`, `u${pad(i)}`));
+    }
+    await seed(w, rows);
+    expect((await sweepExpired(w.config)).goneUserGrantsLeft).toBe(true);
+    // The first user goes after the cursor passed it.
+    await w.storage.delete("user", [{ field: "id", op: "eq", value: "u000" }]);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 0,
+      goneUserGrantsLeft: false,
+    });
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 1,
+      goneUserGrantsLeft: true,
+    });
+    expect(await grantUsers(w)).not.toContain("u000");
+    expect(await grantUsers(w)).toHaveLength(GONE_USER_PAGE + 49);
+    // One row holds the cursor between sweeps.
+    expect(
+      await w.storage.findMany("verification", [
+        { field: "purpose", op: "eq", value: GONE_USER_CURSOR },
+      ]),
+    ).toHaveLength(1);
+  });
+
+  it("a stop in the delete loses no row: the event comes, the cursor stays, and the next sweep deletes the rows", async () => {
+    const events: { name: string }[] = [];
+    const w = world({ observe: { sink: { write: (batch) => void events.push(...batch) } } });
+    const gone = grant(w, "ag_g1", "u_gone");
+    await seed(w, [gone]);
+    await refresh(w, "rt_gone", gone);
+    const base = w.storage;
+    const failing: StorageAdapter = {
+      ...base,
+      transaction: (work) =>
+        base.transaction((tx) =>
+          work({
+            ...tx,
+            delete: (model, where) =>
+              model === "agentGrant"
+                ? Promise.reject(new Error("too many queries"))
+                : tx.delete(model, where),
+          }),
+        ),
+    };
+    const stopped = await sweepExpired({ ...w.config, storage: failing });
+    expect(stopped).toMatchObject({ goneUserGrants: 0, goneUserGrantsLeft: true });
+    await w.config.observe.flush();
+    expect(events.filter((e) => e.name === "sweep.gone_user_grants_stopped")).toHaveLength(1);
+    expect(await grantUsers(w)).toEqual(["u_gone"]);
+    expect((await base.findMany("oauthToken", [])).map((r) => r.id)).toEqual(["rt_gone"]);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 1,
+      goneUserGrantsLeft: false,
+    });
+    expect(await grantUsers(w)).toEqual([]);
+    expect(await base.findMany("oauthToken", [])).toEqual([]);
+  });
+
+  it(`the calls: a full page of gone users with no cursor row yet sends ${GONE_USER_CALLS}, an idle step 2`, async () => {
+    const w = world();
+    const rows: AgentGrantRow[] = [];
+    for (let i = 0; i < GONE_USER_PAGE + 1; i++) rows.push(grant(w, `ag_${pad(i)}`, `u${pad(i)}`));
+    await seed(w, rows);
+    const counted = (store: StorageAdapter, calls: string[]): StorageAdapter => {
+      const out = { ...store } as Record<string, unknown>;
+      for (const method of ["findOne", "findMany", "create", "update", "delete"] as const) {
+        const original = store[method] as (...a: unknown[]) => unknown;
+        out[method] = (...args: unknown[]) => {
+          calls.push(`${method}:${String(args[0])}`);
+          return original.apply(store, args);
+        };
+      }
+      out.transaction = (work: (tx: StorageAdapter) => Promise<unknown>) =>
+        store.transaction((tx) => work(counted(tx, calls)));
+      return out as unknown as StorageAdapter;
+    };
+    const run = async () => {
+      const calls: string[] = [];
+      const store = counted(w.storage, calls);
+      const r = await sweepGoneUserGrants(w.config, store, w.clock.now(), meterOf(store, 0));
+      return { r, calls };
+    };
+    expect(await run()).toEqual({
+      r: { deleted: GONE_USER_PAGE, full: true },
+      calls: [
+        "findOne:verification",
+        "findMany:agentGrant",
+        "findMany:user",
+        "delete:oauthToken",
+        "delete:agentGrant",
+        "create:verification",
+      ],
+    });
+    expect(GONE_USER_CALLS).toBe(6);
+    // The last row, then the end: the cursor goes back to the start.
+    expect((await run()).calls).toHaveLength(6);
+    expect(await run()).toEqual({
+      r: { deleted: 0, full: false },
+      calls: ["findOne:verification", "findMany:agentGrant"],
+    });
+  });
+
+  it("budget: the step starts only while its calls fit, and the result says that rows can wait", async () => {
+    const w = world();
+    await seed(w, [grant(w, "ag_g1", "u_gone")]);
+    // A counter that answers 44 more after its first answer: the steps before the step take
+    // the calls, so 50 leaves fewer than the calls of the step.
+    let read = 0;
+    const busy = new Proxy(w.storage, {
+      get(target, key, receiver) {
+        if (key === "statementsSent")
+          return () => (target.statementsSent?.() ?? 0) + (read++ > 0 ? 44 : 0);
+        const value = Reflect.get(target, key, receiver) as unknown;
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const reads = vi.spyOn(w.storage, "findMany");
+    expect(await sweepExpired({ ...w.config, storage: busy })).toMatchObject({
+      goneUserGrants: 0,
+      goneUserGrantsLeft: true,
+    });
+    expect(reads.mock.calls.filter(([model]) => model === "agentGrant")).toEqual([]);
+    reads.mockRestore();
+    expect(await grantUsers(w)).toEqual(["u_gone"]);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 1,
+      goneUserGrantsLeft: false,
+    });
+  });
+
+  it("SWEEP_KEYS holds goneUserGrants and goneUserGrantsLeft, and goneUserGrantsLeft is a flag", () => {
+    expect(SWEEP_KEYS.goneUserGrants).toBe(true);
+    expect(SWEEP_KEYS.goneUserGrantsLeft).toBe(true);
+    expect(Object.keys(SWEEP_FLAG_KEYS).sort()).toEqual(["agentGrantsLeft", "goneUserGrantsLeft"]);
+    expect(EVENTS.sweep.fields).toMatchObject({
+      goneUserGrants: { kind: "count" },
+      goneUserGrantsLeft: { kind: "flag" },
+    });
+  });
+});
