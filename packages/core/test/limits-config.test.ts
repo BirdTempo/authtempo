@@ -117,6 +117,8 @@ describe("the config of limits", () => {
   it("refuses each family whose window comes from another setting, and names that setting", () => {
     const families = Object.keys(LIMITS_FROM_SETTINGS);
     expect(families.sort()).toEqual([
+      // Plan 14a Task 9: the per_minute of an agent grant budget.
+      "agents-rate:grant",
       "anonymous:all-day",
       "oauth-device-poll:code",
       "passkey-sign-up:all-day",

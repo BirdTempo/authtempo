@@ -849,16 +849,16 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 | Routes |
 | --- |
-| [`GET /oauth/authorize`](/docs/reference/routes/#get-oauth-authorize), [`POST /oauth/authorize`](/docs/reference/routes/#post-oauth-authorize), [`GET /oauth/sign-in`](/docs/reference/routes/#get-oauth-sign-in), [`POST /oauth/token`](/docs/reference/routes/#post-oauth-token), [`POST /oauth/revoke`](/docs/reference/routes/#post-oauth-revoke), [`POST /oauth/introspect`](/docs/reference/routes/#post-oauth-introspect), [`POST /oauth/device_authorization`](/docs/reference/routes/#post-oauth-device-authorization), [`POST /oauth/device`](/docs/reference/routes/#post-oauth-device), [`GET /oauth/end-session`](/docs/reference/routes/#get-oauth-end-session), [`POST /oauth/end-session`](/docs/reference/routes/#post-oauth-end-session). |
+| [`GET /oauth/authorize`](/docs/reference/routes/#get-oauth-authorize), [`POST /oauth/authorize`](/docs/reference/routes/#post-oauth-authorize), [`GET /oauth/sign-in`](/docs/reference/routes/#get-oauth-sign-in), [`POST /oauth/token`](/docs/reference/routes/#post-oauth-token), [`POST /oauth/revoke`](/docs/reference/routes/#post-oauth-revoke), [`POST /oauth/introspect`](/docs/reference/routes/#post-oauth-introspect), [`POST /oauth/device_authorization`](/docs/reference/routes/#post-oauth-device-authorization), [`POST /oauth/device`](/docs/reference/routes/#post-oauth-device), [`GET /oauth/end-session`](/docs/reference/routes/#get-oauth-end-session), [`POST /oauth/end-session`](/docs/reference/routes/#post-oauth-end-session), [`POST /oauth/agents/use`](/docs/reference/routes/#post-oauth-agents-use). |
 
 <h3 id="oauth-invalid_client"><code>invalid_client</code> 400 or 401</h3>
 
-- **Meaning:** The `client_id` is unknown, or its metadata document failed. At the token, revoke, introspection, and device authorization routes, the client auth failed. At the introspection route, the caller is also not a confidential client with `introspect: true`. The secret is wrong, or a confidential client sent no secret, or a public client sent one. A `private_key_jwt` client sent a secret, or its client assertion failed a check of RFC 7523. At those routes a request with an `Authorization` header gets the 401 with `WWW-Authenticate: Basic` and the issuer as the realm. A request with no header gets a 400 with no challenge, so a browser shows no sign-in dialog.
+- **Meaning:** The `client_id` is unknown, or its metadata document failed. At the token, revoke, introspection, and device authorization routes, the client auth failed. At the introspection route and the use route of agent grants, the caller is also not a confidential client with `introspect: true`. The secret is wrong, or a confidential client sent no secret, or a public client sent one. A `private_key_jwt` client sent a secret, or its client assertion failed a check of RFC 7523. At those routes a request with an `Authorization` header gets the 401 with `WWW-Authenticate: Basic` and the issuer as the realm. A request with no header gets a 400 with no challenge, so a browser shows no sign-in dialog.
 - **Do:** Register the client again, or fix its metadata document. Send the secret as HTTP Basic or as `client_secret` in the form, and send one method only.
 
 | Routes |
 | --- |
-| [`GET /oauth/authorize`](/docs/reference/routes/#get-oauth-authorize), [`POST /oauth/authorize`](/docs/reference/routes/#post-oauth-authorize), [`POST /oauth/token`](/docs/reference/routes/#post-oauth-token), [`POST /oauth/revoke`](/docs/reference/routes/#post-oauth-revoke), [`POST /oauth/introspect`](/docs/reference/routes/#post-oauth-introspect), [`POST /oauth/device_authorization`](/docs/reference/routes/#post-oauth-device-authorization). |
+| [`GET /oauth/authorize`](/docs/reference/routes/#get-oauth-authorize), [`POST /oauth/authorize`](/docs/reference/routes/#post-oauth-authorize), [`POST /oauth/token`](/docs/reference/routes/#post-oauth-token), [`POST /oauth/revoke`](/docs/reference/routes/#post-oauth-revoke), [`POST /oauth/introspect`](/docs/reference/routes/#post-oauth-introspect), [`POST /oauth/device_authorization`](/docs/reference/routes/#post-oauth-device-authorization), [`POST /oauth/agents/use`](/docs/reference/routes/#post-oauth-agents-use). |
 
 <h3 id="oauth-invalid_grant"><code>invalid_grant</code> 400</h3>
 
@@ -880,7 +880,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="oauth-invalid_scope"><code>invalid_scope</code> 400</h3>
 
-- **Meaning:** A scope is unknown, the list is empty, or a refresh asks for more than the grant. A `client_credentials` request asks for a scope that is not in both the client's `credentialsScopes` and `oauth.scopes`, or no such scope is left.
+- **Meaning:** A scope is unknown, the list is empty, or a refresh asks for more than the grant. A `client_credentials` request asks for a scope that is not in both the client's `credentialsScopes` and `oauth.scopes`, or no such scope is left. A device code holds a scope that the config does not serve now.
 - **Do:** Ask for known scopes only.
 
 | Routes |
@@ -907,7 +907,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="oauth-access_denied"><code>access_denied</code> 400</h3>
 
-- **Meaning:** The person refused, or the user has no verified address. At the token route, the person denied the device code (RFC 8628 section 3.5).
+- **Meaning:** The person refused, or the user has no verified address. At the token route, the person denied the device code (RFC 8628 section 3.5). An allow of a code with a scope that the config does not serve counts as a deny too.
 - **Do:** Show that access was refused. A device stops its poll.
 
 | Routes |
@@ -1033,12 +1033,12 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="oauth-rate_limited"><code>rate_limited</code> 429</h3>
 
-- **Meaning:** A limit of the provider is full: register, authorize, or token for the IP, or introspection for the IP or the client. Or a device limit is full: the device request for the IP, or the device page for the session, the IP, or one code. A `GET /oauth/device` with no session counts as an authorize request.
+- **Meaning:** A limit of the provider is full: register, authorize, or token for the IP, or introspection for the IP or the client. The use check of agent grants has the same two limits. Or a device limit is full: the device request for the IP, or the device page for the session, the IP, or one code. A `GET /oauth/device` with no session counts as an authorize request.
 - **Do:** Wait for the window to end.
 
 | Routes |
 | --- |
-| [`POST /oauth/register`](/docs/reference/routes/#post-oauth-register), [`GET /oauth/authorize`](/docs/reference/routes/#get-oauth-authorize), [`POST /oauth/authorize`](/docs/reference/routes/#post-oauth-authorize), [`POST /oauth/token`](/docs/reference/routes/#post-oauth-token), [`POST /oauth/revoke`](/docs/reference/routes/#post-oauth-revoke), [`POST /oauth/introspect`](/docs/reference/routes/#post-oauth-introspect), [`POST /oauth/device_authorization`](/docs/reference/routes/#post-oauth-device-authorization), [`GET /oauth/device`](/docs/reference/routes/#get-oauth-device), [`POST /oauth/device`](/docs/reference/routes/#post-oauth-device), [`GET /oauth/end-session`](/docs/reference/routes/#get-oauth-end-session), [`POST /oauth/end-session`](/docs/reference/routes/#post-oauth-end-session). |
+| [`POST /oauth/register`](/docs/reference/routes/#post-oauth-register), [`GET /oauth/authorize`](/docs/reference/routes/#get-oauth-authorize), [`POST /oauth/authorize`](/docs/reference/routes/#post-oauth-authorize), [`POST /oauth/token`](/docs/reference/routes/#post-oauth-token), [`POST /oauth/revoke`](/docs/reference/routes/#post-oauth-revoke), [`POST /oauth/introspect`](/docs/reference/routes/#post-oauth-introspect), [`POST /oauth/device_authorization`](/docs/reference/routes/#post-oauth-device-authorization), [`GET /oauth/device`](/docs/reference/routes/#get-oauth-device), [`POST /oauth/device`](/docs/reference/routes/#post-oauth-device), [`GET /oauth/end-session`](/docs/reference/routes/#get-oauth-end-session), [`POST /oauth/end-session`](/docs/reference/routes/#post-oauth-end-session), [`POST /oauth/agents/use`](/docs/reference/routes/#post-oauth-agents-use). |
 
 <h3 id="oauth-unauthorized_client"><code>unauthorized_client</code> 400</h3>
 

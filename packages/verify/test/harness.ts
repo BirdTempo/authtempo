@@ -172,6 +172,124 @@ export async function accessToken(
   return ((await tokens.json()) as { access_token: string }).access_token;
 }
 
+/** The grant type and the token type of a delegation: a token exchange of RFC 8693. */
+const EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ACCESS_TOKEN_URN = "urn:ietf:params:oauth:token-type:access_token";
+
+/** A client of `api.oauth.clients`, with its secret and its Basic header. */
+export interface MadeClient {
+  id: string;
+  secret: string;
+  basic: string;
+}
+
+/** A confidential client of `client_secret_basic`, made by `api.oauth.clients.create`. */
+export async function madeClient(
+  server: Server,
+  input: Parameters<NonNullable<Server["auth"]["api"]["oauth"]>["clients"]["create"]>[0],
+): Promise<MadeClient> {
+  const clients = server.auth.api.oauth?.clients;
+  if (!clients) throw new Error("oauth is off");
+  const r = await clients.create(input);
+  if (!r.ok || !r.value.clientSecret) throw new Error("the client create failed");
+  const id = r.value.client.id;
+  const secret = r.value.clientSecret;
+  return { id, secret, basic: `Basic ${btoa(`${id}:${secret}`)}` };
+}
+
+/** A resource server that may introspect, and so may ask the use check (plan 14a). */
+export const useClient = (server: Server, scope: string) =>
+  madeClient(server, {
+    name: "MCP server",
+    authMethod: "client_secret_basic",
+    grantTypes: ["client_credentials"],
+    credentialsScopes: [scope],
+    introspect: true,
+  });
+
+/**
+ * An agent token of plan 14a through the real flow. A confidential client
+ * gets a user token for MCP by the code flow, and then delegates it at the
+ * token route. `dpop` is a proof for the token route: the grant then binds
+ * to its key. `budget` is the budget object of the delegation.
+ */
+export async function agentToken(
+  server: Server,
+  cookie: string,
+  options: {
+    scope?: string;
+    budget?: { units: number; per_minute?: number };
+    dpop?: string;
+  } = {},
+): Promise<{ token: string; grantId: string; clientId: string }> {
+  const scope = options.scope ?? "openid";
+  const c = await madeClient(server, {
+    name: "Agent app",
+    authMethod: "client_secret_basic",
+    redirectUris: [REDIRECT],
+    grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+  });
+  const post = (headers: Record<string, string>, body: Record<string, string>) =>
+    server.auth.handle(
+      new Request(`${ISSUER}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+        body: new URLSearchParams(body).toString(),
+      }),
+    );
+  const verifier = "v".repeat(43);
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id: c.id,
+    redirect_uri: REDIRECT,
+    code_challenge: await s256(verifier),
+    code_challenge_method: "S256",
+    scope,
+    resource: MCP,
+    state: "st",
+  });
+  const page = await server.auth.handle(
+    new Request(`${ISSUER}/oauth/authorize?${query}`, { headers: { cookie } }),
+  );
+  const id = /name="request_id" value="(oq_[A-Za-z0-9_-]{43})"/.exec(await page.text())?.[1];
+  const allowed = await server.auth.handle(
+    new Request(`${ISSUER}/oauth/authorize`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: BASE, cookie },
+      body: new URLSearchParams({ request_id: id ?? "", decision: "allow" }).toString(),
+    }),
+  );
+  const code = new URL(allowed.headers.get("location") ?? "").searchParams.get("code") ?? "";
+  const user = await post(
+    { authorization: c.basic },
+    {
+      grant_type: "authorization_code",
+      code,
+      code_verifier: verifier,
+      redirect_uri: REDIRECT,
+      resource: MCP,
+    },
+  );
+  if (user.status !== 200) throw new Error(`the code exchange answered ${user.status}`);
+  const subject = ((await user.json()) as { access_token: string }).access_token;
+  const delegated = await post(
+    { authorization: c.basic, ...(options.dpop ? { dpop: options.dpop } : {}) },
+    {
+      grant_type: EXCHANGE_GRANT,
+      subject_token: subject,
+      subject_token_type: ACCESS_TOKEN_URN,
+      scope,
+      purpose: "sort mail",
+      agent_name: "sorter",
+      ...(options.budget ? { budget: JSON.stringify(options.budget) } : {}),
+    },
+  );
+  if (delegated.status !== 200)
+    throw new Error(`the delegation answered ${delegated.status}: ${await delegated.text()}`);
+  const token = ((await delegated.json()) as { access_token: string }).access_token;
+  return { token, grantId: String(claimsOf(token).gid), clientId: c.id };
+}
+
 /** A request to a resource server with a bearer. */
 export function withBearer(url: string, bearer: string): Request {
   return new Request(url, { headers: { authorization: `Bearer ${bearer}` } });

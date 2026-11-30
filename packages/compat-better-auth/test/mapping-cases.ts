@@ -59,6 +59,8 @@ export function sqlNames(naming: Omit<NamingOptions, "pgSchema">, rawDb: D1Subse
         "ta_sso_setup_link",
         "ta_sso_test_run",
         "ta_sso_setup_session",
+        // Core's agent grants (migration 0016, plan 14a).
+        "ta_agent_grant",
       ].map((t) => rawDb.prepare(`DELETE FROM ${t}`)),
     );
   };

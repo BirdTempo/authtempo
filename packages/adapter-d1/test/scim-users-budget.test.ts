@@ -289,12 +289,17 @@ describe("the SCIM Users on D1 (plan 12d Task 10, ruling 25 N1)", () => {
  *
  * Plan 13b Task 10 (run of 2026-11-23, 22:46, load 16.3 8.9 8.3): the expiry step of the sweep
  * reads the due SAML rows and the due SCIM tokens, 1 query each, so the sweeps are 50 and 33.
+ * Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): this run has no `oauth`, and the
+ * deactivate keeps 3 queries for the end of the agent trees also there. So its page ends 7
+ * sessions (10 before), and the second sweep sends 36 (33 before).
+ * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
+ * 2 idle queries in the second sweep: 38. A sweep of 50 has no room for its 6 calls.
  */
 const MEASURED = {
   create: 20,
   update: 16,
   deactivate: 49,
-  ended: 10,
+  ended: 7,
   doors: {
     fresh: [3, 0],
     older: [4, 1],
@@ -302,7 +307,7 @@ const MEASURED = {
     mint: [4, 1],
     read: [6, 1],
   },
-  sweeps: [50, 33],
+  sweeps: [50, 38],
   get: 5,
   list: 5,
   delete: 13,
@@ -539,11 +544,23 @@ describe("the OAuth families of a SCIM deactivate on D1 (ruling 55 of plan 12d)"
  * Plan 13b Task 10 (run of 2026-11-23, 22:46, load 16.3 8.9 8.3): the expiry step of the sweep
  * reads the due SAML rows and the due SCIM tokens, 1 query each, as the last step before the
  * anonymous step. A sweep sends 2 more, or 1 more when only 1 query stays in its 50.
+ *
+ * Plan 14a Task 13 fix round 1 (run of 2026-11-27, 20:20, load 6.5): the agent grant step
+ * reads by `expiresAt`, 1 query in an idle sweep. It starts only while its 3 queries fit, so a
+ * sweep of 48 queries or more sends none. Then: 0: [49, 10, 0, [50, 35]],
+ * 7: [49, 2, 4, [50, 48]], 20: [49, 2, 4, [50, 50, 48]].
+ *
+ * Plan 14a Task 10 (run of 2026-11-27): the end of the agent trees takes 3 queries, 2 in the
+ * transaction and 1 after the commit. The page ends 3 sessions fewer, or one family fewer
+ * and one session fewer.
+ *
+ * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
+ * 2 idle queries in each sweep with room for its 6 calls: 38 becomes 40.
  */
 const FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [49, 10, 0, [50, 34]],
-  7: [49, 2, 4, [50, 48]],
-  20: [49, 2, 4, [50, 50, 48]],
+  0: [49, 7, 0, [50, 40]],
+  7: [49, 1, 3, [50, 48]],
+  20: [49, 1, 3, [50, 50, 50]],
 };
 
 const GROUP_URN = "urn:ietf:params:scim:schemas:core:2.0:Group";
@@ -603,13 +620,15 @@ describe("the deactivate of a User in groups on D1 (ruling 63 M1 of plan 12d)", 
  * 2026-10-24: the queries, the sessions that the deactivate ended, and the
  * families that it ended with their marks. The answer reads the
  * scimGroupMember rows and the scimGroup rows after the commit. The page
- * keeps a call for that read (ruling 63 M1 of plan 12d).
+ * keeps a call for that read (ruling 63 M1 of plan 12d). Plan 14a Task 10 (run of
+ * 2026-11-27): the 3 queries of the end of the agent trees take 3 sessions, or a family
+ * and a session, from the page. Before: [50, 10, 0] and [50, 2, 4] for each count of groups.
  */
 const GROUPED_COUNTS: Record<string, [number, number, number]> = {
-  "1/0": [50, 10, 0],
-  "1/20": [50, 2, 4],
-  "2/0": [50, 10, 0],
-  "2/20": [50, 2, 4],
+  "1/0": [50, 7, 0],
+  "1/20": [50, 1, 3],
+  "2/0": [50, 7, 0],
+  "2/20": [50, 1, 3],
 };
 
 /** One refresh on a counting view of the binding: its status, queries, and reads of ta_verification. */
@@ -710,7 +729,9 @@ describe("the family door of a SCIM deactivate on D1 (ruling 56 of plan 12d)", (
  * reads the rows once, +1 query (`familyRevoked`). The refused refresh then
  * ends the family with its mark and its delete, in 9 queries in all. That
  * holds for a family on the pending-end row (`named`) and for a family that
- * only the record covers after every sweep (`record`).
+ * only the record covers after every sweep (`record`). Plan 14a Task 10 (review M7, run of
+ * 2026-11-27): a refusal at the door ends the family only, not the agent trees, so the counts
+ * stay those of before plan 14a.
  */
 const DOOR_COUNTS = [
   [200, 11, 0],
@@ -1112,25 +1133,32 @@ describe("a deprovision that races a mapped group write on D1 (rulings 63 M2 and
  * there. Then a DELETE meets the guard of the PATCH at `delete/2`: after
  * 2 lost rounds at the member delete, no small round fits, and the answer
  * is 409. The routes page states that case.
+ *
+ * Plan 14a Task 10 (run of 2026-11-27): each round keeps 3 more queries for the end of the
+ * agent trees (2 in the transaction, 1 after the commit). A full round after one lost round
+ * at the member read ends 3 sessions and no family (1 and 2 before). A DELETE at `delete`
+ * ends 1 session (4 before). A PATCH lost once at the member delete, and a name fill lost
+ * twice at the member read, have no room for a small round: 409 (200 before, at 48 queries).
+ * A PATCH lost at the member delete answers 409 after 1 round, and a name fill after 2.
  */
 const RACE_COUNTS: Record<string, [number, number, number, number, number, string | null]> = {
-  "PATCH findOne/1": [200, 49, 1, 1, 2, null],
-  "PATCH findOne/2": [200, 46, 2, 0, 0, null],
+  "PATCH findOne/1": [200, 49, 1, 3, 0, null],
+  "PATCH findOne/2": [200, 49, 2, 0, 0, null],
   "PATCH findOne/3": [409, 23, 3, 0, 0, "member"],
   "DELETE findOne/3": [409, 23, 3, 0, 0, "member"],
-  "PATCH delete/1": [200, 48, 1, 0, 0, null],
-  "DELETE delete/1": [204, 48, 1, 4, 3, null],
-  "DELETE delete/2": [204, 48, 1, 4, 3, null],
+  "PATCH delete/1": [409, 21, 1, 0, 0, "member"],
+  "DELETE delete/1": [204, 48, 1, 1, 3, null],
+  "DELETE delete/2": [204, 48, 1, 1, 3, null],
   "PATCH findOne/4": [409, 23, 3, 0, 0, "member"],
   "PATCH move findOne/1": [409, 16, 1, 0, 0, "member"],
   "PATCH move findOne/2": [409, 16, 1, 0, 0, "member"],
   "PATCH name findOne/1": [409, 16, 1, 0, 0, "member"],
   "PATCH name findOne/2": [409, 16, 1, 0, 0, "member"],
   "DELETE findOne/4": [409, 23, 3, 0, 0, "member"],
-  "PATCH delete/2": [409, 34, 2, 0, 0, "admin"],
+  "PATCH delete/2": [409, 21, 1, 0, 0, "member"],
   "PATCH move delete/1": [409, 24, 1, 0, 0, "member"],
-  "PATCH fill findOne/2": [200, 48, 2, 0, 0, null],
-  "PATCH fill findOne/3": [409, 23, 3, 0, 0, "member"],
+  "PATCH fill findOne/2": [409, 18, 2, 0, 0, "admin"],
+  "PATCH fill findOne/3": [409, 18, 2, 0, 0, "admin"],
 };
 
 /**
@@ -1161,7 +1189,8 @@ const GRANT_COUNTS: Record<string, number[][]> = {
   "PATCH findOne/2": REFUSED_SMALL,
   "PATCH findOne/3": GRANTED,
   "DELETE findOne/3": GRANTED,
-  "PATCH delete/1": REFUSED_SMALL,
+  // Plan 14a Task 10: after the lost round no small round fits (409), so each gives its tokens.
+  "PATCH delete/1": GRANTED,
   "DELETE delete/1": REFUSED_FULL,
   "DELETE delete/2": REFUSED_FULL,
   "PATCH findOne/4": GRANTED,
@@ -1172,6 +1201,7 @@ const GRANT_COUNTS: Record<string, number[][]> = {
   "DELETE findOne/4": GRANTED,
   "PATCH delete/2": GRANTED,
   "PATCH move delete/1": GRANTED,
-  "PATCH fill findOne/2": REFUSED_SMALL,
+  // Plan 14a Task 10: after the second lost round no small round fits (409).
+  "PATCH fill findOne/2": GRANTED,
   "PATCH fill findOne/3": GRANTED,
 };

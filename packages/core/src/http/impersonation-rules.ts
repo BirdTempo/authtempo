@@ -263,6 +263,8 @@ export const IMPERSONATION_ALLOWED: Readonly<Partial<Record<RouteKey, string>>> 
   "POST /oauth/token": NO_SESSION,
   "POST /oauth/revoke": NO_SESSION,
   "POST /oauth/introspect": NO_SESSION,
+  // Plan 14a Task 9: a resource server with client auth asks for an agent token.
+  "POST /oauth/agents/use": NO_SESSION,
   "POST /oauth/device_authorization": NO_SESSION,
   "GET /oauth/userinfo": NO_SESSION,
   "POST /oauth/userinfo": NO_SESSION,

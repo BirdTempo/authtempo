@@ -906,6 +906,25 @@ async function writeUser(
   clock: Clock,
 ): Promise<Plan<UserRows, RepairRows>> {
   const rows = p.rows;
+  // Ruling I1A-R4 of plan 14a: an account delete keeps the agent grant rows of the user for the
+  // sweep, and `importId` makes the same id again. So the old rows would come back with the new
+  // user row. One read finds them by the index [userId, id]. Only when a row exists, two deletes
+  // take each refresh row and each grant row of the id: no user row of it exists yet, so each
+  // such row is an orphan. The order needs no lock for each door and for a root delegation: they
+  // read a live user row, and the user row comes after the deletes. One race stays (review N1):
+  // a child delegation reads the user only before its insert, and its check after the insert
+  // reads the parent and no user (agent-delegate.ts, `standsAfterInsert`). So on Postgres a
+  // request that read its subject before the account delete, and that commits its child after
+  // the delete statement here and before this commit, keeps a live child with the new user row.
+  // That needs one request that spans both the account delete and the re-import run, so the
+  // window is negligible, and the child is a narrowed grant of an access token the person gave.
+  const old = await tx.findMany("agentGrant", [{ field: "userId", op: "eq", value: rows.id }], {
+    limit: 1,
+  });
+  if (old.length > 0) {
+    await tx.delete("oauthToken", [{ field: "userId", op: "eq", value: rows.id }]);
+    await tx.delete("agentGrant", [{ field: "userId", op: "eq", value: rows.id }]);
+  }
   // The user row first: a password or identity row can carry a foreign key to it (plan 9).
   await tx.create("user", {
     id: rows.id,

@@ -93,6 +93,17 @@ The route `https://app.example.com/mcp` with `scopes: ["mcp:tools"]` answers the
 
 A source that fails gives 503 with no body, never 401. A request under the `DPoP` scheme gets a `DPoP` challenge too. [The verify MCP entry](/docs/reference/verify-mcp/) lists those answers.
 
+## Agent tokens
+
+A client can change its token into a narrower agent grant. [Give an agent a narrow grant](/docs/guides/agent-grants/) tells how.
+
+- The example route sets no `tools`, so it answers 403 `tool_not_listed` to each agent token.
+- To serve agent tokens, pass `tools` with the `effect` and the `units` of each tool. The guard then asks the use check at each `tools/call`.
+- With an agent token, a POST of a JSON-RPC response gets 403. A client of an MCP revision before 2026-07-28 sends one to answer a request of the server.
+- The guard compares the `Mcp-Method` and `Mcp-Name` headers with the body. A header that differs gets 403 `unreadable_request`.
+- Only `tools/call` asks the use check. A tool under another method name gets no check of the `tools` map.
+- The body read has a cap of 1 MiB and no limit of time. A client that opens a body and sends nothing holds the request until the platform ends it.
+
 ## More of the provider
 
 Plan 12e adds these to the provider. Each one has a section in [the provider guide](/docs/guides/oauth-provider/).

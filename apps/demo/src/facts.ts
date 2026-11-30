@@ -25,6 +25,9 @@ export const DEMO_EXEMPT = {
   oauth: "The provider needs a client app, and the demo has none.",
   oauthRegistration: "The provider needs a client app.",
   oauthDevice: "The device grant needs a client app on a device, and the demo has none.",
+  // Plan 14a Task 9: the use check serves a resource server of agent tokens.
+  agents:
+    "The use check needs an agent of a client app and a resource server, and the demo has neither.",
   jwtMint: "Its key set and tokens serve a client app, which the demo does not have.",
   operator: "An operator tool, not a sign-in method.",
   operatorUsers: "An operator tool, not a sign-in method.",

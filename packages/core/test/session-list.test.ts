@@ -894,10 +894,19 @@ describe("api.session (plan 12a)", () => {
 describe("endOtherAccess (plan 12a)", () => {
   it("ends the other sessions, the challenges, the handoff codes, the refresh tokens, and the OAuth codes, and keeps the caller, the trusted devices, and the API tokens", async () => {
     const { auth, me, other, access } = await stocked();
-    const ended: NonNullable<Parameters<typeof endOtherAccess>[3]> = [];
+    const ended: NonNullable<Parameters<typeof endOtherAccess>[4]> = [];
     expect(
       await auth.storage.transaction((tx) =>
-        endOtherAccess(tx, me.user.id, me.session.id, ended, familyEnds(), auth.clock.now(), null),
+        endOtherAccess(
+          tx,
+          auth.config,
+          me.user.id,
+          me.session.id,
+          ended,
+          familyEnds(),
+          auth.clock.now(),
+          null,
+        ),
       ),
     ).toBe(1);
     expect(ended.map((s) => s.id)).toEqual([other.id]);

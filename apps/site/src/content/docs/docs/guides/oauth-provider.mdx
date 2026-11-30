@@ -42,6 +42,7 @@ import clientsTest from "../../../../../samples/guides/oauth-clients.test.ts?raw
 <Code code={test} lang="ts" title="The metadata and the registration as a test" />
 
 7. Build a "connected apps" page with `client.oauth.grants()` and `client.oauth.revoke({ clientId })`.
+   - Each grant also holds its agent trees in `agents`. `client.oauth.revoke({ grantId })` ends one agent grant and each grant below it.
 
 ## How it behaves
 
@@ -166,6 +167,16 @@ A client of `subject_type: "pairwise"` gets one subject per user and sector, so 
 - Core never fetches `sector_identifier_uri`. A registration with it is refused, and a document drops it.
 - An update that changes the sector of a pairwise client is refused. Delete the client and make a new one.
 - The `userId` of [the verify package](/docs/reference/verify/) is the token subject. Only `auth.caller` in the app knows the user.
+- An agent grant for another client gives the caller the tokens of that client, with its `sub`. So the scope `delegate` lets two clients link their subjects of the user.
+
+## Agent grants
+
+While `agents` is on, a client can change its access token into a narrower agent grant (RFC 8693). The grant has a purpose, a life, and a budget. [Give an agent a narrow grant](/docs/guides/agent-grants/) tells the steps and the limits.
+
+- A client needs the grant `urn:ietf:params:oauth:grant-type:token-exchange` in its `grantTypes`. A client metadata document cannot hold it.
+- A public client delegates only from a DPoP-bound access token, with a proof of its key.
+- The built-in scope `delegate` lets a client give a grant to another client. Its consent text is "Give a part of this access to another app".
+- A consent revoke, a ban, a password reset, and a refresh reuse end the agent trees of the user grant too.
 
 ## Introspection
 

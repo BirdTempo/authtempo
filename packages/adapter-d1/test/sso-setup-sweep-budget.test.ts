@@ -147,10 +147,12 @@ describe("the sweep of the setup rows on D1 (plan 13a, ruling R33)", () => {
     // the due rows of each kind that is on, 1 query each. `off` has `scim` only: 19 becomes 20.
     // `idle` and `full` have `sso`, `sso.setup`, and `scim`: 23 and 25 become 26 and 28. A seeded
     // row has no notice date, so the read finds no row.
+    // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users
+    // sends 2 idle queries in each sweep: 20, 26, and 28 become 22, 28, and 30.
     expect({ off: off.queries, idle: idle.queries, full: full.queries }).toEqual({
-      off: 20,
-      idle: 26,
-      full: 28,
+      off: 22,
+      idle: 28,
+      full: 30,
     });
     expect(full.queries - idle.queries).toBe(2);
     expect(full.queries).toBeLessThan(50);

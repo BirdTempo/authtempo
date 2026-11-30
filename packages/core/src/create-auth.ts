@@ -17,6 +17,7 @@ import {
   confirmAccountDelete,
   startAccountDelete,
 } from "./engine/account-delete.js";
+import { type UseAnswer, type UseInput, useOfCaller } from "./engine/agent-use.js";
 import {
   type AnonymousDelete,
   type AnonymousSession,
@@ -87,7 +88,7 @@ import {
   rotateClientSecret,
   updateClient,
 } from "./engine/oauth-client-store.js";
-import { listGrants, type OAuthGrantSummary, revokeGrant } from "./engine/oauth-grants.js";
+import { listGrants, type OAuthGrantSummary, revokeUserGrant } from "./engine/oauth-grants.js";
 import { deliverLogouts } from "./engine/oauth-logout.js";
 import type { OAuthResult } from "./engine/oauth-result.js";
 import { checkActor } from "./engine/operator/guards.js";
@@ -610,10 +611,40 @@ export interface ScimApi {
 }
 
 export interface OAuthApi {
+  /** Each consent of the user, newest first, with its agent trees (plan 14a Task 11). */
   grants(input: { userId: string }): Promise<Result<OAuthGrantSummary[]>>;
-  revoke(input: { userId: string; clientId: string }): Promise<Result<{ ok: true }>>;
+  /**
+   * Exactly one of `clientId` and `grantId` (plan 14a Task 11). `clientId`
+   * ends the consent of the client. `grantId` ends one agent grant of the
+   * user and each grant below it, with the reason `user`. A grant id of
+   * another user, or an unknown one, answers `{ ok: true }` and ends nothing.
+   */
+  revoke(
+    input:
+      | { userId: string; clientId: string; grantId?: undefined }
+      | { userId: string; grantId: string; clientId?: undefined },
+  ): Promise<Result<{ ok: true }>>;
   /** The clients of the provider (plan 12e). In process only: no route answers them. */
   clients: OAuthClientsApi;
+}
+
+/**
+ * The use check of agent grants (plan 14a Task 9, ruling R11). Present
+ * while `agents` is on. A resource calls `use` at each tool call of an
+ * agent token, and the answer decides the call.
+ */
+export interface AgentsApi {
+  /**
+   * One tool call of the caller that `auth.caller` answered for the request
+   * (ruling R12: the caller, not the DPoP proof). It reads the grant by
+   * `caller.agent.grantId`, and the row must agree with the caller. The
+   * answer is allow, or deny with a reason. A caller with no `agent`, a
+   * caller of another kind, and a wrong field fail with `invalid_body`.
+   * `tool` is 1 to 128 UTF-16 units with no control character. `units` is a
+   * whole number from 0 to 2147483647, default 1. A failed storage call
+   * rejects: treat it as a deny.
+   */
+  use(input: UseInput & { caller: Caller }): Promise<Result<UseAnswer>>;
 }
 
 /**
@@ -1098,6 +1129,8 @@ export interface AuthApi {
   totp?: TotpApi;
   jwt?: JwtApi;
   oauth?: OAuthApi;
+  /** The use check of agent grants (plan 14a). Present while `agents` is on, and so `oauth`. */
+  agents?: AgentsApi;
   sso?: SsoApi;
   scim?: ScimApi;
 }
@@ -1853,7 +1886,7 @@ export function createAuth(input: AuthConfig): Auth {
         ? {
             oauth: {
               grants: (i) => listGrants(config, i),
-              revoke: (i) => revokeGrant(config, i),
+              revoke: (i) => revokeUserGrant(config, i),
               clients: {
                 create: (i) => createClient(config, i),
                 get: (i) => getClient(config, i),
@@ -1864,6 +1897,9 @@ export function createAuth(input: AuthConfig): Auth {
               },
             } satisfies OAuthApi,
           }
+        : {}),
+      ...(config.agents
+        ? { agents: { use: (i) => useOfCaller(config, i) } satisfies AgentsApi }
         : {}),
     },
     errors: ERRORS,

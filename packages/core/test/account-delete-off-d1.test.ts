@@ -173,7 +173,13 @@ describe("the account delete with no per-invocation query limit (ruling 10 of pl
    * rows of all shared organizations. The run of 2026-11-24 22:53 (load
    * 9.7, 18 CPUs): the confirm of 3 refuses, so its edge is 2. The direct
    * delete keeps the edge 3, because the count of the direct delete had 1
-   * spare call on this store.
+   * spare call on this store. Plan 14a Task 0 adds the child model
+   * agentGrant, so the user delete has 1 more delete and the direct delete
+   * spends its spare call. The run of 2026-11-27 15:50 (load 8.9): the
+   * direct delete of 3 refuses, so its edge is 2. The confirm edge stays 2.
+   * Ruling O-R7 of plan 14a (run of 2026-11-29, load 12): the act keeps
+   * the agentGrant rows for the sweep, so the direct delete has its spare
+   * call again. Its edge is 3, as on main. The confirm edge stays 2.
    */
   const EDGE = { direct: 3, confirm: 2 } as const;
   for (const scene of ["direct", "confirm"] as const)

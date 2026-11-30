@@ -12,7 +12,8 @@ import type { ErrorCode, OAuthErrorCode, ScimType } from "../errors.js";
  * `health` and `readiness`, the probes of a host. Plan 12i adds
  * `passkeyRelatedOrigins`, the document of WebAuthn Level 3,
  * `passkeySignUp`, `username`, `phone`, `anonymous`, `multiSession`, and
- * `socialIdToken`. Plan 13a adds `ssoSetup`, the setup links.
+ * `socialIdToken`. Plan 13a adds `ssoSetup`, the setup links. Plan 14a adds
+ * `agents`, the use check of an agent grant.
  */
 export const ROUTE_FEATURES = [
   "session",
@@ -40,6 +41,7 @@ export const ROUTE_FEATURES = [
   "oauth",
   "oauthRegistration",
   "oauthDevice",
+  "agents",
   "sso",
   "ssoSetup",
   "scim",
@@ -82,7 +84,8 @@ export interface RouteEntry {
    * `emailOtpReset` needs `emailOtp` and `password`; `totp` needs `password`,
    * or `totp` set with `emailOtp`;
    * `oauthRegistration` needs `oauth` with `registration.dynamic`;
-   * `oauthDevice` needs `oauth` with `device` (plan 12e); `operator`
+   * `oauthDevice` needs `oauth` with `device` (plan 12e); `agents` needs
+   * `oauth`, and `agents` not false (plan 14a); `operator`
    * needs `operator.secretHash` (plan 11c) or `operator.secrets` (plan 12f), and `/operator/keys/rotate` also
    * needs `jwtMint` (plan 11c2). `operatorUsers` needs `operator.users`
    * (plan 12f). `operatorImpersonation` needs `operator.impersonation`
@@ -2408,6 +2411,15 @@ export const ROUTES = Object.freeze([
     auth: ["none"],
     codes: [],
     oauthCodes: [],
+  },
+  {
+    // Plan 14a Task 9: the use check of an agent grant, with the client auth of introspection.
+    method: "POST",
+    path: "/oauth/agents/use",
+    feature: "agents",
+    auth: ["none", "clientSecretBasic"],
+    codes: [],
+    oauthCodes: ["invalid_request", "rate_limited", "invalid_client"],
   },
   {
     method: "GET",

@@ -1,13 +1,21 @@
 import type { ResolvedConfig } from "../config.js";
 import type { Observer } from "../observe/observer.js";
+import { sha256Hex } from "../primitives/crypto.js";
 import { RETIRED_KEY_MS } from "../primitives/jwk.js";
-import type { VerificationRow } from "../schema.js";
+import { AGENT_GRANT_KEEP_DAYS, type VerificationRow } from "../schema.js";
+import { listChunks } from "../storage/batch.js";
 import { type Meter, meterOf } from "../storage/meter.js";
-import type { StorageAdapter, Where } from "../storage/port.js";
+import { type StorageAdapter, StorageError, type Where } from "../storage/port.js";
+import { endHeldOf, endTreesOfClient } from "./agent-grants.js";
 import { ANONYMOUS_PAGE_CALLS, sweepAnonymous } from "./anonymous.js";
 import { deliverDueLogouts } from "./oauth-logout.js";
 import { writeLogoutPage } from "./oauth-outbox.js";
-import { endPendingRows, PENDING_PAGE_RESERVE, readPendingEnds } from "./operator/access-end.js";
+import {
+  endPendingRows,
+  PENDING_END_MS,
+  PENDING_PAGE_RESERVE,
+  readPendingEnds,
+} from "./operator/access-end.js";
 import {
   ORGANIZATION_REST,
   ORGANIZATION_REST_CALLS,
@@ -83,6 +91,31 @@ export interface SweepResult {
    * `anonymous` is off.
    */
   anonymousUsers: number;
+  /**
+   * Agent grants whose `expiresAt` is more than 30 days ago, ended or not, with their refresh
+   * rows (plan 14a Task 13, ruling T13-R1). At most 100 per sweep, in the calls that stay. 0
+   * while `agents` is off.
+   */
+  agentGrants: number;
+  /**
+   * True when old agent grants can still wait: the step did not start because its calls did not
+   * fit, it read a full page of 100, or a storage fault stopped it (ruling T13-R2). Then run the
+   * sweep again. False while `agents` is off.
+   */
+  agentGrantsLeft: boolean;
+  /**
+   * Agent grants of deleted users, with their refresh rows (ruling O-R7 of plan 14a). The
+   * account delete keeps them. With `agents` on or off.
+   */
+  goneUserGrants: number;
+  /**
+   * Ruling I1A-R2: `goneUserGrantsLeft` is true while a round of the cursor over the grant rows
+   * is open. It is also true when the step did not run or a storage error stopped it. It is
+   * false at the run that ends a round. Each user who was gone when that round began has no
+   * grant row left. To erase each user who is gone now, run the sweep until the flag is false
+   * two times.
+   */
+  goneUserGrantsLeft: boolean;
 }
 
 // The first delete removes every verification row past `expiresAt`,
@@ -163,16 +196,89 @@ const LINK_SHARE = 8;
  */
 export const RECHECK_SHARE = 7;
 
-/** The most calls of one idle client: the consent read, the token read, and the update or the delete. */
+/**
+ * The most calls of one idle client before plan 14a: the consent read, the
+ * token read, and the update or the delete. With plan 14a (rulings T10-R2,
+ * T10-R4, T10-R5, and T10-R6: with `agents` on or off), the D1 count of one
+ * idle client:
+ * - kept: 1 consent read, 1 token read, and 1 `keep` update. So 3 at most;
+ * - not kept: the 2 reads, then 2 reads at most of a live grant row, by
+ *   `clientId` and then by `rootClientId`;
+ * - no live grant row: 1 delete of the client row, and after a delete that
+ *   removed it the second run (`AGAIN_CALLS`: 1 update and a held read with
+ *   room for one top). So 9 at most (3 before);
+ * - a grant row: the 4 reads; 1 guard read; 1 update of the trees of the
+ *   client; the held loop, 1 for each read (the last one empty) and 2 for
+ *   each held top; in one transaction the delete (1, RETURNING) and the update
+ *   of the trees again with its undo read (2); after the commit the second
+ *   run. So 14 at most with no held row;
+ * - a held loop that does not fit: the 4 reads, the guard read, the update,
+ *   the loop, and 1 `keep` when the loop made no progress.
+ * So the step checks 3 at the start of each client, and 7 more before the
+ * grant reads (`GONE_CALLS`, review N5). A client with a grant row checks
+ * 1 + 1 + `FIXED_END_CALLS` + 1 more before its loop: the step stays at or
+ * under `limit` in each case. The held loop gets `limit` - (calls before) -
+ * 4 - 10 calls. With a limit of 50 and 1 call before, one sweep ends and
+ * deletes a client of 16 held subtrees. A whole D1 sweep
+ * gives this step 50 - 24 = 26 calls, and the steps before take 19 (measured
+ * 2026-11-27, adapter-d1 agent-sweep-budget): no room is left for the end,
+ * so a whole D1 sweep keeps each idle client with a live grant.
+ * The grant reads pay for themselves: an idle client seldom holds a grant.
+ * A grant that a request writes after the reads hangs on this client row,
+ * and the delegation reads its client again after its insert (CR1; Task 7
+ * for a grant of another client).
+ */
 const CLIENT_CALLS = 3;
+
+/**
+ * The calls of the second run of a client that goes: the end of the trees (1), and a held read
+ * with room for one top, its two runs (3). A held read with less room finds a raced row and
+ * cannot end it (review N2).
+ */
+const AGAIN_CALLS = 4;
+
+/**
+ * The calls of an idle client that is not kept, after the consent read and the token read: the
+ * 2 reads of a live grant, the delete, and after a plain delete that removed the row, the second
+ * run (final review I1, review N2). So 7, with `agents` on or off (T10-R5). The step checks
+ * them before the grant reads, not at the start of each client: a kept client sends only its
+ * `CLIENT_CALLS` (review N5).
+ */
+const GONE_CALLS = 2 + 1 + AGAIN_CALLS;
+
+/** The D1 calls of the end after the held loop: the delete and the update in one transaction (3), and the second run. */
+const FIXED_END_CALLS = 3 + AGAIN_CALLS;
 
 /**
  * The port has no join, so each idle client costs two reads. The delete
  * repeats the `lastSeenAt` guard: a client that an authorize saw since the
  * read stays. The lookups by client use the consent unique key, which starts
  * with clientId, and the refresh token index on clientId.
+ *
+ * A grant can outlive both reads: a root that another client gave this one
+ * holds no consent of it, and can hold no refresh row. So the step ends each
+ * grant of the client first, with `agents` on or off (T10-R5): the update of
+ * the trees of the client, then the held loop (`endHeldOf`), each update
+ * alone. Only when the loop is done, one transaction deletes the client row
+ * and ends the trees again, and after the commit both run again (R18). Each
+ * committed step that ended rows emits one `agents.end` at once (review
+ * R3-M2). It deletes no grant row: the grant step of the sweep removes the
+ * ended rows later (`sweepAgentGrants`).
+ *
+ * A loop that does not fit the calls left keeps what it ended (T10-R6). When
+ * it made progress, the client stays idle and the step stops: the next sweep
+ * reads it again and goes on. When it made none, the client stays as a kept
+ * client does, out of the idle set for 90 days, so it cannot stop the step of
+ * each later sweep. After the 90 days the grants have run out (at most 720
+ * hours of `agents.maxLifeHours`), so the plain delete takes such a client
+ * then. No client row goes with a live grant. Ruling T10-R7: on D1 with the
+ * default sweep budget, the sweep keeps an idle client that holds live grant
+ * rows until its grants are not live, and no share of another step changes.
+ * Exported for the tests of the end, which give it the room that a whole
+ * sweep seldom leaves.
  */
-async function sweepClients(
+export async function sweepClients(
+  config: ResolvedConfig,
   storage: StorageAdapter,
   now: Date,
   meter: Meter,
@@ -193,16 +299,16 @@ async function sweepClients(
   for (const c of idle) {
     // A client that does not fit waits for the next sweep, with the rest.
     if (meter.used + CLIENT_CALLS > limit) break;
-    meter.step(CLIENT_CALLS);
+    meter.step(2);
     const kept =
       (await storage.findOne("oauthConsent", [{ field: "clientId", op: "eq", value: c.id }])) ??
       (await storage.findOne("oauthToken", [{ field: "clientId", op: "eq", value: c.id }]));
-    if (kept) {
-      // A kept client counts as seen by the sweep. The move takes it out of
-      // the idle set for 90 days, so the next read reaches other clients:
-      // without it, 100 kept clients fill every read and no client goes.
-      // The guard on the read value keeps a newer time that an authorize wrote.
-      await storage.update(
+    // A kept client counts as seen by the sweep. The move takes it out of
+    // the idle set for 90 days, so the next read reaches other clients:
+    // without it, 100 kept clients fill every read and no client goes.
+    // The guard on the read value keeps a newer time that an authorize wrote.
+    const keep = () =>
+      storage.update(
         "oauthClient",
         [
           { field: "id", op: "eq", value: c.id },
@@ -210,12 +316,95 @@ async function sweepClients(
         ],
         { lastSeenAt: now },
       );
+    if (kept) {
+      meter.step(1);
+      await keep();
       continue;
     }
-    n += await storage.delete("oauthClient", [
+    // With no room for the rest of a client that goes, it stays idle for the next sweep.
+    if (meter.used + GONE_CALLS > limit) break;
+    meter.step(2);
+    const guard: Where<"oauthClient">[] = [
       { field: "id", op: "eq", value: c.id },
       { field: "lastSeenAt", op: "lt", value: before },
-    ]);
+    ];
+    // A live grant row only: a child never outlives its parent, so a client with no live row
+    // of its own and no live tree has no grant to end. With `agents` off the grant step does
+    // not remove old rows (T13-R3), so a read of any row would keep such a client for ever.
+    const live = [
+      { field: "endedAt" as const, op: "eq" as const, value: null },
+      { field: "expiresAt" as const, op: "gt" as const, value: now },
+    ];
+    const holds =
+      ((await storage.findOne("agentGrant", [
+        { field: "clientId", op: "eq", value: c.id },
+        ...live,
+      ])) ??
+        (await storage.findOne("agentGrant", [
+          { field: "rootClientId", op: "eq", value: c.id },
+          ...live,
+        ]))) !== null;
+    const end = { reason: "operator" as const, at: now };
+    const byId = { clientId: c.id };
+    // One `agents.end` for each committed step that ended rows, at once (review R3-M2).
+    const emit = (count: number) => {
+      if (count > 0) config.observe.emit({ name: "agents.end", reason: "operator", count });
+    };
+    // The second run (R18): a grant that a request of the client inserted after the reads.
+    // Its held loop gets the calls that are left, and at least room for one top (review N2):
+    // the reserve counts them in `AGAIN_CALLS`.
+    const again = async () => {
+      emit(await endTreesOfClient(storage, byId, end));
+      await endHeldOf(storage, byId, end, {
+        maxCalls: Math.max(AGAIN_CALLS - 1, limit - meter.used),
+        committed: emit,
+      });
+    };
+    if (!holds) {
+      meter.step(1 + AGAIN_CALLS);
+      const gone = await storage.delete("oauthClient", guard);
+      n += gone;
+      // A delegation can commit a grant for this client between the reads and the delete
+      // (final review I1). Its calls are in `GONE_CALLS`.
+      if (gone > 0) await again();
+      continue;
+    }
+    // The room of the held loop: the calls left after the guard read, the update of the
+    // trees, the fixed end, and a keep. On D1 the meter reads the real count. With no room,
+    // the client stays as a kept client does, in the slot of its delete.
+    const room = limit - meter.used - 1 - 1 - FIXED_END_CALLS - 1;
+    // The meter is always a finite number (review N4: `meterOf` drops a counter that answers
+    // no count), so this check needs no NaN case.
+    if (room < 1) {
+      meter.step(1);
+      await keep();
+      continue;
+    }
+    // A request can see the client after the idle read: then it is in use, and its grants
+    // stay (final review M1). One read of the guard before the first end.
+    meter.step(1);
+    if ((await storage.findOne("oauthClient", guard)) === null) continue;
+    const first = await endTreesOfClient(storage, byId, end);
+    emit(first);
+    meter.step(1);
+    const held = await endHeldOf(storage, byId, end, { maxCalls: room, committed: emit });
+    meter.step(held.calls);
+    if (!held.done) {
+      // Progress: the next sweep reads this client again and goes on. No progress: a keep.
+      if (held.count > 0) break;
+      await keep();
+      continue;
+    }
+    meter.step(FIXED_END_CALLS);
+    const done = await storage.transaction(async (tx) => {
+      const gone = await tx.delete("oauthClient", guard);
+      return { gone, ended: gone > 0 ? await endTreesOfClient(tx, byId, end) : 0 };
+    });
+    n += done.gone;
+    emit(done.ended);
+    // Also when the guarded delete found no row: the first run ended rows, and a
+    // delegation can have raced it (final review I2).
+    if (done.gone > 0 || first + held.count > 0) await again();
   }
   return n;
 }
@@ -294,6 +483,206 @@ async function sweepLinks(
   return n;
 }
 
+/** The most agent grants of one sweep (plan 14a Task 13). A full page sets `agentGrantsLeft`. */
+export const AGENT_SWEEP_MAX = 100;
+
+/**
+ * The most calls of `sweepAgentGrants`: the read, the delete of the refresh rows, and the
+ * delete of the grants. At most `AGENT_SWEEP_MAX` ids make one list of `listChunks`. An idle
+ * step sends 1 call. Measured on D1 in packages/adapter-d1/test/agent-sweep-budget.test.ts.
+ */
+export const AGENT_SWEEP_CALLS = 3;
+
+const AGENT_KEEP_MS = AGENT_GRANT_KEEP_DAYS * 24 * 60 * 60 * 1000;
+
+/**
+ * The order of the read: oldest expiry first, and the deeper row first among rows of one
+ * expiry. A child never expires after its parent, so each row below a grant comes before it.
+ */
+const OLDEST_DEEPEST = [
+  { field: "expiresAt", dir: "asc", notNull: true },
+  { field: "depth", dir: "desc", notNull: true },
+] as const;
+
+/**
+ * Deletes the agent grants whose `expiresAt` is more than `AGENT_GRANT_KEEP_DAYS` ago, ended or
+ * not (ruling T13-R1), at most `AGENT_SWEEP_MAX`, and their refresh rows. No flow acts on such
+ * a grant: each use, refresh, and delegation refuses an ended or an expired grant. The step
+ * reads no user and no client, so a grant of a user or a client that is gone goes too.
+ *
+ * One read, by `expiresAt`, served by the index `[expiresAt]`. The reason: no index holds
+ * `endedAt`, so a read by `endedAt` scans the table in each sweep. The cost: an ended grant
+ * stays at most `maxLifeHours` longer than 30 days after its end, so 30 days more at the top.
+ *
+ * A delegation never gives a child a life past its parent (narrow only). So the read order
+ * puts each row below a grant before the grant, and the cap of a page never takes a parent
+ * without each row below it. No row loses its parent.
+ *
+ * The refresh rows and the grants go in one transaction. The `in` lists come from `listChunks`,
+ * as in `deleteTreesOf` (port.ts, the list rule). `full` is true for a full page: rows can wait.
+ */
+export async function sweepAgentGrants(
+  storage: StorageAdapter,
+  now: Date,
+  meter: Meter,
+): Promise<{ deleted: number; full: boolean }> {
+  const before = new Date(now.getTime() - AGENT_KEEP_MS);
+  const old = await storage.findMany(
+    "agentGrant",
+    [{ field: "expiresAt", op: "lt", value: before }],
+    { sort: [...OLDEST_DEEPEST], limit: AGENT_SWEEP_MAX },
+  );
+  meter.step(1);
+  const full = old.length >= AGENT_SWEEP_MAX;
+  const lists = listChunks(old.map((r) => r.id));
+  if (lists.length === 0) return { deleted: 0, full };
+  const deleted = await storage.transaction(async (tx) => {
+    // The order of the plan (state table of `agentGrant`): the refresh rows, then the grants.
+    for (const list of lists)
+      await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: list }]);
+    let n = 0;
+    for (const list of lists)
+      n += await tx.delete("agentGrant", [{ field: "id", op: "in", value: list }]);
+    return n;
+  });
+  meter.step(2 * lists.length);
+  return { deleted, full };
+}
+
+/**
+ * The grant rows of one page of `sweepGoneUserGrants` (ruling O-R7 of plan 14a; 1000 by ruling
+ * I1A-R1, 2026-11-29). The bounds of one run:
+ * - The user read and the two deletes bind one JSON list of the user ids, 1 bound parameter of
+ *   the 100 of a D1 query. `listChunks` holds at most `LIST_MAX` (2000) values and 90 000
+ *   bytes. 1000 ids of 64 characters (the MySQL width of a user id) are 67 002 bytes: one list.
+ *   Longer ids of a compat app make more lists, and a run takes the users of the first list
+ *   only, so the calls stay `GONE_USER_CALLS`.
+ * - The page is 1000 rows read and their result. Measured on the D1 binding 2026-11-29: 1000
+ *   rows with a purpose of 200 characters, an agent name of 80, and user ids of 64 are 792 001
+ *   bytes of JSON and 1000 rows read (adapter-d1 agent-sweep-budget.test.ts). No D1 limit of
+ *   the result size was found in the repo records; the limit of one row is 2 MB. `LIST_MAX`
+ *   would allow 2000 rows, but each run reads the whole page also when no user is gone, so
+ *   1000 keeps the rows read of one run at 1000.
+ */
+export const GONE_USER_PAGE = 1000;
+
+/** The purpose and the id of the one verification row that holds the cursor of `sweepGoneUserGrants`. */
+export const GONE_USER_CURSOR = "agent-user-cursor";
+
+/**
+ * The most calls of `sweepGoneUserGrants`: the cursor read, the page read, the user read, the
+ * delete of the refresh rows, the delete of the grants, and the cursor write. An idle step
+ * sends 2: the cursor read and an empty page. Measured on D1 2026-11-29 with a page of 1000
+ * (packages/adapter-d1/test/agent-sweep-budget.test.ts): a full page 6, the last row 6, idle 2.
+ */
+export const GONE_USER_CALLS = 6;
+
+/**
+ * Deletes the agent grants of the users that are gone, with their refresh rows (ruling O-R7
+ * of plan 14a). The account delete and the operator delete keep the grant rows: on D1 their
+ * delete was 1 statement too many. No door gives access with such a row: each door reads the
+ * user row or the refresh row, and the act deleted both (agent-gone-user.test.ts). This step
+ * removes the purpose, the agent name, and the tree of the person. It runs with `agents` on or
+ * off: an app that had `agents` on keeps rows.
+ *
+ * A cursor walks the rows by `userId`, one page for each sweep, by the index `[userId, id]`.
+ * The page reads up to `GONE_USER_PAGE` rows with a `userId` after the cursor, and one read
+ * takes their user rows. For each user that is gone, one transaction deletes each refresh row
+ * and each grant row of the user by `userId`, also rows past the page. A tree holds rows of one
+ * user only, so no row loses its parent. The refresh rows go first: the lock order of plan 14a
+ * (CR16). The refresh rows of the user go by `userId`, not by `grantId`: the act deleted them,
+ * and a delegation that inserts a child after the delete writes one more (its user is the user
+ * of the grant).
+ *
+ * The next cursor is the last user of a full page, so the next page starts after each row of
+ * that user, and each run moves the cursor past at least one page of rows. A page that is not
+ * full reached the end: the cursor goes back to the start, the round ends, and `full` is false.
+ * The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go
+ * within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not
+ * run the step, and that sweep does not count as a run. The bound holds while the user ids of
+ * a page fit one list (64 characters each); a run with a cut list moves the cursor less far.
+ *
+ * `full` is the flag `goneUserGrantsLeft` (ruling I1A-R2, the text of `SweepResult`). A user
+ * who goes behind the cursor in a round waits for the next round, so one false does not show
+ * that each user who is gone now has no row. One verification row holds the cursor between
+ * sweeps. Its expiry is far, as for a
+ * pending-end row, so the sweep of expired rows keeps it. Its identifier is no user id, so an
+ * account delete does not take it. A fault before the cursor write leaves the cursor, so the
+ * next run reads the same page again: no row is skipped.
+ */
+export async function sweepGoneUserGrants(
+  config: ResolvedConfig,
+  storage: StorageAdapter,
+  now: Date,
+  meter: Meter,
+): Promise<{ deleted: number; full: boolean }> {
+  const cursorRow = await storage.findOne("verification", [
+    { field: "id", op: "eq", value: GONE_USER_CURSOR },
+  ]);
+  meter.step(1);
+  const at = cursorRow?.data?.userId;
+  const after = typeof at === "string" ? at : "";
+  // Every user id is after the empty text, so the start needs no other form of the read.
+  const page = await storage.findMany("agentGrant", [{ field: "userId", op: "gt", value: after }], {
+    sort: [
+      { field: "userId", dir: "asc", notNull: true },
+      { field: "id", dir: "asc", notNull: true },
+    ],
+    limit: GONE_USER_PAGE,
+  });
+  meter.step(1);
+  // The users of this run: one list of `listChunks`, so each read and delete below is one
+  // statement. Ids of more bytes than one list holds leave the users past it to the next run.
+  const lists = listChunks([...new Set(page.map((r) => r.userId))]);
+  const users = lists[0] ?? [];
+  const cut = lists.length > 1;
+  const full = cut || page.length >= GONE_USER_PAGE;
+  let deleted = 0;
+  if (users.length > 0) {
+    const live = new Set(
+      (await storage.findMany("user", [{ field: "id", op: "in", value: users }])).map((u) => u.id),
+    );
+    meter.step(1);
+    const gone = users.filter((id) => !live.has(id));
+    if (gone.length > 0) {
+      deleted = await storage.transaction(async (tx) => {
+        await tx.delete("oauthToken", [{ field: "userId", op: "in", value: gone }]);
+        return tx.delete("agentGrant", [{ field: "userId", op: "in", value: gone }]);
+      });
+      meter.step(2);
+    }
+  }
+  const next = cut ? (users.at(-1) ?? "") : full ? (page.at(-1)?.userId ?? "") : "";
+  if (next === after) return { deleted, full };
+  const write = { data: { userId: next }, expiresAt: new Date(now.getTime() + PENDING_END_MS) };
+  if (cursorRow)
+    await storage.update("verification", [{ field: "id", op: "eq", value: GONE_USER_CURSOR }], {
+      ...write,
+      updatedAt: now,
+    });
+  else
+    try {
+      await storage.create("verification", {
+        id: GONE_USER_CURSOR,
+        purpose: GONE_USER_CURSOR,
+        identifier: GONE_USER_CURSOR,
+        // No code: the hash of the id fills the unique key.
+        valueHash: await sha256Hex(`${GONE_USER_CURSOR}:${GONE_USER_CURSOR}`),
+        consumedAt: null,
+        secretVersion: config.keyring.current,
+        createdAt: now,
+        updatedAt: now,
+        ...write,
+      });
+    } catch (err) {
+      // A parallel sweep made the row first (finding M3 of the review): its cursor stands, and
+      // the deletes of this run committed. A normal end, with the count of this run.
+      if (!(err instanceof StorageError && err.code === "unique_violation")) throw err;
+    }
+  meter.step(1);
+  return { deleted, full };
+}
+
 /** The fault event of each last step: its log line names the step. */
 const SOFT_STEPS = {
   link: "sweep.link_stopped",
@@ -307,6 +696,10 @@ const SOFT_STEPS = {
   anonymous: "sweep.anonymous_stopped",
   // The expiry notices of plan 13b Task 10, one step for each kind.
   "sso expiry": "sweep.sso_expiry_stopped",
+  // The old agent grants of plan 14a Task 13.
+  "agent grants": "sweep.agent_grants_stopped",
+  // The agent grants of deleted users (ruling O-R7 of plan 14a).
+  "gone user grants": "sweep.gone_user_grants_stopped",
 } as const;
 
 /**
@@ -475,6 +868,7 @@ export async function sweepExpired(
   const pendingReserve =
     (ends.length > 0 ? PENDING_PAGE_RESERVE : 0) + (rests.length > 0 ? ORGANIZATION_REST_CALLS : 0);
   const oauthClients = await sweepClients(
+    config,
     storage,
     now,
     meter,
@@ -552,6 +946,41 @@ export async function sweepExpired(
       "sso expiry",
       sweepExpiry(config, kind, now, meter, budget - anonymousShare),
     );
+  // The agent grants of deleted users (ruling O-R7 of plan 14a), with `agents` on or off, in the
+  // calls that stay, and it keeps the share of the anonymous step. It comes before the old
+  // grants: a person asked to erase these rows. It starts only while its most calls fit, and it
+  // takes no calls from the steps before it. So a busy sweep can skip it: then
+  // `goneUserGrantsLeft` is true, and the caller runs the sweep again.
+  const goneFit = meter.used + GONE_USER_CALLS <= budget - anonymousShare;
+  let goneUserGrantsLeft = true;
+  const goneUserGrants = goneFit
+    ? await softStep(
+        config.observe,
+        "gone user grants",
+        sweepGoneUserGrants(config, storage, now, meter).then(({ deleted, full }) => {
+          goneUserGrantsLeft = full;
+          return deleted;
+        }),
+      )
+    : 0;
+  // The old agent grants (plan 14a Task 13), in the calls that stay, and it keeps the share of
+  // the anonymous step. An old grant waits for no flow, and an expiry notice has a date. So the
+  // step comes after the notices, and it starts only while its most calls fit. It takes no
+  // calls from the steps before it, so a busy sweep can skip it: then `agentGrantsLeft` is
+  // true, and the caller runs the sweep again (ruling T13-R2). A stop counts as rows left too.
+  const agentsOn = config.agents !== null;
+  const agentsFit = agentsOn && meter.used + AGENT_SWEEP_CALLS <= budget - anonymousShare;
+  let agentGrantsLeft = agentsOn;
+  const agentGrants = agentsFit
+    ? await softStep(
+        config.observe,
+        "agent grants",
+        sweepAgentGrants(storage, now, meter).then(({ deleted, full }) => {
+          agentGrantsLeft = full;
+          return deleted;
+        }),
+      )
+    : 0;
   // Last, in its share and every call that the steps above left. An anonymous user past its
   // days has no live session, so it waits for no other step.
   const anonymousUsers = config.anonymous
@@ -582,6 +1011,10 @@ export async function sweepExpired(
     ssoExpiryNotices,
     organizationRows,
     anonymousUsers,
+    agentGrants,
+    agentGrantsLeft,
+    goneUserGrants,
+    goneUserGrantsLeft,
   };
   // One event with every count of the result (plan 12h Task 6). The api flushes it (spec 31 item 4).
   config.observe.emit({

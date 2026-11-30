@@ -54,6 +54,7 @@ export {
   compatMigration0013Sql,
   compatMigration0014Sql,
   compatMigration0015Sql,
+  compatMigration0016Sql,
   compatMigrationSql,
 } from "./storage/migration.js";
 export { type NamingOptions, resolveNames } from "./storage/names.js";

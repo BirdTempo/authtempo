@@ -200,6 +200,7 @@ export async function endOtherSessions(
  */
 export async function endOtherAccess(
   tx: StorageAdapter,
+  config: ResolvedConfig,
   userId: string,
   keepSessionId: string,
   ended: SessionRow[] | null,
@@ -208,7 +209,7 @@ export async function endOtherAccess(
   stops: ImpersonationStops | null,
 ): Promise<number> {
   const n = await endOtherSessions(tx, userId, keepSessionId, ended, now, stops);
-  await deleteOAuthTokens(tx, userId, families);
+  await deleteOAuthTokens(tx, config, userId, families);
   return n;
 }
 
@@ -226,6 +227,7 @@ export async function endOtherAccess(
  */
 export async function endAllAccess(
   tx: StorageAdapter,
+  config: ResolvedConfig,
   userId: string,
   ended: SessionRow[] | null,
   families: FamilyEnds,
@@ -240,7 +242,7 @@ export async function endAllAccess(
     now,
     stops,
   );
-  await deleteOAuthTokens(tx, userId, families);
+  await deleteOAuthTokens(tx, config, userId, families);
   return n;
 }
 

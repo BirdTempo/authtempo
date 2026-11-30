@@ -47,14 +47,20 @@ import {
   SSO_GUARD_STEPS,
   SSO_MFA_CLAIMS,
 } from "../engine/sso/steps.js";
-import { SWEEP_KEYS } from "../engine/sweep-keys.js";
+import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../engine/sweep-keys.js";
 import { ERRORS, OAUTH_ERRORS } from "../errors.js";
 import { ROUTES, type RouteKey } from "../http/route-list.js";
 import type { UnauthorizedReason } from "../http/routes/operator.js";
 import { LIMIT_FAMILIES } from "../limiter/limit.js";
 import { ENTROPY_WARN_BITS } from "../primitives/keyring.js";
 import { appErrorName, FIELD_KINDS, type FieldKind, REJECT } from "../redact.js";
-import { AUDIT_ACTOR_KINDS, EXPIRY_KINDS, type SecondFactorMethod } from "../schema.js";
+import {
+  AGENT_END_REASONS,
+  AUDIT_ACTOR_KINDS,
+  EXPIRY_KINDS,
+  type SecondFactorMethod,
+  USE_DENY_REASONS,
+} from "../schema.js";
 import type { AuthEvent } from "./port.js";
 
 export interface FieldSpec {
@@ -122,6 +128,7 @@ const PROVIDER = { kind: "name" } as const;
 const STATUS = { kind: "status" } as const;
 const CLIENT_REF = { kind: "clientRef" } as const;
 const COUNT = { kind: "count" } as const;
+const FLAG = { kind: "flag" } as const;
 
 const enumOf = (values: readonly string[]) => ({ kind: "enum", values }) as const;
 
@@ -267,11 +274,10 @@ const CHANGE_ACTIONS: readonly string[] = Object.keys(ORGANIZATION_HOOK_POINTS)
   .filter((p): p is OrganizationAfterPoint => p.startsWith("after"))
   .map(changeOf);
 
-/** One count field for each key of `SweepResult`, read from `SWEEP_KEYS`. */
-const SWEEP_COUNTS = Object.fromEntries(Object.keys(SWEEP_KEYS).map((k) => [k, COUNT])) as Record<
-  keyof typeof SWEEP_KEYS,
-  typeof COUNT
->;
+/** One field for each key of `SweepResult`: a flag for a key of `SWEEP_FLAG_KEYS`, else a count. */
+const SWEEP_COUNTS = Object.fromEntries(
+  Object.keys(SWEEP_KEYS).map((k) => [k, Object.hasOwn(SWEEP_FLAG_KEYS, k) ? FLAG : COUNT]),
+) as Record<keyof typeof SWEEP_KEYS, typeof COUNT | typeof FLAG>;
 
 // The flow events of sign-in, sign-up, sign-out, and the factors (plan 12h Task 5).
 
@@ -756,6 +762,18 @@ export const EVENTS = {
     "authtempo: the sweep sso expiry step stopped",
     SWEEP_STOP,
   ),
+  // The sweep of old agent grants of plan 14a (Task 13).
+  "sweep.agent_grants_stopped": fault(
+    "error",
+    "authtempo: the sweep agent grants step stopped",
+    SWEEP_STOP,
+  ),
+  // The sweep of the agent grants of deleted users (ruling O-R7 of plan 14a).
+  "sweep.gone_user_grants_stopped": fault(
+    "error",
+    "authtempo: the sweep gone user grants step stopped",
+    SWEEP_STOP,
+  ),
   // The clean-up of an anonymous upgrade after its commit (plan 12i Task 7, ruling 36 L2).
   "anonymous.cleanup_failed": fault("error", "authtempo: the anonymous upgrade cleanup failed", {
     rowId: ROW_ID,
@@ -830,6 +848,21 @@ export const EVENTS = {
     fields: { grant: enumOf(ALL_GRANT_TYPES), ...CLIENT_EVENT },
   },
   "oauth.revoke": { level: "info", fields: CLIENT_EVENT },
+  // Plan 14a: a delegation, and an end of agent grants. No event holds a purpose, an agent name, or a token.
+  // `depth` is there once the subject token is known; a refusal before that has none.
+  "agents.delegate": {
+    level: "info",
+    fields: { ...CLIENT_EVENT, depth: { kind: "count", optional: true } },
+  },
+  "agents.end": { level: "info", fields: { reason: enumOf(AGENT_END_REASONS), count: COUNT } },
+  // Plan 14a Task 9: one answer of the use check. A deny has `reason`. No tool name, no token.
+  "agents.use": {
+    level: "info",
+    fields: {
+      decision: enumOf(["allow", "deny"]),
+      reason: { ...enumOf(USE_DENY_REASONS), optional: true },
+    },
+  },
   // A refused create of `api.oauth.clients` names no client.
   "oauth.client_register": {
     level: "info",

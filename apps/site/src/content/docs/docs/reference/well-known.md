@@ -49,10 +49,10 @@ Each member states what the code does under the config, no more and no less. Eac
 | `registration_endpoint` | `<issuer>/oauth/register`, present only while `oauth.registration.dynamic` is on |
 | `device_authorization_endpoint` | `<issuer>/oauth/device_authorization`, present only while `oauth.device` is on |
 | `jwks_uri` | `<issuer>/jwks` |
-| `scopes_supported` | The built-in scopes and the keys of `oauth.scopes` |
+| `scopes_supported` | The built-in scopes and the keys of `oauth.scopes`. The built-in scope `delegate` is there while `agents` is on. With it, the caller receives the tokens of another client, so the two clients can link their subjects of the user, also with pairwise subjects |
 | `response_types_supported` | `["code"]` |
 | `response_modes_supported` | `["query"]`. Stated, because the RFC 8414 default adds `fragment` |
-| `grant_types_supported` | `authorization_code`, `refresh_token`, and `client_credentials`; the device grant while `oauth.device` is on |
+| `grant_types_supported` | `authorization_code`, `refresh_token`, and `client_credentials`; the device grant while `oauth.device` is on. The token exchange grant `urn:ietf:params:oauth:grant-type:token-exchange` is there while `agents` is on: `oauth` is set and `agents` is not false |
 | `token_endpoint_auth_methods_supported`, `revocation_endpoint_auth_methods_supported` | `none`, `client_secret_basic`, `client_secret_post`, and `private_key_jwt` |
 | `introspection_endpoint_auth_methods_supported` | The same list without `none`: introspection takes a confidential client only |
 | `token_endpoint_auth_signing_alg_values_supported` | The algs of a client assertion: `EdDSA`, `Ed25519`, `ES256`, `RS256`, and `PS256` |
@@ -69,7 +69,7 @@ Each member states what the code does under the config, no more and no less. Eac
 - A relying party that accepts RS256 only needs `jwtMint.alg: "RS256"`. Every JWT of the deployment then signs with RS256.
 - A registration may ask only for what this document names, and it refuses the rest. It also refuses `client_credentials`, which only `api.oauth.clients` gives.
 
-The document of a protected resource holds `resource`, `authorization_servers` (the issuer), `scopes_supported`, `bearer_methods_supported` (`["header"]`), and `dpop_signing_alg_values_supported` (`oauth.dpop.algs`).
+The document of a protected resource holds `resource`, `authorization_servers` (the issuer), `scopes_supported`, `bearer_methods_supported` (`["header"]`), and `dpop_signing_alg_values_supported` (`oauth.dpop.algs`). Its `scopes_supported` is the list of the authorization server, so it holds `delegate` while `agents` is on. RFC 9728 defines no `grant_types_supported`.
 
 ## The related origins document
 

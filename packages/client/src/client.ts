@@ -1,4 +1,5 @@
 import type {
+  AgentGrantNode,
   ApiTokenSummary,
   ConnectionFields,
   IdentityEntry,
@@ -169,8 +170,25 @@ export type OrganizationTokenSummaryJSON = Omit<
   permissions: Record<string, string[]>;
 };
 
-/** One OAuth grant of the signed-in person (plan 9g final fix wave). */
-export type OAuthGrantJSON = Omit<OAuthGrantSummary, "createdAt"> & { createdAt: string };
+/**
+ * One agent grant of the tree view (plan 14a Task 11), as JSON holds it:
+ * each date is an ISO string. `clientId` is the client that holds the grant.
+ */
+export type AgentGrantNodeJSON = Omit<
+  AgentGrantNode,
+  "createdAt" | "expiresAt" | "endedAt" | "children"
+> & {
+  createdAt: string;
+  expiresAt: string;
+  endedAt: string | null;
+  children: AgentGrantNodeJSON[];
+};
+
+/** One OAuth grant of the signed-in person (plan 9g final fix wave), with its agent trees (plan 14a). */
+export type OAuthGrantJSON = Omit<OAuthGrantSummary, "createdAt" | "agents"> & {
+  createdAt: string;
+  agents: AgentGrantNodeJSON[];
+};
 
 /** One SSO domain of an organization (plan 12d). `record` is the TXT record to publish while it is pending. */
 export type SsoDomainJSON = SsoDomainSummary;
@@ -856,12 +874,16 @@ export interface Client {
    * The OAuth grants of the signed-in person (plan 9g final fix wave), for
    * a "connected apps" page. Both calls need a session: a token answers
    * `unauthorized`. Both answer `not_found` when the server runs without
-   * `oauth`. `revoke` ends the client's consent and refresh tokens, and
-   * answers `{ ok: true }` also when the client had none.
+   * `oauth`. `grants` answers the agent trees of each grant too (plan 14a).
+   * `revoke` takes exactly one key. `clientId` ends the client's consent,
+   * refresh tokens, and agent trees. `grantId` ends one agent grant and each
+   * grant below it. Both answer `{ ok: true }` also when nothing existed.
    */
   oauth: {
     grants(): Promise<ClientResult<OAuthGrantJSON[]>>;
-    revoke(input: { clientId: string }): Promise<ClientResult<{ ok: true }>>;
+    revoke(
+      input: { clientId: string; grantId?: undefined } | { grantId: string; clientId?: undefined },
+    ): Promise<ClientResult<{ ok: true }>>;
   };
   /**
    * The TOTP second factor (plan 9f). Every call but `verify` needs a
@@ -2286,7 +2308,9 @@ export function createClient(options: ClientOptions): Client {
     },
     oauth: {
       grants: () => part<{ grants: OAuthGrantJSON[] }, "oauth.grants">("oauth.grants"),
-      revoke: (input) => send<{ ok: true }>("oauth.revoke", { clientId: input.clientId }),
+      // The two keys only, as given: the server answers invalid_body for both or neither.
+      revoke: (input) =>
+        send<{ ok: true }>("oauth.revoke", { clientId: input.clientId, grantId: input.grantId }),
     },
     totp,
     secondFactor: {

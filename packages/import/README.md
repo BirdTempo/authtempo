@@ -69,7 +69,11 @@ before the real run.
 
 Run the import again at any time: a second run of the same export writes
 nothing, and a user that exists by its import id is never written again
-without `--repair`. Some re-runs can list a user as `partial`, with the
+without `--repair`. A run after an account delete makes the same user id
+again. The delete leaves the agent grants of the user to the sweep, so the
+import first reads them by that id, 1 query for each new user. When a row
+exists, 2 more queries delete the grants and their refresh rows, so an old
+grant never returns with the new user. Some re-runs can list a user as `partial`, with the
 missing row kinds, and the CLI then exits 1. These are a re-run after a
 claim, after another change in the app, with a newer export, or with other
 options. Check each such user in the app before any repair. Then run the

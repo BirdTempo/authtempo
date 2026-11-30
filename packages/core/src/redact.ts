@@ -61,7 +61,9 @@ export type FieldKind =
   | "status"
   | "hash"
   | "clientRef"
-  | "method";
+  | "method"
+  // A boolean of the sweep result (plan 14a Task 13, ruling T13-R2).
+  | "flag";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -124,6 +126,7 @@ export const FIELD_KINDS: Readonly<Record<FieldKind, (value: unknown) => unknown
     hash: matches(HASH_RE),
     clientRef: matches(CLIENT_REF_RE),
     method: matches(METHOD_RE),
+    flag: (value: unknown) => (typeof value === "boolean" ? value : REJECT),
   });
 
 /**

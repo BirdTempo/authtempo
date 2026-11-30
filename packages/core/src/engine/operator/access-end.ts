@@ -4,12 +4,19 @@ import {
   OAUTH_REFRESH_TTL_DAYS_MAX,
   type ResolvedConfig,
 } from "../../config.js";
-import type { SessionRow, VerificationRow } from "../../schema.js";
+import type { AgentEndReason, SessionRow, VerificationRow } from "../../schema.js";
 import { IN_CHUNK } from "../../storage/batch.js";
 import type { Meter } from "../../storage/meter.js";
 import type { StorageAdapter, Where } from "../../storage/port.js";
 import type { SessionEndReason } from "../hooks.js";
-import { familyStart, revokeFamily } from "../oauth-family.js";
+import {
+  endTreesIn,
+  type FamilyEnds,
+  familyStart,
+  revokeFamily,
+  treeEndCalls,
+  treeEndReserve,
+} from "../oauth-family.js";
 import { deleteOAuthCodes } from "../oauth-grants.js";
 import { deleteTwoFactorChallenges } from "../second-factor.js";
 import { deleteHandoffCodes } from "../session-list.js";
@@ -132,9 +139,21 @@ function recordLifeOf(config: ResolvedConfig, row: VerificationRow): number {
  * The calls of the last steps of `endAllAccessPage`. They are the handoff
  * codes, the delete of the refresh tokens, and the 2 statements of
  * `deleteOAuthCodes`. Then comes the pending-end row or the delete of a
- * late session.
+ * late session. The end of the agent trees adds `treeEndCalls` (plan 14a
+ * Task 10): 2 more on D1 in the transaction and 1 after the commit, with
+ * `agents` on or off (ruling T10-R5). So the transaction holds 7 last calls, and `markAllAccessEnd` 9.
  */
 const TAIL_CALLS = 5;
+
+/** The reason of the end of the agent trees for the reason of an end of all access (ruling R19 of plan 14a). */
+const TREE_END_OF: Readonly<Record<AccessEndReason, AgentEndReason>> = {
+  banned: "ban",
+  operator: "operator",
+  revoked: "deprovision",
+};
+
+/** The reasons of the callers of `endAllAccessPage` and `markAllAccessEnd`: a ban, a role revoke, a SCIM deactivate. */
+export type AccessEndReason = Extract<PendingEndReason, "banned" | "operator" | "revoked">;
 
 /** The least page: the read of the sessions, one link read, and one delete. */
 const PAGE_LEAST = 3;
@@ -142,10 +161,11 @@ const PAGE_LEAST = 3;
 /**
  * The least calls of the work of a ban or a revoke after its own write.
  * They are the expired rows (3), the challenges, the token read, and the
- * session read. Then come the last steps, and the read of `endFamilies`
- * after the commit.
+ * session read. Then come the last steps, the read of `endFamilies` after
+ * the commit, and the calls of the tree end.
  */
-export const ACCESS_END_LEAST = STEP_WORST.expired + 3 + TAIL_CALLS + 1;
+export const accessEndLeast = (config: ResolvedConfig): number =>
+  STEP_WORST.expired + 3 + TAIL_CALLS + 1 + treeEndReserve(config);
 
 /**
  * Ends the access of one user in the act's transaction, inside `budget`
@@ -176,7 +196,7 @@ export async function endAllAccessPage(
   now: Date,
   meter: Meter,
   budget: number,
-  reason: PendingEndReason,
+  reason: AccessEndReason,
   stops: ImpersonationStops | null,
 ): Promise<{ ended: number; left: boolean; before: Date | null }> {
   const byUser: Where<"session">[] = [{ field: "userId", op: "eq", value: userId }];
@@ -198,8 +218,8 @@ export async function endAllAccessPage(
   });
   meter.step(1);
   const rows = read.slice(0, END_ALL_LIMIT.default).sort((a, b) => (a.id < b.id ? -1 : 1));
-  // The calls of the page and of the families: the last steps stay out.
-  const room = budget - meter.used - TAIL_CALLS;
+  // The calls of the page and of the families: the last steps and the tree end stay out.
+  const room = budget - meter.used - TAIL_CALLS - treeEndReserve(config);
   // The families first, after the read of endFamilies; a page of the least size stays for the sessions.
   const fit = Math.floor((room - 1 - (rows.length > 0 ? PAGE_LEAST - 1 : 0)) / FAMILY_CALLS);
   const take = families.slice(0, Math.max(0, Math.min(fit, IN_CHUNK)));
@@ -229,6 +249,10 @@ export async function endAllAccessPage(
   meter.step(1);
   await deleteOAuthCodes(tx, userId);
   meter.step(2);
+  // Each agent tree of the user, after the refresh rows (CR16 of plan 14a). Its
+  // second run after the commit is in the reserve of `room`.
+  await endTreesIn(tx, config, ends.families, { userId }, TREE_END_OF[reason]);
+  meter.step(treeEndCalls(config).inTx);
   const left = page.stopped || read.length > rows.length || rest.length > 0;
   let before: Date | null = null;
   let late = 0;
@@ -249,7 +273,8 @@ export async function endAllAccessPage(
 /**
  * The calls of `markAllAccessEnd`: the challenges, the read of the refresh
  * tokens, the reads of the newest session, OAuth code, and approved device
- * row, the handoff codes, and the pending-end row.
+ * row, the handoff codes, and the pending-end row. The end of the agent
+ * trees adds `treeEndCalls`: 2 in the transaction, 1 after the commit.
  */
 export const ACCESS_MARK_CALLS = 7;
 
@@ -268,16 +293,24 @@ export const ACCESS_MARK_CALLS = 7;
  * plan 12d), and a family of such a code starts at the code
  * (`familyStart`), so the row covers it too. The answer is the `before`
  * of the row.
+ *
+ * The agent trees of the user end here (plan 14a Task 10). The read of a
+ * grant token skips `grantStands` (Task 8), so the tree end, not the
+ * pending-end row, stops a grant token. The caller runs `endFamilies` on
+ * `families` after its commit, which runs the tree end again.
  */
 export async function markAllAccessEnd(
   tx: StorageAdapter,
   config: ResolvedConfig,
   userId: string,
   meter: Meter,
-  reason: PendingEndReason,
+  reason: AccessEndReason,
+  families: FamilyEnds,
 ): Promise<Date> {
   await deleteTwoFactorChallenges(tx, userId);
   const tokens = await tx.findMany("oauthToken", [{ field: "userId", op: "eq", value: userId }]);
+  // The small form writes no refresh row, so no lock order holds here (CR16).
+  await endTreesIn(tx, config, families, { userId }, TREE_END_OF[reason]);
   const newestOf = { sort: { field: "createdAt" as const, dir: "desc" as const }, limit: 1 };
   // The newest session only, for `before` (ruling 56 of plan 12d): the row covers the rest.
   const newest = await tx.findMany(
@@ -313,7 +346,7 @@ export async function markAllAccessEnd(
     ),
     { families: [...new Set(tokens.map((t) => t.familyId))] },
   );
-  meter.step(ACCESS_MARK_CALLS);
+  meter.step(ACCESS_MARK_CALLS + treeEndCalls(config).inTx);
   return before;
 }
 
@@ -372,7 +405,8 @@ export async function endImpersonationsPage(
 }
 
 /** The calls that a ban or a revoke keeps after `endImpersonationsPage`: the own sessions of the user. */
-export const ACCESS_END_KEEP = ACCESS_END_LEAST + PAGE_LEAST;
+export const accessEndKeep = (config: ResolvedConfig): number =>
+  accessEndLeast(config) + PAGE_LEAST;
 
 /**
  * The least calls of `endOwnSessionsPage` and of `endImpersonationsPage`,

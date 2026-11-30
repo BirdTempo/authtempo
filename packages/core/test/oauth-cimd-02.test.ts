@@ -5,6 +5,7 @@ import { createAuth } from "../src/create-auth.js";
 import { CIMD_REVISION, DEVICE_GRANT, findClient } from "../src/engine/oauth-clients.js";
 import { createMemoryLimiter } from "../src/limiter/memory.js";
 import { randomBase64Url, toBase64Url } from "../src/primitives/crypto.js";
+import type { StorageAdapter } from "../src/storage/port.js";
 import { APP_ORIGIN, BASE_URL, makeAuth, post } from "./helpers.js";
 import {
   authorized,
@@ -594,6 +595,347 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
 
   const refresh = (token: string, auth: Record<string, string>) =>
     tokenPost({ grant_type: "refresh_token", refresh_token: token, ...auth });
+
+  it("ends the agent grants of a document that drops from private_key_jwt to none (ruling T10-R3 of plan 14a)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const { a, b } = pair(url, keyDoc, publicDoc);
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    if (!own) throw new Error("no refresh row");
+    const now = a.clock.now();
+    // A root of the document client, a root that another client gave it (Task 7) with a
+    // child of a third client below it, and a root of another client, each as a
+    // delegation writes it.
+    const root = (
+      id: string,
+      clientId: string,
+      rootClientId: string,
+      parent: string | null = null,
+    ) =>
+      a.storage.create("agentGrant", {
+        id,
+        rootId: parent ?? id,
+        parentId: parent,
+        path: parent === null ? `${id}/` : `${parent}/${id}/`,
+        depth: parent === null ? 1 : 2,
+        userId: own.userId,
+        clientId,
+        rootClientId,
+        agentName: "sorter",
+        purpose: "sort mail",
+        scopes: ["mcp:read"],
+        resource: RESOURCE,
+        expiresAt: new Date(now.getTime() + 3_600_000),
+        endedAt: null,
+        endReason: null,
+        endedBy: null,
+        dpopJkt: null,
+        unitsTotal: null,
+        unitsLeft: null,
+        perMinute: null,
+        children: 0,
+        createdAt: now,
+        updatedAt: now,
+      });
+    await root("ag_OWN", url, url);
+    await root("ag_GIVEN", url, "cl_other");
+    await root("ag_GKID", "cl_third", "cl_other", "ag_GIVEN");
+    await root("ag_OTHER", "cl_other", "cl_other");
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    const reasons = Object.fromEntries(
+      (await b.storage.findMany("agentGrant", [])).map((g) => [g.id, g.endReason]),
+    );
+    // The child of the third client below the held root ends too (ruling T10-R4).
+    expect(reasons).toEqual({
+      ag_OWN: "operator",
+      ag_GIVEN: "operator",
+      ag_GKID: "operator",
+      ag_OTHER: null,
+    });
+  });
+
+  /**
+   * Instance B over a view of the storage of A. The view logs each call of a
+   * transaction as `method:model`, gives each transaction a `lockInOrder`
+   * that logs too, runs `inTx` one time at the first `findOne` of
+   * `oauthClient` in a transaction, and runs `after` one time after the
+   * commit of the first transaction that writes an `agentGrant` row.
+   */
+  type Hooks = {
+    inTx?: (() => Promise<unknown>) | undefined;
+    after?: (() => Promise<unknown>) | undefined;
+    /** Runs one time after the first call outside a transaction that `match` takes (final review I2). */
+    outside?: { match: (call: string, args: unknown[]) => boolean; run: () => Promise<unknown> };
+  };
+
+  function watchedPair(url: string, first: unknown, then: unknown, hooks: Hooks) {
+    const base = makeAuth();
+    const log: string[] = [];
+    const wrapTx = (tx: StorageAdapter, own: string[]): StorageAdapter =>
+      new Proxy(tx, {
+        get(target, key, receiver) {
+          if (key === "lockInOrder")
+            return async (model: string) => {
+              log.push(`lockInOrder:${model}`);
+              own.push(`lockInOrder:${model}`);
+            };
+          const value = Reflect.get(target, key, receiver) as unknown;
+          if (typeof value !== "function") return value;
+          return async (...args: unknown[]) => {
+            const call = `${String(key)}:${String(args[0])}`;
+            log.push(call);
+            own.push(call);
+            if (call === "findOne:oauthClient" && hooks.inTx) {
+              const run = hooks.inTx;
+              hooks.inTx = undefined;
+              await run();
+            }
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      }) as StorageAdapter;
+    const storage = new Proxy(base.storage, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver) as unknown;
+        if (typeof value !== "function") return value;
+        // A call outside a transaction: logged too, as `out:method:model`.
+        if (key !== "transaction") {
+          const hook = hooks.outside;
+          if (hook === undefined || key === "statementsSent" || key === "rowsPerInsert")
+            return (...args: unknown[]) => {
+              log.push(`out:${String(key)}:${String(args[0])}`);
+              return (value as (...a: unknown[]) => unknown).apply(target, args);
+            };
+          return async (...args: unknown[]) => {
+            const call = `${String(key)}:${String(args[0])}`;
+            log.push(`out:${call}`);
+            const out = await (value as (...a: unknown[]) => unknown).apply(target, args);
+            if (hooks.outside === hook && hook.match(call, args)) {
+              delete hooks.outside;
+              await hook.run();
+            }
+            return out;
+          };
+        }
+        return async (fn: (tx: StorageAdapter) => Promise<unknown>) => {
+          const own: string[] = [];
+          const out = await (value as (f: typeof fn) => Promise<unknown>).call(target, (tx) =>
+            fn(wrapTx(tx, own)),
+          );
+          if (hooks.after && own.some((c) => c.endsWith(":agentGrant"))) {
+            const run = hooks.after;
+            hooks.after = undefined;
+            await run();
+          }
+          return out;
+        };
+      },
+    }) as StorageAdapter;
+    const fa = fakeFetch();
+    fa.answers.set(url, () => json(first));
+    const fb = fakeFetch();
+    fb.answers.set(url, () => json(then));
+    return { a: instance(fa.fn, base), b: instance(fb.fn, { ...base, storage }), log };
+  }
+
+  /** A grant row as a delegation writes it, for `userId`, on `storage`. */
+  const grantRow = (
+    storage: StorageAdapter,
+    now: Date,
+    userId: string,
+    at: { id: string; clientId: string; rootClientId: string; expiresAt?: Date },
+  ) =>
+    storage.create("agentGrant", {
+      id: at.id,
+      rootId: at.id,
+      parentId: null,
+      path: `${at.id}/`,
+      depth: 1,
+      userId,
+      clientId: at.clientId,
+      rootClientId: at.rootClientId,
+      agentName: "sorter",
+      purpose: "sort mail",
+      scopes: ["mcp:read"],
+      resource: RESOURCE,
+      expiresAt: at.expiresAt ?? new Date(now.getTime() + 3_600_000),
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+  it("M3: the drop takes the lock of the client row before its refresh delete", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const { a, b, log } = watchedPair(url, keyDoc, publicDoc, {});
+    const token = await refreshTokenOf(a, url, key);
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    const lock = log.indexOf("lockInOrder:oauthClient");
+    expect(lock).toBeGreaterThanOrEqual(0);
+    expect(lock).toBeLessThan(log.indexOf("delete:oauthToken"));
+  });
+
+  it("M2: the second run of the drop ends a root of the client that commits after its transaction", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    let userId = "";
+    const hooks: Hooks = {};
+    const { a, b } = watchedPair(url, keyDoc, publicDoc, hooks);
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    userId = own?.userId ?? "";
+    hooks.after = () =>
+      grantRow(a.storage, a.clock.now(), userId, {
+        id: "ag_LATE",
+        clientId: url,
+        rootClientId: url,
+      });
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    const [late] = await a.storage.findMany("agentGrant", [
+      { field: "id", op: "eq", value: "ag_LATE" },
+    ]);
+    expect(late?.endReason).toBe("operator");
+  });
+
+  it("T10-R6: a drop never writes none while a held subtree of the client is live: a held row that commits in its transaction keeps the old method", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const hooks: Hooks = {};
+    const { a, b } = watchedPair(url, keyDoc, publicDoc, hooks);
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    // After the held pass of the drop, a root of another client that the client holds commits.
+    hooks.inTx = () =>
+      grantRow(a.storage, a.clock.now(), own?.userId ?? "", {
+        id: "ag_HELD",
+        clientId: url,
+        rootClientId: "cl_other",
+      });
+    const res = await b.auth.handle(refresh(token, { client_id: url }));
+    // The client keeps its key method, so the request with the client id alone gets no token.
+    expect(res.status).not.toBe(200);
+    const [row] = await a.storage.findMany("oauthClient", [{ field: "id", op: "eq", value: url }]);
+    expect(row?.authMethod).toBe("private_key_jwt");
+    expect(await a.storage.findMany("oauthToken", [])).toHaveLength(1);
+  });
+
+  it("R3-M3: an expired held row that no end met does not hold back the drop", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const hooks: Hooks = {};
+    const { a, b } = watchedPair(url, keyDoc, publicDoc, hooks);
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    hooks.inTx = () =>
+      grantRow(a.storage, a.clock.now(), own?.userId ?? "", {
+        id: "ag_OLD",
+        clientId: url,
+        rootClientId: "cl_other",
+        expiresAt: new Date(a.clock.now().getTime() - 1000),
+      });
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    const [row] = await a.storage.findMany("oauthClient", [{ field: "id", op: "eq", value: url }]);
+    expect(row?.authMethod).toBe("none");
+  });
+
+  it("R3-M3: the drop ends the own roots of the client in one update, not one for each root", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const { a, b, log } = watchedPair(url, keyDoc, publicDoc, {});
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    for (const id of ["ag_R1", "ag_R2", "ag_R3"])
+      await grantRow(a.storage, a.clock.now(), own?.userId ?? "", {
+        id,
+        clientId: url,
+        rootClientId: url,
+      });
+    log.length = 0;
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    // The tree update before the held read, the one in the transaction, and the second run.
+    expect(log.filter((c) => c.endsWith("update:agentGrant"))).toEqual([
+      "out:update:agentGrant",
+      "update:agentGrant",
+      "out:update:agentGrant",
+    ]);
+    const ended = await a.storage.findMany("agentGrant", [
+      { field: "endReason", op: "eq", value: "operator" },
+    ]);
+    expect(ended).toHaveLength(3);
+  });
+
+  it("I2: a child of a third client below a held top, inserted between the two ends of the top, ends at the drop", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const hooks: Hooks = {};
+    const { a, b } = watchedPair(url, keyDoc, publicDoc, hooks);
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    const userId = own?.userId ?? "";
+    await grantRow(a.storage, a.clock.now(), userId, {
+      id: "ag_P",
+      clientId: url,
+      rootClientId: "cl_other",
+    });
+    const [top] = await a.storage.findMany("agentGrant", [
+      { field: "id", op: "eq", value: "ag_P" },
+    ]);
+    if (!top) throw new Error("no top");
+    await a.storage.update("agentGrant", [{ field: "id", op: "eq", value: "ag_P" }], {
+      children: 1,
+    });
+    hooks.outside = {
+      match: (call, args) =>
+        call === "update:agentGrant" &&
+        (args[1] as { field: string; value: unknown }[]).some(
+          (w) => w.field === "path" && w.value === "ag_P/",
+        ),
+      run: () =>
+        a.storage.create("agentGrant", {
+          ...top,
+          id: "ag_PE",
+          parentId: "ag_P",
+          path: "ag_P/ag_PE/",
+          depth: 2,
+          clientId: "cl_E",
+          children: 0,
+        }),
+    };
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    expect(hooks.outside).toBeUndefined();
+    const [child] = await a.storage.findMany("agentGrant", [
+      { field: "id", op: "eq", value: "ag_PE" },
+    ]);
+    expect(child?.endReason).toBe("operator");
+  });
+
+  it("M2: the held part of the second run of the drop ends a held row that commits after its transaction", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { url, key, keyDoc, publicDoc } = await docs();
+    const hooks: Hooks = {};
+    const { a, b } = watchedPair(url, keyDoc, publicDoc, hooks);
+    const token = await refreshTokenOf(a, url, key);
+    const [own] = await a.storage.findMany("oauthToken", []);
+    hooks.after = () =>
+      grantRow(a.storage, a.clock.now(), own?.userId ?? "", {
+        id: "ag_LATEHELD",
+        clientId: url,
+        rootClientId: "cl_other",
+      });
+    expect((await b.auth.handle(refresh(token, { client_id: url }))).status).toBe(400);
+    const [late] = await a.storage.findMany("agentGrant", [
+      { field: "id", op: "eq", value: "ag_LATEHELD" },
+    ]);
+    expect(late?.endReason).toBe("operator");
+  });
 
   it("revokes the refresh tokens of a document that drops from private_key_jwt to none", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});

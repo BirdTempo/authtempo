@@ -73,7 +73,7 @@ describe("schema version 17 on Postgres (plan 13a)", () => {
           column_default: null,
         },
       ]);
-      // The gate asks for the current version, so the later files go on first (0018 since plan 13b).
+      // The gate asks for the current version, so the later files go on first (0019 since plan 14a).
       for (const m of MIGRATIONS.slice(i0017 + 1)) await a.unsafe(m.sql);
       // The gate passes. Each row keeps its values and reads the defaults.
       const db = createPostgresAdapter(a);
@@ -117,7 +117,7 @@ describe("schema version 17 on Postgres (plan 13a)", () => {
     const { a, close } = await freshSchema();
     try {
       for (const m of MIGRATIONS) await a.unsafe(m.sql);
-      // The later files move the version on (0018 since plan 13b), so read what 0017 writes.
+      // The later files move the version on (0019 since plan 14a), so read what 0017 writes.
       expect(MIGRATIONS.find((m) => m.name === "0017_schema_v17")?.sql).toContain(
         "UPDATE ta_meta SET value = '17' WHERE key = 'schema_version'",
       );

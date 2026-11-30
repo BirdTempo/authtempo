@@ -297,6 +297,7 @@ async function applyChange(config: ResolvedConfig, move: Move): Promise<Result<A
             ]);
             const ended = await endOtherAccess(
               tx,
+              config,
               previous.id,
               move.keep,
               move.ended ?? null,

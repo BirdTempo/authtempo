@@ -1102,8 +1102,9 @@ describe("importUsers: the repair mode (plan 9b2)", () => {
     expect(r.created).toMatchObject({ user: 1, password: 1 });
     // The calls of the port, reads too, were 7 before plan 12q. The lease read
     // went. The lease create, the flag read of the hold, and the release came.
+    // Ruling I1A-R4 of plan 14a: the read of old agent grants of the id came: 10, was 9.
     expect({ calls: rec.calls.length, writes: rec.calls.filter((c) => WRITE.test(c)) }).toEqual({
-      calls: 9,
+      calls: 10,
       writes: [
         "create user",
         "create verification",
@@ -1132,8 +1133,9 @@ describe("importUsers: the repair mode (plan 9b2)", () => {
     );
     expect(r.created).toMatchObject({ user: 1, identity: 1 });
     // The calls of the port, reads too, were 9 before ruling 24. The activation of the identity came.
+    // Ruling I1A-R4 of plan 14a: the read of old agent grants of the id came: 11, was 10.
     expect({ calls: rec.calls.length, writes: rec.calls.filter((c) => WRITE.test(c)) }).toEqual({
-      calls: 10,
+      calls: 11,
       writes: [
         "create user",
         "create verification",

@@ -1,0 +1,239 @@
+---
+title: Give an agent a narrow grant
+description: Change a user grant into a narrower agent grant with a purpose, a life, and a budget, and check each tool call of the agent.
+type: how-to
+sources:
+  - packages/core/README.md "OAuth 2.1 and OIDC provider"
+  - packages/core/src/engine/agent-delegate.ts
+  - packages/core/src/engine/agent-use.ts
+  - packages/core/src/engine/agent-budget.ts
+  - packages/core/src/schema.ts
+  - packages/core/src/engine/sweep.ts
+  - packages/verify/src/mcp.ts
+---
+
+import { Code } from "@astrojs/starlight/components";
+import sample from "../../../../../samples/guides/agent-grants.ts?raw";
+import test from "../../../../../samples/guides/agent-grants.test.ts?raw";
+
+**For:** an app developer whose users let an agent act on a resource of the app, with less access than the user gave the client.
+
+**What it does:** a client changes an access token of its own into an agent grant (RFC 8693). The grant has a purpose, a life, and a budget. A resource asks core about each tool call of the agent.
+
+This page is about the grants of agents that act for your users. To let a coding agent add authtempo to a project, read [Set up an agent](/docs/guides/agents/).
+
+## Before you start
+
+- A provider of [Be the OAuth and OIDC provider for MCP clients](/docs/guides/oauth-provider/), with `oauth` set.
+- An MCP route of [Protect your MCP server](/docs/guides/mcp-server/), or another resource route of your app.
+- Node 22.18 or newer for the tools of the project.
+
+## Steps
+
+1. Keep `oauth` set. `agents` is on while `oauth` is on.
+   - Set the keys of `agents` to your limits. [Agent grants](/docs/reference/config/#agent-grants) lists each key.
+   - Set `agents: false` to turn agent grants off. Then the token route answers `unsupported_grant_type` to a delegation.
+2. Make the agent host a client of `api.oauth.clients.create`. Put the exchange grant in its `grantTypes`.
+   - The grant is `urn:ietf:params:oauth:grant-type:token-exchange`. Without it, the token route answers `unauthorized_client`.
+   - A registration of `POST /auth/oauth/register` can take the grant too. A client metadata document cannot hold it.
+3. Get a user token for the host by the code flow. The person gives the consent there.
+4. Post a delegation to `/auth/oauth/token` with the client auth of the host. The answer is the token of a root grant.
+5. Post a delegation with the root token as `subject_token`. The answer is the token of a child grant.
+6. Wrap the MCP route in `requireMcpAuth` with a `tools` map. Without the map, the guard refuses each agent token.
+7. Show the agent trees on the connected apps page. End one grant with its `grantId`.
+
+The sample makes the auth app, the agent host, the delegation, the guarded MCP route, and the calls of the connected apps page.
+
+<Code code={sample} lang="ts" title="The agent grants of an app" />
+
+The test runs the whole path against core. It makes a root with 10 units and a child with 2 units. The child spends 1 unit, and a tool of 2 units then gets `budget_exhausted`. After the revoke of the child, its token gets 401.
+
+<Code code={test} lang="ts" title="The delegation, the tool calls, and the revoke as a test" />
+
+## The delegation request
+
+The delegation is a form post to `/auth/oauth/token`. Each field comes at most one time.
+
+| Field | Rule |
+| --- | --- |
+| `grant_type` | `urn:ietf:params:oauth:grant-type:token-exchange` |
+| `subject_token` | A live access token of the caller's own client. A user token gives a root, and an agent token gives a child. |
+| `subject_token_type` | `urn:ietf:params:oauth:token-type:access_token` |
+| `requested_token_type` | Absent, or `urn:ietf:params:oauth:token-type:access_token`. |
+| `scope` | One or more scopes. Each scope must be in the subject token, and in the parent grant below a grant. |
+| `resource` | Absent, or the `aud` of the subject token. The grant keeps the resource of its subject token. |
+| `purpose` | 1 to 200 characters with no control character. The access token holds it, and the person sees it. |
+| `agent_name` | 1 to 80 characters with no control character. The person sees it on the connected apps page. |
+| `expires_in` | Whole seconds, at least 60. Absent: the largest life of the grant. |
+| `budget` | One JSON object in a string, such as `{"units":10,"per_minute":30}`. `units` is 1 to 2147483647, and `per_minute` is 1 to 100000. |
+| `target_client_id` | The client that gets the grant, in place of the caller. It needs `dpop_jkt`. |
+| `dpop_jkt` | The RFC 7638 thumbprint of the key that the grant binds to. |
+
+The fields `actor_token`, `actor_token_type`, and `audience` must be absent. The answer holds `access_token`, `issued_token_type`, `token_type`, `expires_in`, and `scope`. It holds `refresh_token` only by the rules below, and never an `id_token`. [`POST /oauth/token`](/docs/reference/routes/#post-oauth-token) gives the whole route.
+
+## How a grant narrows
+
+- A grant never has more than its parent. It has no other scope, no other resource, and no longer life.
+- The largest life of a child is the rest of the life of its parent, and at most `agents.maxLifeHours`.
+- A root gets the life of `agents.maxLifeHours` only when three things hold:
+  - `offline_access` is in the subject token.
+  - The host holds the `refresh_token` grant.
+  - The person has a live refresh token of the host.
+- Without all three, a root lives for the rest of the life of the subject token. It then gets no refresh token.
+- An access token of a grant lives `agents.accessTtlMinutes`, and it never outlives the grant.
+- A token of a grant holds `gid`, the grant id, `purpose`, and `act`. `act` names the grant and its client, with the `act` of the parent inside it.
+- `sub` stays the subject of the person for the client that holds the grant.
+- Below a parent with units, a child needs a `budget`. Its `units` must be at most the units that the parent has left.
+- A child without `per_minute` takes the `per_minute` of its parent. A child `per_minute` above the parent's is refused.
+- With `agents.budget: false`, a delegation with `budget` answers `invalid_request`.
+
+## The use check
+
+A resource asks core about each tool call of an agent token. The answer is `{ decision: "allow" }` or `{ decision: "deny", reason }`.
+
+- In process, call `auth.api.agents.use({ caller, tool, effect, units })`. `caller` is the caller that `auth.caller` answered for the request.
+- Over HTTP, post `token`, `tool`, `effect`, and `units` to [`POST /oauth/agents/use`](/docs/reference/routes/#post-oauth-agents-use).
+- The HTTP caller is a confidential client with `introspect: true`, as for introspection. It sees the tokens of the resources that introspection shows it.
+- `effect` is `read` or `write`. `units` is a whole number from 0 to 2147483647, 1 by default.
+- The rules run in the order `live`, `rate`, `budget`. The first deny decides, so a deny of the rate spends no unit.
+
+| Reason | When |
+| --- | --- |
+| `invalid_token` | The token does not resolve, has no grant, or is of a resource that the caller does not see. |
+| `grant_ended` | The grant ended or expired. Over HTTP, a token of an ended grant does not resolve, so it gets `invalid_token`. |
+| `rate_limited` | The grant used its `per_minute` in the window of 60 seconds, or the spend lost each of its tries. |
+| `budget_exhausted` | The grant has fewer units left than the use asks. |
+
+## Which resource has which check
+
+Each resource of an agent token must ask the use check. A check of the token alone cannot see the budget or the end of a grant.
+
+| The resource | The end of a grant | The budget and `per_minute` |
+| --- | --- | --- |
+| `requireMcpAuth` with core's `auth` and a `tools` map | Each request reads the grant, so a token of an ended grant gets 401 at once. | The use check at each `tools/call`. |
+| `requireMcpAuth` with a `Verifier` of `agentUse` and a `tools` map | A `tools/call` gets 403 `invalid_token` at once. Another request passes until the token's `exp`, unless the `Verifier` also has `introspect`. | The use check at each `tools/call`. |
+| Your own route that calls `auth.api.agents.use` or `POST /oauth/agents/use` | `auth.caller` or the use check refuses the token at once. | The use check, at each call that you make. |
+| A `Verifier` with `introspect` and no use check | Introspection answers inactive at once. | None. |
+| A `Verifier` with no introspection and no use check | A token of an ended grant passes until its `exp`. | None. |
+
+A `requireMcpAuth` without `tools` answers 403 `tool_not_listed` to each agent token. So a route that does not know agents runs no tool for one.
+
+## Three limits of the design
+
+- **A resource that checks the JWT alone takes a token of an ended grant until its `exp`.** That is at most `agents.accessTtlMinutes` after the token was issued. Ask the use check, or introspection, to see the end at once.
+- **`per_minute` is exact only with a shared limiter.** Core builds and runs `per_minute` on a limiter for each isolate, with no refusal and no warning. The default limiter is such a limiter. Then the rate is for each isolate: each isolate allows the full `per_minute`. Set a shared limiter ([Set up a shared limiter](/docs/guides/limiter/)). The `units` count is in storage, and it is exact on every host.
+- **The units of a child do not go back to its parent.** The delegation takes the child's units from the parent at once. An end of the child, and the units that it did not spend, give the parent nothing.
+
+## The guard and the JSON-RPC body
+
+For an agent token, `requireMcpAuth` reads the body of each POST. It gives the handler a new request with the same bytes.
+
+- The body must be one JSON object in UTF-8 with a string `method`, of at most 1 MiB (`AGENT_BODY_MAX_BYTES`).
+- A body that breaks the rule gets 403 `unreadable_request`. So do a batch array and an object with a key two times.
+- So a POST of a JSON-RPC response gets 403. A client of an MCP revision before 2026-07-28 sends one to answer a request of the server.
+- An `Mcp-Method` or an `Mcp-Name` header that differs from the body gets 403 `unreadable_request`.
+- A `method` that reads as `tools/call` only after a Unicode normalization, a case change, or a trim gets 403 too.
+- GET, HEAD, DELETE, and OPTIONS run the handler. Each one with a body that is not empty gets 403.
+- Each other method but POST gets 403.
+- Only a `method` of `tools/call` asks the use check. Run each tool under `tools/call` only. A tool under another method name gets no check of the `tools` map.
+- The read of the body has a cap of size and no limit of time. A client that opens a body and sends nothing holds the request until the platform ends it.
+- A deny is 403 with `{"error":"agent_denied","reason":"<reason>"}`, `cache-control: no-store`, and no `WWW-Authenticate` header. A use check that does not answer gives 503.
+
+[The verify MCP entry](/docs/reference/verify-mcp/) lists each rule of the guard.
+
+## A grant for another client
+
+With `target_client_id`, the grant belongs to another client of the provider. That client gets its own tokens and its own `sub`. It gets a refresh token when it holds the `refresh_token` grant and the root has one.
+
+- The request needs `dpop_jkt`, so the grant is always bound to a key.
+- The subject token, and the consent of the person to the client of the root, must hold the scope `delegate`.
+- `delegate` is a built-in scope while `agents` is on. Its consent text is "Give a part of this access to another app".
+- A grant for the same client needs no `delegate`, because it only narrows.
+- The caller receives the tokens of the other client and gives them to that client.
+
+A consent can hold `delegate` from a time when the app had its own scope of that name, with `agents: false`. While `agents` is on, core refuses each grant for another client under such a consent with `invalid_scope`. A token of that client can still list the scope name, also after a refresh. The next authorize that asks for `delegate` shows the consent page with the built-in text one time. After the approve, a new token of the client can make a grant for another client. The grants list shows that `delegate` only after the approve.
+
+The rule holds in the other direction too. Set `agents: false` and add an app scope `delegate`. A consent to the built-in text then does not cover the app scope. The next authorize or device approve shows the app text, and its approve clears the consent time. So when `agents` goes on again, the built-in page shows one time more.
+
+**Warning: a refresh family from before the config change serves the scope name `delegate` as the app scope.** A refresh reads no consent row. So when `agents` goes off and the app adds its own scope `delegate`, each token of such a family holds `delegate`. A resource of the app reads it as the app scope until the family ends. The built-in scope gave no right at a resource, so this is more than the person approved.
+
+- Use another name for an app scope when `agents` was ever on.
+- Or end the refresh families before you add the scope. `api.oauth.revoke({ userId, clientId })` ends the consent and each refresh token of one person and one client. The person then approves again.
+
+**Warning: the client that makes a grant for another client can act as that client.** The caller gets the tokens of the target client first, and it chooses their key in `dpop_jkt`. Core cannot check whose key it is.
+
+- The caller can keep the tokens and call a resource as the target client, with the `sub` of the person at that client. So a pairwise subject gives no separation between the two clients.
+- The `act` claim names the grant and the target client. A nested `act` names the caller only below a grant of the caller. The token of a root grant for another client names the caller in no claim.
+- So a resource that keys data by `sub` or by the client id cannot tell from the token which client made a root grant. Treat a caller with `agent` not null as a grant that another client can hold.
+- Bind the grant to a key that only the target client holds, when the caller must not use the grant. The target client then gives the caller its thumbprint for `dpop_jkt`.
+
+## DPoP and public clients
+
+- A public client delegates only from a DPoP-bound subject token, with a proof of its key. Without both, the answer is `invalid_dpop_proof`.
+- A bound subject token needs a proof of the same key at the delegation.
+- With `agents.dpop: "required"`, each delegation needs a proof.
+- The grant binds to `dpop_jkt` when the form holds it, else to the key of the proof, else to no key. A bound parent never gives an unbound child.
+- A client metadata document cannot hold the exchange grant. So an MCP client with a metadata document cannot delegate.
+
+## How a grant ends
+
+- The person ends one grant with `client.oauth.revoke({ grantId })` or `POST /auth/oauth/grants/revoke`. Each grant below it ends too, with the reason `user`.
+- `client.oauth.revoke({ clientId })` ends the consent of a client, its refresh tokens, and each agent tree of the consent. It also ends each subtree that the client holds for the person below a root of another app.
+- `client.oauth.grants()` and `GET /auth/oauth/grants` show the trees of each consent. The answer holds at most 200 nodes in all. Then `agentsTruncated` is true on each grant.
+- A revoke of the refresh token of a grant ends that grant and each grant below it, with the reason `holder`.
+- A party can hold a copy of a key-bound refresh token and not its key. It can still end the grant and each grant below it at `POST /auth/oauth/revoke`. It can never use the grant: the refresh route refuses the copy.
+- Each end of a user grant ends the agent trees of that grant. These ends are a consent revoke, a ban, a SCIM deactivate, and a password reset or change.
+- A reuse of a refresh token, a revoke of the platform role, and an end of the sessions by an operator end the trees too.
+- A delete of the client ends the trees too.
+- A delete of the user keeps the grant rows, so the delete fits the 50 queries of D1 Free. No route accepts such a grant: the user row and the refresh rows are gone. The sweep deletes the rows (`goneUserGrants`).
+- These ends run also while `agents` is off. So a grant does not work again when `agents` goes on.
+- The idle client sweep keeps a client that holds a live grant, until no grant of that client is live.
+
+## The sweep
+
+- The sweep deletes a grant row 30 days after its expiry, also when the grant ended before. Its refresh rows go in the same write.
+- One sweep deletes at most 100 grant rows. It starts the step only while the calls of the step fit the call budget.
+- `agentGrantsLeft` of the sweep result is true when old grant rows can still wait. Then run the sweep again.
+  - The step did not start, because its calls did not fit.
+  - The step read a full page of 100 rows, so more rows can wait.
+  - A storage fault stopped the step. The sweep writes `sweep.agent_grants_stopped`. Read the fault when the event comes again.
+- A sweep that always uses its whole budget never starts the step. Run the sweep more often, or raise `callBudget`.
+- With `agents` off, the sweep removes no old grant row.
+- The sweep deletes the grant rows of a deleted user, with their refresh rows, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not run the step, and that sweep does not count as a run.
+- `goneUserGrantsLeft` is true while a round of the cursor over the grant rows is open. It is also true when the step did not run or a storage error stopped it. It is false at the run that ends a round. Each user who was gone when that round began has no grant row left. To erase each user who is gone now, run the sweep until the flag is false two times. A storage fault writes `sweep.gone_user_grants_stopped`.
+
+[Delete expired rows](/docs/guides/sweep/) lists each step of the sweep.
+
+## The limits
+
+[Limits](/docs/reference/limits/) holds each limit of agent grants with its reason. These are the limits:
+
+- The delegations that one grant makes in its life, and the live roots of one person for one client.
+- The levels of one tree, `agents.maxDepth` ([Agent grants](/docs/reference/config/#agent-grants) gives its range).
+- The calls of the use route for each IP and for each client, in the rows of `agents-use`.
+- The tries of a reserve of units at a delegation, and of a spend at the use check. A lost race on the last try answers `rate_limited`.
+
+## If it fails
+
+- [`unsupported_grant_type`](/docs/reference/errors/#oauth-unsupported_grant_type): `agents` is off. Remove `agents: false` from the config.
+- [`unauthorized_client`](/docs/reference/errors/#oauth-unauthorized_client): the client does not hold the exchange grant. Add it to `grantTypes` with `api.oauth.clients.update`.
+- [`invalid_request`](/docs/reference/errors/#oauth-invalid_request): a field is wrong, or the subject token is not live, or a cap is full. A life above the largest life, and a budget above the parent's, are refused too.
+- [`invalid_scope`](/docs/reference/errors/#oauth-invalid_scope): a scope is not in the subject token, or `delegate` is missing for another client.
+- [`invalid_target`](/docs/reference/errors/#oauth-invalid_target): `resource` is not the `aud` of the subject token.
+- [`invalid_dpop_proof`](/docs/reference/errors/#oauth-invalid_dpop_proof): a proof is missing or of another key. A public client needs a bound subject token and its proof.
+- [`invalid_client`](/docs/reference/errors/#oauth-invalid_client): the client auth failed. At the use route, the caller is not a confidential client with `introspect: true`.
+- [`rate_limited`](/docs/reference/errors/#oauth-rate_limited): a limit of the token route or the use route is full, or a reserve of units lost each of its tries. Send the request again later.
+- 403 `tool_not_listed`: the route has no `tools` map, or the tool is not a key of it. Add the tool to `tools`.
+- 403 `unreadable_request`: the body or a header of the request broke a rule of the guard. Send one JSON-RPC request with headers that equal the body.
+- 503 from the guard: the use check gave no decision, and the handler did not run. These are the causes:
+  - The client of `agentUse` has no `introspect: true`. The use route answers 401 `invalid_client`. Make the client with `introspect: true` in `api.oauth.clients.create`.
+  - The resource server sends more calls than a limit of the use route allows, and the route answers 429. [Limits](/docs/reference/limits/) gives the counts.
+  - The `Verifier` cannot reach the use route, or the call has no answer before `timeoutMs`. Check its `issuer` and the network.
+  - With core's `auth` as the source, `auth.api.agents.use` failed, such as by a storage error.
+  - The guard and the `Verifier` write no log. To see the cause, call `verifier.agentUse` alone: a failure holds `code` and `status`. Or read the `request` event of core for `POST /oauth/agents/use`.
+
+## Next
+
+- [The verify MCP entry](/docs/reference/verify-mcp/)
+- [Routes](/docs/reference/routes/#post-oauth-agents-use)
+- [Limits](/docs/reference/limits/)

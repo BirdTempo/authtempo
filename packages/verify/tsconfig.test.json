@@ -2,7 +2,10 @@
   "extends": "../../tsconfig.base.json",
   "compilerOptions": {
     "noEmit": true,
-    "rootDir": ".",
+    // The root is the repository: engine-parity.test.ts and agent-use.test.ts import core's
+    // rules from its source (plan 14a Task 12). The public API of core signs no forged
+    // claims and exports no list of deny reasons. This config emits nothing.
+    "rootDir": "../..",
     // TypeScript 7 loads no @types package unless "types" names it. The
     // verifier runs on Workers, in Bun, and in Node, and no file here reads a
     // Node.js module. With no Node types, a Node.js global is a type error.

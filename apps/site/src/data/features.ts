@@ -225,6 +225,13 @@ export const FEATURES: Readonly<Record<RouteFeature, Feature>> = {
     icon: "oauth",
     guide: "/docs/guides/oauth-provider/#the-device-flow",
   },
+  // Plan 14a Task 9; the guide of plan 14a Task 16.
+  agents: {
+    title: "Agent grants",
+    line: "An agent gets a budget, not a key: units, a rate per minute, a scope, a resource, and an expiry. A user can end one grant.",
+    icon: "oauth",
+    guide: "/docs/guides/agent-grants/",
+  },
   openapi: {
     title: "OpenAPI document",
     line: "An OpenAPI 3.1 document of the routes, with their schemes and errors.",

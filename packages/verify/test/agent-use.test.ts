@@ -1,0 +1,289 @@
+import { describe, expect, it } from "vitest";
+import { USE_DENY_REASONS } from "../../core/src/schema.js";
+import { AGENT_DENY_REASONS, USE_ANSWER_MAX_BYTES } from "../src/agent-use.js";
+import { VERIFY_CALLS } from "../src/calls.js";
+import { createVerifier } from "../src/index.js";
+import {
+  agentToken,
+  ISSUER,
+  MCP,
+  makeServer,
+  type Server,
+  signedIn,
+  useClient,
+} from "./harness.js";
+
+/**
+ * `Verifier.agentUse` (plan 14a Task 12): the use check of an agent grant
+ * over HTTP. It posts the token and the tool call to `POST /oauth/agents/use`
+ * with the client auth of introspection, and it reads the answer strictly.
+ */
+
+const SCOPES = { "mcp:tools": "Use the tools" };
+const USE = { tool: "search", effect: "read", units: 2 } as const;
+
+function setup() {
+  return makeServer({
+    oauth: { resources: [MCP], scopes: SCOPES, registration: { cimd: false, dynamic: true } },
+  });
+}
+
+async function world(budget = { units: 10 }) {
+  const server = setup();
+  const s = await signedIn(server);
+  const agent = await agentToken(server, s.cookie, { scope: "mcp:tools", budget });
+  const rs = await useClient(server, "mcp:tools");
+  return { server, agent, rs };
+}
+
+const verifierOf = (
+  server: Server,
+  rs: { id: string; secret: string },
+  fetch: Server["fetch"] = server.fetch,
+  timeoutMs?: number,
+) =>
+  createVerifier({
+    issuer: ISSUER,
+    resources: [MCP],
+    accept: ["oauth"],
+    fetch,
+    clock: server.clock,
+    agentUse: { clientId: rs.id, clientSecret: rs.secret },
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  });
+
+/** A fetch that answers `answer` for the use route and passes each other call to core. */
+const answering =
+  (server: Server, answer: () => Response | Promise<Response>): Server["fetch"] =>
+  async (input, init) => {
+    const url = new Request(input, init).url;
+    if (url === `${ISSUER}/oauth/agents/use`) return answer();
+    return server.fetch(input, init);
+  };
+
+describe("Verifier.agentUse (plan 14a Task 12)", () => {
+  it("wire: one call posts token, tool, effect, units with the Basic auth of introspection", async () => {
+    const { server, agent, rs } = await world();
+    const seen: Request[] = [];
+    const fetch: Server["fetch"] = async (input, init) => {
+      seen.push(new Request(input, init));
+      return server.fetch(input, init);
+    };
+    const v = verifierOf(server, rs, fetch);
+    expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: true,
+      value: { decision: "allow" },
+    });
+    expect(seen).toHaveLength(1);
+    const call = seen[0];
+    if (!call) throw new Error("no call");
+    expect([call.method, call.url]).toEqual(["POST", `${ISSUER}/oauth/agents/use`]);
+    expect(VERIFY_CALLS).toContainEqual({
+      operation: "verify.agentUse",
+      method: "POST",
+      path: "/oauth/agents/use",
+    });
+    expect(call.headers.get("authorization")).toBe(rs.basic);
+    expect(call.headers.get("content-type")).toBe("application/x-www-form-urlencoded");
+    expect(call.headers.get("dpop")).toBeNull();
+    const form = new URLSearchParams(await call.text());
+    expect([...form.keys()]).toEqual(["token", "tool", "effect", "units"]);
+    expect(Object.fromEntries(form)).toEqual({
+      token: agent.token,
+      tool: "search",
+      effect: "read",
+      units: "2",
+    });
+    // Core spent the 2 units of the use.
+    const row = await server.storage.findOne("agentGrant", [
+      { field: "id", op: "eq", value: agent.grantId },
+    ]);
+    expect(row?.unitsLeft).toBe(8);
+  });
+
+  it("wire: no units sends no units field, so core counts its default 1", async () => {
+    const { server, agent, rs } = await world();
+    const forms: URLSearchParams[] = [];
+    const fetch: Server["fetch"] = async (input, init) => {
+      const r = new Request(input, init);
+      if (r.url.endsWith("/oauth/agents/use"))
+        forms.push(new URLSearchParams(await r.clone().text()));
+      return server.fetch(input, init);
+    };
+    const v = verifierOf(server, rs, fetch);
+    const answer = await v.agentUse?.({ token: agent.token, tool: "search", effect: "write" });
+    expect(answer).toEqual({ ok: true, value: { decision: "allow" } });
+    expect(forms.map((f) => [...f.keys()])).toEqual([["token", "tool", "effect"]]);
+  });
+
+  it("deny: a grant with no units left answers deny budget_exhausted", async () => {
+    const { server, agent, rs } = await world({ units: 2 });
+    const v = verifierOf(server, rs);
+    expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: true,
+      value: { decision: "allow" },
+    });
+    expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: true,
+      value: { decision: "deny", reason: "budget_exhausted" },
+    });
+  });
+
+  it("T12-R2 read: a known decision passes, an extra key is ignored; each other 200 body reads as deny invalid_token", async () => {
+    const { server, agent, rs } = await world();
+    const known: [string, unknown][] = [
+      ['{"decision":"allow"}', { decision: "allow" }],
+      ...AGENT_DENY_REASONS.map((reason): [string, unknown] => [
+        JSON.stringify({ decision: "deny", reason }),
+        { decision: "deny", reason },
+      ]),
+      // An extra key of a newer core: no key of an allow narrows the allow.
+      ['{"decision":"allow","receipt":"r_1"}', { decision: "allow" }],
+      ['{"decision":"allow","reason":"budget_exhausted"}', { decision: "allow" }],
+      [
+        '{"decision":"deny","reason":"rate_limited","retry":1}',
+        { decision: "deny", reason: "rate_limited" },
+      ],
+    ];
+    const invalid = { decision: "deny", reason: "invalid_token" };
+    const other: string[] = [
+      // Review focus 11: a newer core answers a decision that this package does not know.
+      '{"decision":"wait"}',
+      '{"decision":"wait","reason":"budget_exhausted"}',
+      '{"decision":"deny","reason":"approval_needed"}',
+      '{"decision":"deny","reason":"approval_needed","units":3}',
+      '{"decision":"deny"}',
+      '{"decision":"ALLOW"}',
+      '{"decision":true}',
+      '{"decision":["allow"]}',
+      '{"reason":"allow"}',
+      "{}",
+      '[{"decision":"allow"}]',
+      "null",
+      '"allow"',
+      "x",
+      "",
+      // M4: valid JSON of a known allow above the cap, so only the cap refuses it.
+      `{"decision":"allow"}${" ".repeat(USE_ANSWER_MAX_BYTES)}`,
+    ];
+    for (const [body, value] of known) {
+      const v = verifierOf(
+        server,
+        rs,
+        answering(server, () => new Response(body)),
+      );
+      expect({ body, r: await v.agentUse?.({ token: agent.token, ...USE }) }).toEqual({
+        body,
+        r: { ok: true, value },
+      });
+    }
+    for (const body of other) {
+      const v = verifierOf(
+        server,
+        rs,
+        answering(server, () => new Response(body)),
+      );
+      expect({
+        body: body.slice(0, 60),
+        r: await v.agentUse?.({ token: agent.token, ...USE }),
+      }).toEqual({
+        body: body.slice(0, 60),
+        r: { ok: true, value: invalid },
+      });
+    }
+  });
+
+  it("failed: each status other than 200, a network error, and a timeout answer a failure, never a decision", async () => {
+    const { server, agent, rs } = await world();
+    for (const status of [400, 401, 403, 404, 429, 500, 502, 503]) {
+      const v = verifierOf(
+        server,
+        rs,
+        answering(server, () => Response.json({ decision: "allow" }, { status })),
+      );
+      expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
+        ok: false,
+        code: "unexpected",
+        status,
+      });
+    }
+    const down = verifierOf(
+      server,
+      rs,
+      answering(server, () => {
+        throw new TypeError("fetch failed");
+      }),
+    );
+    expect(await down.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: false,
+      code: "network",
+      status: 0,
+    });
+    // M5: a 200 whose body stream fails in the read is network, never a decision.
+    const torn = verifierOf(
+      server,
+      rs,
+      answering(
+        server,
+        () =>
+          new Response(
+            new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(new TextEncoder().encode('{"decision":'));
+              },
+              pull(c) {
+                c.error(new Error("the connection reset"));
+              },
+            }),
+          ),
+      ),
+    );
+    expect(await torn.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: false,
+      code: "network",
+      status: 0,
+    });
+    // A use route that never answers: the deadline of the verifier ends the call.
+    const hung: Server["fetch"] = (input, init) => {
+      if (new Request(input, init).url.endsWith("/oauth/agents/use"))
+        return new Promise((_, reject) =>
+          init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
+        );
+      return server.fetch(input, init);
+    };
+    const slow = verifierOf(server, rs, hung, 100);
+    expect(await slow.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: false,
+      code: "network",
+      status: 0,
+    });
+    // A wrong secret: core answers 401 invalid_client.
+    const wrong = verifierOf(server, { id: rs.id, secret: `${rs.secret}x` });
+    expect(await wrong.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: false,
+      code: "unexpected",
+      status: 401,
+    });
+  });
+
+  it("options: agentUse needs a clientId, a clientSecret, and oauth in accept; without it the verifier has no agentUse", () => {
+    const base = { issuer: ISSUER, resources: [MCP] };
+    for (const agentUse of [
+      { clientId: "", clientSecret: "s" },
+      { clientId: "c", clientSecret: "" },
+    ])
+      expect(() => createVerifier({ ...base, accept: ["oauth"], agentUse })).toThrow(/agentUse/);
+    expect(() =>
+      createVerifier({
+        ...base,
+        accept: ["oauth-client"],
+        agentUse: { clientId: "c", clientSecret: "s" },
+      }),
+    ).toThrow(/agentUse needs oauth/);
+    expect(createVerifier({ ...base, accept: ["oauth"] }).agentUse).toBeUndefined();
+  });
+
+  it("the deny reasons of this package equal the reasons of core", () => {
+    expect([...AGENT_DENY_REASONS]).toEqual([...USE_DENY_REASONS]);
+  });
+});

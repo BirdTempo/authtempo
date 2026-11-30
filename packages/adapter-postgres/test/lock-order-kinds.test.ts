@@ -1295,6 +1295,9 @@ const SITES: Record<string, readonly string[] | string> = {
   // and the Postgres schema has no foreign key, so its insert locks no other row.
   "invitations revokeInvitation": "one kind: the delete of the invitation row, then its audit row",
   "oauth-client-store deleteClient": "no kind: oauth rows only",
+  // Plan 14a Task 10 (review I2): one page of the tree delete of a client in each transaction,
+  // after the commit of the client row and the end. Refresh rows, then grant rows (CR16).
+  "agent-grants deleteTreesOf": "no kind: the refresh rows of one page, then its grants",
   "oauth-clients refreshCimdRow": "no kind: oauth rows only",
   "oauth-grants revokeGrant": "no kind: oauth rows only",
   "organization-tokens mintOrganizationToken": ["an organization token create"],
@@ -1368,6 +1371,14 @@ const SITES: Record<string, readonly string[] | string> = {
   "social resolveSocialUser": ["an SSO sign-in that claims a user"],
   "sweep sweepLinks": "no kind: oauth logout rows only",
   "sweep sweepExpired": "one kind: ended session rows",
+  // Plan 14a Task 13: the old agent grants. Their rows are of no kind of user-hold.ts.
+  "sweep sweepAgentGrants": "no kind: the refresh rows of old agent grants, then the grant rows",
+  // Plan 14a ruling O-R7: the rows of users that are gone. Their rows are of no kind of
+  // user-hold.ts: the user row is gone, and no flow holds it.
+  "sweep sweepGoneUserGrants":
+    "no kind: the refresh rows of the users that are gone, then their grant rows",
+  // Plan 14a Task 10 (ruling T10-R2): an idle client row, then the fixed end of its grants.
+  "sweep sweepClients": "no kind: the delete of an idle client row, then the end of its grants",
   // Ruling 78 of plan 12d: the rows of the solo organizations of an account delete. The test
   // "the sweep of the rest of a solo organization" below checks its kinds.
   "organization-rest sweepOrganizationRest":
@@ -1516,7 +1527,12 @@ describe("the transaction sites of the engine (ruling 51 of plan 12k)", () => {
     // the revoke of an invitation (revokeInvitation). Task 5 adds the revoke of an
     // organization token (revokeOrganizationToken) and the update of a role (updateRole):
     // 98 (2026-11-24). The revoke of all sessions (revokeAllSessions): 99 (2026-11-25).
-    expect(found.length).toBe(99);
+    // Plan 14a Task 13 adds the sweep of old agent grants (sweepAgentGrants): 100 (2026-11-27).
+    // Plan 14a Task 10 adds the tree delete of a client, one page in each transaction
+    // (agent-grants deleteTreesOf), and the end of the grants of an idle client
+    // (sweepClients): 102 (2026-11-27). Ruling O-R7 adds the sweep of the grants of users
+    // that are gone (sweepGoneUserGrants): 103 (2026-11-29).
+    expect(found.length).toBe(103);
     expect([...found].sort()).toEqual(Object.keys(SITES).sort());
     for (const [key, pin] of Object.entries(SITES))
       if (typeof pin !== "string") {

@@ -80,14 +80,21 @@ version 1, with no setup link, and not pending. `0006_schema_v18` adds
 result columns to `ta_sso_connection`, and `expiry_stage` and
 `expiry_notice_at` to `ta_scim_token` and `ta_sso_setup_link`, each with a key
 on `expiry_notice_at`. Each new column is nullable with no default, so a row of
-version 17 reads null in each. No step changes an audit row.
+version 17 reads null in each. No step changes an audit row. `0007_schema_v19`
+adds `grant_id` and its key to `ta_oauth_token`, and the table
+`ta_agent_grant` with a unique key on `path` and seven other keys. `grant_id` is
+nullable with no default, so a refresh row of version 18 reads null in it. No
+column of `ta_agent_grant` has a default. `path` is `VARCHAR(150)` ascii: five
+path parts of 30 characters (a grant id and a slash). It adds `delegate_at` to
+`ta_oauth_consent`, nullable with no default and no key, so a consent row of
+version 18 reads null in it. No step changes a row.
 
 Rule for a column and a key: add them in two statements. A key has no
 INSTANT algorithm, so one ALTER with both runs INPLACE, and InnoDB rebuilds
 the table for the column. The time of a rebuild grows with the rows, and
 `ta_operator_audit` only grows. Alone, the column add is INSTANT, with no
 copy of a row. The key is then built in place with no rebuild, and writes
-go on during the build. `0006_schema_v18` follows this rule. Its test reads
+go on during the build. `0006_schema_v18` and `0007_schema_v19` follow this rule. Each test reads
 the row versions of InnoDB to prove that no table was rebuilt.
 
 MySQL commits each DDL statement at once. So the

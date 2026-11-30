@@ -1,12 +1,25 @@
 import { z } from "zod";
 import { CHALLENGE_RE, DPOP_JKT_RE, MAX_AGE_RE } from "../../engine/oauth-authorize.js";
 import { DEVICE_GRANT } from "../../engine/oauth-clients.js";
+import { EXCHANGE_GRANT } from "../../engine/oauth-grant-types.js";
 import type { RouteKey } from "../route-list.js";
-import { OkAnswer } from "./shapes.js";
+import { AgentGrantNodeJson, OkAnswer } from "./shapes.js";
 import type { RouteContract } from "./types.js";
 
-/** A client id of either kind: a `cl_` id or a metadata document URL of at most 2048 characters. */
-export const revokeGrantBody = z.object({ clientId: z.string().min(1).max(2048) });
+/**
+ * The revoke of the signed-in person: exactly one of the two keys (plan 14a
+ * Task 11). `clientId` is a client id of either kind: a `cl_` id or a
+ * metadata document URL of at most 2048 characters. `grantId` is the id of
+ * one agent grant. The schema and the engine both hold the rule of one key.
+ * The engine answers `{ ok: true }` with no read for a grant id of another
+ * form. The body cap of the route bounds its length.
+ */
+export const revokeGrantBody = z
+  .object({
+    clientId: z.string().min(1).max(2048).optional(),
+    grantId: z.string().optional(),
+  })
+  .refine((b) => (b.clientId === undefined) !== (b.grantId === undefined), "exactly one key");
 
 /** A JWK Set of the client: 1 to 10 keys. The engine rules on each key. */
 const ClientKeySet = z.strictObject({
@@ -20,15 +33,18 @@ const AuthMethod = z.enum(["none", "client_secret_basic", "client_secret_post", 
  * The registration of RFC 7591 section 2 and OIDC Registration section 2,
  * read by hand: `redirect_uris` is the one required key. An omitted
  * `token_endpoint_auth_method` is `none` (plan 12e, owner decision 4). The
- * grant types are the code, the refresh, and the device grant while
- * `oauth.device` is on. The one response type is `code`. The engine rules
+ * grant types are the code, the refresh, the device grant while
+ * `oauth.device` is on, and the exchange grant while `agents` is on (plan
+ * 14a). The one response type is `code`. The engine rules
  * on each value.
  */
 export const registerBody = z.object({
   redirect_uris: z.array(z.string()).min(1),
   client_name: z.string().min(1).max(80).optional(),
   token_endpoint_auth_method: AuthMethod.optional(),
-  grant_types: z.array(z.enum(["authorization_code", "refresh_token", DEVICE_GRANT])).optional(),
+  grant_types: z
+    .array(z.enum(["authorization_code", "refresh_token", DEVICE_GRANT, EXCHANGE_GRANT]))
+    .optional(),
   response_types: z.array(z.literal("code")).optional(),
   jwks: ClientKeySet.optional(),
   jwks_uri: z.string().optional(),
@@ -103,10 +119,21 @@ export const signInQuery = z.object({ next: z.string().min(1) });
  * `client_id`. A `private_key_jwt` client sends `client_assertion_type`
  * and `client_assertion` (plan 12e). The `client_credentials` grant takes
  * `resource` and `scope?` from a confidential client (plan 12e). The device
- * grant of RFC 8628 section 3.4 takes `device_code` (plan 12e).
+ * grant of RFC 8628 section 3.4 takes `device_code` (plan 12e). The token
+ * exchange of RFC 8693 section 2.1 takes `subject_token`,
+ * `subject_token_type`, `requested_token_type?`, `scope`, `resource?`, and
+ * core's `purpose`, `agent_name`, `expires_in?`, and `budget?` (plan 14a).
+ * `target_client_id?` and `dpop_jkt?` give the grant to another client and
+ * bind it to a key (plan 14a Task 7). The engine checks their form.
  */
 export const tokenBody = z.object({
-  grant_type: z.enum(["authorization_code", "refresh_token", "client_credentials", DEVICE_GRANT]),
+  grant_type: z.enum([
+    "authorization_code",
+    "refresh_token",
+    "client_credentials",
+    DEVICE_GRANT,
+    EXCHANGE_GRANT,
+  ]),
   client_id: z.string().min(1).max(2048).optional(),
   client_secret: z.string().optional(),
   client_assertion_type: z.string().optional(),
@@ -118,6 +145,16 @@ export const tokenBody = z.object({
   refresh_token: z.string().optional(),
   scope: z.string().optional(),
   device_code: z.string().optional(),
+  subject_token: z.string().optional(),
+  subject_token_type: z.string().optional(),
+  requested_token_type: z.string().optional(),
+  purpose: z.string().optional(),
+  agent_name: z.string().optional(),
+  expires_in: z.string().optional(),
+  // R17: one JSON object as a string, `{"units":100,"per_minute":10}`.
+  budget: z.string().optional(),
+  target_client_id: z.string().optional(),
+  dpop_jkt: z.string().optional(),
 });
 
 /** The revocation of RFC 7009 section 2.1, read by hand as a form. The client auth is that of the token route (plan 12e). */
@@ -169,15 +206,23 @@ export const DeviceAuthorizationJson = z.strictObject({
 /** The device page: `user_code` of `verification_uri_complete` fills the field. */
 export const deviceQuery = z.object({ user_code: z.string().optional() });
 
-/** A post of the device page: the code, and the decision on the consent step. */
+/**
+ * A post of the device page: the code, and the decision on the consent step.
+ * `delegate_text` is the mark of a page that showed the built-in text of
+ * `delegate` (ruling T19-R3). Only the value `1` counts, and only then does
+ * the allow write the consent time of `delegate`.
+ */
 export const deviceBody = z.object({
   user_code: z.string(),
   decision: z.enum(["allow", "deny"]).optional(),
+  delegate_text: z.string().optional(),
 });
 
 /**
  * The answer of RFC 7662 section 2.2, as `introspect` answers it. An
- * inactive token answers `active` alone (plan 12e).
+ * inactive token answers `active` alone (plan 12e). An access token of an
+ * agent grant also answers `gid`, `purpose`, and `act` (plan 14a). `act` is
+ * the actor of RFC 8693 section 4.1, with the chain above it nested in it.
  */
 export const IntrospectAnswerJson = z.union([
   z.strictObject({ active: z.literal(false) }),
@@ -193,15 +238,20 @@ export const IntrospectAnswerJson = z.union([
     jti: z.string(),
     token_type: z.enum(["Bearer", "DPoP"]),
     cnf: z.strictObject({ jkt: z.string() }).optional(),
+    gid: z.string().optional(),
+    purpose: z.string().optional(),
+    act: z.looseObject({ sub: z.string(), client_id: z.string() }).optional(),
   }),
 ]);
 
 /**
  * The token answer of RFC 6749 section 5.1. `id_token` comes with the
  * `openid` scope. `token_type` is `DPoP` after a DPoP proof (RFC 9449 section 5).
+ * A delegation answers `issued_token_type` (RFC 8693 section 2.2.1) and no `id_token`.
  */
 export const TokenAnswerJson = z.strictObject({
   access_token: z.string(),
+  issued_token_type: z.string().optional(),
   token_type: z.enum(["Bearer", "DPoP"]),
   expires_in: z.number().int(),
   scope: z.string(),
@@ -243,13 +293,15 @@ export const UserinfoJson = z.strictObject({
   picture: z.string().nullable().optional(),
 });
 
-/** One consent of the signed-in person, as `listGrants` answers it. */
+/** One consent of the signed-in person, as `listGrants` answers it, with its agent trees (plan 14a Task 11). */
 export const GrantJson = z.strictObject({
   clientId: z.string(),
   clientName: z.string().nullable(),
   scopes: z.array(z.string()),
   createdAt: z.iso.datetime(),
   refreshTokens: z.number().int().min(0),
+  agents: z.array(AgentGrantNodeJson),
+  agentsTruncated: z.boolean(),
 });
 
 /**

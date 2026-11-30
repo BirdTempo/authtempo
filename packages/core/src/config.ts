@@ -49,7 +49,12 @@ import {
 } from "./engine/hooks.js";
 import { defaultNoticeMail, type NoticeMailInput } from "./engine/notices.js";
 import type { CimdEntry, JwksEntry } from "./engine/oauth-clients.js";
-import { BUILT_IN_SCOPES, SCOPE_RE } from "./engine/oauth-result.js";
+import {
+  BUILT_IN_SCOPES,
+  DELEGATE_SCOPE,
+  DELEGATE_SCOPE_TEXT,
+  SCOPE_RE,
+} from "./engine/oauth-result.js";
 import { defaultExistingAccountMail, type ExistingAccountMailInput } from "./engine/password.js";
 import { PASSWORD_MAX_LENGTH } from "./engine/password-policy.js";
 import {
@@ -111,7 +116,7 @@ import { PASSKEY_HINTS, type PasskeyHint } from "./primitives/passkey-hints.js";
 import { isResourceUrl } from "./primitives/resource.js";
 import { hasControlChar } from "./primitives/text.js";
 import { secretParts } from "./redact.js";
-import { SETUP_TTL_HOURS_MAX, type SessionRow, type UserRow } from "./schema.js";
+import { AGENT_DEPTH_MAX, SETUP_TTL_HOURS_MAX, type SessionRow, type UserRow } from "./schema.js";
 import { createJoseJwtSeam, type JwtSeam } from "./seams/jwt.js";
 import { createPbkdf2PasswordHash, type PasswordHashSeam } from "./seams/password-hash.js";
 import type { SmsPort } from "./seams/sms.js";
@@ -488,6 +493,12 @@ export interface AuthConfig {
    * `jwtMint`: an access token is a JWT that core signs.
    */
   oauth?: OAuthConfig | false;
+  /**
+   * The agent grants (plan 14a): a client gives a part of a user's OAuth
+   * access to an agent, and the agent can give a smaller part again. On
+   * when `oauth` is on; `false` removes it. Needs `oauth`.
+   */
+  agents?: AgentsConfig | false;
   /**
    * The operator routes (plans 11c and 11c2), under `Authorization:
    * Operator <secret>`. Off when absent or `false`. `POST
@@ -1233,6 +1244,37 @@ export interface OAuthConfig {
   devicePage?: (input: DevicePageInput) => string;
 }
 
+/**
+ * The agent grants (plan 14a). The keys `canary`, `taint`, `approval`, and
+ * `receipts` come with plans 14b and 14c. Until then each throws a
+ * `ConfigError`, because a key that does nothing looks done (ruling R10).
+ */
+export interface AgentsConfig {
+  /** The life of an access token of an agent grant: 1 to 15 minutes, default 5. */
+  accessTtlMinutes?: number;
+  /** The most levels of one tree: 1 to 5, default 3. A root is level 1. */
+  maxDepth?: number;
+  /** The longest life of one grant: 1 to 720 hours, default 24. */
+  maxLifeHours?: number;
+  /**
+   * `"required"`: each delegation needs a DPoP key. `"when-offered"`
+   * (default): a grant binds to the key of a proof that comes. A grant for
+   * another client is always bound to a key (ruling R2).
+   */
+  dpop?: "required" | "when-offered";
+  /** True (default): a grant can hold a budget of units. */
+  budget?: boolean;
+}
+
+/** The resolved `agents` (plan 14a). */
+export interface ResolvedAgents {
+  accessTtlMinutes: number;
+  maxDepth: number;
+  maxLifeHours: number;
+  dpop: "required" | "when-offered";
+  budget: boolean;
+}
+
 /** The longest refresh reuse window: each second is a second an attacker with a copy can act (plan 12e). */
 export const REUSE_WINDOW_MAX_S = 60;
 
@@ -1525,6 +1567,8 @@ export interface ResolvedConfig {
   totp: ResolvedTotp | null;
   jwtMint: ResolvedJwtMint | null;
   oauth: ResolvedOAuth | null;
+  /** Null: `oauth` is off or `agents` is `false`, and no agent grant is served (plan 14a). */
+  agents: ResolvedAgents | null;
   operator: ResolvedOperator | null;
   /** Null: SSO is off, and no SSO route is mounted (plan 12d). */
   sso: ResolvedSso | null;
@@ -2110,7 +2154,9 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
         appURL,
         trustedOrigins: input.trustedOrigins,
       },
+      input.agents !== false,
     ),
+    agents: resolveAgents(input.agents, input.oauth !== undefined && input.oauth !== false),
     operator: resolveOperator(input.operator, organizations?.platformRole ?? null),
     sso: resolveSso(input.sso, organizations !== null, input.account?.notices === false),
     scim: resolveScim(input.scim, organizations),
@@ -3668,11 +3714,70 @@ function integerIn(path: string, value: number, min: number, max: number): numbe
   return value;
 }
 
-/** `oauth` (plan 9g). Absent or `false`: off. */
+/** The keys of `agents`. A Record, so a key added to `AgentsConfig` and not listed here fails the compile. */
+const AGENTS_KEYS: Readonly<Record<keyof AgentsConfig, true>> = {
+  accessTtlMinutes: true,
+  maxDepth: true,
+  maxLifeHours: true,
+  dpop: true,
+  budget: true,
+};
+
+/**
+ * `agents` (plan 14a). Absent: on while `oauth` is on (ruling R1). `false`:
+ * off. An object with `oauth` off is a config error, not a key that does
+ * nothing.
+ */
+function resolveAgents(
+  input: AgentsConfig | false | undefined,
+  oauthOn: boolean,
+): ResolvedAgents | null {
+  if (input === false || (input === undefined && !oauthOn)) return null;
+  // Not `??`: `null` must reach the check and be refused, as `oauth: null` is.
+  const given: unknown = input === undefined ? {} : input;
+  if (!isPlainObject(given)) throw new ConfigError("agents must be an object or false");
+  for (const [key, value] of Object.entries(given))
+    if (value !== undefined && !Object.hasOwn(AGENTS_KEYS, key))
+      throw new ConfigError(
+        `agents.${key} is not an option; core has accessTtlMinutes, maxDepth, maxLifeHours, dpop, and budget`,
+      );
+  if (!oauthOn)
+    throw new ConfigError(
+      "agents needs oauth: an agent grant is a part of an OAuth grant; set oauth, or set agents to false",
+    );
+  const int = (
+    key: "accessTtlMinutes" | "maxDepth" | "maxLifeHours",
+    fallback: number,
+    max: number,
+  ) => {
+    const value = given[key] ?? fallback;
+    if (typeof value !== "number")
+      throw new ConfigError(`agents.${key} must be an integer from 1 to ${max}`);
+    return integerIn(`agents.${key}`, value, 1, max);
+  };
+  const dpop = given.dpop ?? "when-offered";
+  if (dpop !== "required" && dpop !== "when-offered")
+    throw new ConfigError('agents.dpop must be "required" or "when-offered"');
+  const budget = given.budget ?? true;
+  if (typeof budget !== "boolean") throw new ConfigError("agents.budget must be true or false");
+  return {
+    accessTtlMinutes: int("accessTtlMinutes", 5, 15),
+    maxDepth: int("maxDepth", 3, AGENT_DEPTH_MAX),
+    maxLifeHours: int("maxLifeHours", 24, 720),
+    dpop,
+    budget,
+  };
+}
+
+/**
+ * `oauth` (plan 9g). Absent or `false`: off. `agentsOn` is true unless
+ * `agents` is false, the rule of `resolveAgents` while oauth is on.
+ */
 function resolveOAuth(
   input: OAuthConfig | false | undefined,
   jwtMint: ResolvedJwtMint | null,
   origins: { baseURLs: readonly string[]; appURL: string; trustedOrigins: readonly string[] },
+  agentsOn: boolean,
 ): ResolvedOAuth | null {
   if (input === undefined || input === false) return null;
   if (!isPlainObject(input as unknown)) throw new ConfigError("oauth must be an object or false");
@@ -3710,7 +3815,12 @@ function resolveOAuth(
     (typeof defaultResource !== "string" || !(resources as string[]).includes(defaultResource))
   )
     throw new ConfigError("oauth.defaultResource must be one entry of oauth.resources");
-  const scopes = new Map(BUILT_IN_SCOPES);
+  // Plan 14a Task 7: `delegate` is built in while agents is on (spec 6.2 item 6).
+  // With agents false, an app may name a scope `delegate` of its own.
+  const builtIn: ReadonlyMap<string, string> = agentsOn
+    ? new Map([...BUILT_IN_SCOPES, [DELEGATE_SCOPE, DELEGATE_SCOPE_TEXT]])
+    : BUILT_IN_SCOPES;
+  const scopes = new Map(builtIn);
   if (input.scopes !== undefined) {
     if (!isPlainObject(input.scopes as unknown))
       throw new ConfigError("oauth.scopes must be an object of names to texts");
@@ -3719,7 +3829,7 @@ function resolveOAuth(
         throw new ConfigError(
           "oauth.scopes has a name that is not a scope token: 1 to 64 printable ASCII characters with no space, quote, or backslash",
         );
-      if (BUILT_IN_SCOPES.has(name)) throw new ConfigError(`oauth.scopes.${name} is built in`);
+      if (builtIn.has(name)) throw new ConfigError(`oauth.scopes.${name} is built in`);
       if (typeof text !== "string" || text.length < 1 || text.length > 200 || hasControlChar(text))
         throw new ConfigError(
           `oauth.scopes.${name} must be 1 to 200 characters with no control character`,

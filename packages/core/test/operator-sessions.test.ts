@@ -438,18 +438,19 @@ describe("the end of sessions by an operator (plan 12f Task 7)", () => {
         ok: false,
         code: "invalid_body",
       });
-    // endUser of the app: 29 calls before leave 20, the least call; 30 leave 19.
+    // endUser of the app: 26 calls before leave 23, the least call; 27 leave 22. Plan 14a
+    // Task 10: the least call keeps 3 more for the end of the agent trees (29 and 30 before).
     const user = await w.storage.findOne("user", [
       { field: "email", op: "eq", value: "ada@example.com" },
     ]);
     if (!user) throw new Error("no user");
     expect(
-      await w.api.sessions.endUser({ ...input, userId: user.id, callsUsed: 30 }),
+      await w.api.sessions.endUser({ ...input, userId: user.id, callsUsed: 27 }),
     ).toMatchObject({ ok: false, code: "invalid_body" });
     expect(await sessionsOf(w.storage)).toHaveLength(1);
     expect(await auditRows(w.storage)).toEqual([]);
     expect(
-      await w.api.sessions.endUser({ ...input, userId: user.id, callsUsed: 29 }),
+      await w.api.sessions.endUser({ ...input, userId: user.id, callsUsed: 26 }),
     ).toMatchObject({ ok: true, value: { ended: 1, more: false } });
     expect(await w.api.sessions.endAll({ ...input, reason: "a\nb" })).toMatchObject({
       ok: false,
@@ -824,13 +825,16 @@ describe("the end of sessions by an operator (plan 12f Task 7)", () => {
       // (ruling 37). With the schema check of D1 each call stays at 50 or fewer.
       expect(pages, label).toEqual(
         hook
-          ? [
-              { ended: 32, more: true, calls: 41 },
-              { ended: 32, more: true, calls: 41 },
-              { ended: 32, more: true, calls: 41 },
-              { ended: 4, more: false, calls: 29 },
+          ? // Plan 14a Task 10: each page keeps 3 calls for the end of the agent trees, so it
+            // ends 3 sessions fewer. Before: 32, 32, 32 in 41 calls each, then 4 in 29.
+            [
+              { ended: 29, more: true, calls: 40 },
+              { ended: 29, more: true, calls: 40 },
+              { ended: 29, more: true, calls: 40 },
+              { ended: 13, more: false, calls: 40 },
             ]
-          : [{ ended: 100, more: false, calls: 38 }],
+          : // Plan 14a Task 10: the end of the agent trees, in the act and after the commit (38 before).
+            [{ ended: 100, more: false, calls: 40 }],
       );
       expect(more, label).toBe(false);
       expect(await sessionsOf(w.storage, user.id), label).toEqual([]);
@@ -880,7 +884,9 @@ describe("the end of sessions by an operator (plan 12f Task 7)", () => {
     expect(pages).toEqual([
       { ended: 2, more: true, calls: 48 },
       { ended: 0, more: true, calls: 48 },
-      { ended: 0, more: false, calls: 38 },
+      // Plan 14a Task 10: each call keeps 3 calls for the end of the agent trees, so the
+      // first two calls take fewer families and the last takes more (38 before).
+      { ended: 0, more: false, calls: 42 },
     ]);
     expect(await w.storage.findMany("oauthToken", [])).toEqual([]);
     expect(await resolveSession(w.config, opened.token)).toBeNull();
@@ -979,8 +985,10 @@ describe("the end of sessions by an operator (plan 12f Task 7)", () => {
     // The reserve of 12 leaves the work 37 calls; the whole call makes 39. The reserve
     // holds the session read of the router's impersonation step, which this call skips. It
     // also holds the session-cap read of a due refresh with sso.saml on (ruling 51 of plan 12d).
-    // The 9 before hold the pending-end read of ruling 50 of plan 12d.
-    expect([before, total, done.value.ended, done.value.more]).toEqual([9, 39, 19, true]);
+    // The 9 before hold the pending-end read of ruling 50 of plan 12d. Plan 14a ruling T10-R5:
+    // the end of the agent trees keeps 3 calls also with no `oauth`. So the page ends 16 (19
+    // before), and the whole call makes 38 (measured 2026-11-27).
+    expect([before, total, done.value.ended, done.value.more]).toEqual([9, 38, 16, true]);
   });
 
   it("ends 60 sessions with a hook in two pages, with no session lost or ended twice", async () => {

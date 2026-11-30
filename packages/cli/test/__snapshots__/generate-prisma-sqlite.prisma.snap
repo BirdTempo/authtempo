@@ -1,8 +1,8 @@
-// authtempo schema version 18, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
+// authtempo schema version 19, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
 // This file is for reads. A write through the ORM skips the engine's guards: the claim rule, the conditional consume, and the undo of a user create.
 // Add these two keys to prisma.config.ts, so Prisma Migrate leaves the ta_ tables alone:
 //   experimental: { externalTables: true },
-//   tables: { external: ["ta_user", "ta_identity", "ta_session", "ta_verification", "ta_passkey", "ta_organization", "ta_member", "ta_invitation", "ta_password", "ta_api_token", "ta_totp", "ta_trusted_device", "ta_jwk", "ta_oauth_client", "ta_oauth_consent", "ta_oauth_token", "ta_oauth_device", "ta_oauth_subject", "ta_oauth_session_client", "ta_oauth_logout", "ta_second_factor", "ta_operator_audit", "ta_organization_role", "ta_team", "ta_team_member", "ta_organization_token", "ta_moved_token", "ta_sso_connection", "ta_sso_domain", "ta_scim_token", "ta_scim_user", "ta_scim_group", "ta_scim_group_member", "ta_sso_setup_link", "ta_sso_test_run", "ta_sso_setup_session"] },
+//   tables: { external: ["ta_user", "ta_identity", "ta_session", "ta_verification", "ta_passkey", "ta_organization", "ta_member", "ta_invitation", "ta_password", "ta_api_token", "ta_totp", "ta_trusted_device", "ta_jwk", "ta_oauth_client", "ta_oauth_consent", "ta_oauth_token", "ta_oauth_device", "ta_oauth_subject", "ta_oauth_session_client", "ta_oauth_logout", "ta_second_factor", "ta_operator_audit", "ta_organization_role", "ta_team", "ta_team_member", "ta_organization_token", "ta_moved_token", "ta_sso_connection", "ta_sso_domain", "ta_scim_token", "ta_scim_user", "ta_scim_group", "ta_scim_group_member", "ta_sso_setup_link", "ta_sso_test_run", "ta_sso_setup_session", "ta_agent_grant"] },
 // Externally managed tables are a Preview feature in Prisma 7.10 (read 2026-10-22).
 // Keep ta_meta, ta_limit, and ta_migrations out of each Prisma migration too.
 
@@ -335,6 +335,8 @@ model TaOauthConsent {
   clientId String @map("client_id")
   /// JSON text
   scopes String @map("scopes")
+  /// epoch milliseconds
+  delegateAt BigInt? @map("delegate_at")
 
   @@unique([clientId, userId], map: "ux_ta_oauth_consent__client_id__user_id")
   @@index([userId], map: "ix_ta_oauth_consent__user_id")
@@ -361,12 +363,14 @@ model TaOauthToken {
   usedAt BigInt? @map("used_at")
   parentId String? @map("parent_id")
   dpopJkt String? @map("dpop_jkt")
+  grantId String? @map("grant_id")
 
   @@unique([tokenHash], map: "ux_ta_oauth_token__token_hash")
   @@index([userId], map: "ix_ta_oauth_token__user_id")
   @@index([familyId], map: "ix_ta_oauth_token__family_id")
   @@index([clientId], map: "ix_ta_oauth_token__client_id")
   @@index([parentId], map: "ix_ta_oauth_token__parent_id")
+  @@index([grantId], map: "ix_ta_oauth_token__grant_id")
   @@map("ta_oauth_token")
 }
 
@@ -822,4 +826,45 @@ model TaSsoSetupSession {
   @@unique([tokenHash], map: "ux_ta_sso_setup_session__token_hash")
   @@index([linkId], map: "ix_ta_sso_setup_session__link_id")
   @@map("ta_sso_setup_session")
+}
+
+model TaAgentGrant {
+  id String @id @map("id")
+  /// epoch milliseconds
+  createdAt BigInt @map("created_at")
+  /// epoch milliseconds
+  updatedAt BigInt @map("updated_at")
+  rootId String @map("root_id")
+  parentId String? @map("parent_id")
+  path String @map("path")
+  depth Int @map("depth")
+  userId String @map("user_id")
+  clientId String @map("client_id")
+  rootClientId String @map("root_client_id")
+  agentName String @map("agent_name")
+  purpose String @map("purpose")
+  /// JSON text
+  scopes String @map("scopes")
+  resource String @map("resource")
+  /// epoch milliseconds
+  expiresAt BigInt @map("expires_at")
+  /// epoch milliseconds
+  endedAt BigInt? @map("ended_at")
+  endReason String? @map("end_reason")
+  endedBy String? @map("ended_by")
+  dpopJkt String? @map("dpop_jkt")
+  unitsTotal Int? @map("units_total")
+  unitsLeft Int? @map("units_left")
+  perMinute Int? @map("per_minute")
+  children Int @map("children")
+
+  @@unique([path], map: "ux_ta_agent_grant__path")
+  @@index([rootId], map: "ix_ta_agent_grant__root_id")
+  @@index([parentId], map: "ix_ta_agent_grant__parent_id")
+  @@index([userId, rootClientId, depth, expiresAt], map: "ix_ta_agent_grant__user_id__root_client_id__depth__expires_at")
+  @@index([userId, id], map: "ix_ta_agent_grant__user_id__id")
+  @@index([clientId, userId], map: "ix_ta_agent_grant__client_id__user_id")
+  @@index([rootClientId], map: "ix_ta_agent_grant__root_client_id")
+  @@index([expiresAt], map: "ix_ta_agent_grant__expires_at")
+  @@map("ta_agent_grant")
 }

@@ -12,7 +12,16 @@ import {
 } from "./oauth-helpers.js";
 
 const at = (path: string, init: RequestInit = {}) => new Request(`${BASE_URL}${path}`, init);
-const SCOPES_SUPPORTED = ["openid", "profile", "email", "offline_access", "mcp:read", "mcp:write"];
+// Plan 14a Task 7: agents is on with oauth, so the built-in scope delegate is served.
+const SCOPES_SUPPORTED = [
+  "openid",
+  "profile",
+  "email",
+  "offline_access",
+  "delegate",
+  "mcp:read",
+  "mcp:write",
+];
 const AUTH_METHODS = ["none", "client_secret_basic", "client_secret_post", "private_key_jwt"];
 const ALL_ALGS = ["EdDSA", "Ed25519", "ES256", "RS256", "PS256"];
 const CLAIMS = [
@@ -31,6 +40,7 @@ const CLAIMS = [
   "picture",
 ];
 const DEVICE_URN = "urn:ietf:params:oauth:grant-type:device_code";
+const EXCHANGE_URN = "urn:ietf:params:oauth:grant-type:token-exchange";
 /** The document of `oauthHandle()`: dynamic on, CIMD off, no device grant, no fetch, EdDSA. */
 const AS_METADATA = {
   issuer: ISSUER,
@@ -45,7 +55,13 @@ const AS_METADATA = {
   scopes_supported: SCOPES_SUPPORTED,
   response_types_supported: ["code"],
   response_modes_supported: ["query"],
-  grant_types_supported: ["authorization_code", "refresh_token", "client_credentials"],
+  // Plan 14a Task 5: agents is on with oauth, so the token exchange is served.
+  grant_types_supported: [
+    "authorization_code",
+    "refresh_token",
+    "client_credentials",
+    EXCHANGE_URN,
+  ],
   token_endpoint_auth_methods_supported: AUTH_METHODS,
   token_endpoint_auth_signing_alg_values_supported: ALL_ALGS,
   revocation_endpoint_auth_methods_supported: AUTH_METHODS,
@@ -225,6 +241,7 @@ describe("the provider v2 fields of the metadata documents (plan 12e Task 17)", 
         "refresh_token",
         "client_credentials",
         DEVICE_URN,
+        EXCHANGE_URN,
       ],
       dpop_signing_alg_values_supported: ["ES256"],
       backchannel_logout_supported: true,
@@ -232,14 +249,73 @@ describe("the provider v2 fields of the metadata documents (plan 12e Task 17)", 
     });
   });
 
+  it("lists the scope delegate while agents is on, and not with agents false (plan 14a Task 7)", async () => {
+    expect((await document(oauthHandle())).scopes_supported).toContain("delegate");
+    const off = oauthHandle({ agents: false });
+    expect((await document(off)).scopes_supported).toEqual(
+      SCOPES_SUPPORTED.filter((s) => s !== "delegate"),
+    );
+    const prm = await off.auth.wellKnown(at("/.well-known/oauth-protected-resource"));
+    expect(((await prm.json()) as { scopes_supported: string[] }).scopes_supported).not.toContain(
+      "delegate",
+    );
+  });
+
+  it("lists the exchange grant and delegate in both metadata documents while agents is on, and neither with agents false (plan 14a Task 14)", async () => {
+    for (const [h, on] of [
+      [oauthHandle(), true],
+      [oauthHandle({ agents: false }), false],
+    ] as const) {
+      for (const path of [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/openid-configuration",
+      ]) {
+        const doc = (await (await h.auth.wellKnown(at(path))).json()) as Record<string, string[]>;
+        expect({ path, on, values: [doc.grant_types_supported, doc.scopes_supported] }).toEqual({
+          path,
+          on,
+          values: [
+            on
+              ? expect.arrayContaining([EXCHANGE_URN])
+              : expect.not.arrayContaining([EXCHANGE_URN]),
+            on ? expect.arrayContaining(["delegate"]) : expect.not.arrayContaining(["delegate"]),
+          ],
+        });
+      }
+      for (const path of ["", "/mcp", "/files"]) {
+        const res = await h.auth.wellKnown(at(`/.well-known/oauth-protected-resource${path}`));
+        const doc = (await res.json()) as Record<string, string[]>;
+        expect({ path, on, delegate: doc.scopes_supported?.includes("delegate") }).toEqual({
+          path,
+          on,
+          delegate: on,
+        });
+      }
+    }
+  });
+
+  it("answers a dynamic registration with the exchange grant with grant_types that hold it (plan 14a Task 14)", async () => {
+    const grants = ["authorization_code", "refresh_token", EXCHANGE_URN];
+    const res = await oauthHandle().auth.handle(
+      post("/auth/oauth/register", { redirect_uris: [REDIRECT], grant_types: grants }),
+    );
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { grant_types: string[] }).grant_types).toEqual(grants);
+    const off = await oauthHandle({ agents: false }).auth.handle(
+      post("/auth/oauth/register", { redirect_uris: [REDIRECT], grant_types: grants }),
+    );
+    expect(off.status).toBe(400);
+  });
+
   it("lists each grant that the token route takes and no other, both ways", async () => {
-    for (const h of [oauthHandle(), switched()]) {
+    for (const h of [oauthHandle(), switched(), oauthHandle({ agents: false })]) {
       const listed = (await document(h)).grant_types_supported as string[];
       for (const grant of [
         "authorization_code",
         "refresh_token",
         "client_credentials",
         DEVICE_URN,
+        EXCHANGE_URN,
       ]) {
         const res = await h.auth.handle(tokenPost({ grant_type: grant, client_id: "cl_x" }));
         const { error } = (await res.json()) as { error: string };

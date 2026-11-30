@@ -130,6 +130,8 @@ export const ANONYMOUS_ROWS: Readonly<Record<string, string>> = {
   secondFactor: "Each method enable is refused, and provedAccount refuses it in process.",
   teamMember: "A team member is a member of the organization first.",
   scimUser: "A SCIM user links by address, and an anonymous user has none.",
+  agentGrant:
+    "An agent grant comes from an OAuth grant, and provedAccount refuses a grant in process.",
 };
 
 // Per hour, per IP (spec 32 item 8): each sign-in writes a user row.

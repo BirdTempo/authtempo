@@ -277,7 +277,9 @@ async function expectFinal(other: World, email: string, claimantSessions: string
 // Update 2026-11-05 by plan 12q: a scene that signs in opens a session, and
 // its cap read adds one query (+1). Scene A and `other` open none. Measured
 // 2026-11-05 09:27 CST on the owner's Mac Studio, load 23.55 17.66 14.94.
-const PINS = { a: 14, b: 25, c: 25, identity: 27, mirror: 39, other: 24 };
+// Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): the reset of the mirror ends the agent
+// trees also with no `oauth`, 2 queries in its transaction and 1 after: 42 (39 before).
+const PINS = { a: 14, b: 25, c: 25, identity: 27, mirror: 42, other: 24 };
 
 describe("a mailbox proof is final on D1 (decision 12 of plan 12o)", () => {
   beforeEach(async () => {

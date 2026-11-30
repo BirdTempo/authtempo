@@ -11,10 +11,16 @@ import type { OAuthClientRow, OAuthDeviceRow } from "../schema.js";
 import { StorageError } from "../storage/port.js";
 import { provedAccount } from "./address.js";
 import { issuerOf } from "./jwt.js";
-import { authTimeOf, consentCovers, grantConsent } from "./oauth-authorize.js";
+import {
+  appDelegate,
+  authTimeOf,
+  consentCovers,
+  grantConsent,
+  showsDelegateText,
+} from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
 import { DEVICE_GRANT } from "./oauth-clients.js";
-import { type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
+import { DELEGATE_SCOPE, type OAuthResult, oauthFail, oauthOf, oauthOk } from "./oauth-result.js";
 import {
   familyRevoked,
   issueDeviceTokens,
@@ -295,11 +301,27 @@ export async function findUserCode(
   return null;
 }
 
+/**
+ * The mark of a device consent page that showed the built-in text of
+ * `delegate` (ruling T19-R3): a hidden field of the decision form. The
+ * device row has no field for it, so the page posts it back with `decision`.
+ * Only this exact value counts; another value or an empty one is no mark.
+ */
+export const DEVICE_DELEGATE_FIELD = "delegate_text";
+export const DEVICE_DELEGATE_VALUE = "1";
+
 /** The answer of the device page to one post. */
 export type DeviceStep =
   | { kind: "error"; error: "rate_limited" | "invalid_request" }
   | { kind: "code"; userCode: string; error: "invalid_code" | "unverified" }
-  | { kind: "consent"; userCode: string; row: OAuthDeviceRow; client: OAuthClientRow }
+  | {
+      kind: "consent";
+      userCode: string;
+      row: OAuthDeviceRow;
+      client: OAuthClientRow;
+      /** The page shows the built-in text of `delegate`, so its form holds `DEVICE_DELEGATE_FIELD`. */
+      delegateText: boolean;
+    }
   | { kind: "done"; approved: boolean };
 
 /**
@@ -308,6 +330,10 @@ export type DeviceStep =
  * guess costs one form. A found code also counts on its own key. Without
  * `decision` the step shows the consent. With `allow` or `deny` it decides,
  * by one conditional update on `status`: of two parallel decisions, one wins.
+ *
+ * `delegateText` is true when the post holds `DEVICE_DELEGATE_FIELD` with
+ * `DEVICE_DELEGATE_VALUE`: the page that the person saw showed the built-in
+ * text of `delegate`. Only then does the allow write `delegateAt`.
  */
 export async function decideDevice(
   config: ResolvedConfig,
@@ -316,6 +342,8 @@ export async function decideDevice(
     decision: string | null;
     session: ResolvedSession;
     ip: string | null;
+    /** Absent: no mark, so the allow writes no date (fail closed). */
+    delegateText?: boolean;
   },
 ): Promise<DeviceStep> {
   if (!(await limit(config, "oauth-device-verify:ip", ipKey(input.ip), DEVICE_VERIFY_PER_IP)))
@@ -345,10 +373,52 @@ export async function decideDevice(
     { field: "id", op: "eq", value: row.clientId },
   ]);
   if (!client) return { kind: "code", userCode, error: "invalid_code" };
-  if (input.decision === null) return { kind: "consent", userCode, row, client };
-  const approved = input.decision === "allow";
+  const delegateText = showsDelegateText(config, row.scopes);
+  const consentStep: DeviceStep = { kind: "consent", userCode, row, client, delegateText };
+  if (input.decision === null) return consentStep;
+  // Ruling T19-R6: an allow gives no scope that this instance does not serve.
+  // A row can hold one from a time with another config, for example
+  // `delegate` from a time with `agents` on, shown here with its bare name.
+  // The authorize refuses such a request at its check and sends the error to
+  // the client. Here the allow decides as a deny: the row is denied, no
+  // consent is written, the page says that the device is not connected, and
+  // the poll answers `access_denied`. Dropping the scope would give the
+  // device less than it asked with no sign. This reads nothing more.
+  const served = row.scopes.every((s) => oauthOf(config).scopes.has(s));
+  const approved = input.decision === "allow" && served;
+  const marked = input.delegateText === true;
+  // The mark of the device page lives in the posted form (ruling T19-R3), not
+  // in the device row, which has no field for it. The authorize keeps its own
+  // mark in the held request. The field has the trust of `decision` in the
+  // same form: the person who consents posts it, behind the Origin check and
+  // the session of the route. A client cannot set it. A person who adds it by
+  // hand marks only their own consent.
+  //
+  // An allow with no mark for a row that asks for the built-in `delegate`
+  // (ruling T19-R4): a page of an instance with `agents` off, or a custom
+  // `oauth.devicePage` that drops the field. With no date in the consent, the
+  // answer is the consent step again, as this instance shows it, with the
+  // built-in text and the field. The row stays pending, so the person can
+  // approve the true text. With a date, the allow goes on. Only this path
+  // reads the consent here: an allow of no `delegate` or with the mark reads
+  // nothing more.
+  if (
+    approved &&
+    delegateText &&
+    !marked &&
+    !(await consentCovers(config, user.id, client.id, [DELEGATE_SCOPE]))
+  )
+    return consentStep;
+  // The mirror (ruling T19-R5): an allow with the mark of the built-in text,
+  // taken while `agents` is off and the config defines an app scope
+  // `delegate`. The date of the approve would say "built-in", and the poll
+  // here would then refuse the app scope. So the answer is the consent step
+  // again, as this instance shows it, with the app text and no field. The row
+  // stays pending and nothing is written. This path reads nothing more.
+  if (approved && marked && appDelegate(config) && row.scopes.includes(DELEGATE_SCOPE))
+    return consentStep;
   // The consent first: a poll that sees `approved` then finds it.
-  if (approved) await grantConsent(config, user.id, client.id, row.scopes);
+  if (approved) await grantConsent(config, user.id, client.id, row.scopes, marked);
   const now = config.clock.now();
   const n = await config.storage.update(
     "oauthDevice",
@@ -410,6 +480,10 @@ export async function pollDevice(
   // A parallel poll moved `lastPolledAt` first: this one came too early too.
   if (early || polled !== 1) return oauthFail("slow_down");
   if (row.status === "pending" || row.userId === null) return oauthFail("authorization_pending");
+  // Ruling T19-R6: a row allowed before, polled on an instance that does not
+  // serve one of its scopes, gives no token. The row stays approved and
+  // unspent, so a poll on an instance that serves each scope again succeeds.
+  if (!row.scopes.every((s) => oauthOf(config).scopes.has(s))) return oauthFail("invalid_scope");
   const spent = await config.storage.update(
     "oauthDevice",
     [

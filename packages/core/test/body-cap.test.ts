@@ -210,6 +210,8 @@ const OPEN_NODES: Readonly<Record<string, string>> = {
     "validLogoutUri: URI_MAX units (engine/oauth-clients.ts)",
   "POST /oauth/register.id_token_signed_response_alg":
     "equal to the alg of jwtMint (engine/oauth-clients.ts)",
+  "POST /oauth/grants/revoke.grantId":
+    "GRANT_ID_RE of revokeAgentGrant: an id of another form answers ok with no read (engine/oauth-grants.ts, plan 14a Task 11)",
   "POST /operator/impersonate.reason": "operatorReason: REASON_MAX, 500 units (engine/operator)",
   "POST /operator/impersonate/stop.reason":
     "operatorReason: REASON_MAX, 500 units, in operatorAct before any write (engine/operator/audit.ts)",
@@ -316,7 +318,9 @@ describe("the request body cap (rulings 43 and 46 of the 12j lane)", () => {
       `body-cap: form routes=${forms.length}, most fields ${most.key} ${most.pairs}, limit=${FORM_PAIRS_MAX}`,
     );
     expect(forms.every((r) => r.pairs > 0)).toBe(true);
-    expect(most).toMatchObject({ key: "POST /oauth/token", pairs: 12 });
+    // Plan 14a Task 5: the token exchange adds 7 fields to the 12 of the token route.
+    // Task 7 adds target_client_id and dpop_jkt: 21, and FORM_PAIRS_MAX stays 256.
+    expect(most).toMatchObject({ key: "POST /oauth/token", pairs: 21 });
     expect(FORM_PAIRS_MAX).toBe(8 * 2 ** Math.ceil(Math.log2(most.pairs)));
   });
 

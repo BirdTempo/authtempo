@@ -1,5 +1,6 @@
 import { CAPTCHA_HEADER } from "../../captcha.js";
 import type { ResolvedConfig } from "../../config.js";
+import { delegate } from "../../engine/agent-delegate.js";
 import { issuerOf } from "../../engine/jwt.js";
 import {
   type AuthorizeStep,
@@ -24,6 +25,8 @@ import {
 } from "../../engine/oauth-clients.js";
 import { CREDENTIALS_GRANT, credentialsGrant } from "../../engine/oauth-credentials.js";
 import {
+  DEVICE_DELEGATE_FIELD,
+  DEVICE_DELEGATE_VALUE,
   DEVICE_GRANT,
   DEVICE_START_PER_IP,
   type DeviceStep,
@@ -44,7 +47,8 @@ import {
   routeUrl,
   tokenDpop,
 } from "../../engine/oauth-dpop.js";
-import { listGrants, revokeGrant } from "../../engine/oauth-grants.js";
+import { EXCHANGE_GRANT } from "../../engine/oauth-grant-types.js";
+import { listGrants, revokeUserGrant } from "../../engine/oauth-grants.js";
 import { introspect, introspectLimited } from "../../engine/oauth-introspect.js";
 import {
   checkIdTokenHint,
@@ -105,7 +109,7 @@ async function readObject(request: Request): Promise<Record<string, unknown> | n
  * The read stops at the cap of the route. A form of more than
  * `FORM_PAIRS_MAX` pairs is null before the parse (ruling 51 of the 12j lane).
  */
-async function formParams(request: Request): Promise<URLSearchParams | null> {
+export async function formParams(request: Request): Promise<URLSearchParams | null> {
   const type = (request.headers.get("content-type") ?? "").split(";")[0]?.trim().toLowerCase();
   if (type !== "application/x-www-form-urlencoded") return null;
   const params = parseBodyForm(await readBodyText(request));
@@ -126,6 +130,33 @@ function fieldsOnce(params: URLSearchParams): boolean {
     seen.add(key);
   }
   return true;
+}
+
+/** RFC 6749 section 5.1: an answer with a token carries no-store and no-cache. */
+export function noCache(res: Response): Response {
+  res.headers.set("pragma", "no-cache");
+  return res;
+}
+
+/**
+ * A refusal of a route with client auth. RFC 6749 section 5.2: after an
+ * `Authorization` header, `invalid_client` is 401 with the Basic challenge,
+ * which RFC 7235 section 3.1 asks of every 401. With no header it is 400
+ * with no challenge, so no browser shows a sign-in dialog. The use route of
+ * plan 14a takes this rule too.
+ */
+export function clientRefused(
+  scoped: ResolvedConfig,
+  request: Request,
+  r: { ok: false; error: OAuthErrorCode; status: number },
+): Response {
+  if (r.error !== "invalid_client") return json({ error: r.error }, r.status);
+  if (request.headers.has("authorization"))
+    return json({ error: r.error }, r.status, {
+      // The issuer of the request's entry of baseURL (plan 12i Task 18).
+      "www-authenticate": `Basic realm="${issuerOf(scoped)}"`,
+    });
+  return json({ error: r.error }, INVALID_CLIENT_NO_HEADER);
 }
 
 /**
@@ -247,11 +278,6 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
       },
     },
   );
-  /** RFC 6749 section 5.1: an answer with a token carries no-store and no-cache. */
-  const noCache = (res: Response): Response => {
-    res.headers.set("pragma", "no-cache");
-    return res;
-  };
   const tokenAnswer = (r: OAuthResult<TokenAnswer>): Response => noCache(oauthJson(r));
   /** CORS for a client's own web origin (plan 11d): the exact origin, no credentials, and Vary for every cache. */
   const clientCors = (res: Response, origin: string): Response => {
@@ -270,27 +296,8 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
   // The config of the request, so a limit.hit keeps the trace of its request (plan 12h Task 7).
   const originChecked = async (scoped: ResolvedConfig, ip: string | null) =>
     limit(scoped, "oauth-token-origin:ip", ipKey(ip), ORIGIN_CHECK_PER_IP);
-  /**
-   * A refusal of the token or the revoke route. RFC 6749 section 5.2: after
-   * an `Authorization` header, `invalid_client` is 401 with the Basic
-   * challenge, which RFC 7235 section 3.1 asks of every 401. With no header
-   * it is 400 with no challenge, so no browser shows a sign-in dialog.
-   */
-  const clientRefused = (
-    scoped: ResolvedConfig,
-    request: Request,
-    r: { ok: false; error: OAuthErrorCode; status: number },
-  ) => {
-    if (r.error !== "invalid_client") return json({ error: r.error }, r.status);
-    if (request.headers.has("authorization"))
-      return json({ error: r.error }, r.status, {
-        // The issuer of the request's entry of baseURL (plan 12i Task 18).
-        "www-authenticate": `Basic realm="${issuerOf(scoped)}"`,
-      });
-    return json({ error: r.error }, INVALID_CLIENT_NO_HEADER);
-  };
   // The metadata documents read the same list (Task 17 of plan 12e).
-  const GRANTS = new Set(tokenGrantTypes(oauth));
+  const GRANTS = new Set(tokenGrantTypes(config));
   /**
    * The grant of a form; the answer of the endpoint before any CORS header.
    * The client auth runs before the grant, so a failed auth spends nothing.
@@ -355,13 +362,15 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
                 resource: form.get("resource"),
                 dpop: dpop.value,
               })
-            : await refreshGrant(config, {
-                refreshToken: form.get("refresh_token") ?? "",
-                client: authed.value,
-                scope: form.get("scope"),
-                resource: form.get("resource"),
-                dpop: dpop.value,
-              });
+            : grant === EXCHANGE_GRANT
+              ? await delegate(config, { client: authed.value, form, dpop: dpop.value })
+              : await refreshGrant(config, {
+                  refreshToken: form.get("refresh_token") ?? "",
+                  client: authed.value,
+                  scope: form.get("scope"),
+                  resource: form.get("resource"),
+                  dpop: dpop.value,
+                });
     // The one place that knows the grant. A refusal is in the request event (plan 12h Task 6).
     if (r.ok)
       config.observe.emit({
@@ -551,10 +560,9 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
         if (!s) return json({ error: "unauthorized" }, 401);
         const body = await readJson(ctx.request, revokeGrantBody);
         if (!body.ok) return send(respond(body), s.renewed);
+        // Exactly one of clientId and grantId: the schema and the engine hold the rule (plan 14a Task 11).
         return send(
-          respond(
-            await revokeGrant(ctx.config, { userId: s.user.id, clientId: body.value.clientId }),
-          ),
+          respond(await revokeUserGrant(ctx.config, { ...body.value, userId: s.user.id })),
           s.renewed,
         );
       },
@@ -731,7 +739,11 @@ function deviceRoutes(
       otherResources: oauth.resources.filter((r) => r !== row.resource),
       warning: DEVICE_WARNING,
       // The form posts the code again with the decision: the server holds no other state.
-      fields: { user_code: step.userCode },
+      // A page of the built-in text of `delegate` also posts its mark (ruling T19-R3).
+      fields: {
+        user_code: step.userCode,
+        ...(step.delegateText ? { [DEVICE_DELEGATE_FIELD]: DEVICE_DELEGATE_VALUE } : {}),
+      },
     });
   };
   return [
@@ -801,6 +813,7 @@ function deviceRoutes(
           decision: form.get("decision"),
           session,
           ip: ctx.ip,
+          delegateText: form.get(DEVICE_DELEGATE_FIELD) === DEVICE_DELEGATE_VALUE,
         });
         if (step.kind === "error") return json({ error: step.error }, OAUTH_ERRORS[step.error]);
         return stepPage(step, session.user.email);

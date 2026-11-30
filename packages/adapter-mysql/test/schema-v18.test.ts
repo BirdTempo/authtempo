@@ -95,7 +95,10 @@ for (const server of MYSQL_SERVERS) {
   describe(`schema version 18 on MySQL ${server.version} (plan 13b)`, () => {
     it("makes the new columns and the four indexes on a fresh database", async () => {
       db = await freshDatabase(server);
-      expect(await versionOf(db.pool)).toBe("18");
+      // The later files move the version on (0007 since plan 14a), so read what 0006 writes.
+      expect(M0006?.statements.at(-1)).toBe(
+        "UPDATE `ta_meta` SET `value` = '18' WHERE `key` = 'schema_version'",
+      );
       for (const [table, added] of Object.entries(NEW_COLUMNS))
         expect({ table, added: (await columnsOf(db.pool, table)).slice(-added.length) }).toEqual({
           table,
@@ -127,8 +130,10 @@ for (const server of MYSQL_SERVERS) {
       const before: Record<string, number> = {};
       for (const table of Object.keys(NEW_COLUMNS))
         before[table] = await rowVersionsOf(d.pool, table);
-      expect(await applyMysqlMigrations(d.pool)).toEqual(["0006_schema_v18"]);
-      expect(await versionOf(d.pool)).toBe("18");
+      // The runner applies 0006 and the later files (0007 since plan 14a). No later file changes
+      // the four tables of 0006.
+      expect(await applyMysqlMigrations(d.pool)).toEqual(["0006_schema_v18", "0007_schema_v19"]);
+      expect(await versionOf(d.pool)).toBe("19");
       // Final review M3: each column add of 0006 is INSTANT, so each table gets one row version
       // more. A rebuild sets the count to 0. The key steps after it keep the count.
       for (const table of Object.keys(NEW_COLUMNS))

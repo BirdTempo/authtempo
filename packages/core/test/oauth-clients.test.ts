@@ -5,6 +5,8 @@ import {
   validCimdUrl,
   validRedirectUri,
 } from "../src/engine/oauth-clients.js";
+import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
+import { registerBody } from "../src/http/contract/oauth.js";
 import type { OAuthClientRow } from "../src/schema.js";
 import { StorageError } from "../src/storage/port.js";
 import { BASE_URL, makeAuth, post } from "./helpers.js";
@@ -579,5 +581,65 @@ describe("client ID metadata documents (plan 9g)", () => {
       await vi.advanceTimersByTimeAsync(1);
       expect(await pending).toBeNull();
     }
+  });
+});
+
+describe("the exchange grant on a client (plan 14a Task 0)", () => {
+  const two = ["authorization_code", "refresh_token"];
+  const three = [...two, EXCHANGE_GRANT];
+
+  it("grant on create: agents on, create and update take the exchange grant", async () => {
+    const h = oauthHandle();
+    const r = await h.auth.api.oauth?.clients.create({
+      redirectUris: [REDIRECT],
+      grantTypes: three,
+    });
+    if (!r?.ok) throw new Error(`create refused: ${r?.error}`);
+    expect(r.value.client.grantTypes).toEqual(three);
+    const clientId = r.value.client.id;
+    const narrow = await h.auth.api.oauth?.clients.update({ clientId, grantTypes: two });
+    expect(narrow).toMatchObject({ ok: true, value: { grantTypes: two } });
+    const wide = await h.auth.api.oauth?.clients.update({ clientId, grantTypes: three });
+    expect(wide).toMatchObject({ ok: true, value: { grantTypes: three } });
+  });
+
+  it("grant on register: agents on and registration.dynamic, POST /oauth/register answers 201 with the grant", async () => {
+    const h = oauthHandle();
+    const res = await h.auth.handle(
+      post("/auth/oauth/register", { redirect_uris: [REDIRECT], grant_types: three }),
+    );
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { grant_types: string[] }).grant_types).toEqual(three);
+    // The contract of the route (the OpenAPI document reads it) names the grant too.
+    const body = { redirect_uris: [REDIRECT], grant_types: three };
+    expect(registerBody.safeParse(body).success).toBe(true);
+  });
+
+  it("grant off: agents false refuses the grant at create, update, and register", async () => {
+    const h = oauthHandle({ agents: false });
+    const refused = { ok: false, error: "invalid_client_metadata", status: 400 };
+    const api = h.auth.api.oauth;
+    expect(await api?.clients.create({ redirectUris: [REDIRECT], grantTypes: three })).toEqual(
+      refused,
+    );
+    const r = await api?.clients.create({ redirectUris: [REDIRECT], grantTypes: two });
+    if (!r?.ok) throw new Error(`create refused: ${r?.error}`);
+    expect(await api?.clients.update({ clientId: r.value.client.id, grantTypes: three })).toEqual(
+      refused,
+    );
+    const res = await h.auth.handle(
+      post("/auth/oauth/register", { redirect_uris: [REDIRECT], grant_types: three }),
+    );
+    expect(res.status).toBe(400);
+    expect(await res.json()).toEqual({ error: "invalid_client_metadata" });
+  });
+
+  it("document: a metadata document drops the grant, and the dropped event names grant_types", async () => {
+    // Plan 14a ruling R20 (owner answer 2026-11-27): a document cannot claim the exchange grant.
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const auth = cimdAuth(docFetch(() => jsonDoc(doc({ grant_types: three }))).fetch);
+    expect(auth.config.agents).not.toBeNull();
+    expect((await findClient(auth.config, DOC_URL))?.grantTypes).toEqual(two);
+    expect(warn.mock.calls).toEqual([["authtempo: client metadata member dropped", "grant_types"]]);
   });
 });

@@ -1,4 +1,4 @@
-// authtempo schema version 18, dialect mysql, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
+// authtempo schema version 19, dialect mysql, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
 // This file is for reads. A write through the ORM skips the engine's guards: the claim rule, the conditional consume, and the undo of a user create.
 // Keep this file out of the schema glob of drizzle.config.ts, so drizzle-kit generate writes no migration for it.
 // Set tablesFilter in drizzle.config.ts to the table patterns of the app, so drizzle-kit push and pull leave the ta_ tables alone.
@@ -309,6 +309,7 @@ export const taOauthConsent = mysqlTable(
     userId: varchar("user_id", { length: 64 }).notNull(),
     clientId: varchar("client_id", { length: 2048 }).notNull(),
     scopes: json("scopes").notNull(),
+    delegateAt: epochMs("delegate_at"),
   },
   (t) => [
     uniqueIndex("ux_ta_oauth_consent__client_id__user_id").on(t.clientId, t.userId),
@@ -332,6 +333,7 @@ export const taOauthToken = mysqlTable(
     usedAt: epochMs("used_at"),
     parentId: varchar("parent_id", { length: 64 }),
     dpopJkt: text("dpop_jkt"),
+    grantId: varchar("grant_id", { length: 64 }),
   },
   (t) => [
     uniqueIndex("ux_ta_oauth_token__token_hash").on(t.tokenHash),
@@ -339,6 +341,7 @@ export const taOauthToken = mysqlTable(
     index("ix_ta_oauth_token__family_id").on(t.familyId),
     index("ix_ta_oauth_token__client_id").on(t.clientId),
     index("ix_ta_oauth_token__parent_id").on(t.parentId),
+    index("ix_ta_oauth_token__grant_id").on(t.grantId),
   ],
 );
 
@@ -762,5 +765,44 @@ export const taSsoSetupSession = mysqlTable(
   (t) => [
     uniqueIndex("ux_ta_sso_setup_session__token_hash").on(t.tokenHash),
     index("ix_ta_sso_setup_session__link_id").on(t.linkId),
+  ],
+);
+
+export const taAgentGrant = mysqlTable(
+  "ta_agent_grant",
+  {
+    id: varchar("id", { length: 64 }).primaryKey(),
+    createdAt: epochMs("created_at").notNull(),
+    updatedAt: epochMs("updated_at").notNull(),
+    rootId: varchar("root_id", { length: 64 }).notNull(),
+    parentId: varchar("parent_id", { length: 64 }),
+    path: varchar("path", { length: 150 }).notNull(),
+    depth: int("depth").notNull(),
+    userId: varchar("user_id", { length: 64 }).notNull(),
+    clientId: varchar("client_id", { length: 2048 }).notNull(),
+    rootClientId: varchar("root_client_id", { length: 2048 }).notNull(),
+    agentName: text("agent_name").notNull(),
+    purpose: text("purpose").notNull(),
+    scopes: json("scopes").notNull(),
+    resource: text("resource").notNull(),
+    expiresAt: epochMs("expires_at").notNull(),
+    endedAt: epochMs("ended_at"),
+    endReason: text("end_reason"),
+    endedBy: text("ended_by"),
+    dpopJkt: text("dpop_jkt"),
+    unitsTotal: int("units_total"),
+    unitsLeft: int("units_left"),
+    perMinute: int("per_minute"),
+    children: int("children").notNull(),
+  },
+  (t) => [
+    uniqueIndex("ux_ta_agent_grant__path").on(t.path),
+    index("ix_ta_agent_grant__root_id").on(t.rootId),
+    index("ix_ta_agent_grant__parent_id").on(t.parentId),
+    index("ix_ta_agent_grant__user_id__root_client_id__depth__expires_at").on(t.userId, t.rootClientId, t.depth, t.expiresAt),
+    index("ix_ta_agent_grant__user_id__id").on(t.userId, t.id),
+    index("ix_ta_agent_grant__client_id__user_id").on(t.clientId, t.userId),
+    index("ix_ta_agent_grant__root_client_id").on(t.rootClientId),
+    index("ix_ta_agent_grant__expires_at").on(t.expiresAt),
   ],
 );

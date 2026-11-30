@@ -88,7 +88,7 @@ export function authorizationServerMetadata(config: ResolvedConfig): Record<stri
     response_types_supported: ["code"],
     // Stated: the RFC 8414 default adds `fragment`, which core does not send.
     response_modes_supported: ["query"],
-    grant_types_supported: tokenGrantTypes(oauth),
+    grant_types_supported: tokenGrantTypes(config),
     token_endpoint_auth_methods_supported: [...AUTH_METHODS],
     // RFC 8414 section 2: a MUST while private_key_jwt is listed.
     token_endpoint_auth_signing_alg_values_supported: [...FOREIGN_ALGS],

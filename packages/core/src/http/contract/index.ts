@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { RouteKey } from "../route-list.js";
+import { AGENTS_CONTRACT } from "./agents.js";
 import { ANONYMOUS_CONTRACT } from "./anonymous.js";
 import { EMAIL_OTP_CONTRACT } from "./email-otp.js";
 import { HANDOFF_CONTRACT } from "./handoff.js";
@@ -61,6 +62,7 @@ export const ROUTE_CONTRACT = {
   ...OPERATOR_CONTRACT,
   ...USER_INVITE_CONTRACT,
   ...OAUTH_CONTRACT,
+  ...AGENTS_CONTRACT,
   ...HEALTH_CONTRACT,
   ...SSO_CONTRACT,
   ...SCIM_CONTRACT,

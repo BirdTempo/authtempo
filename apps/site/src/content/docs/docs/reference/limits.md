@@ -114,6 +114,9 @@ The first two parts of a key are its family, such as `magic-link:email`. A refus
 | `oauth-introspect:ip:<ip>` | 1 minute | 600 | OAuth introspection, before the client auth, so a failed auth counts too |
 | `oauth-introspect:client:<clientId>` | 1 minute | 600 | OAuth introspection by one resource server, after its client auth |
 | `oauth-end-session:ip:<ip>` | 15 minutes | 60 | OIDC end-session, GET and POST together, before the hint check |
+| `agents-use:ip:<ip>` | 1 minute | 600 | The use check of agent grants, `POST /oauth/agents/use`, before the client auth, so a failed auth counts too. On D1 a failed auth sends 3 queries, so a full window from one IP sends 1800 |
+| `agents-use:client:<clientId>` | 1 minute | 600 | The use check by one resource server, after its client auth. It is the number of introspection, because the use check takes the place of introspection for an agent token. On D1 one use of a grant with units sends 9 queries, so a full window sends 5400 |
+| `agents-rate:grant:<grantId>` | 1 minute | The `per_minute` of the grant budget | Each use of one agent grant with `per_minute`, in process and over HTTP. A use counts once, whatever its `units`. Over the cap the use check answers deny `rate_limited` and spends no unit. The default limiter counts for each isolate, so the cap is exact only with a shared limiter |
 | `oauth-credentials:client:<clientId>` | 1 minute | 120 | The `client_credentials` grant of one client, after its client auth. `oauth-token:ip` counts each request first, so a service on one IP gets 60 tokens per 15 minutes. Keep the token until its `expires_in` ends, and ask for a new one only then |
 | `sso-discover:ip:<ip>` | 15 minutes | 30 | SSO discovery, JSON or form |
 | `sso-start:ip:<ip>` | 15 minutes | 30 | SSO start of an OIDC or a SAML connection, before the connection read |
@@ -172,7 +175,7 @@ The stored key of an owned limiter is the key, the seconds, and the maximum, joi
 Warning: a higher `max` or a shorter window lets a caller try more. The numbers of the table are the reviewed numbers. Raise a limit that guards a guess, such as `otp-verify:email` or `totp-code:user`, only after you size the guess rate that it permits.
 :::
 
-Six families take their window from another setting, and `limits.windows` refuses each one. Change that setting.
+Seven families take their window from another setting, and `limits.windows` refuses each one. Change that setting.
 
 | Family | The setting of its window |
 | --- | --- |
@@ -181,6 +184,7 @@ Six families take their window from another setting, and `limits.windows` refuse
 | `phone-otp:all-day` | `phone.dailyCap` |
 | `anonymous:all-day` | `anonymous.dailyCap` |
 | `passkey-sign-up:all-day` | `passkey.signUp.dailyCap` |
+| `agents-rate:grant` | The `per_minute` of the grant budget, set at the delegation. The cap is what the grant gives, so no config replaces it |
 
 ## A request with no client IP
 
@@ -238,10 +242,14 @@ These counts live in their rows, so they hold under every limiter.
 | Members of a group that one SCIM request takes away | 1000 | SCIM 400 `invalidValue` |
 | Members whose role one rename or delete of a mapped SCIM group computes | 1000 | SCIM 400 `invalidValue` |
 | Results of one SCIM list page | 100 | The page ends there |
+| Delegations that one agent grant makes in its life | 20. The count is in the grant row, so the cap costs no query. At the default depth 3 one root holds at most 421 grants | `invalid_request` |
+| Live root agent grants of one user for one client | 100. A root reads the live roots two times. On D1 the root at 99 live roots sends 16 queries. Each read takes only the roots of the user and the client that are not expired. These are the live roots and the roots that ended before their expiry. It reads no child grant and no expired root. On D1 a read takes 101 rows at the cap, and 301 rows with 200 ended roots that are not expired (measured 2026-11-28) | `invalid_request` |
+| Tries of one reserve of units at a delegation | 9. A try loses only when another call wrote the parent grant first. So the worst delegation stays inside 50 subrequests | 429 `rate_limited` |
+| Tries of one spend of units at the use check | 18. A try loses only when another call spent first. So the worst use route call stays inside 50 subrequests | deny `rate_limited` |
 | One request body of any other route | 65536 bytes, 262144 for `POST /social/apple/callback`, and 8388608 for the two SSO connection writes, by a stream read that stops at the cap. Each cap is the next power of two above the largest valid body of its route contract | 413 `body_too_large` |
 | Nesting of one JSON request body | 16 levels of `[` and `{` | 400 `invalid_body` |
 | Items of one JSON request body | 4096 of `[`, `{`, and `,` outside its strings | 400 `invalid_body` |
-| Pairs of one form request body | 128, one more than its `&` separators. The OAuth token route has the most fields, 12, and the limit is 8 times the next power of two | 400 `invalid_body`, the `invalid_request` of an OAuth form route, or `sso_failed` at the SAML ACS |
+| Pairs of one form request body | 256, one more than its `&` separators. The OAuth token route has the most fields, 21, and the limit is 8 times the next power of two | 400 `invalid_body`, the `invalid_request` of an OAuth form route, or `sso_failed` at the SAML ACS |
 | One SCIM request body | 1 MiB | SCIM 413 |
 | Nesting and items of one SCIM request body | 16 levels of `[` and `{`, and 65536 items of `[`, `{`, and `,` outside its strings | SCIM 400 `invalidSyntax` |
 | The bytes that the body reads of the routes with a cap above 65536 bytes hold at once in one isolate | 16777216, 2 reads of the largest cap, in two halves that do not lend bytes to each other. A read counts the bytes that it holds | 503 `body_busy` with `Retry-After: 1`, SCIM 503 |
@@ -253,6 +261,10 @@ These counts live in their rows, so they hold under every limiter.
 | One SAML form at the ACS | 1 081 519 bytes | `sso_failed` |
 | One decoded SAML Response | 256 KB, depth 64, 5000 elements | `sso_failed` |
 | The metadata XML of a provider | 100 KB | `invalid_body` |
+
+The two try counts of agent grants come from the 50 subrequests of one Workers Free invocation. A D1 query and a `fetch` each count as one subrequest. The bound counts each query and fetch of core in the worst combination. These are the storage calls, the D1 limiter upserts, and the schema check of a new adapter. A due rotation of the signing key and a lost race on the new key count too. The key that wins can need a reseal, or it can fail to open in the middle of a secret deploy. Then the next new key can lose a second race. A lost race on the pairwise subject of the other client counts too. So does the fetch of a `jwks_uri`. A hook or an event sink of the app that writes to the same D1 binding adds its own queries.
+
+A deeper race on the signing key is outside the bound: a third isolate that writes a key, or three live secret versions. Such a delegation can meet the query limit after the insert of its grant row. It then answers an error with no token. It can leave one grant row and one refresh row whose token was never answered. No token exists for them. They expire no later than their parent grant, and a later end of the tree or of the consent ends them. When the parent ended before the insert, the row stays live below the ended grant. Then `GET /oauth/grants` can show it as a live node below an ended one. The sweep removes them.
 
 The halves of the body budget leave two limits by design. The anonymous half holds the shares of 2 IPs of 4 MiB each. Such a read ends within 10 s, so 2 IPs must send 8 MiB each 10 s to keep the half full. While it is full, the SAML ACS, the Apple callback, and SCIM answer 503 to every client before a session. An IPv6 client keys by its `/64` prefix, so a `/63` prefix gives 2 keys. On a host with no `clientIp`, the callers with no header are one such key. One account that stalls an SSO connection write of 8 MiB fills the user half for at most 32 s. Then the SSO connection writes of other users answer 503. An account runs one large read at a time, and starts at most 6 in an hour. So one account can delay the SSO connection writes of others by up to 32 s, 6 times per hour. A write with a declared length that gets that 503 before its read starts counts on no limit of its user. So an admin who sends such a write again after `Retry-After` loses no write of the hour. A write with no length counts at its start, and can then get the 503 at its first chunk. A write that takes more than 32 s gets 408 `body_timeout`, so an admin must send it at 256 KiB per second or more. A large read of a user that takes more than 8 s spends the rest of the account's window of `sso-large-read:user`. It spends at each end: whole, a 408, a 413 past its cap, a 503 in the middle of the read, and a closed socket. The spend lands in the window in which the read ends. So a read that ends after its window ended fills the next window. The account then starts no large read until the window ends, up to 1 hour from the end of that read. Before the spend of slow reads, 19 accounts at 6 times 32 s, 3648 s, held the user half for the hour. A careful account ends each read within 8 s and spends nothing. If each of its 6 reads ends so, a hold for the hour takes 450 reads, 3600 s / 8 s, from 75 accounts. At 10 password sign-ups per IP per hour, they come from 8 IPs. Each read sends about 8 MiB, so the hour takes about 3600 MiB of upload. But the last read of a window has no start left to spend, so it can run to 32 s. Then one account holds the half for 5 times 8 s and 32 s, 72 s, in a window. So the least for the hour is 50 accounts with 300 reads, from 5 IPs, with about 2400 MiB of upload. An account that manages no organization starts no large read. `POST /sso/connections/create` and `POST /sso/connections/update` refuse each of its writes before any byte. The refusal is the 403 of the manager guard, or an earlier one, such as 401, 503, 429, 400, or 404. `POST /sso/connections/delete` reads its body first, at most 64 KiB, and then runs the manager guard. A read at the floor holds no half of the body budget. So each account of that residual owns an organization and holds a second factor, with a verified address. A verified user creates an organization with one request and enrols TOTP with two, so the counts hold at that cost more per account.
 
@@ -284,6 +296,7 @@ Off Workers, pass `clientIp`, as [Deploy](/docs/operations/deploy/) says. Withou
 | Recheck of a verified SSO domain | 30 days after its last check. Three failures that span 72 hours lose the domain |
 | SSO state of an OIDC start, and SAML request | 10 minutes |
 | SCIM token | `expiresInDays`, 1 to 730, or no end |
+| Agent grant row | `agents.maxLifeHours`, 24 hours by default. The sweep deletes the row 30 days after its expiry, also when the grant ended before. A step of the sweep also deletes the rows of a deleted user. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not run the step, and that sweep does not count as a run |
 
 ## Next
 

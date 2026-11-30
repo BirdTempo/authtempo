@@ -43,7 +43,11 @@ export type DevicePageInput =
       otherResources: string[];
       /** `DEVICE_WARNING`. */
       warning: string;
-      /** The hidden fields the form posts back with `decision`: the user code. */
+      /**
+       * The hidden fields the form posts back with `decision`: the user code,
+       * and `delegate_text=1` when the page shows the built-in text of
+       * `delegate`. A page of `oauth.devicePage` posts each one back.
+       */
       fields: Record<string, string>;
     }
   | { step: "done"; appName: string; approved: boolean };

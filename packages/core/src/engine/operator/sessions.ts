@@ -4,6 +4,7 @@ import type { SessionRow } from "../../schema.js";
 import { findManyIn, IN_CHUNK } from "../../storage/batch.js";
 import { meterOf } from "../../storage/meter.js";
 import type { StorageAdapter, Where } from "../../storage/port.js";
+import { endTreesIn, treeEndCalls, treeEndReserve } from "../oauth-family.js";
 import { deleteOAuthCodes } from "../oauth-grants.js";
 import { writeLogouts } from "../oauth-outbox.js";
 import { deleteTwoFactorChallenges } from "../second-factor.js";
@@ -142,14 +143,16 @@ export async function endUserSessions(
   const reason = reasonOf(config, input);
   if (!reason.ok) return reason;
   const fixed = TARGET_CALLS[input.actor.kind];
+  // The two runs of the end of the agent trees (plan 14a Task 10, ruling S-R4), also with agents off (T10-R5).
+  const trees = treeEndReserve(config);
   // The least call. The target, the hold, and the challenges cost 3. The lock, the expired
   // rows (3 at most), the read, and the handoff codes cost 6. A page of one session costs 2
-  // more, then comes the last page.
+  // more, then comes the last page, and the tree end.
   const budget = await workBudget(
     config.storage,
     input.actor,
     input.callsUsed,
-    fixed + 3 + 6 + 2 + LAST_PAGE_CALLS + FAMILY_CALLS,
+    fixed + 3 + 6 + 2 + LAST_PAGE_CALLS + FAMILY_CALLS + trees,
   );
   if (!budget.ok) return budget;
   const target = await targetOf(config, input);
@@ -186,8 +189,9 @@ export async function endUserSessions(
       });
       meter.step(1);
       const rows = read.slice(0, END_ALL_LIMIT.default);
-      // The page counts its read again, so it gets 1 more; the handoff delete and the last page stay out.
-      const pageBudget = budget.value - meter.used + 1 - 1 - LAST_PAGE_CALLS - FAMILY_CALLS;
+      // The page counts its read again, so it gets 1 more; the handoff delete, the last page,
+      // and the tree end stay out.
+      const pageBudget = budget.value - meter.used + 1 - 1 - LAST_PAGE_CALLS - FAMILY_CALLS - trees;
       // No lock of its own: deleteEndedSessions took the locks of every session of the user.
       const page = await endSessionPage(
         tx,
@@ -217,8 +221,8 @@ export async function endUserSessions(
         );
         meter.step(2);
         const all = [...new Set(tokens.map((t) => t.familyId))];
-        // The calls left after the token delete, the codes, and the read of endFamilies.
-        const room = Math.floor((budget.value - meter.used - 4) / FAMILY_CALLS);
+        // The calls left after the token delete, the codes, the read of endFamilies, and the tree end.
+        const room = Math.floor((budget.value - meter.used - 4 - trees) / FAMILY_CALLS);
         const take = all.slice(0, Math.min(room, IN_CHUNK));
         if (take.length > 0) {
           // The last families take the whole user, so the read of endFamilies
@@ -238,6 +242,10 @@ export async function endUserSessions(
         meter.step(2);
         familiesLeft = take.length < all.length;
       }
+      // Each agent tree of the user, at each call, as `endAllAccessPage` ends them (ruling
+      // S-R4 of plan 14a). After the refresh rows (CR16); `operatorAct` runs it again.
+      await endTreesIn(tx, config, ends.families, { userId }, "operator");
+      meter.step(treeEndCalls(config).inTx);
       // The row is the last write of the act, so it can hold the count.
       draft.data = { ended: page.deleted + late };
       return ok({ ended: page.deleted + late, more: sessionsLeft || familiesLeft });

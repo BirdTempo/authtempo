@@ -11,9 +11,15 @@ import { hasControlChar } from "../primitives/text.js";
 import { clientRef } from "../redact.js";
 import type { ClientAuthMethod, OAuthClientRow } from "../schema.js";
 import { StorageError } from "../storage/port.js";
+import { endGrantsOfClient, endTreesOfClient } from "./agent-grants.js";
 import { newClientSecret } from "./oauth-client-secret.js";
 import { deleteFamilies, endFamilies, familyEnds } from "./oauth-family.js";
-import { CREDENTIALS_GRANT, DEVICE_GRANT, GRANT_TYPES } from "./oauth-grant-types.js";
+import {
+  CREDENTIALS_GRANT,
+  DEVICE_GRANT,
+  EXCHANGE_GRANT,
+  GRANT_TYPES,
+} from "./oauth-grant-types.js";
 import {
   CIMD_MAX_BYTES,
   CIMD_TYPES,
@@ -24,7 +30,14 @@ import {
   notOfTypes,
   overCap,
 } from "./oauth-refusals.js";
-import { BUILT_IN_SCOPES, type OAuthResult, oauthFail, oauthOk } from "./oauth-result.js";
+import {
+  BUILT_IN_SCOPES,
+  DELEGATE_SCOPE,
+  type OAuthResult,
+  oauthFail,
+  oauthOf,
+  oauthOk,
+} from "./oauth-result.js";
 import { redirectSector } from "./oauth-subject.js";
 
 /**
@@ -69,13 +82,16 @@ export { CREDENTIALS_GRANT, DEVICE_GRANT };
 const CREATE_ONLY_GRANT_TYPES = [CREDENTIALS_GRANT];
 /**
  * The grants of the token endpoint under this config. The token route and
- * the metadata documents both read this list, so the two cannot differ.
+ * the metadata documents both read this list, so the two cannot differ. The
+ * token exchange is there while `agents` is on (plan 14a Task 5).
  */
-export function tokenGrantTypes(oauth: ResolvedOAuth): string[] {
+export function tokenGrantTypes(config: ResolvedConfig): string[] {
+  const oauth = oauthOf(config);
   return [
     ...GRANT_TYPES,
     ...CREATE_ONLY_GRANT_TYPES,
     ...(oauth.device !== null ? [DEVICE_GRANT] : []),
+    ...(config.agents !== null ? [EXCHANGE_GRANT] : []),
   ];
 }
 const RESPONSE_TYPES = ["code"];
@@ -396,7 +412,11 @@ function readClientMetadata(
   }
   const absent = (v: unknown) => v === undefined || v === null;
   const served = oauth.device !== null ? [...GRANT_TYPES, DEVICE_GRANT] : GRANT_TYPES;
-  const allowedGrants = source === "create" ? [...served, ...CREATE_ONLY_GRANT_TYPES] : served;
+  // Plan 14a: a registration and api.oauth.clients take the exchange grant while agents is on.
+  // A document never claims it (ruling R20), so `served` alone, for a document, leaves it out.
+  const delegates = config.agents !== null ? [...served, EXCHANGE_GRANT] : served;
+  const allowedGrants =
+    source === "create" ? [...delegates, ...CREATE_ONLY_GRANT_TYPES] : delegates;
   let grantTypes: string[] | null;
   // A null list reads as an absent one, at every source (ruling 26 of plan 12e).
   if (absent(m.grant_types)) grantTypes = [...GRANT_TYPES];
@@ -503,9 +523,13 @@ function readClientMetadata(
   let introspect = false;
   if (source === "create") {
     // An app scope only: a built-in scope names a user, and this grant has none.
+    // `delegate` is built in while agents is on (plan 14a Task 7); else an app may own the name.
     const scopes = stringList(
       m.credentials_scopes,
-      (s) => oauth.scopes.has(s) && !BUILT_IN_SCOPES.has(s),
+      (s) =>
+        oauth.scopes.has(s) &&
+        !BUILT_IN_SCOPES.has(s) &&
+        !(config.agents !== null && s === DELEGATE_SCOPE),
       oauth.scopes.size,
     );
     if (!scopes) return meta("credentials_scopes");
@@ -915,6 +939,30 @@ async function writeCimdRow(
  * refresh it (-02 section 8.2). After the commit, each family of the
  * client ends with its mark (`endFamilies`, ruling 43 of plan 12e). The log
  * names the client and the two methods, never a token.
+ *
+ * The drop also ends each grant of the client and each grant below one that
+ * it holds (rulings T10-R3, T10-R4, and T10-R6 of plan 14a): its grants rest
+ * on the client auth too, and a grant with no refresh row still delegates.
+ * Before the transaction: the end of the trees of the client
+ * (`endTreesOfClient`) in one update, then the held loop (`endHeldOf`), which
+ * ends each live row that the client holds in a tree of another root client,
+ * with the rows below it, each update alone (review R3-M3: the own roots end
+ * in one update). In the transaction, the end of the trees runs again after
+ * the refresh rows, for the lock order (CR16). After the commit both run
+ * again (R18). Each committed step that ended rows emits one `agents.end`
+ * with reason `operator` at once, so a stop loses no count (review R3-M2).
+ * The ends run also with `agents` off (ruling T10-R5).
+ *
+ * The new method is never written while a held subtree of the client is
+ * live. When D1 stops the held loop at its query limit, the call throws
+ * before the transaction, so the row keeps its old method, and a later fetch
+ * of the document goes on with the loop. In the transaction a read of one
+ * live held row comes first: a row that committed after the loop keeps the
+ * old method too, until a later fetch ends it.
+ *
+ * A drop takes the lock of the client row before the refresh delete
+ * (`lockInOrder`, Postgres and MySQL). A client delete deletes the client
+ * row first and then the refresh rows, so the two take the rows in one order.
  */
 async function refreshCimdRow(
   config: ResolvedConfig,
@@ -923,21 +971,42 @@ async function refreshCimdRow(
 ): Promise<OAuthClientRow | null> {
   const where = [{ field: "id" as const, op: "eq" as const, value: url }];
   const ends = familyEnds();
+  const end = { reason: "operator" as const, at: config.clock.now() };
+  const byUrl = { clientId: url };
+  const drop = (row: OAuthClientRow) => row.authMethod !== "none" && data.authMethod === "none";
+  const emit = (count: number) => {
+    if (count > 0) config.observe.emit({ name: "agents.end", reason: "operator", count });
+  };
+  const before = await config.storage.findOne("oauthClient", where);
+  if (before && drop(before)) await endGrantsOfClient(config.storage, byUrl, end, emit);
+  let ended = 0;
   const done = await config.storage.transaction(async (tx) => {
+    ended = 0;
     const current = await tx.findOne("oauthClient", where);
     if (!current) return null;
-    const drops = current.authMethod !== "none" && data.authMethod === "none";
+    const drops = drop(current);
     // The delete comes first. Memory and D1 do not isolate a transaction, so
     // another request sees each write at once. A row of none beside a live
     // token would let a client id alone refresh it (ruling 26 of plan 12e).
     if (drops) {
+      await tx.lockInOrder?.("oauthClient", where);
+      const live = await tx.findOne("agentGrant", [
+        { field: "clientId", op: "eq", value: url },
+        { field: "endedAt", op: "eq", value: null },
+        { field: "expiresAt", op: "gt", value: end.at },
+        { field: "rootClientId", op: "ne", value: url },
+      ]);
+      if (live) return { row: current, from: null };
       await deleteFamilies(tx, [{ field: "clientId", op: "eq", value: url }], ends);
       // Each device row began under the client auth, decided or not (ruling 48 of plan 12e).
       await tx.delete("oauthDevice", [{ field: "clientId", op: "eq", value: url }]);
+      ended = await endTreesOfClient(tx, byUrl, end);
     }
     await tx.update("oauthClient", where, data);
     return { row: { ...current, ...data }, from: drops ? current.authMethod : null };
   });
+  emit(ended);
+  if (done?.from) await endGrantsOfClient(config.storage, byUrl, end, emit);
   await endFamilies(config, ends);
   if (done?.from)
     config.observe.emit({

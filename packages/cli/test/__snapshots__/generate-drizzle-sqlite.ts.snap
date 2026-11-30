@@ -1,4 +1,4 @@
-// authtempo schema version 18, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
+// authtempo schema version 19, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
 // This file is for reads. A write through the ORM skips the engine's guards: the claim rule, the conditional consume, and the undo of a user create.
 // Keep this file out of the schema glob of drizzle.config.ts, so drizzle-kit generate writes no migration for it.
 // Set tablesFilter in drizzle.config.ts to the table patterns of the app, so drizzle-kit push and pull leave the ta_ tables alone.
@@ -302,6 +302,7 @@ export const taOauthConsent = sqliteTable(
     userId: text("user_id").notNull(),
     clientId: text("client_id").notNull(),
     scopes: text("scopes", { mode: "json" }).notNull(),
+    delegateAt: integer("delegate_at", { mode: "timestamp_ms" }),
   },
   (t) => [
     uniqueIndex("ux_ta_oauth_consent__client_id__user_id").on(t.clientId, t.userId),
@@ -325,6 +326,7 @@ export const taOauthToken = sqliteTable(
     usedAt: integer("used_at", { mode: "timestamp_ms" }),
     parentId: text("parent_id"),
     dpopJkt: text("dpop_jkt"),
+    grantId: text("grant_id"),
   },
   (t) => [
     uniqueIndex("ux_ta_oauth_token__token_hash").on(t.tokenHash),
@@ -332,6 +334,7 @@ export const taOauthToken = sqliteTable(
     index("ix_ta_oauth_token__family_id").on(t.familyId),
     index("ix_ta_oauth_token__client_id").on(t.clientId),
     index("ix_ta_oauth_token__parent_id").on(t.parentId),
+    index("ix_ta_oauth_token__grant_id").on(t.grantId),
   ],
 );
 
@@ -755,5 +758,44 @@ export const taSsoSetupSession = sqliteTable(
   (t) => [
     uniqueIndex("ux_ta_sso_setup_session__token_hash").on(t.tokenHash),
     index("ix_ta_sso_setup_session__link_id").on(t.linkId),
+  ],
+);
+
+export const taAgentGrant = sqliteTable(
+  "ta_agent_grant",
+  {
+    id: text("id").primaryKey(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    rootId: text("root_id").notNull(),
+    parentId: text("parent_id"),
+    path: text("path").notNull(),
+    depth: integer("depth").notNull(),
+    userId: text("user_id").notNull(),
+    clientId: text("client_id").notNull(),
+    rootClientId: text("root_client_id").notNull(),
+    agentName: text("agent_name").notNull(),
+    purpose: text("purpose").notNull(),
+    scopes: text("scopes", { mode: "json" }).notNull(),
+    resource: text("resource").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    endedAt: integer("ended_at", { mode: "timestamp_ms" }),
+    endReason: text("end_reason"),
+    endedBy: text("ended_by"),
+    dpopJkt: text("dpop_jkt"),
+    unitsTotal: integer("units_total"),
+    unitsLeft: integer("units_left"),
+    perMinute: integer("per_minute"),
+    children: integer("children").notNull(),
+  },
+  (t) => [
+    uniqueIndex("ux_ta_agent_grant__path").on(t.path),
+    index("ix_ta_agent_grant__root_id").on(t.rootId),
+    index("ix_ta_agent_grant__parent_id").on(t.parentId),
+    index("ix_ta_agent_grant__user_id__root_client_id__depth__expires_at").on(t.userId, t.rootClientId, t.depth, t.expiresAt),
+    index("ix_ta_agent_grant__user_id__id").on(t.userId, t.id),
+    index("ix_ta_agent_grant__client_id__user_id").on(t.clientId, t.userId),
+    index("ix_ta_agent_grant__root_client_id").on(t.rootClientId),
+    index("ix_ta_agent_grant__expires_at").on(t.expiresAt),
   ],
 );

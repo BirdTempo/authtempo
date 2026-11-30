@@ -2,6 +2,177 @@
 
 exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of every statement 1`] = `
 {
+  "agentGrant.delete": {
+    "params": [
+      "id-1",
+      "id-2",
+      3,
+      "id-",
+    ],
+    "sql": "DELETE FROM ta_agent_grant WHERE id IN (?, ?) AND substr(id, 1, ?) = ?",
+  },
+  "agentGrant.deleteReturning": {
+    "params": [
+      "id-1",
+    ],
+    "sql": "DELETE FROM ta_agent_grant WHERE id = ? RETURNING id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children",
+  },
+  "agentGrant.insert": {
+    "params": [
+      "id-1",
+      1767225600000,
+      1767225600000,
+      "s-rootId",
+      "s-parentId",
+      "s-path",
+      7,
+      "s-userId",
+      "s-clientId",
+      "s-rootClientId",
+      "s-agentName",
+      "s-purpose",
+      "{"a":1}",
+      "s-resource",
+      1767225600000,
+      1767225600000,
+      "s-endReason",
+      "s-endedBy",
+      "s-dpopJkt",
+      7,
+      7,
+      7,
+      7,
+    ],
+    "sql": "INSERT INTO ta_agent_grant (id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  },
+  "agentGrant.reinsertRow": {
+    "params": [
+      "id-1",
+      1767225600000,
+      1767225600000,
+      "s-rootId",
+      "s-parentId",
+      "s-path",
+      7,
+      "s-userId",
+      "s-clientId",
+      "s-rootClientId",
+      "s-agentName",
+      "s-purpose",
+      "{"a":1}",
+      "s-resource",
+      1767225600000,
+      1767225600000,
+      "s-endReason",
+      "s-endedBy",
+      "s-dpopJkt",
+      7,
+      7,
+      7,
+      7,
+    ],
+    "sql": "INSERT INTO ta_agent_grant (id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  },
+  "agentGrant.restoreRow": {
+    "params": [
+      1767225600000,
+      1767225600000,
+      1767225600000,
+      1767225600000,
+      "s-rootId",
+      "s-rootId",
+      "s-parentId",
+      "s-parentId",
+      "s-path",
+      "s-path",
+      7,
+      7,
+      "s-userId",
+      "s-userId",
+      "s-clientId",
+      "s-clientId",
+      "s-rootClientId",
+      "s-rootClientId",
+      "s-agentName",
+      "s-agentName",
+      "s-purpose",
+      "s-purpose",
+      "{"a":1}",
+      "{"a":1}",
+      "s-resource",
+      "s-resource",
+      1767225600000,
+      1767225600000,
+      1767225600000,
+      1767225600000,
+      "s-endReason",
+      "s-endReason",
+      "s-endedBy",
+      "s-endedBy",
+      "s-dpopJkt",
+      "s-dpopJkt",
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      "id-1",
+    ],
+    "sql": "UPDATE ta_agent_grant SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, root_id = CASE WHEN root_id IS ? THEN ? ELSE root_id END, parent_id = CASE WHEN parent_id IS ? THEN ? ELSE parent_id END, path = CASE WHEN path IS ? THEN ? ELSE path END, depth = CASE WHEN depth IS ? THEN ? ELSE depth END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, client_id = CASE WHEN client_id IS ? THEN ? ELSE client_id END, root_client_id = CASE WHEN root_client_id IS ? THEN ? ELSE root_client_id END, agent_name = CASE WHEN agent_name IS ? THEN ? ELSE agent_name END, purpose = CASE WHEN purpose IS ? THEN ? ELSE purpose END, scopes = CASE WHEN scopes IS ? THEN ? ELSE scopes END, resource = CASE WHEN resource IS ? THEN ? ELSE resource END, expires_at = CASE WHEN expires_at IS ? THEN ? ELSE expires_at END, ended_at = CASE WHEN ended_at IS ? THEN ? ELSE ended_at END, end_reason = CASE WHEN end_reason IS ? THEN ? ELSE end_reason END, ended_by = CASE WHEN ended_by IS ? THEN ? ELSE ended_by END, dpop_jkt = CASE WHEN dpop_jkt IS ? THEN ? ELSE dpop_jkt END, units_total = CASE WHEN units_total IS ? THEN ? ELSE units_total END, units_left = CASE WHEN units_left IS ? THEN ? ELSE units_left END, per_minute = CASE WHEN per_minute IS ? THEN ? ELSE per_minute END, children = CASE WHEN children IS ? THEN ? ELSE children END WHERE id = ?",
+  },
+  "agentGrant.select": {
+    "params": [
+      "id-1",
+      "id-2",
+      3,
+      "id-",
+      5,
+    ],
+    "sql": "SELECT id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children FROM ta_agent_grant WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
+  },
+  "agentGrant.undoCreate": {
+    "params": [
+      "id-1",
+    ],
+    "sql": "DELETE FROM ta_agent_grant WHERE id = ?",
+  },
+  "agentGrant.undoSelect": {
+    "params": [
+      "id-1",
+    ],
+    "sql": "SELECT id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children FROM ta_agent_grant WHERE id = ?",
+  },
+  "agentGrant.update": {
+    "params": [
+      1767225600000,
+      1767225600000,
+      "s-rootId",
+      "s-parentId",
+      "s-path",
+      7,
+      "s-userId",
+      "s-clientId",
+      "s-rootClientId",
+      "s-agentName",
+      "s-purpose",
+      "{"a":1}",
+      "s-resource",
+      1767225600000,
+      1767225600000,
+      "s-endReason",
+      "s-endedBy",
+      "s-dpopJkt",
+      7,
+      7,
+      7,
+      7,
+      "id-1",
+    ],
+    "sql": "UPDATE ta_agent_grant SET created_at = ?, updated_at = ?, root_id = ?, parent_id = ?, path = ?, depth = ?, user_id = ?, client_id = ?, root_client_id = ?, agent_name = ?, purpose = ?, scopes = ?, resource = ?, expires_at = ?, ended_at = ?, end_reason = ?, ended_by = ?, dpop_jkt = ?, units_total = ?, units_left = ?, per_minute = ?, children = ? WHERE id = ?",
+  },
   "apiToken.delete": {
     "params": [
       "id-1",
@@ -802,7 +973,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "DELETE FROM ta_oauth_consent WHERE id = ? RETURNING id, created_at, updated_at, user_id, client_id, scopes",
+    "sql": "DELETE FROM ta_oauth_consent WHERE id = ? RETURNING id, created_at, updated_at, user_id, client_id, scopes, delegate_at",
   },
   "oauthConsent.insert": {
     "params": [
@@ -812,8 +983,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      1767225600000,
     ],
-    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES (?, ?, ?, ?, ?, ?)",
+    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes, delegate_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   },
   "oauthConsent.reinsertRow": {
     "params": [
@@ -823,8 +995,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      1767225600000,
     ],
-    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES (?, ?, ?, ?, ?, ?)",
+    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes, delegate_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
   },
   "oauthConsent.restoreRow": {
     "params": [
@@ -838,9 +1011,11 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-clientId",
       "{"a":1}",
       "{"a":1}",
+      1767225600000,
+      1767225600000,
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_consent SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, client_id = CASE WHEN client_id IS ? THEN ? ELSE client_id END, scopes = CASE WHEN scopes IS ? THEN ? ELSE scopes END WHERE id = ?",
+    "sql": "UPDATE ta_oauth_consent SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, client_id = CASE WHEN client_id IS ? THEN ? ELSE client_id END, scopes = CASE WHEN scopes IS ? THEN ? ELSE scopes END, delegate_at = CASE WHEN delegate_at IS ? THEN ? ELSE delegate_at END WHERE id = ?",
   },
   "oauthConsent.select": {
     "params": [
@@ -850,7 +1025,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-",
       5,
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes FROM ta_oauth_consent WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
+    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes, delegate_at FROM ta_oauth_consent WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
   },
   "oauthConsent.undoCreate": {
     "params": [
@@ -862,7 +1037,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes FROM ta_oauth_consent WHERE id = ?",
+    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes, delegate_at FROM ta_oauth_consent WHERE id = ?",
   },
   "oauthConsent.update": {
     "params": [
@@ -871,9 +1046,10 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      1767225600000,
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_consent SET created_at = ?, updated_at = ?, user_id = ?, client_id = ?, scopes = ? WHERE id = ?",
+    "sql": "UPDATE ta_oauth_consent SET created_at = ?, updated_at = ?, user_id = ?, client_id = ?, scopes = ?, delegate_at = ? WHERE id = ?",
   },
   "oauthDevice.delete": {
     "params": [
@@ -1312,7 +1488,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "DELETE FROM ta_oauth_token WHERE id = ? RETURNING id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt",
+    "sql": "DELETE FROM ta_oauth_token WHERE id = ? RETURNING id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id",
   },
   "oauthToken.insert": {
     "params": [
@@ -1329,8 +1505,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       1767225600000,
       "s-parentId",
       "s-dpopJkt",
+      "s-grantId",
     ],
-    "sql": "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "sql": "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   },
   "oauthToken.reinsertRow": {
     "params": [
@@ -1347,8 +1524,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       1767225600000,
       "s-parentId",
       "s-dpopJkt",
+      "s-grantId",
     ],
-    "sql": "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "sql": "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   },
   "oauthToken.restoreRow": {
     "params": [
@@ -1376,9 +1554,11 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-parentId",
       "s-dpopJkt",
       "s-dpopJkt",
+      "s-grantId",
+      "s-grantId",
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_token SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, token_hash = CASE WHEN token_hash IS ? THEN ? ELSE token_hash END, family_id = CASE WHEN family_id IS ? THEN ? ELSE family_id END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, client_id = CASE WHEN client_id IS ? THEN ? ELSE client_id END, scopes = CASE WHEN scopes IS ? THEN ? ELSE scopes END, resource = CASE WHEN resource IS ? THEN ? ELSE resource END, expires_at = CASE WHEN expires_at IS ? THEN ? ELSE expires_at END, used_at = CASE WHEN used_at IS ? THEN ? ELSE used_at END, parent_id = CASE WHEN parent_id IS ? THEN ? ELSE parent_id END, dpop_jkt = CASE WHEN dpop_jkt IS ? THEN ? ELSE dpop_jkt END WHERE id = ?",
+    "sql": "UPDATE ta_oauth_token SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, token_hash = CASE WHEN token_hash IS ? THEN ? ELSE token_hash END, family_id = CASE WHEN family_id IS ? THEN ? ELSE family_id END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, client_id = CASE WHEN client_id IS ? THEN ? ELSE client_id END, scopes = CASE WHEN scopes IS ? THEN ? ELSE scopes END, resource = CASE WHEN resource IS ? THEN ? ELSE resource END, expires_at = CASE WHEN expires_at IS ? THEN ? ELSE expires_at END, used_at = CASE WHEN used_at IS ? THEN ? ELSE used_at END, parent_id = CASE WHEN parent_id IS ? THEN ? ELSE parent_id END, dpop_jkt = CASE WHEN dpop_jkt IS ? THEN ? ELSE dpop_jkt END, grant_id = CASE WHEN grant_id IS ? THEN ? ELSE grant_id END WHERE id = ?",
   },
   "oauthToken.select": {
     "params": [
@@ -1388,7 +1568,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-",
       5,
     ],
-    "sql": "SELECT id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt FROM ta_oauth_token WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
+    "sql": "SELECT id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id FROM ta_oauth_token WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
   },
   "oauthToken.undoCreate": {
     "params": [
@@ -1400,7 +1580,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "SELECT id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt FROM ta_oauth_token WHERE id = ?",
+    "sql": "SELECT id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id FROM ta_oauth_token WHERE id = ?",
   },
   "oauthToken.update": {
     "params": [
@@ -1416,9 +1596,10 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       1767225600000,
       "s-parentId",
       "s-dpopJkt",
+      "s-grantId",
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_token SET created_at = ?, updated_at = ?, token_hash = ?, family_id = ?, user_id = ?, client_id = ?, scopes = ?, resource = ?, expires_at = ?, used_at = ?, parent_id = ?, dpop_jkt = ? WHERE id = ?",
+    "sql": "UPDATE ta_oauth_token SET created_at = ?, updated_at = ?, token_hash = ?, family_id = ?, user_id = ?, client_id = ?, scopes = ?, resource = ?, expires_at = ?, used_at = ?, parent_id = ?, dpop_jkt = ?, grant_id = ? WHERE id = ?",
   },
   "operatorAudit.delete": {
     "params": [
@@ -3856,8 +4037,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-1",
       "id-1",
       "id-1",
+      "id-1",
     ],
-    "sql": "DELETE FROM ta_user WHERE id = ? AND NOT EXISTS (SELECT 1 FROM ta_identity WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_session WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_passkey WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_member WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_password WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_api_token WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_totp WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_trusted_device WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_consent WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_token WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_device WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_subject WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_session_client WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_logout WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_second_factor WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_team_member WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = ?)",
+    "sql": "DELETE FROM ta_user WHERE id = ? AND NOT EXISTS (SELECT 1 FROM ta_identity WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_session WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_passkey WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_member WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_password WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_api_token WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_totp WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_trusted_device WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_consent WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_token WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_device WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_subject WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_session_client WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_oauth_logout WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_second_factor WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_team_member WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = ?) AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = ?)",
   },
   "user.undoSelect": {
     "params": [
@@ -3995,6 +4177,177 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
 
 exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of every statement 2`] = `
 {
+  "agentGrant.delete": {
+    "params": [
+      "id-1",
+      "id-2",
+      3,
+      "id-",
+    ],
+    "sql": "DELETE FROM ta_agent_grant WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4",
+  },
+  "agentGrant.deleteReturning": {
+    "params": [
+      "id-1",
+    ],
+    "sql": "DELETE FROM ta_agent_grant WHERE id = $1 RETURNING id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children",
+  },
+  "agentGrant.insert": {
+    "params": [
+      "id-1",
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      "s-rootId",
+      "s-parentId",
+      "s-path",
+      7,
+      "s-userId",
+      "s-clientId",
+      "s-rootClientId",
+      "s-agentName",
+      "s-purpose",
+      "{"a":1}",
+      "s-resource",
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      "s-endReason",
+      "s-endedBy",
+      "s-dpopJkt",
+      7,
+      7,
+      7,
+      7,
+    ],
+    "sql": "INSERT INTO ta_agent_grant (id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13::text::jsonb, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)",
+  },
+  "agentGrant.reinsertRow": {
+    "params": [
+      "id-1",
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      "s-rootId",
+      "s-parentId",
+      "s-path",
+      7,
+      "s-userId",
+      "s-clientId",
+      "s-rootClientId",
+      "s-agentName",
+      "s-purpose",
+      "{"a":1}",
+      "s-resource",
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      "s-endReason",
+      "s-endedBy",
+      "s-dpopJkt",
+      7,
+      7,
+      7,
+      7,
+    ],
+    "sql": "INSERT INTO ta_agent_grant (id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)",
+  },
+  "agentGrant.restoreRow": {
+    "params": [
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      "s-rootId",
+      "s-rootId",
+      "s-parentId",
+      "s-parentId",
+      "s-path",
+      "s-path",
+      7,
+      7,
+      "s-userId",
+      "s-userId",
+      "s-clientId",
+      "s-clientId",
+      "s-rootClientId",
+      "s-rootClientId",
+      "s-agentName",
+      "s-agentName",
+      "s-purpose",
+      "s-purpose",
+      "{"a":1}",
+      "{"a":1}",
+      "s-resource",
+      "s-resource",
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      "s-endReason",
+      "s-endReason",
+      "s-endedBy",
+      "s-endedBy",
+      "s-dpopJkt",
+      "s-dpopJkt",
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      7,
+      "id-1",
+    ],
+    "sql": "UPDATE ta_agent_grant SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, root_id = CASE WHEN root_id IS NOT DISTINCT FROM $5 THEN $6 ELSE root_id END, parent_id = CASE WHEN parent_id IS NOT DISTINCT FROM $7 THEN $8 ELSE parent_id END, path = CASE WHEN path IS NOT DISTINCT FROM $9 THEN $10 ELSE path END, depth = CASE WHEN depth IS NOT DISTINCT FROM $11 THEN $12 ELSE depth END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $13 THEN $14 ELSE user_id END, client_id = CASE WHEN client_id IS NOT DISTINCT FROM $15 THEN $16 ELSE client_id END, root_client_id = CASE WHEN root_client_id IS NOT DISTINCT FROM $17 THEN $18 ELSE root_client_id END, agent_name = CASE WHEN agent_name IS NOT DISTINCT FROM $19 THEN $20 ELSE agent_name END, purpose = CASE WHEN purpose IS NOT DISTINCT FROM $21 THEN $22 ELSE purpose END, scopes = CASE WHEN scopes IS NOT DISTINCT FROM $23::text::jsonb THEN $24 ELSE scopes END, resource = CASE WHEN resource IS NOT DISTINCT FROM $25 THEN $26 ELSE resource END, expires_at = CASE WHEN expires_at IS NOT DISTINCT FROM $27 THEN $28 ELSE expires_at END, ended_at = CASE WHEN ended_at IS NOT DISTINCT FROM $29 THEN $30 ELSE ended_at END, end_reason = CASE WHEN end_reason IS NOT DISTINCT FROM $31 THEN $32 ELSE end_reason END, ended_by = CASE WHEN ended_by IS NOT DISTINCT FROM $33 THEN $34 ELSE ended_by END, dpop_jkt = CASE WHEN dpop_jkt IS NOT DISTINCT FROM $35 THEN $36 ELSE dpop_jkt END, units_total = CASE WHEN units_total IS NOT DISTINCT FROM $37 THEN $38 ELSE units_total END, units_left = CASE WHEN units_left IS NOT DISTINCT FROM $39 THEN $40 ELSE units_left END, per_minute = CASE WHEN per_minute IS NOT DISTINCT FROM $41 THEN $42 ELSE per_minute END, children = CASE WHEN children IS NOT DISTINCT FROM $43 THEN $44 ELSE children END WHERE id = $45",
+  },
+  "agentGrant.select": {
+    "params": [
+      "id-1",
+      "id-2",
+      3,
+      "id-",
+      5,
+    ],
+    "sql": "SELECT id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children FROM ta_agent_grant WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
+  },
+  "agentGrant.undoCreate": {
+    "params": [
+      "id-1",
+    ],
+    "sql": "DELETE FROM ta_agent_grant WHERE id = $1",
+  },
+  "agentGrant.undoSelect": {
+    "params": [
+      "id-1",
+    ],
+    "sql": "SELECT id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children FROM ta_agent_grant WHERE id = $1",
+  },
+  "agentGrant.update": {
+    "params": [
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      "s-rootId",
+      "s-parentId",
+      "s-path",
+      7,
+      "s-userId",
+      "s-clientId",
+      "s-rootClientId",
+      "s-agentName",
+      "s-purpose",
+      "{"a":1}",
+      "s-resource",
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
+      "s-endReason",
+      "s-endedBy",
+      "s-dpopJkt",
+      7,
+      7,
+      7,
+      7,
+      "id-1",
+    ],
+    "sql": "UPDATE ta_agent_grant SET created_at = $1, updated_at = $2, root_id = $3, parent_id = $4, path = $5, depth = $6, user_id = $7, client_id = $8, root_client_id = $9, agent_name = $10, purpose = $11, scopes = $12::text::jsonb, resource = $13, expires_at = $14, ended_at = $15, end_reason = $16, ended_by = $17, dpop_jkt = $18, units_total = $19, units_left = $20, per_minute = $21, children = $22 WHERE id = $23",
+  },
   "apiToken.delete": {
     "params": [
       "id-1",
@@ -4795,7 +5148,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "DELETE FROM ta_oauth_consent WHERE id = $1 RETURNING id, created_at, updated_at, user_id, client_id, scopes",
+    "sql": "DELETE FROM ta_oauth_consent WHERE id = $1 RETURNING id, created_at, updated_at, user_id, client_id, scopes, delegate_at",
   },
   "oauthConsent.insert": {
     "params": [
@@ -4805,8 +5158,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      2026-01-01T00:00:00.000Z,
     ],
-    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb)",
+    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes, delegate_at) VALUES ($1, $2, $3, $4, $5, $6::text::jsonb, $7)",
   },
   "oauthConsent.reinsertRow": {
     "params": [
@@ -4816,8 +5170,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      2026-01-01T00:00:00.000Z,
     ],
-    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ($1, $2, $3, $4, $5, $6)",
+    "sql": "INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes, delegate_at) VALUES ($1, $2, $3, $4, $5, $6, $7)",
   },
   "oauthConsent.restoreRow": {
     "params": [
@@ -4831,9 +5186,11 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-clientId",
       "{"a":1}",
       "{"a":1}",
+      2026-01-01T00:00:00.000Z,
+      2026-01-01T00:00:00.000Z,
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_consent SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $5 THEN $6 ELSE user_id END, client_id = CASE WHEN client_id IS NOT DISTINCT FROM $7 THEN $8 ELSE client_id END, scopes = CASE WHEN scopes IS NOT DISTINCT FROM $9::text::jsonb THEN $10 ELSE scopes END WHERE id = $11",
+    "sql": "UPDATE ta_oauth_consent SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $5 THEN $6 ELSE user_id END, client_id = CASE WHEN client_id IS NOT DISTINCT FROM $7 THEN $8 ELSE client_id END, scopes = CASE WHEN scopes IS NOT DISTINCT FROM $9::text::jsonb THEN $10 ELSE scopes END, delegate_at = CASE WHEN delegate_at IS NOT DISTINCT FROM $11 THEN $12 ELSE delegate_at END WHERE id = $13",
   },
   "oauthConsent.select": {
     "params": [
@@ -4843,7 +5200,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-",
       5,
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes FROM ta_oauth_consent WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
+    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes, delegate_at FROM ta_oauth_consent WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
   },
   "oauthConsent.undoCreate": {
     "params": [
@@ -4855,7 +5212,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes FROM ta_oauth_consent WHERE id = $1",
+    "sql": "SELECT id, created_at, updated_at, user_id, client_id, scopes, delegate_at FROM ta_oauth_consent WHERE id = $1",
   },
   "oauthConsent.update": {
     "params": [
@@ -4864,9 +5221,10 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-userId",
       "s-clientId",
       "{"a":1}",
+      2026-01-01T00:00:00.000Z,
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_consent SET created_at = $1, updated_at = $2, user_id = $3, client_id = $4, scopes = $5::text::jsonb WHERE id = $6",
+    "sql": "UPDATE ta_oauth_consent SET created_at = $1, updated_at = $2, user_id = $3, client_id = $4, scopes = $5::text::jsonb, delegate_at = $6 WHERE id = $7",
   },
   "oauthDevice.delete": {
     "params": [
@@ -5305,7 +5663,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "DELETE FROM ta_oauth_token WHERE id = $1 RETURNING id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt",
+    "sql": "DELETE FROM ta_oauth_token WHERE id = $1 RETURNING id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id",
   },
   "oauthToken.insert": {
     "params": [
@@ -5322,8 +5680,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       2026-01-01T00:00:00.000Z,
       "s-parentId",
       "s-dpopJkt",
+      "s-grantId",
     ],
-    "sql": "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10, $11, $12, $13)",
+    "sql": "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10, $11, $12, $13, $14)",
   },
   "oauthToken.reinsertRow": {
     "params": [
@@ -5340,8 +5699,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       2026-01-01T00:00:00.000Z,
       "s-parentId",
       "s-dpopJkt",
+      "s-grantId",
     ],
-    "sql": "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)",
+    "sql": "INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
   },
   "oauthToken.restoreRow": {
     "params": [
@@ -5369,9 +5729,11 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-parentId",
       "s-dpopJkt",
       "s-dpopJkt",
+      "s-grantId",
+      "s-grantId",
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_token SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, token_hash = CASE WHEN token_hash IS NOT DISTINCT FROM $5 THEN $6 ELSE token_hash END, family_id = CASE WHEN family_id IS NOT DISTINCT FROM $7 THEN $8 ELSE family_id END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $9 THEN $10 ELSE user_id END, client_id = CASE WHEN client_id IS NOT DISTINCT FROM $11 THEN $12 ELSE client_id END, scopes = CASE WHEN scopes IS NOT DISTINCT FROM $13::text::jsonb THEN $14 ELSE scopes END, resource = CASE WHEN resource IS NOT DISTINCT FROM $15 THEN $16 ELSE resource END, expires_at = CASE WHEN expires_at IS NOT DISTINCT FROM $17 THEN $18 ELSE expires_at END, used_at = CASE WHEN used_at IS NOT DISTINCT FROM $19 THEN $20 ELSE used_at END, parent_id = CASE WHEN parent_id IS NOT DISTINCT FROM $21 THEN $22 ELSE parent_id END, dpop_jkt = CASE WHEN dpop_jkt IS NOT DISTINCT FROM $23 THEN $24 ELSE dpop_jkt END WHERE id = $25",
+    "sql": "UPDATE ta_oauth_token SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, token_hash = CASE WHEN token_hash IS NOT DISTINCT FROM $5 THEN $6 ELSE token_hash END, family_id = CASE WHEN family_id IS NOT DISTINCT FROM $7 THEN $8 ELSE family_id END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $9 THEN $10 ELSE user_id END, client_id = CASE WHEN client_id IS NOT DISTINCT FROM $11 THEN $12 ELSE client_id END, scopes = CASE WHEN scopes IS NOT DISTINCT FROM $13::text::jsonb THEN $14 ELSE scopes END, resource = CASE WHEN resource IS NOT DISTINCT FROM $15 THEN $16 ELSE resource END, expires_at = CASE WHEN expires_at IS NOT DISTINCT FROM $17 THEN $18 ELSE expires_at END, used_at = CASE WHEN used_at IS NOT DISTINCT FROM $19 THEN $20 ELSE used_at END, parent_id = CASE WHEN parent_id IS NOT DISTINCT FROM $21 THEN $22 ELSE parent_id END, dpop_jkt = CASE WHEN dpop_jkt IS NOT DISTINCT FROM $23 THEN $24 ELSE dpop_jkt END, grant_id = CASE WHEN grant_id IS NOT DISTINCT FROM $25 THEN $26 ELSE grant_id END WHERE id = $27",
   },
   "oauthToken.select": {
     "params": [
@@ -5381,7 +5743,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-",
       5,
     ],
-    "sql": "SELECT id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt FROM ta_oauth_token WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
+    "sql": "SELECT id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id FROM ta_oauth_token WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
   },
   "oauthToken.undoCreate": {
     "params": [
@@ -5393,7 +5755,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "SELECT id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt FROM ta_oauth_token WHERE id = $1",
+    "sql": "SELECT id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt, grant_id FROM ta_oauth_token WHERE id = $1",
   },
   "oauthToken.update": {
     "params": [
@@ -5409,9 +5771,10 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       2026-01-01T00:00:00.000Z,
       "s-parentId",
       "s-dpopJkt",
+      "s-grantId",
       "id-1",
     ],
-    "sql": "UPDATE ta_oauth_token SET created_at = $1, updated_at = $2, token_hash = $3, family_id = $4, user_id = $5, client_id = $6, scopes = $7::text::jsonb, resource = $8, expires_at = $9, used_at = $10, parent_id = $11, dpop_jkt = $12 WHERE id = $13",
+    "sql": "UPDATE ta_oauth_token SET created_at = $1, updated_at = $2, token_hash = $3, family_id = $4, user_id = $5, client_id = $6, scopes = $7::text::jsonb, resource = $8, expires_at = $9, used_at = $10, parent_id = $11, dpop_jkt = $12, grant_id = $13 WHERE id = $14",
   },
   "operatorAudit.delete": {
     "params": [
@@ -7849,8 +8212,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-1",
       "id-1",
       "id-1",
+      "id-1",
     ],
-    "sql": "DELETE FROM ta_user WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM ta_identity WHERE user_id = $2) AND NOT EXISTS (SELECT 1 FROM ta_session WHERE user_id = $3) AND NOT EXISTS (SELECT 1 FROM ta_passkey WHERE user_id = $4) AND NOT EXISTS (SELECT 1 FROM ta_member WHERE user_id = $5) AND NOT EXISTS (SELECT 1 FROM ta_password WHERE user_id = $6) AND NOT EXISTS (SELECT 1 FROM ta_api_token WHERE user_id = $7) AND NOT EXISTS (SELECT 1 FROM ta_totp WHERE user_id = $8) AND NOT EXISTS (SELECT 1 FROM ta_trusted_device WHERE user_id = $9) AND NOT EXISTS (SELECT 1 FROM ta_oauth_consent WHERE user_id = $10) AND NOT EXISTS (SELECT 1 FROM ta_oauth_token WHERE user_id = $11) AND NOT EXISTS (SELECT 1 FROM ta_oauth_device WHERE user_id = $12) AND NOT EXISTS (SELECT 1 FROM ta_oauth_subject WHERE user_id = $13) AND NOT EXISTS (SELECT 1 FROM ta_oauth_session_client WHERE user_id = $14) AND NOT EXISTS (SELECT 1 FROM ta_oauth_logout WHERE user_id = $15) AND NOT EXISTS (SELECT 1 FROM ta_second_factor WHERE user_id = $16) AND NOT EXISTS (SELECT 1 FROM ta_team_member WHERE user_id = $17) AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = $18)",
+    "sql": "DELETE FROM ta_user WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM ta_identity WHERE user_id = $2) AND NOT EXISTS (SELECT 1 FROM ta_session WHERE user_id = $3) AND NOT EXISTS (SELECT 1 FROM ta_passkey WHERE user_id = $4) AND NOT EXISTS (SELECT 1 FROM ta_member WHERE user_id = $5) AND NOT EXISTS (SELECT 1 FROM ta_password WHERE user_id = $6) AND NOT EXISTS (SELECT 1 FROM ta_api_token WHERE user_id = $7) AND NOT EXISTS (SELECT 1 FROM ta_totp WHERE user_id = $8) AND NOT EXISTS (SELECT 1 FROM ta_trusted_device WHERE user_id = $9) AND NOT EXISTS (SELECT 1 FROM ta_oauth_consent WHERE user_id = $10) AND NOT EXISTS (SELECT 1 FROM ta_oauth_token WHERE user_id = $11) AND NOT EXISTS (SELECT 1 FROM ta_oauth_device WHERE user_id = $12) AND NOT EXISTS (SELECT 1 FROM ta_oauth_subject WHERE user_id = $13) AND NOT EXISTS (SELECT 1 FROM ta_oauth_session_client WHERE user_id = $14) AND NOT EXISTS (SELECT 1 FROM ta_oauth_logout WHERE user_id = $15) AND NOT EXISTS (SELECT 1 FROM ta_second_factor WHERE user_id = $16) AND NOT EXISTS (SELECT 1 FROM ta_team_member WHERE user_id = $17) AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = $18) AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = $19)",
   },
   "user.undoSelect": {
     "params": [

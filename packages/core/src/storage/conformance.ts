@@ -5,6 +5,7 @@ import { decodeJws } from "../primitives/jwk.js";
 import { base32Decode, totpCode } from "../primitives/totp.js";
 import type { Result } from "../result.js";
 import type {
+  AgentGrantRow,
   ApiTokenRow,
   IdentityRow,
   JwkRow,
@@ -1155,6 +1156,7 @@ export function runAdapterConformance(
         userId: "u1",
         clientId: client.id,
         scopes: ["openid", "mcp:read"],
+        delegateAt: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -1176,6 +1178,8 @@ export function runAdapterConformance(
         usedAt: null,
         parentId: null,
         dpopJkt: null,
+        // Plan 14a: a grant of a consent has no agent grant.
+        grantId: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -1196,6 +1200,52 @@ export function runAdapterConformance(
         await db.findOne("oauthToken", [{ field: "tokenHash", op: "eq", value: "h1" }]),
       ).toEqual({ ...token, usedAt: at });
       expect(await db.delete("oauthToken", [{ field: "familyId", op: "eq", value: "f1" }])).toBe(2);
+    });
+
+    it("round-trips oauthConsent.delegateAt as null and as an instant (plan 14a, ruling T17-R1)", async () => {
+      const at = new Date("2026-11-28T09:30:15.123Z");
+      const none: OAuthConsentRow = {
+        id: "c1",
+        userId: "u1",
+        clientId: "cl_a",
+        scopes: ["openid"],
+        delegateAt: null,
+        createdAt: at,
+        updatedAt: at,
+      };
+      const approved: OAuthConsentRow = {
+        ...none,
+        id: "c2",
+        clientId: "cl_b",
+        scopes: ["openid", "delegate"],
+        delegateAt: new Date(at.getTime() + 1500),
+      };
+      await db.create("oauthConsent", none);
+      await db.create("oauthConsent", approved);
+      expect(await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "c1" }])).toEqual(
+        none,
+      );
+      expect(await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "c2" }])).toEqual(
+        approved,
+      );
+      // A read by eq null finds only the row that has no instant. A store that compiles the
+      // filter to `= NULL` finds no row, so this read fails on it.
+      const nulls = async () =>
+        (await db.findMany("oauthConsent", [{ field: "delegateAt", op: "eq", value: null }])).map(
+          (r) => r.id,
+        );
+      expect(await nulls()).toEqual(["c1"]);
+      // An update sets the instant. Then no row has a null instant.
+      const later = new Date(at.getTime() + 60_000);
+      expect(
+        await db.update("oauthConsent", [{ field: "id", op: "eq", value: "c1" }], {
+          delegateAt: later,
+        }),
+      ).toBe(1);
+      expect(
+        (await db.findOne("oauthConsent", [{ field: "id", op: "eq", value: "c1" }]))?.delegateAt,
+      ).toEqual(later);
+      expect(await nulls()).toEqual([]);
     });
 
     it("round-trips the version 8 secondFactor model and keeps its unique key (plan 12c)", async () => {
@@ -1280,6 +1330,7 @@ export function runAdapterConformance(
         usedAt: null,
         parentId: "t1",
         dpopJkt: "jkt1",
+        grantId: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -3740,6 +3791,150 @@ export function runAdapterConformance(
             { field: "draft", op: "eq", value: true },
           ]),
         ).toMatchObject([{ id: "c1", version: 2 }]);
+      });
+    });
+
+    describe("agent grants (schema version 19, plan 14a)", () => {
+      const at = new Date("2026-11-27T00:00:00.000Z");
+      const later = new Date(at.getTime() + 24 * 3_600_000);
+      const byId = (id: string) => [{ field: "id" as const, op: "eq" as const, value: id }];
+      // A root with a budget of 100 units, after its one child reserved 10 of them.
+      const root: AgentGrantRow = {
+        id: "ag_R",
+        rootId: "ag_R",
+        parentId: null,
+        path: "ag_R/",
+        depth: 1,
+        userId: "u1",
+        clientId: "cl_1",
+        rootClientId: "cl_1",
+        agentName: "sorter",
+        purpose: "sort mail",
+        scopes: ["read", "write"],
+        resource: "https://api.example.com/mcp",
+        expiresAt: later,
+        endedAt: null,
+        endReason: null,
+        endedBy: null,
+        dpopJkt: null,
+        unitsTotal: 100,
+        unitsLeft: 90,
+        perMinute: 10,
+        children: 1,
+        createdAt: at,
+        updatedAt: at,
+      };
+      // A child for another client, bound to a key. A child of a parent with a budget always
+      // has one (delegateSteps): its 10 units came from the reserve of the root. It keeps the
+      // rate and the expiry of the root, which a child may not pass.
+      const child: AgentGrantRow = {
+        ...root,
+        id: "ag_C",
+        parentId: "ag_R",
+        path: "ag_R/ag_C/",
+        depth: 2,
+        clientId: "cl_2",
+        scopes: ["read"],
+        dpopJkt: "jkt1",
+        unitsTotal: 10,
+        unitsLeft: 10,
+        perMinute: 10,
+        children: 0,
+      };
+      // A sibling of the child whose id starts with the id of the child. Only the slash at the
+      // end of each path part keeps the two subtrees apart. Its 10 units came from the root too.
+      const sibling: AgentGrantRow = { ...child, id: "ag_CX", path: "ag_R/ag_CX/" };
+      // The root of a tree with both children: two reserves of 10 units, and two children.
+      const parentOfTwo: AgentGrantRow = { ...root, unitsLeft: 80, children: 2 };
+
+      it("round-trips a root and a child with every field, and a refresh row with its grant", async () => {
+        await db.create("agentGrant", root);
+        await db.create("agentGrant", child);
+        expect(await db.findOne("agentGrant", byId("ag_R"))).toEqual(root);
+        expect(await db.findOne("agentGrant", byId("ag_C"))).toEqual(child);
+        const token: OAuthTokenRow = {
+          id: "t1",
+          tokenHash: "h1",
+          familyId: "f1",
+          userId: "u1",
+          clientId: "cl_2",
+          scopes: ["read"],
+          resource: "https://api.example.com/mcp",
+          expiresAt: later,
+          usedAt: null,
+          parentId: null,
+          dpopJkt: "jkt1",
+          grantId: "ag_C",
+          createdAt: at,
+          updatedAt: at,
+        };
+        await db.create("oauthToken", token);
+        expect(
+          await db.findMany("oauthToken", [{ field: "grantId", op: "eq", value: "ag_C" }]),
+        ).toEqual([token]);
+      });
+
+      it("refuses a second grant with one path", async () => {
+        await db.create("agentGrant", root);
+        await expect(db.create("agentGrant", { ...root, id: "ag_S" })).rejects.toMatchObject({
+          code: "unique_violation",
+          fields: ["path"],
+        });
+        expect(await db.findMany("agentGrant", [])).toHaveLength(1);
+      });
+
+      it("ends one subtree with one update, and ends it once", async () => {
+        await db.create("agentGrant", parentOfTwo);
+        await db.create("agentGrant", child);
+        await db.create("agentGrant", sibling);
+        const end = (path: string) => [
+          { field: "rootId" as const, op: "eq" as const, value: "ag_R" },
+          { field: "path" as const, op: "startsWith" as const, value: path },
+          { field: "endedAt" as const, op: "eq" as const, value: null },
+        ];
+        const ended = { endedAt: later, endReason: "user" as const, endedBy: "u1" };
+        // The subtree of the child: the sibling ag_R/ag_CX/ stays live.
+        expect(await db.update("agentGrant", end("ag_R/ag_C/"), ended)).toBe(1);
+        expect(await db.update("agentGrant", end("ag_R/ag_C/"), ended)).toBe(0);
+        expect(await db.findOne("agentGrant", byId("ag_C"))).toEqual({ ...child, ...ended });
+        expect(await db.findOne("agentGrant", byId("ag_CX"))).toEqual(sibling);
+        expect(await db.findOne("agentGrant", byId("ag_R"))).toEqual(parentOfTwo);
+        // The whole tree: the root and the sibling. The child ended before.
+        expect(await db.update("agentGrant", end("ag_R/"), ended)).toBe(2);
+        expect(await db.findOne("agentGrant", byId("ag_CX"))).toEqual({ ...sibling, ...ended });
+      });
+
+      // Plan 14a Task 1, fix round 1 (CR8): the reserve of a parent with no budget is an update
+      // whose where holds an integer field eq null. The where must match null, and only null.
+      it("updates a grant whose integer field is null by eq null, and one with a value by eq", async () => {
+        // Two roots of one user, each a state that a delegation writes. A root with a budget of
+        // 100 units that its uses spent down to 5, with no child yet. A root with no budget: a
+        // delegation with no budget field makes it, and its units stay null.
+        const spent: AgentGrantRow = { ...root, unitsLeft: 5, children: 0 };
+        const free: AgentGrantRow = {
+          ...root,
+          id: "ag_N",
+          rootId: "ag_N",
+          path: "ag_N/",
+          unitsTotal: null,
+          unitsLeft: null,
+          perMinute: null,
+          children: 0,
+        };
+        await db.create("agentGrant", spent);
+        await db.create("agentGrant", free);
+        const units = (id: string, value: number | null) => [
+          ...byId(id),
+          { field: "unitsLeft" as const, op: "eq" as const, value },
+        ];
+        // eq null leaves the row with 5 units, and changes the row with none.
+        expect(await db.update("agentGrant", units("ag_R", null), { children: 1 })).toBe(0);
+        expect(await db.update("agentGrant", units("ag_N", null), { children: 1 })).toBe(1);
+        // eq 5 changes the other row only.
+        expect(await db.update("agentGrant", units("ag_N", 5), { children: 2 })).toBe(0);
+        expect(await db.update("agentGrant", units("ag_R", 5), { children: 2 })).toBe(1);
+        expect(await db.findOne("agentGrant", byId("ag_N"))).toEqual({ ...free, children: 1 });
+        expect(await db.findOne("agentGrant", byId("ag_R"))).toEqual({ ...spent, children: 2 });
       });
     });
   });

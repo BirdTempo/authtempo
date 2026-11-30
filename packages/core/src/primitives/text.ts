@@ -31,6 +31,18 @@ export function hasRefusedChar(s: string): boolean {
   return REFUSED_RE.test(s);
 }
 
+/**
+ * True for a string of 1 to `max` UTF-16 code units with no character of
+ * `hasRefusedChar` and no U+FFFD (plan 14a). A lone surrogate and a bad
+ * UTF-8 byte reach a form as U+FFFD (URLSearchParams), so it is refused too.
+ * The one rule of the `purpose` and the `agent_name` of a delegation and of
+ * the `tool` of a use check.
+ */
+export function agentText(value: unknown, max: number): value is string {
+  if (typeof value !== "string" || value.length < 1 || value.length > max) return false;
+  return !hasRefusedChar(value) && !value.includes("�");
+}
+
 /** The string with each character of `hasRefusedChar` removed (plan 12f: the user agent of an audit row). */
 export function removeRefusedChars(s: string): string {
   return s.replace(REFUSED_ALL_RE, "");

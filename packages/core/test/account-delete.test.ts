@@ -36,8 +36,9 @@ import { createApiToken } from "../src/engine/tokens.js";
 import { enableTotp, setupTotp, verifyTwoFactor } from "../src/engine/totp.js";
 import { createRouter } from "../src/http/router.js";
 import { coreRoutes } from "../src/http/routes/index.js";
+import { newId } from "../src/primitives/ids.js";
 import { base32Decode } from "../src/primitives/totp.js";
-import type { Models, UserRow } from "../src/schema.js";
+import { AGENT_GRANT_PREFIX, type Models, type UserRow } from "../src/schema.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import { USER_CHILD_MODELS } from "../src/storage/sql.js";
 import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
@@ -178,6 +179,7 @@ async function oauthGrant(w: World, token: string, subjectType: "public" | "pair
   if (!code) throw new Error("no code");
   const tokens = await w.handle(exchange(code, clientId, p.verifier));
   if (tokens.status !== 200) throw new Error(`the exchange answered ${tokens.status}`);
+  return clientId;
 }
 
 /** The back-channel logout URI of the test client (plan 12e Task 16). */
@@ -343,7 +345,7 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
         })
       ).ok,
     ).toBe(true);
-    await oauthGrant(w, me.token);
+    const oauthClientId = await oauthGrant(w, me.token);
     await oauthGrant(w, me.token, "pairwise");
     await deviceGrant(w, me.token);
     // Back-channel logout (plan 12e Task 16, review I3 and R-L2 of Task 1).
@@ -436,6 +438,34 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
       createdAt: at,
       updatedAt: at,
     });
+    // An agent grant of the user's OAuth grant (schema version 19, plan 14a). No engine writes
+    // it yet, so the row goes in as the delegation writes a root: one grant of one consent.
+    const grantId = `${AGENT_GRANT_PREFIX}${newId(at)}`;
+    await w.auth.storage.create("agentGrant", {
+      id: grantId,
+      rootId: grantId,
+      parentId: null,
+      path: `${grantId}/`,
+      depth: 1,
+      userId: me.user.id,
+      clientId: oauthClientId,
+      rootClientId: oauthClientId,
+      agentName: "sorter",
+      purpose: "sort mail",
+      scopes: ["mcp:read"],
+      resource: RESOURCE,
+      expiresAt: new Date(at.getTime() + 24 * 3_600_000),
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: 0,
+      createdAt: at,
+      updatedAt: at,
+    });
     // Proofs in flight for the address and for the user id.
     await requestMagicLink(w.auth.config, { email: EMAIL, ip: null });
     expect(
@@ -463,8 +493,12 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
       value: { ok: true },
     });
     expect(await userOf(w, me.user.id)).toBeNull();
+    // The act keeps the agent grant rows (ruling O-R7 of plan 14a): the sweep removes them.
     for (const model of USER_CHILD_MODELS)
-      expect(await childRows(w, model, me.user.id), model).toEqual([]);
+      if (model !== "agentGrant") expect(await childRows(w, model, me.user.id), model).toEqual([]);
+    expect((await childRows(w, "agentGrant", me.user.id)).map((r) => r.id)).toEqual([grantId]);
+    expect((await sweepExpired(w.auth.config)).goneUserGrants).toBe(1);
+    expect(await childRows(w, "agentGrant", me.user.id)).toEqual([]);
     // The delete sent the logout of its own session and the one that waited
     // for a retry. The outbox rows stay through the delete, and both were due.
     expect(backchannel.posts.map((t) => decodeJwt(t).sid).sort()).toEqual(

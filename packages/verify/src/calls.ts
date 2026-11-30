@@ -17,6 +17,8 @@ export const VERIFY_CALLS = [
   },
   { operation: "verify.session", method: "GET", path: "/session" },
   { operation: "verify.introspect", method: "POST", path: "/oauth/introspect" },
+  // The use check of an agent grant at each tool call (plan 14a).
+  { operation: "verify.agentUse", method: "POST", path: "/oauth/agents/use" },
 ] as const satisfies readonly ClientCall[];
 
 export type VerifyOperation = (typeof VERIFY_CALLS)[number]["operation"];

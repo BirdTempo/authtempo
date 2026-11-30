@@ -1,0 +1,263 @@
+import type { ResolvedConfig } from "../config.js";
+import { AGENT_CHILDREN_MAX, type AgentGrantRow } from "../schema.js";
+import type { StorageAdapter } from "../storage/port.js";
+import { COUNT_MAX } from "./token-use.js";
+
+/**
+ * The budget of an agent grant (plan 14a Task 4). The units and the count of
+ * the children are limits that the product sells. So the `where` terms of
+ * core's own updates keep them, never a supplier. No code of this module adds
+ * to `unitsLeft`: the units of a tree never go up. A reserve whose child
+ * insert fails later does not give its units back.
+ */
+
+/**
+ * The most tries of one spend. A try loses only when another call wrote the
+ * row first. So in a burst of k writes on one grant, each call needs at most
+ * k tries. A spend that loses each try answers `"busy"` (R22).
+ *
+ * It is not `SPEND_TRIES` of token-use.ts: that value fits the D1 sum of a
+ * token resolve. Ruling T9-R2 of plan 14a: one call of the use route never
+ * sends more than 50 queries on D1, the queries of one Workers Free
+ * invocation. Each `limit` call is one query there: the D1 limiter sends one
+ * upsert. The worst call has each optional part on: a `private_key_jwt`
+ * resource server with its lastSeenAt write, a pairwise token client, and a
+ * grant with `perMinute`. Its calls outside the spend (the pin "the worst use
+ * route call on D1" of test/agent-use-route.test.ts holds the list), 11:
+ *
+ * - the limit `agents-use:ip`;
+ * - the client auth: the client, its lastSeenAt write, the assertion `jti` row;
+ * - the limit `agents-use:client`;
+ * - the token resolve: the key, the token client, its pairwise subject, the
+ *   user, and the grant;
+ * - the limit `agents-rate:grant`.
+ *
+ * The bound (rulings T15-R1 and T15-R2 of plan 14a) counts each subrequest
+ * of one invocation, in the worst combination: the D1 queries of the storage
+ * port, the D1 limiter upserts, the schema check of a cold adapter (`SELECT
+ * ta_meta`, one for each new adapter), and each `fetch`. The bound counts the
+ * queries of core. A hook or an event sink of the app that writes to the
+ * same binding adds its own.
+ *
+ * The Cloudflare pages, read 2026-11-28. "D1 limits" (last updated
+ * 2026-11-20) has the row "Queries per Worker invocation (read subrequest
+ * limits)": "1000 (Workers Paid) / 50 (Free)". It also says: "a db.batch()
+ * call counts as a single query against it, not one query per statement."
+ * The counting views of this repo count each statement of a batch, so they
+ * never count less than D1 does. "Workers limits" (last updated 2026-11-25)
+ * says: "A subrequest is any request a Worker makes using the Fetch API or
+ * to Cloudflare services like R2, KV, or D1." It gives "Subrequests per
+ * invocation" as 50 on Workers Free. So a D1 query and a `fetch` count on
+ * one counter of 50, and a `fetch` counts here.
+ *
+ * So the use route counts 2 more than the 11 above: +1 schema check of a
+ * cold adapter, and +1 fetch of the `jwks_uri` of a `private_key_jwt`
+ * resource server on a cold isolate (one fetch, `redirect: "manual"`). The
+ * use route signs nothing, so no key rotation and no key that does not open
+ * counts, and BUDGET_TRIES stays 18 under ruling T15-R5. That is 13 outside the
+ * spend. A spend of k tries that loses each try sends 2k calls, and one that
+ * wins at the last try sends 2k - 1. So 13 + 2k <= 50 gives k = 18, and 49
+ * subrequests. adapter-d1/test/agent-grants-budget.test.ts counts the D1
+ * queries and the fetches, and holds the bound of 50. The core pin holds
+ * 11 + 2k <= 48. The in-process use sends the schema check, 1 read, 1 limit,
+ * and the spend: 39.
+ */
+export const BUDGET_TRIES = 18;
+
+/**
+ * The most tries of one reserve (ruling T5-R1 of plan 14a, tightened by
+ * T15-R1 and T15-R2): one delegation never sends more than 50 subrequests,
+ * the limit of one Workers Free invocation. The bound counts as the comment
+ * of `BUDGET_TRIES` says. The worst child delegation has each optional part on: a
+ * pairwise `private_key_jwt` client, its lastSeenAt write, a DPoP proof, the
+ * depth at the maximum, and a parent end after the insert. Its calls outside
+ * the reserve (the pin "the worst child delegation" of
+ * test/agent-delegate.test.ts holds the list):
+ *
+ * - before, 10: the client read, its lastSeenAt write, the assertion `jti`
+ *   row, the proof `jti` row, the key of the subject token, the pairwise
+ *   subject, the user, the parent, revokedFor, and the root's refresh family;
+ * - after, 6: the insert, the signing key, the refresh row, the parent again,
+ *   the end of the own row, and the delete of its refresh rows.
+ *
+ * A grant for another client B (plan 14a Task 7) reads 4 more before the
+ * reserve: the client B, the consent of the user and the root client, and
+ * the pairwise subject of B (a read and a write). After the insert, a live
+ * parent makes it read B again; B gone: the delete of the refresh rows and of
+ * the own row. That is 7 after: the insert, the signing key, the refresh row,
+ * the parent, B, and the two deletes. A parent end stops at 6. The pin "the
+ * worst delegation to another client" of test/agent-delegate-other.test.ts
+ * holds that list. So 14 before and 7 after.
+ *
+ * Twelve subrequests come on top of these port calls in the worst combination:
+ *
+ * - +1 limiter upsert of the token route (`oauth-token:ip`) on D1;
+ * - +1 schema check of a cold adapter (`SELECT ta_meta`);
+ * - +3 for a signing key rotation that is due (`jwtMint.rotateEvery`,
+ *   jwt.ts `signingKey`): the old key, its retire, the empty slot, and the
+ *   new key, 4 queries in place of the 1 read;
+ * - +1 for a lost race on the new key: the create meets the key W of another
+ *   isolate (`unique_violation`), and one read takes it;
+ * - +2 when W does not open (ruling T15-R5): an isolate with a newer secret
+ *   version wrote it, in the middle of a deploy. jwt.ts `signWithKid` retires
+ *   W, reads the empty slot, and creates a key. The other branch, a reseal of
+ *   W under an older version (`resealKey`), sends 1 query less;
+ * - +1 for a second lost race (fix wave, lane BUDGET): an isolate of this
+ *   version that also retired W writes its key W2 first. One read takes W2,
+ *   which opens: 9 key queries in all;
+ * - +1 for a lost race on the pairwise subject of B (ruling T15-R6):
+ *   `subjectFor` (oauth-subject.ts) reads, meets the row of a parallel first
+ *   write (`unique_violation`), and reads the winner: 3 calls, not 2;
+ * - +1 fetch of the `jwks_uri` of a `private_key_jwt` caller on a cold isolate.
+ *
+ * A reserve of k tries that wins at the last try sends 2k - 1 calls. So
+ * 21 + 2k - 1 + 12 <= 50 gives k = 9: 38 port calls and 50 subrequests. The
+ * same client has no subject of B, so 11 come on top: 16 + 17 = 33 calls, 44
+ * subrequests. A reserve that loses each try sends 2k calls and stops before
+ * the insert and the signature: 14 + 18 = 32 calls, 36 subrequests with the
+ * subject race. The core pins hold at most 38 calls for another client and at
+ * most 39 for the same client; adapter-d1/test/agent-grants-budget.test.ts
+ * measures the D1 queries and the fetches of the worst cases, and holds 50.
+ *
+ * Each other call of the path sends one statement and no retry: the client
+ * read and its lastSeenAt write (`findClient`), the assertion `jti` and the
+ * proof `jti` (a `unique_violation` refuses the request), each limiter
+ * upsert (one statement), the resolve reads, the reserve (counted above),
+ * the insert, the refresh row (`writeRefresh`, no catch), and the reads and
+ * deletes of `standsAfterInsert`. Outside the bound (ruling T15-R7): a
+ * signature in which more than two isolates race on the signing key, or a
+ * third secret version is live at once. The loops of jwt.ts then allow up
+ * to 14 key queries, and the call can meet the query limit. It is safe then
+ * (ruling T15-R8, test/agent-delegate-stop.test.ts): no token is answered
+ * before the checks after the insert pass, so a call that the query limit
+ * stops after its insert answers an error. It can leave one grant row and
+ * one refresh row whose token was never answered: the row holds only the
+ * hash. They end with the tree, and the sweep removes them.
+ *
+ * A CIMD client goes above no bound (review of Task 15, round 2, point 3). A
+ * CIMD caller refreshes its document in `authenticateClient`
+ * (oauth-client-auth.ts) and is refused after about 10 subrequests. A CIMD
+ * target B is only read, by `holderOf` and by `standsAfterInsert`
+ * (agent-delegate.ts), and no read starts a refresh.
+ */
+export const RESERVE_TRIES = 9;
+
+/** True for a whole number from `min` to `COUNT_MAX`, the top of the Postgres `integer` column. */
+function whole(n: unknown, min: number): n is number {
+  return typeof n === "number" && Number.isSafeInteger(n) && n >= min && n <= COUNT_MAX;
+}
+
+/**
+ * Counts one child of `parent`, the row as the caller read it, and takes
+ * `units` from its budget. It answers the parent row after the write, or null
+ * for a refusal: an ended or gone parent, a parent at `AGENT_CHILDREN_MAX`,
+ * `units` above `unitsLeft`, or `units` null below a parent with a budget. A
+ * parent with no budget gives no unit, so its `unitsLeft` stays null. `units`
+ * is a whole number from 1 to 2147483647 or null; another value answers null
+ * with no write. `"busy"` (ruling T4-R2) is no refusal: the request was
+ * valid, and other writes won each try. The caller answers a retry for it.
+ *
+ * Each try is one `update` with `where` on `id`, `unitsLeft` and `children`
+ * as read, and `endedAt` null. Zero rows means that the row changed: read it
+ * again and try again with the new row. After `RESERVE_TRIES` lost tries, or a
+ * loss with no change of the row, it answers `"busy"`. So a lost update never
+ * gives a child, and the count never goes below 0.
+ */
+export async function reserveUnits(
+  tx: StorageAdapter,
+  parent: AgentGrantRow,
+  units: number | null,
+): Promise<AgentGrantRow | "busy" | null> {
+  if (units !== null && !whole(units, 1)) return null;
+  let current = parent;
+  for (let tries = 0; tries < RESERVE_TRIES; tries++) {
+    if (current.endedAt !== null) return null;
+    if (current.children >= AGENT_CHILDREN_MAX) return null;
+    const left = current.unitsLeft;
+    // A child of a parent with a budget needs a budget of its own (review line 5).
+    if (left !== null && units === null) return null;
+    if (left !== null && units !== null && units > left) return null;
+    const next =
+      left === null || units === null
+        ? { children: current.children + 1 }
+        : { children: current.children + 1, unitsLeft: left - units };
+    const n = await tx.update(
+      "agentGrant",
+      [
+        { field: "id", op: "eq", value: current.id },
+        { field: "unitsLeft", op: "eq", value: left },
+        { field: "children", op: "eq", value: current.children },
+        { field: "endedAt", op: "eq", value: null },
+      ],
+      next,
+    );
+    if (n === 1) return { ...current, ...next };
+    const again = await tx.findOne("agentGrant", [{ field: "id", op: "eq", value: current.id }]);
+    if (!again) return null;
+    // A loss with no change of the row is no rival write, so a new try would lose again.
+    if (again.unitsLeft === left && again.children === current.children && again.endedAt === null)
+      return "busy";
+    current = again;
+  }
+  return "busy";
+}
+
+/**
+ * Spends `units` of the budget of `row`, the row as the caller read it.
+ * First it checks the row as read, with no storage call (ruling T4-R1): a
+ * row that is ended or at or past `expiresAt` answers `"ended"`. So the
+ * function is safe alone, also for `units` 0 and a grant with no budget.
+ * Then `"spent"` with no storage call for `units` 0 or a grant with no
+ * budget. `"exhausted"` for `unitsLeft` below `units`, with no write.
+ * `"ended"` for a row that is gone at a lost try. `"busy"` after
+ * `BUDGET_TRIES` lost tries, or for a loss with no change of the row (ruling
+ * R22). So a lost update never allows a use, and the count never goes below 0.
+ *
+ * `units` is a whole number from 0 to 2147483647. Another value throws a
+ * `RangeError`: it is a fault of the caller, and each answer has a meaning
+ * at the use check, so no answer may stand for it.
+ *
+ * Each try is one `update` with `where` on `id`, `unitsLeft` as read,
+ * `endedAt` null, and `expiresAt` after now. Zero rows means that the row
+ * changed: read it again and try again with the new row.
+ */
+export async function spendUnits(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  units: number,
+): Promise<"spent" | "exhausted" | "ended" | "busy"> {
+  if (!whole(units, 0))
+    throw new RangeError("spendUnits takes a whole number of units from 0 to 2147483647");
+  let current = row;
+  for (let tries = 0; tries < BUDGET_TRIES; tries++) {
+    const now = config.clock.now();
+    if (current.endedAt !== null) return "ended";
+    if (current.expiresAt.getTime() <= now.getTime()) return "ended";
+    if (units === 0) return "spent";
+    const left = current.unitsLeft;
+    if (left === null) return "spent";
+    if (left < units) return "exhausted";
+    const n = await config.storage.update(
+      "agentGrant",
+      [
+        { field: "id", op: "eq", value: current.id },
+        { field: "unitsLeft", op: "eq", value: left },
+        { field: "endedAt", op: "eq", value: null },
+        // No test can make this term decide alone: the check above uses the
+        // same `now`, and no code changes `expiresAt`. It stays so that the
+        // store itself refuses a spend on an expired grant.
+        { field: "expiresAt", op: "gt", value: now },
+      ],
+      { unitsLeft: left - units },
+    );
+    if (n === 1) return "spent";
+    const again = await config.storage.findOne("agentGrant", [
+      { field: "id", op: "eq", value: current.id },
+    ]);
+    if (!again) return "ended";
+    // A loss with no change of the row is no rival spend, so a new try would lose again.
+    if (again.unitsLeft === left && again.endedAt === null) return "busy";
+    current = again;
+  }
+  return "busy";
+}

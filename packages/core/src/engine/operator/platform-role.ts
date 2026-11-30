@@ -20,8 +20,8 @@ import { dropMemberTeams, lockOrganization } from "../teams.js";
 import { holdUser, userStays } from "../user-hold.js";
 import { createUserIn, normalizeEmail, validUserName } from "../users.js";
 import {
-  ACCESS_END_KEEP,
-  ACCESS_END_LEAST,
+  accessEndKeep,
+  accessEndLeast,
   endAllAccessPage,
   endImpersonationsPage,
   hasPendingEnd,
@@ -400,7 +400,7 @@ export async function revokePlatformRole(
     config.storage,
     input.actor,
     undefined,
-    fixed + REVOKE_WRITE_WORST + DROP_TEAMS_WORST + ACCESS_END_LEAST,
+    fixed + REVOKE_WRITE_WORST + DROP_TEAMS_WORST + accessEndLeast(config),
   );
   if (!budget.ok) return budget;
   const target = await targetOf(config, input);
@@ -526,7 +526,7 @@ export async function revokePlatformRole(
         now,
         meter,
         budget.value,
-        ACCESS_END_KEEP,
+        accessEndKeep(config),
         "operator",
         stops,
       );

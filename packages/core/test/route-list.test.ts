@@ -54,6 +54,8 @@ const MODULE_FEATURES: Record<RouteModule, readonly RouteFeature[]> = {
   // Plan 12f2 Task 3: the invitation link of a user that an operator created.
   "user-invite": ["operatorUsers"],
   oauth: ["oauth", "oauthRegistration", "oauthDevice"],
+  // Plan 14a Task 9: the use check of an agent grant.
+  agents: ["agents"],
   sso: ["sso"],
   "sso-setup": ["ssoSetup"],
   scim: ["scim"],
@@ -94,7 +96,8 @@ describe("ROUTES (plan 11a)", () => {
     // Plan 13a Task 0 adds the 13 routes of the enterprise setup, not mounted yet.
     // Plan 13b Task 0 adds GET /organizations/audit, and Task 6 mounts it.
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
-    expect(listed.length).toBe(224);
+    // Plan 14a Task 9 adds POST /oauth/agents/use.
+    expect(listed.length).toBe(225);
   });
 
   it("lists only routes that no module mounts as unmounted (plan 13a)", () => {
@@ -235,7 +238,8 @@ describe("ROUTES (plan 11a)", () => {
       delta: {
         oauth: { resources: [`${BASE}/mcp`], registration: { cimd: false, dynamic: true } },
       },
-      features: ["oauth", "oauthRegistration"],
+      // `agents` is on with `oauth` (ruling R1 of plan 14a).
+      features: ["oauth", "oauthRegistration", "agents"],
     },
     {
       name: "oauth without dynamic registration",
@@ -246,7 +250,17 @@ describe("ROUTES (plan 11a)", () => {
           fetch: async () => new Response(),
         },
       },
-      features: ["oauth"],
+      features: ["oauth", "agents"],
+    },
+    {
+      name: "agents off",
+      start: { oauth: { resources: [`${BASE}/mcp`], registration: { cimd: false } } },
+      delta: {
+        oauth: { resources: [`${BASE}/mcp`], registration: { cimd: false } },
+        agents: false,
+      },
+      features: ["agents"],
+      off: true,
     },
     {
       name: "oauth device",

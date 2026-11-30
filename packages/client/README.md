@@ -223,8 +223,8 @@ without `oauth`.
 
 | Operation | Route | Answer type |
 | --- | --- | --- |
-| `client.oauth.grants()` | `GET /oauth/grants` | `ClientResult<OAuthGrantJSON[]>`: `clientId`, `clientName`, `scopes`, `createdAt`, `refreshTokens` |
-| `client.oauth.revoke({ clientId })` | `POST /oauth/grants/revoke` | `ClientResult<{ ok: true }>` |
+| `client.oauth.grants()` | `GET /oauth/grants` | `ClientResult<OAuthGrantJSON[]>`: `clientId`, `clientName`, `scopes`, `createdAt`, `refreshTokens`, `agents` (`AgentGrantNodeJSON[]`), `agentsTruncated` |
+| `client.oauth.revoke({ clientId \| grantId })` | `POST /oauth/grants/revoke` | `ClientResult<{ ok: true }>`, with exactly one key |
 
 `revoke` deletes the consent and every refresh token of the client, and
 answers `{ ok: true }` also when the client had none. An access token that

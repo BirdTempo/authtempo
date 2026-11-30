@@ -1006,7 +1006,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 13a Task 0 adds the 13 contracts of the enterprise setup, not mounted yet.
     // Plan 13b Task 0 adds GET /organizations/audit, and Task 6 mounts it.
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
-    expect(keys.length).toBe(224);
+    // Plan 14a Task 9 adds POST /oauth/agents/use.
+    expect(keys.length).toBe(225);
     // Every mounted route of every module has a key with a contract, and every contract is mounted.
     const mounted = new Set<string>();
     const modules = coreRouteModules(everyFeature());
@@ -1023,8 +1024,8 @@ describe("the route contract (plan 11g)", () => {
     // username, so 23 became 24. Plan 12i Task 5 adds the module phone: 25.
     // Plan 12i Task 6 adds the module anonymous: 26. Plan 12i Task 11 adds
     // the module multi-session: 27. Plan 12f2 Task 3 adds the module user-invite: 28.
-    // Plan 13a Task 3 adds the module sso-setup: 29.
-    expect(modules.length).toBe(29);
+    // Plan 13a Task 3 adds the module sso-setup: 29. Plan 14a Task 9 adds the module agents: 30.
+    expect(modules.length).toBe(30);
     expect([...mounted].sort()).toEqual(keys.filter((k) => !UNMOUNTED_ROUTES.has(k)));
   });
 
@@ -1518,6 +1519,20 @@ describe("the route contract (plan 11g)", () => {
         missing: { token: { status: 400, code: "invalid_request" } },
       },
       {
+        // Plan 14a Task 9: a token that does not resolve answers 200 deny; each field but units is required.
+        key: "POST /oauth/agents/use",
+        media: "form",
+        body: { token: `or_${BODY43}`, tool: "search", effect: "read" },
+        headers: rsBasic,
+        required: ["token", "tool", "effect"],
+        valid: { status: 200, code: null },
+        missing: {
+          token: { status: 400, code: "invalid_request" },
+          tool: { status: 400, code: "invalid_request" },
+          effect: { status: 400, code: "invalid_request" },
+        },
+      },
+      {
         // The SAML ACS (plan 12d Task 8): a form of no start answers the step request, and a
         // form without a key the step form. Each failure of the ACS is a redirect with sso_failed.
         key: "POST /sso/:connectionId/acs",
@@ -1548,8 +1563,8 @@ describe("the route contract (plan 11g)", () => {
       .map(([key]) => key)
       .sort();
     expect(hand).toEqual(VALID_FORMS.map((row) => row.key).sort());
-    // Plan 12d Task 8 adds the SAML ACS.
-    expect(hand.length).toBe(9);
+    // Plan 12d Task 8 adds the SAML ACS. Plan 14a Task 9 adds the use route.
+    expect(hand.length).toBe(10);
     for (const row of VALID_FORMS) {
       const contract = CONTRACT[row.key];
       const body = contract?.body;
@@ -1664,7 +1679,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 12f2 Task 5 adds the operator create to json.
     // Plan 13a Task 0 adds six setup bodies to json, and the open of a setup link to both.
     // Plan 13a Task 11 mounts the routes, and the media of the bodies do not change.
-    expect(counts).toEqual({ json: 108, both: 12, form: 8 });
+    // Plan 14a Task 9 adds the use route to form.
+    expect(counts).toEqual({ json: 108, both: 12, form: 9 });
     // The valid body as a form: a `json` route refuses it, and a route that reads a form does not.
     for (const row of rows) {
       const path = row.path ?? row.key.slice("POST ".length);
@@ -1676,7 +1692,7 @@ describe("the route contract (plan 11g)", () => {
         expect(answer, `${row.key}: a form`).not.toEqual(INVALID_BODY);
       else expect(answer, `${row.key}: a form`).toEqual(INVALID_BODY);
     }
-    // The seven hand-read forms refuse a JSON body, and the hand-read JSON refuses a form.
+    // The eight hand-read forms refuse a JSON body, and the hand-read JSON refuses a form.
     // The consent route checks its origin and the session before the body.
     const consent = { ...cookie, origin: BASE_URL };
     for (const key of [
@@ -1684,6 +1700,7 @@ describe("the route contract (plan 11g)", () => {
       "POST /oauth/token",
       "POST /oauth/revoke",
       "POST /oauth/introspect",
+      "POST /oauth/agents/use",
       "POST /oauth/device_authorization",
       "POST /oauth/device",
       "POST /oauth/end-session",

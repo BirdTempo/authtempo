@@ -1,14 +1,18 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { resolveConfig } from "../src/config.js";
+import { LIFE_MIN_S, PER_MINUTE_MAX, READ_FIELDS } from "../src/engine/agent-delegate.js";
+import { COUNT_MAX } from "../src/engine/token-use.js";
 import { ERRORS, OAUTH_ERRORS } from "../src/errors.js";
 import { DOCS_ORIGIN, routeAnchor } from "../src/http/anchors.js";
 import { ROUTE_CONTRACT } from "../src/http/contract/index.js";
+import { tokenBody } from "../src/http/contract/oauth.js";
 import { answerKinds, type RouteContract } from "../src/http/contract/types.js";
 import { routeKeyOf } from "../src/http/route-key.js";
 import { ROUTE_FEATURES, ROUTES, type RouteEntry, type RouteKey } from "../src/http/route-list.js";
 import { coreRoutes } from "../src/http/routes/index.js";
 import { VERSION } from "../src/index.js";
+import { FORM_RULES } from "../src/openapi/agents.js";
 import {
   FEATURE_INFO,
   featuresOf,
@@ -17,6 +21,7 @@ import {
   openApiOptionsFrom,
   openApiReferenceOptions,
 } from "../src/openapi/index.js";
+import { AGENT_NAME_MAX, AGENT_PURPOSE_MAX } from "../src/schema.js";
 import { base } from "./every-feature.js";
 
 interface Parameter {
@@ -106,7 +111,8 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 13a Task 0 adds the 13 routes of the enterprise setup.
     // Plan 13b Task 0 adds GET /organizations/audit.
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
-    expect(keys.length).toBe(224);
+    // Plan 14a Task 9 adds POST /oauth/agents/use.
+    expect(keys.length).toBe(225);
     const firstSeen = [...new Set(ROUTES.map((r) => r.path.replace(/:([A-Za-z]+)/g, "{$1}")))];
     expect(Object.keys(doc.paths)).toEqual(firstSeen);
   });
@@ -216,8 +222,9 @@ describe("openApiDocument (plan 11g)", () => {
     // adds the bodies of the operator update and delete: 119. Plan 12f2
     // Task 3 adds the body of the invitation confirm: 120. Plan 12f2 Task 5
     // adds the body of the operator create: 121. Plan 13a Task 0 adds the
-    // seven bodies of the enterprise setup: 128.
-    expect(bodies.length).toBe(128);
+    // seven bodies of the enterprise setup: 128. Plan 14a Task 9 adds the
+    // form of the use route: 129.
+    expect(bodies.length).toBe(129);
   });
 
   it("gives the operator route its own scheme and the default off", () => {
@@ -313,6 +320,10 @@ describe("openApiDocument (plan 11g)", () => {
       {},
       { clientSecretBasic: [] },
     ]);
+    expect(reference().paths["/oauth/agents/use"]?.post?.security).toEqual([
+      {},
+      { clientSecretBasic: [] },
+    ]);
     expect(token?.description).toContain("PKCE");
     expect(token?.description).toContain("`client_secret_post`");
     // Ruling 15 of plan 12e: the oauth scheme no longer says that each client is public.
@@ -385,24 +396,67 @@ describe("openApiDocument (plan 11g)", () => {
 
   it("holds each schema to its contract", () => {
     const doc = reference();
-    /** A schema with each `components.schemas` reference put back in place. */
-    const inline = (node: unknown): unknown => {
-      if (Array.isArray(node)) return node.map(inline);
-      if (node === null || typeof node !== "object") return node;
-      const ref = (node as { $ref?: unknown }).$ref;
-      if (typeof ref === "string" && Object.keys(node).length === 1)
-        return inline(doc.components.schemas[ref.replace("#/components/schemas/", "")]);
-      return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, inline(v)]));
+    /**
+     * A schema with each reference that `lookup` knows put back in place. A
+     * schema that holds itself (the agent tree node, plan 14a Task 11) becomes
+     * a cycle of objects, and `toEqual` compares two cycles.
+     */
+    const placed = (node: unknown, lookup: (ref: string) => unknown): unknown => {
+      const done = new Map<string, Record<string, unknown>>();
+      const walk = (n: unknown): unknown => {
+        if (Array.isArray(n)) return n.map(walk);
+        if (n === null || typeof n !== "object") return n;
+        const ref = (n as { $ref?: unknown }).$ref;
+        const target =
+          typeof ref === "string" && Object.keys(n).length === 1 ? lookup(ref) : undefined;
+        if (typeof ref !== "string" || target === undefined)
+          return Object.fromEntries(Object.entries(n).map(([k, v]) => [k, walk(v)]));
+        const seen = done.get(ref);
+        if (seen) return seen;
+        const out: Record<string, unknown> = {};
+        done.set(ref, out);
+        return Object.assign(out, walk(target));
+      };
+      return walk(node);
     };
-    /** The conversion of a contract schema, with no shared shape. */
+    /** A schema with each `components.schemas` reference put back in place. */
+    const inline = (node: unknown): unknown =>
+      placed(node, (ref) => doc.components.schemas[ref.replace("#/components/schemas/", "")]);
+    /** The conversion of a contract schema, with no shared shape. A cycle comes back as a cycle. */
     const own = (schema: z.ZodType, io: "input" | "output") => {
-      const { $schema: _dialect, ...json } = z.toJSONSchema(schema, {
+      const {
+        $schema: _dialect,
+        $defs,
+        ...json
+      } = z.toJSONSchema(schema, {
         target: "draft-2020-12",
         io,
         unrepresentable: "throw",
         reused: "inline",
       }) as Record<string, unknown>;
-      return json;
+      const defs = ($defs ?? {}) as Record<string, unknown>;
+      return placed(json, (ref) =>
+        ref.startsWith("#/$defs/") ? defs[ref.slice("#/$defs/".length)] : undefined,
+      ) as Record<string, unknown>;
+    };
+    /**
+     * The schema of `key` with no rule text of the token exchange. Plan 14a Task 14
+     * gives each field of `FORM_RULES`, and `issued_token_type`, of `POST /oauth/token`
+     * its rule; the rows of that task hold the texts. Each other property and route
+     * is compared in full.
+     */
+    const ruled = new Set([...Object.keys(FORM_RULES), "issued_token_type"]);
+    const bare = (key: string, node: unknown): unknown => {
+      const { properties } = (node ?? {}) as {
+        properties?: Record<string, { description?: string }>;
+      };
+      if (key !== "POST /oauth/token" || properties === undefined) return node;
+      const plain = Object.entries(properties).map(([k, property]) => {
+        if (!ruled.has(k)) return [k, property];
+        const { description: _rule, ...rest } = property;
+        return [k, rest];
+      });
+      return { ...(node as object), properties: Object.fromEntries(plain) };
     };
     const contracts: Record<string, RouteContract> = ROUTE_CONTRACT;
     let answers = 0;
@@ -415,7 +469,7 @@ describe("openApiDocument (plan 11g)", () => {
         if (kind.kind !== "json") continue;
         const schema =
           op.responses[String(kind.status ?? 200)]?.content?.["application/json"]?.schema;
-        expect(inline(schema), key).toEqual(own(kind.schema, "output"));
+        expect(bare(key, inline(schema)), key).toEqual(own(kind.schema, "output"));
         answers++;
       }
       if (contract.body) {
@@ -425,7 +479,9 @@ describe("openApiDocument (plan 11g)", () => {
         );
         expect(Object.keys(content), key).toEqual(media);
         for (const m of media)
-          expect(inline(content[m]?.schema), key).toEqual(own(contract.body.schema, "input"));
+          expect(bare(key, inline(content[m]?.schema)), key).toEqual(
+            own(contract.body.schema, "input"),
+          );
         bodies++;
       }
       const params = (op.parameters ?? []).filter((p) => p.in === "query");
@@ -475,7 +531,8 @@ describe("openApiDocument (plan 11g)", () => {
     // enterprise setup (the run of the status page is the fifth). GET /sso/setup answers a page.
     // Plan 13b Task 0 adds the answer and the query of GET /organizations/audit.
     // POST /sessions/revoke-all adds one JSON answer.
-    expect([answers, bodies, queries]).toEqual([172, 128, 41]);
+    // Plan 14a Task 9 adds the answer and the form of POST /oauth/agents/use.
+    expect([answers, bodies, queries]).toEqual([173, 129, 41]);
   });
 
   it("lists the not_found of the related origins document, which it answers on another host (final fix wave item 29)", () => {
@@ -514,7 +571,13 @@ describe("openApiDocument (plan 11g)", () => {
     expect(header("/oauth/userinfo", "post", "403")?.required).toBe(false);
     expect(header("/oauth/userinfo", "post", "403")?.description).toContain("`insufficient_scope`");
     // Plan 12e, ruling 17: each invalid_client 401 carries the Basic challenge (RFC 7235 section 3.1).
-    for (const path of ["/oauth/token", "/oauth/revoke", "/oauth/introspect"]) {
+    // Plan 14a Task 9: the use route takes the client auth of introspection.
+    for (const path of [
+      "/oauth/token",
+      "/oauth/revoke",
+      "/oauth/introspect",
+      "/oauth/agents/use",
+    ]) {
       expect(header(path, "post", "401")?.required, path).toBe(true);
       expect(header(path, "post", "401")?.description, path).toContain("Basic challenge");
       // Ruling 19: with no Authorization header, invalid_client is a 400 with no challenge.
@@ -566,5 +629,131 @@ describe("openApiDocument (plan 11g)", () => {
     );
     const totp = reference().paths["/totp/challenge"]?.post?.responses["400"]?.description;
     expect(totp).toContain("A form post gets `invalid_code` in the `error` query parameter");
+  });
+});
+
+describe("the agent grant in the document (plan 14a Task 14)", () => {
+  const EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
+  const ACCESS = "urn:ietf:params:oauth:token-type:access_token";
+  /**
+   * Each delegation parameter of the contract table, with the facts of its rule.
+   * Each bound comes from the constant that the engine reads.
+   */
+  const RULES: Record<string, string[]> = {
+    subject_token: ["live access token"],
+    subject_token_type: [ACCESS],
+    requested_token_type: [ACCESS],
+    scope: ["scopes of the subject token"],
+    resource: ["`aud`"],
+    purpose: [`1 to ${AGENT_PURPOSE_MAX} characters`],
+    agent_name: [`1 to ${AGENT_NAME_MAX} characters`],
+    expires_in: [
+      `at least ${LIFE_MIN_S}`,
+      "only with `offline_access`, the `refresh_token` grant type, and a live refresh family of the user and the client",
+      "rest of the life of the subject token",
+    ],
+    budget: [`\`units\` from 1 to ${COUNT_MAX}`, `\`per_minute\` from 1 to ${PER_MINUTE_MAX}`],
+    target_client_id: ["`dpop_jkt`"],
+    dpop_jkt: ["thumbprint"],
+  };
+  /** The parameters that another grant also reads: they stay while agents is off. */
+  const SHARED = ["scope", "resource"];
+
+  it("names the fields that the delegation reads, one list for the engine, the document, and this test", () => {
+    expect(Object.keys(FORM_RULES)).toEqual(["grant_type", ...READ_FIELDS]);
+    expect(Object.keys(RULES)).toEqual([...READ_FIELDS]);
+  });
+  interface Property {
+    description?: string;
+    enum?: string[];
+    items?: Property;
+  }
+  interface Schema {
+    properties: Record<string, Property>;
+  }
+  const docOf = (agents?: false) =>
+    openApiDocument(
+      openApiOptionsFrom(
+        resolveConfig({
+          ...base,
+          oauth: {
+            resources: [`${base.baseURL}/mcp`],
+            registration: { cimd: false, dynamic: true },
+          },
+          ...(agents === false ? { agents } : {}),
+        }),
+      ),
+    ) as unknown as Doc;
+  const tokenForm = (doc: Doc) =>
+    doc.paths["/oauth/token"]?.post?.requestBody?.content["application/x-www-form-urlencoded"]
+      ?.schema as Schema;
+  const tokenAnswer = (doc: Doc) =>
+    doc.paths["/oauth/token"]?.post?.responses["200"]?.content?.["application/json"]
+      ?.schema as unknown as Schema;
+  const registerGrants = (doc: Doc) => {
+    const op = doc.paths["/oauth/register"]?.post;
+    if (op === undefined) throw new Error("no operation POST /oauth/register");
+    const schema = op.requestBody?.content["application/json"]?.schema as Schema;
+    return schema.properties.grant_types?.items?.enum;
+  };
+  const useOps = (doc: Doc) =>
+    operations(doc).filter((o) => o.key === "POST /oauth/agents/use").length;
+
+  it("lists the grant and each parameter of the contract with its rule while agents is on, and the answer lists issued_token_type", () => {
+    for (const doc of [docOf(), reference()]) {
+      const form = tokenForm(doc);
+      expect(form.properties.grant_type?.enum).toContain(EXCHANGE);
+      for (const [name, facts] of Object.entries(RULES))
+        for (const fact of facts)
+          expect({ name, fact, rule: form.properties[name]?.description?.includes(fact) }).toEqual({
+            name,
+            fact,
+            rule: true,
+          });
+      expect(tokenAnswer(doc).properties.issued_token_type?.description).toContain(ACCESS);
+      expect(registerGrants(doc)).toContain(EXCHANGE);
+    }
+  });
+
+  it("lists none of them with agents false, and keeps the parameters of the other grants with no rule of the exchange", () => {
+    const off = docOf(false);
+    const form = tokenForm(off);
+    expect(form.properties.grant_type?.enum).not.toContain(EXCHANGE);
+    for (const name of Object.keys(RULES))
+      expect({ name, listed: Object.hasOwn(form.properties, name) }).toEqual({
+        name,
+        listed: SHARED.includes(name),
+      });
+    for (const name of SHARED) expect(form.properties[name]?.description, name).toBeUndefined();
+    // Each field of the plain grants stays: the contract keys without the exchange-only names.
+    const exchangeOnly = READ_FIELDS.filter((name) => !SHARED.includes(name)) as string[];
+    expect(Object.keys(form.properties)).toEqual(
+      Object.keys(tokenBody.shape).filter((name) => !exchangeOnly.includes(name)),
+    );
+    expect(Object.keys(tokenAnswer(off).properties)).not.toContain("issued_token_type");
+    expect(registerGrants(off)).not.toContain(EXCHANGE);
+    expect(JSON.stringify(off)).not.toContain(EXCHANGE);
+  });
+
+  it("has one operation POST /oauth/agents/use while agents is on, then none", () => {
+    expect(useOps(docOf())).toBe(1);
+    expect(useOps(docOf(false))).toBe(0);
+  });
+
+  it("writes each rule in sentences of at most 25 words, as the site sentence check counts them", () => {
+    const texts = [
+      ...Object.values(tokenForm(reference()).properties).map((p) => p.description),
+      tokenAnswer(reference()).properties.issued_token_type?.description,
+    ].filter((t): t is string => t !== undefined);
+    expect(texts.length).toBe(Object.keys(RULES).length + 2);
+    for (const text of texts) {
+      expect(text, text).toMatch(/\.$/);
+      // The rules of apps/site/scripts/lib/markdown.ts: a code span is one word,
+      // a sentence ends at `.`, `!`, or `?` before a space, and a word holds a letter or a digit.
+      for (const sentence of text.replace(/`[^`]*`/g, "CODE").split(/(?<=[.!?])\s+/)) {
+        const words = sentence.split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
+        expect({ sentence, long: words > 25 }).toEqual({ sentence, long: false });
+      }
+    }
   });
 });

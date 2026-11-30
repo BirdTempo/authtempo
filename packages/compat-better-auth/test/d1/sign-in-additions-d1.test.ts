@@ -242,10 +242,12 @@ describe("the anonymous sweep on the Better Auth tables on D1", () => {
     expect(await anonymousCount()).toBe(4);
     const c = counting(env.DB);
     const swept = await shim(c.db).tempo.api.sweepExpired();
-    // The ready check of the new storage (4) and the steps of the sweep.
+    // The ready check of the new storage (4) and the steps of the sweep. Plan 14a ruling O-R7
+    // (run of 2026-11-29): the step of the agent grants of deleted users sends 2 idle queries,
+    // 26 to 28.
     expect({ anonymousUsers: swept.anonymousUsers, queries: c.count.queries }).toEqual({
       anonymousUsers: 3,
-      queries: 26,
+      queries: 28,
     });
     expect(c.count.queries).toBeLessThanOrEqual(50);
     expect(await anonymousCount()).toBe(1);

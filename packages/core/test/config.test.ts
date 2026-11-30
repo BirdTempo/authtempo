@@ -924,11 +924,13 @@ describe("oauth (plan 9g)", () => {
       // Plan 12e Task 13: the reuse window is off.
       refreshReuseSeconds: 0,
     });
+    // Plan 14a Task 7: agents is on with oauth, so the built-in scope delegate is there.
     expect([...(on?.scopes.keys() ?? [])]).toEqual([
       "openid",
       "profile",
       "email",
       "offline_access",
+      "delegate",
     ]);
     expect(on?.consentPage).toBe(defaultConsentPage);
     const custom = resolveConfig({

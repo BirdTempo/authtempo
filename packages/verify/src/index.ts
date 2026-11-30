@@ -1,3 +1,4 @@
+export { type AgentUseResult, USE_ANSWER_MAX_BYTES } from "./agent-use.js";
 export { VERIFY_CALLS, type VerifyOperation } from "./calls.js";
 export {
   type DpopOptions,

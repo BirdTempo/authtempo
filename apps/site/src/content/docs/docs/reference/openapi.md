@@ -6,6 +6,7 @@ sources:
   - packages/core/src/openapi/document.ts
   - packages/core/src/openapi/schemes.ts
   - packages/core/src/openapi/features.ts
+  - packages/core/src/openapi/agents.ts
 ---
 
 **For:** a developer who loads the API into a tool or a code generator.
@@ -81,6 +82,7 @@ The document has one tag for each feature. Each tag and each operation carry `x-
 | `oauth` | `oauth` | off |
 | `oauthRegistration` | `oauth.registration.dynamic` | off |
 | `oauthDevice` | `oauth.device` | off |
+| `agents` | `oauth`, and `agents` not false | off |
 | `sso` | `sso` | off |
 | `operatorSso` | `operator` and `sso` | off |
 | `ssoSetup` | `sso.setup` | off |
@@ -107,6 +109,15 @@ Each operation has one response for each status of its codes, with an `enum` of 
 ## The route of a deployment
 
 With `openapi: true`, core serves [`GET <basePath>/openapi.json`](/docs/reference/routes/#get-openapi-json). It answers the document of the routes that the config turns on, with `baseURL` as the server. The key is off by default. The answer carries the CORS headers of the router: a trusted origin gets them with credentials, and another origin gets none.
+
+## The token exchange
+
+The feature `agents` owns the parts of the token exchange (RFC 8693) in the document. The reference document of this site, [`/docs/reference/openapi.json`](/docs/reference/openapi.json), has each feature on, so it holds all of them.
+
+- While `agents` is on, `POST /oauth/token` lists the grant type `urn:ietf:params:oauth:grant-type:token-exchange`. Each field of the exchange has its rule in its `description`.
+- The fields of the exchange are `subject_token`, `subject_token_type`, `requested_token_type`, `purpose`, `agent_name`, `expires_in`, `budget`, `target_client_id`, and `dpop_jkt`. `scope` and `resource` also have a rule of the exchange.
+- The token answer lists `issued_token_type`, and the document has the operation `POST /oauth/agents/use`.
+- With `agents: false`, the document lists none of these parts. `scope` and `resource` stay, with no rule of the exchange, because other grants read them. `POST /oauth/register` then takes no exchange grant in `grant_types`.
 
 ## Exports
 

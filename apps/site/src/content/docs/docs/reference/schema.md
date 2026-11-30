@@ -13,7 +13,7 @@ sources:
 
 **For:** an operator who deploys a new core, or a developer who reads the tables.
 
-**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 18 needs the migrations up to `0018_schema_v18`.
+**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 19 needs the migrations up to `0019_schema_v19`.
 
 ## Before you start
 
@@ -41,8 +41,9 @@ sources:
 | 16 | `0016_schema_v16` | No table. It adds `proved` to `ta_session`. It is true when the session came after the proof of its address. It is also true when the user has no address and is not anonymous. Core sets it once, at the creation of the session. Only the confirm of a change of address changes it later, to true on the session it keeps. A fill sets it from the user of each live session (plan 12p). |
 | 17 | `0017_schema_v17` | `ta_sso_setup_link`, `ta_sso_test_run`, `ta_sso_setup_session`. It also adds `draft`, `version`, and `setup_link_id` to `ta_sso_connection`, `pending` and `setup_link_id` to `ta_scim_token`, and `setup_link_id` to `ta_sso_domain`. This is the schema of the setup link. |
 | 18 | `0018_schema_v18` | No table. It adds `organization_id` to `ta_operator_audit`, the status and expiry columns to `ta_sso_connection`, and `expiry_stage` and `expiry_notice_at` to `ta_scim_token` and `ta_sso_setup_link`. This is the schema of the organization audit and the expiry notices. |
+| 19 | `0019_schema_v19` | `ta_agent_grant`. It also adds `grant_id` to `ta_oauth_token`, with an index, and `delegate_at` to `ta_oauth_consent`, with no index. This is the schema of the agent grants (plan 14a). |
 
-`SCHEMA_VERSION` of `@authtempo/core` is 18.
+`SCHEMA_VERSION` of `@authtempo/core` is 19.
 
 Version 9 adds `secret_version` to `ta_totp`, `ta_second_factor`, `ta_verification`, and `ta_jwk` (plan 12b). Its migration is `0009_schema_v9` in both adapters and `0006_compat_schema_v9` in the compatibility package. Every row of today reads as version 1. A Worker at version 8 that still runs after the migration writes the default 1. That is correct while the app has one secret: add a second secret version only after every Worker runs core at version 9.
 
@@ -161,6 +162,14 @@ Version 18 comes from the `0018_schema_v18` migration of D1 and Postgres, from `
 | `ssoSetupLink.expiryStage`, `ssoSetupLink.expiryNoticeAt` | `ta_sso_setup_link.expiry_stage`, `ta_sso_setup_link.expiry_notice_at` | integer or date, nullable | The expiry notice of a setup link, as on `ssoConnection`, with an index on `expiry_notice_at`. A setup link lives at most 168 hours, so it gets only the 1-day notice. |
 
 A row of version 17 reads null in each new column. A SAML connection gets its certificate end and its notice date at its next sign-in or its next certificate write. A SCIM token gets its notice date at its next SCIM call. A setup link of version 17 gets no notice. Until the fill, the sweep sends no notice for that row. An audit row of version 17 keeps a null `organizationId`, so the organization audit starts at version 18 and holds no older row.
+
+Version 19 comes from the `0019_schema_v19` migration of D1 and Postgres, from `0007_schema_v19` on MySQL, and from `0016_compat_schema_v19` in the compatibility package. It adds the table `ta_agent_grant`, the column `grant_id` of `ta_oauth_token`, and the column `delegate_at` of `ta_oauth_consent`. The migration changes no row. Version 19 also adds the verification purpose `agent-user-cursor`, which needs no DDL. One row of it holds the cursor of the sweep step of the agent grants of deleted users.
+
+| Field | Column | Type | What it holds |
+| --- | --- | --- | --- |
+| `agentGrant` | `ta_agent_grant` | table | One agent grant of a consent tree. A unique index on `path`, and indexes on `root_id`, `parent_id`, (`user_id`, `root_client_id`, `depth`, `expires_at`), (`user_id`, `id`), (`client_id`, `user_id`), `root_client_id`, and `expires_at`. No column has a default: core writes each field. On MySQL, `path` is `VARCHAR(150)` ascii: five path parts of 30 characters (a grant id and a slash). The account delete keeps the rows of the user, and the sweep deletes them (`goneUserGrants`). |
+| `oauthToken.grantId` | `ta_oauth_token.grant_id` | string, nullable | The agent grant of a refresh row, with an index. Null on a plain grant and on each row from before version 19. |
+| `oauthConsent.delegateAt` | `ta_oauth_consent.delegate_at` | date, nullable | The time when the user approved the built-in `delegate` scope. Null: the user did not, and each row from before version 19. A `delegate` string in `scopes` alone is no proof: an app scope can have that name. No index. |
 
 The counts are `integer` on Postgres, as every count of core is, except the passkey `counter` and the TOTP `lastStep`.
 
@@ -283,6 +292,7 @@ The compatibility package keeps the tables of Better Auth 1.7. It adds columns t
 | `0013_compat_schema_v16` | `taProved` on `session`, which holds `proved`. NOT NULL with the default false. The fill sets true on each session whose user has a verified address. A placeholder address of Better Auth counts as no address. The text names the session and user tables, so tables with other names take the text of `compatMigration0013Sql`. |
 | `0014_compat_schema_v17` | The three tables of version 17, and the columns that version 17 adds to `ta_sso_connection`, `ta_sso_domain`, and `ta_scim_token`, with the same defaults. The text names `ta_` tables only, so it is the same for every naming. |
 | `0015_compat_schema_v18` | No table. The columns and indexes that version 18 adds to `ta_operator_audit`, `ta_sso_connection`, `ta_scim_token`, and `ta_sso_setup_link`. Each new column is nullable with no default. The text names `ta_` tables only, so it is the same for every naming. |
+| `0016_compat_schema_v19` | The table `ta_agent_grant` of version 19, `grant_id` on `ta_oauth_token`, and `delegate_at` on `ta_oauth_consent`, each nullable with no default. The text names `ta_` tables only, so it is the same for every naming. |
 
 On D1, a database made by a Better Auth older than 1.7 uses the folder `d1-before-1.7`. [Better Auth compatibility](/docs/reference/compat-better-auth/) tells the rest.
 

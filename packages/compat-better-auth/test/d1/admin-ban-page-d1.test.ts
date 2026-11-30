@@ -16,7 +16,7 @@ await execD1(BETTER_AUTH_SQLITE);
 await applyD1Migrations(env.DB, env.COMPAT_MIGRATIONS);
 
 /** The ban of 501 sessions in one invocation: its queries and the sessions it leaves. The README states both. */
-const PAGE = { queries: 46, left: 151 } as const;
+const PAGE = { queries: 47, left: 201 } as const;
 
 describe("the worst ban page of the admin plugin on D1 (ruling 60 L6)", () => {
   it("bans a user with 501 sessions in 50 queries or fewer", { timeout: 300_000 }, async () => {
@@ -65,6 +65,9 @@ describe("the worst ban page of the admin plugin on D1 (ruling 60 L6)", () => {
     // Decision 15 of plan 12n: a ban by a user actor reads the platform role
     // again inside its act, 2 queries (54e2dce2). So the page ends one chunk
     // of 50 fewer: 46 queries and 151 sessions left (run of 2026-11-03).
+    // Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): the ban ends the agent trees also
+    // with no `oauth`, 2 queries in its transaction and 1 after. Its reserve of 3 takes the room
+    // of one chunk of 50: 47 queries and 201 sessions left.
     expect(count.queries).toBeLessThanOrEqual(50);
     expect(count.queries).toBe(PAGE.queries);
     const left = await env.DB.prepare(`SELECT COUNT(*) AS n FROM "session" WHERE "userId" = ?`)

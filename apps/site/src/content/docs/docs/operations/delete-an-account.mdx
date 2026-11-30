@@ -48,6 +48,7 @@ Do the steps in this order. Each step names what happens when you skip it.
 The delete runs one transaction with its audit row. A refusal writes nothing and leaves no audit row.
 
 - The user row and every row of the user go: the identities, the passkeys, the tokens, and the second factor.
+- The agent grants of the user stay until the sweep deletes them (`goneUserGrants`), so the delete fits the 50 queries of D1 Free. No route accepts such a grant in the meantime: the user row and the refresh rows are gone. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not run the step, and that sweep does not count as a run. A grant row holds the agent name and the purpose that the app gave. To erase each user who is gone now, run the sweep until the flag `goneUserGrantsLeft` is false two times.
 - After the commit, the mailed links of the user go too, the invitation link of an operator create among them.
 - Each organization where the user is the only member goes with the account. Its teams, invitations, tokens, roles, SCIM rows, and SSO setup links and setup sessions go at the next sweep. Until then a setup link of the organization opens nothing, and its setup sessions open no route.
 - The act ends a page of the sessions. The sweep ends the rest with the reason `account_deleted`.

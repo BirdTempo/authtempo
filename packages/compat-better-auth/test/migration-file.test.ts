@@ -7,6 +7,7 @@ import core0012D1 from "../../adapter-d1/migrations/0012_schema_v12.sql?raw";
 import core0014D1 from "../../adapter-d1/migrations/0014_schema_v14.sql?raw";
 import core0017D1 from "../../adapter-d1/migrations/0017_schema_v17.sql?raw";
 import core0018D1 from "../../adapter-d1/migrations/0018_schema_v18.sql?raw";
+import core0019D1 from "../../adapter-d1/migrations/0019_schema_v19.sql?raw";
 import shipped from "../migrations/d1/0001_compat_better_auth.sql?raw";
 import shipped0002 from "../migrations/d1/0002_compat_schema_v5.sql?raw";
 import shipped0003 from "../migrations/d1/0003_compat_schema_v6.sql?raw";
@@ -22,6 +23,7 @@ import shipped0012 from "../migrations/d1/0012_compat_schema_v15.sql?raw";
 import shipped0013 from "../migrations/d1/0013_compat_schema_v16.sql?raw";
 import shipped0014 from "../migrations/d1/0014_compat_schema_v17.sql?raw";
 import shipped0015 from "../migrations/d1/0015_compat_schema_v18.sql?raw";
+import shipped0016 from "../migrations/d1/0016_compat_schema_v19.sql?raw";
 import shippedBefore17 from "../migrations/d1-before-1.7/0001_compat_better_auth.sql?raw";
 import shipped0002Before17 from "../migrations/d1-before-1.7/0002_compat_schema_v5.sql?raw";
 import shipped0003Before17 from "../migrations/d1-before-1.7/0003_compat_schema_v6.sql?raw";
@@ -37,6 +39,7 @@ import shipped0012Before17 from "../migrations/d1-before-1.7/0012_compat_schema_
 import shipped0013Before17 from "../migrations/d1-before-1.7/0013_compat_schema_v16.sql?raw";
 import shipped0014Before17 from "../migrations/d1-before-1.7/0014_compat_schema_v17.sql?raw";
 import shipped0015Before17 from "../migrations/d1-before-1.7/0015_compat_schema_v18.sql?raw";
+import shipped0016Before17 from "../migrations/d1-before-1.7/0016_compat_schema_v19.sql?raw";
 import {
   COMPAT_MIGRATION_0002_SQL,
   COMPAT_MIGRATION_0003_SQL,
@@ -53,6 +56,7 @@ import {
   compatMigration0013Sql,
   compatMigration0014Sql,
   compatMigration0015Sql,
+  compatMigration0016Sql,
   compatMigrationSql,
   MIGRATION_0007_NAME,
   MIGRATION_0008_NAME,
@@ -63,6 +67,7 @@ import {
   MIGRATION_0013_NAME,
   MIGRATION_0014_NAME,
   MIGRATION_0015_NAME,
+  MIGRATION_0016_NAME,
 } from "../src/storage/migration.js";
 import { resolveNames } from "../src/storage/names.js";
 import { compatStatements } from "../src/storage/statements.js";
@@ -110,8 +115,8 @@ const ADDED_IN_11: ReadonlySet<string> = new Set([
 ]);
 const columnsBefore11 = (model: Parameters<typeof columnsOf>[0]) =>
   model === "oauthClient" || model === "oauthToken"
-    ? columnsOf(model).filter((c) => !ADDED_IN_11.has(c))
-    : columnsOf(model);
+    ? columnsBefore19(model).filter((c) => !ADDED_IN_11.has(c))
+    : columnsBefore19(model);
 
 /**
  * The columns of a model before schema version 17. Migration 0014 (plan 13a)
@@ -141,7 +146,19 @@ const ADDED_IN_18: Readonly<Partial<Record<Parameters<typeof columnsOf>[0], read
   ssoSetupLink: ["expiry_stage", "expiry_notice_at"],
 };
 const columnsBefore18 = (model: Parameters<typeof columnsOf>[0]) =>
-  columnsOf(model).filter((c) => !(ADDED_IN_18[model] ?? []).includes(c));
+  columnsBefore19(model).filter((c) => !(ADDED_IN_18[model] ?? []).includes(c));
+
+/**
+ * The columns of a model before schema version 19. Migration 0016 (plan 14a)
+ * adds grant_id last to ta_oauth_token, and delegate_at last to
+ * ta_oauth_consent (ruling T17-R1).
+ */
+const ADDED_IN_19: Readonly<Partial<Record<Parameters<typeof columnsOf>[0], readonly string[]>>> = {
+  oauthToken: ["grant_id"],
+  oauthConsent: ["delegate_at"],
+};
+const columnsBefore19 = (model: Parameters<typeof columnsOf>[0]) =>
+  columnsOf(model).filter((c) => !(ADDED_IN_19[model] ?? []).includes(c));
 
 /** The ta tables in the database, by name. */
 const taTables = (db: DatabaseSync) =>
@@ -541,11 +558,12 @@ describe("migration 0008 (plan 12e)", () => {
       const cols = (
         db.prepare(`PRAGMA table_info(${TABLES[model]})`).all() as { name: string }[]
       ).map((c) => c.name);
-      // Migration 0012 adds the issuer of the two logout tables (plan 12i Task 18).
+      // Migration 0012 adds the issuer of the two logout tables (plan 12i Task 18), and 0016
+      // adds the grant id of the refresh token (plan 14a).
       const later = model === "oauthSessionClient" || model === "oauthLogout" ? ["issuer"] : [];
       expect({ model, cols }).toEqual({
         model,
-        cols: columnsOf(model).filter((c) => !later.includes(c)),
+        cols: columnsBefore19(model).filter((c) => !later.includes(c)),
       });
     }
     expect(
@@ -1432,6 +1450,131 @@ describe("migration 0015 (plan 13b)", () => {
     expect(db.prepare("SELECT key, value FROM ta_meta ORDER BY key").all()).toEqual([
       { key: "compat_better_auth", value: "15" },
       { key: "schema_version", value: "18" },
+    ]);
+  });
+});
+
+describe("migration 0016 (plan 14a)", () => {
+  /** The statements of a text, without comments, blank space, and the ta_meta version writes. */
+  const statementsOf = (text: string) =>
+    normalize(text)
+      .split(";")
+      .map((st) => st.trim())
+      .filter((st) => st !== "" && !st.startsWith("UPDATE ta_meta"));
+
+  it("ships both D1 files as the SQLite text of compatMigration0016Sql", () => {
+    const text = compatMigration0016Sql("sqlite");
+    expect(normalize(shipped0016)).toBe(normalize(text));
+    expect(normalize(shipped0016Before17)).toBe(normalize(text));
+  });
+
+  it("is the runner's step after 0015, and the step writes '16' and '19'", () => {
+    const names = [...COMPAT_MIGRATION_NAMES];
+    expect(names.indexOf(MIGRATION_0016_NAME)).toBe(names.indexOf(MIGRATION_0015_NAME) + 1);
+    expect(MIGRATION_0016_NAME).toBe("0016_compat_schema_v19");
+    for (const dialect of ["postgres", "sqlite"] as const) {
+      const text = compatMigration0016Sql(dialect);
+      expect(text).toContain("UPDATE ta_meta SET value = '16' WHERE key = 'compat_better_auth';");
+      expect(text).toContain("UPDATE ta_meta SET value = '19' WHERE key = 'schema_version';");
+    }
+  });
+
+  it("holds core 0019's statements on Postgres and on D1", () => {
+    const pg = MIGRATIONS.find((m) => m.name === "0019_schema_v19");
+    expect(pg).toBeDefined();
+    expect(statementsOf(compatMigration0016Sql("postgres"))).toEqual(statementsOf(pg?.sql ?? ""));
+    expect(statementsOf(compatMigration0016Sql("sqlite"))).toEqual(statementsOf(core0019D1));
+  });
+
+  it("adds ta_agent_grant and grant_id on a store of compat 15, keeps each refresh row, and changes no Better Auth table", () => {
+    const db = sqlite(BETTER_AUTH_SQLITE);
+    for (const text of [
+      shipped,
+      shipped0002,
+      shipped0003,
+      shipped0004,
+      shipped0005,
+      shipped0006,
+      shipped0007,
+      shipped0008,
+      shipped0009,
+      shipped0010,
+      shipped0011,
+      shipped0012,
+      shipped0013,
+      shipped0014,
+      shipped0015,
+    ])
+      db.exec(text);
+    // A refresh row as core 18 writes it.
+    db.exec(
+      `INSERT INTO ta_oauth_token (id, created_at, updated_at, token_hash, family_id, user_id, client_id, scopes, resource, expires_at, used_at, parent_id, dpop_jkt) VALUES ('r18', 1, 2, 'h-r18', 'f18', 'u1', 'cl_x', '["offline_access"]', 'https://api.example.com/mcp', 9, NULL, NULL, 'jkt')`,
+    );
+    /** The SQL of each table and index that is not a ta_ table, by name. */
+    const betterAuth = () =>
+      db
+        .prepare(
+          `SELECT type, name, sql FROM sqlite_master WHERE tbl_name NOT LIKE 'ta\\_%' ESCAPE '\\' ORDER BY type, name`,
+        )
+        .all();
+    const before = betterAuth();
+    expect(before.length).toBeGreaterThan(0);
+    const token = () =>
+      db.prepare("SELECT * FROM ta_oauth_token WHERE id = 'r18'").get() as Record<string, unknown>;
+    const old = token();
+    // A consent row as core 18 writes it (ruling T17-R1: 0016 adds delegate_at to its table).
+    db.exec(
+      `INSERT INTO ta_oauth_consent (id, created_at, updated_at, user_id, client_id, scopes) VALUES ('k18', 1, 2, 'u1', 'cl_x', '["openid","delegate"]')`,
+    );
+    const consent = () =>
+      db.prepare("SELECT * FROM ta_oauth_consent WHERE id = 'k18'").get() as Record<
+        string,
+        unknown
+      >;
+    const oldConsent = consent();
+    db.exec(shipped0016);
+    expect(consent()).toEqual({ ...oldConsent, delegate_at: null });
+    expect(
+      (db.prepare("PRAGMA table_info(ta_oauth_consent)").all() as { name: string }[]).at(-1)?.name,
+    ).toBe("delegate_at");
+    for (const model of ["oauthToken", "oauthConsent", "agentGrant"] as const) {
+      const cols = (
+        db.prepare(`PRAGMA table_info(${TABLES[model]})`).all() as { name: string }[]
+      ).map((c) => c.name);
+      expect({ model, cols }).toEqual({ model, cols: columnsOf(model) });
+    }
+    // No column of ta_agent_grant has a default.
+    expect(
+      (db.prepare("PRAGMA table_info(ta_agent_grant)").all() as { dflt_value: unknown }[]).filter(
+        (c) => c.dflt_value !== null,
+      ),
+    ).toEqual([]);
+    expect(token()).toEqual({ ...old, grant_id: null });
+    const indexes = (table: string) =>
+      (db.prepare(`PRAGMA index_list(${table})`).all() as { name: string; unique: number }[])
+        .filter((i) => !i.name.startsWith("sqlite_"))
+        .map((i) => {
+          const cols = (db.prepare(`PRAGMA index_info(${i.name})`).all() as { name: string }[]).map(
+            (c) => c.name,
+          );
+          return `${i.name}${i.unique ? " unique" : ""} (${cols.join(", ")})`;
+        })
+        .sort();
+    expect(indexes("ta_agent_grant")).toEqual([
+      "ix_ta_agent_grant__client_id__user_id (client_id, user_id)",
+      "ix_ta_agent_grant__expires_at (expires_at)",
+      "ix_ta_agent_grant__parent_id (parent_id)",
+      "ix_ta_agent_grant__root_client_id (root_client_id)",
+      "ix_ta_agent_grant__root_id (root_id)",
+      "ix_ta_agent_grant__user_id__id (user_id, id)",
+      "ix_ta_agent_grant__user_id__root_client_id__depth__expires_at (user_id, root_client_id, depth, expires_at)",
+      "ux_ta_agent_grant__path unique (path)",
+    ]);
+    expect(indexes("ta_oauth_token")).toContain("ix_ta_oauth_token__grant_id (grant_id)");
+    expect(betterAuth()).toEqual(before);
+    expect(db.prepare("SELECT key, value FROM ta_meta ORDER BY key").all()).toEqual([
+      { key: "compat_better_auth", value: "16" },
+      { key: "schema_version", value: "19" },
     ]);
   });
 });

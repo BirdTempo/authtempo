@@ -24,15 +24,19 @@ it("reads a connection of compat 13 as no draft at version 1 after 0014 on Postg
     await pg.sql.unsafe(
       `INSERT INTO ta_scim_token (id, created_at, updated_at, organization_id, name, token_hash, hint, scopes, expires_at, last_used_at) VALUES ('t16', now(), now(), 'o1', 'Okta', 'h-t16', 'abcd', '["users"]', NULL, NULL)`,
     );
-    // The runner applies 0014, then 0015 of plan 13b.
-    expect(await s.migrate()).toEqual(["0014_compat_schema_v17", "0015_compat_schema_v18"]);
-    expect(COMPAT_MIGRATION_NAMES.at(-2)).toBe("0014_compat_schema_v17");
+    // The runner applies 0014, 0015 of plan 13b, then 0016 of plan 14a.
+    expect(await s.migrate()).toEqual([
+      "0014_compat_schema_v17",
+      "0015_compat_schema_v18",
+      "0016_compat_schema_v19",
+    ]);
+    expect(COMPAT_MIGRATION_NAMES.at(-3)).toBe("0014_compat_schema_v17");
     const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
       "SELECT key, value FROM ta_meta ORDER BY key",
     );
     expect([...meta]).toEqual([
-      { key: "compat_better_auth", value: "15" },
-      { key: "schema_version", value: "18" },
+      { key: "compat_better_auth", value: "16" },
+      { key: "schema_version", value: "19" },
     ]);
     expect(
       await s.storage.findOne("ssoConnection", [{ field: "id", op: "eq", value: "c16" }]),
@@ -80,14 +84,15 @@ it("adds the columns of core 18 to a store of compat 14 on Postgres, and changes
       );
     const before = [...(await betterAuth())];
     expect(before.length).toBeGreaterThan(0);
-    expect(await s.migrate()).toEqual(["0015_compat_schema_v18"]);
+    // The runner applies 0015, then 0016 of plan 14a. 0016 changes none of these rows.
+    expect(await s.migrate()).toEqual(["0015_compat_schema_v18", "0016_compat_schema_v19"]);
     expect([...(await betterAuth())]).toEqual(before);
     const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
       "SELECT key, value FROM ta_meta ORDER BY key",
     );
     expect([...meta]).toEqual([
-      { key: "compat_better_auth", value: "15" },
-      { key: "schema_version", value: "18" },
+      { key: "compat_better_auth", value: "16" },
+      { key: "schema_version", value: "19" },
     ]);
     expect(
       await s.storage.findOne("operatorAudit", [{ field: "id", op: "eq", value: "a17" }]),

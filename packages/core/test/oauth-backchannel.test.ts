@@ -1246,9 +1246,11 @@ describe("back-channel logout (plan 12e Task 16)", () => {
       // pairwise subject costs 1 more call per row. The posts count as calls too. The read of the
       // pending-end rows (ruling 50 of plan 12f) takes 1 call from the links: 17 before it.
       // The delete of the organization tokens (plan 12k) takes 1 more: 16 became 15.
+      // The agent grant step of plan 14a Task 13 starts at 46 (its 3 calls fit) and reads 1: the
+      // public sweep sends 47, was 46. At 48 it does not start.
       expect([swept.oauthSessionLinks, swept.oauthLogouts, posts], subjectType).toEqual([15, 0, 2]);
       expect((await outbox(w)).filter((r) => r.attempts === 2)).toHaveLength(2);
-      expect(total, subjectType).toBe(subjectType === "public" ? 46 : 48);
+      expect(total, subjectType).toBe(subjectType === "public" ? 47 : 48);
     }
   });
 

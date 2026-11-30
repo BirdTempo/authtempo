@@ -162,6 +162,7 @@ describe("the compat runner on postgres (plan 11c)", () => {
         "0013_compat_schema_v16",
         "0014_compat_schema_v17",
         "0015_compat_schema_v18",
+        "0016_compat_schema_v19",
       ]);
       expect(await s.migrate()).toEqual([]);
     } finally {
@@ -213,8 +214,8 @@ describe("the Better Auth mapping on postgres", () => {
     await pg.close();
   });
 
-  it("serves core schema version 18; a new core version needs migration 0016 and a mapping change", () => {
-    expect(SCHEMA_VERSION).toBe(18);
+  it("serves core schema version 19; a new core version needs migration 0017 and a mapping change", () => {
+    expect(SCHEMA_VERSION).toBe(19);
   });
 
   it("names only columns the table field list knows", () => {
@@ -631,6 +632,8 @@ describe("the compat migration on postgres", () => {
       expect(added).toEqual([
         // Better Auth's own table of dynamicAccessControl, which the fixture lacks (migration 0010).
         "organizationRole",
+        // Core's agent grants (migration 0016, plan 14a).
+        "ta_agent_grant",
         // Core's own token tables (migration 0010, Task 12).
         "ta_api_token",
         "ta_jwk",
@@ -665,8 +668,8 @@ describe("the compat migration on postgres", () => {
         "teamMember",
       ]);
       expect(await pg.sql.unsafe("SELECT key, value FROM ta_meta ORDER BY key")).toEqual([
-        { key: "compat_better_auth", value: "15" },
-        { key: "schema_version", value: "18" },
+        { key: "compat_better_auth", value: "16" },
+        { key: "schema_version", value: "19" },
       ]);
       // Core's columns in core's order (plans 9f and 9g), so core's statements read these tables.
       for (const model of [
@@ -883,8 +886,10 @@ describe("the compat undo of a created user", () => {
         " AND NOT EXISTS (SELECT 1 FROM ta_second_factor WHERE user_id = ?)" +
         // Better Auth's teamMember table keeps its own name, as organizationRole does (plan 12k Task 11).
         ' AND NOT EXISTS (SELECT 1 FROM "teamMember" WHERE "user_id" = ?)' +
-        " AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = ?)",
-      params: ["u4", 0, ...Array(16).fill("u4")],
+        " AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = ?)" +
+        // Core's agent grants since plan 14a Task 1.
+        " AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = ?)",
+      params: ["u4", 0, ...Array(17).fill("u4")],
     });
     expect(st.undoCreate("user", user("u5", "y@example.com"))).toEqual({
       sql:
@@ -904,8 +909,9 @@ describe("the compat undo of a created user", () => {
         " AND NOT EXISTS (SELECT 1 FROM ta_oauth_logout WHERE user_id = $14)" +
         " AND NOT EXISTS (SELECT 1 FROM ta_second_factor WHERE user_id = $15)" +
         ' AND NOT EXISTS (SELECT 1 FROM "teamMember" WHERE "userId" = $16)' +
-        " AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = $17)",
-      params: Array(17).fill("u5"),
+        " AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = $17)" +
+        " AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = $18)",
+      params: Array(18).fill("u5"),
     });
   });
 

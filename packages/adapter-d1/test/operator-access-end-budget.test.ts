@@ -267,22 +267,33 @@ async function auditOf(userId: string): Promise<string[]> {
 // Since decision 15 of plan 12n (run of 2026-11-03), the act of a user actor reads the platform
 // role again after the ban fields. That read costs 2 queries. So its act ends 2 sessions fewer,
 // and the sweep ends them.
+// Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): these runs have no `oauth`, and each act
+// keeps 3 queries for the end of the agent trees also there. So each act ends 3 sessions fewer,
+// and the sweep ends them.
+// Plan 14a, ruling O-R7 (run of 2026-11-29 on the binding, load 6 to 8 on 18 CPUs): the step of
+// the agent grants of deleted users sends 2 idle queries in each sweep with room for its 6 calls.
+// A sweep of 48 has no room. The acts do not change.
 const BAN_COUNTS: Record<string, [number, number, number[]]> = {
-  "secret 45": [50, 31, [36]],
-  "user 45": [47, 18, [49]],
-  "secret 60": [50, 31, [48, 24]],
-  "user 60": [47, 18, [48, 37]],
+  "secret 45": [50, 28, [41]],
+  "user 45": [47, 15, [48, 27]],
+  "secret 60": [50, 28, [48, 29]],
+  "user 60": [47, 15, [48, 42]],
 };
 // The revoke ends 3 sessions fewer in the act since ruling 16 of plan 12k: it deletes the team
 // rows of the member row it deletes, and so the sweep and a retry end more. The retry of a
 // user ends 1 session fewer since the rebase of plan 12d Task 10 onto Task 8 (run of 2026-10-22).
 // The retry of a user sends 1 query fewer since ruling 78 of plan 12d (run of 2026-10-24): the
 // handler takes the session row of the router.
+// Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): the end of the agent trees runs with no
+// `oauth` too, 3 queries in each call. So the revoke and each retry end 3 sessions fewer, and
+// the sweep ends them.
+// Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
+// 2 idle queries in each sweep with room for its 6 calls. The acts and the retries do not change.
 const REVOKE_COUNTS: Record<string, [number, number, number, number, number[]]> = {
-  "secret 45": [50, 46, 21, 24, [21]],
-  "user 45": [50, 47, 21, 17, [31]],
-  "secret 60": [50, 50, 21, 28, [35]],
-  "user 60": [50, 47, 21, 17, [46]],
+  "secret 45": [50, 50, 18, 25, [28]],
+  "user 45": [50, 47, 18, 14, [39]],
+  "secret 60": [50, 50, 18, 25, [43]],
+  "user 60": [50, 47, 18, 14, [48, 27]],
 };
 
 const asSecret = { authorization: `Operator ${SECRET}` };
@@ -450,8 +461,10 @@ describe("the ban and the revoke on D1 (rulings 44 and 45 of plan 12f)", () => {
     // The run of 2026-10-21: with the tool on, the act reads the audit table for
     // the user's own impersonations, so it ends 30, not 31. The sweep ends 15
     // sessions and writes 3 stop rows in 43 queries, inside SWEEP_CALL_BUDGET. It was 42
-    // before the delete of the organization tokens (plan 12k).
-    expect([r.queries, inAct, sweeps]).toEqual([50, 30, [43]]);
+    // before the delete of the organization tokens (plan 12k). Plan 14a Task 10 (ruling T10-R5,
+    // run of 2026-11-27): this run has no `oauth`, and the act keeps 3 queries for the end of the
+    // agent trees also there, so it ends 27 and the sweep sends 46.
+    expect([r.queries, inAct, sweeps]).toEqual([50, 27, [46]]);
     expect(Math.max(r.queries, ...sweeps)).toBeLessThanOrEqual(50);
   });
 
@@ -504,7 +517,11 @@ describe("the ban and the revoke on D1 (rulings 44 and 45 of plan 12f)", () => {
     // with its stop row. With the operator's own sessions, it ends 12 in 46 queries. It keeps
     // calls for the own page. Three sweeps end the rest, at 47 queries or fewer each. A sweep
     // page holds one session fewer since the delete of the organization tokens (plan 12k).
-    expect([r.queries, inAct, sweeps]).toEqual([46, 12, [47, 47, 28]]);
+    // Plan 14a Task 10 (ruling T10-R5, run of 2026-11-27): the end of the agent trees runs with
+    // no `oauth` too, so the act sends 47 and ends 11, and the last sweep sends 30.
+    // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users
+    // sends 2 idle queries in the last sweep: 32. A sweep of 47 has no room for its 6 calls.
+    expect([r.queries, inAct, sweeps]).toEqual([47, 11, [47, 47, 32]]);
     expect(Math.max(r.queries, ...sweeps)).toBeLessThanOrEqual(50);
   });
 
@@ -690,11 +707,23 @@ async function familyMarks(): Promise<number> {
  * refresh families, on the binding, 2026-10-22: the queries of the act, the
  * sessions it ended, the families it ended with their marks, and the queries
  * of each sweep (ruling 55 of plan 12d).
+ *
+ * Plan 14a Task 13 fix round 1 (run of 2026-11-27, 20:20, load 6.5): the agent grant step
+ * reads by `expiresAt`, 1 query in an idle sweep. It starts only while its 3 queries fit, so a
+ * sweep of 48 queries or more sends none. Then: 0: [50, 31, 0, [37]], 7: [50, 17, 7, [48, 24]],
+ * 20: [50, 1, 15, [48, 49]].
+ *
+ * Plan 14a Task 10 (run of 2026-11-27): the end of the agent trees takes 3 queries of the
+ * act, 2 in the transaction (the undo read and the update) and 1 after the commit. So the
+ * page ends 3 sessions fewer, or 2 families fewer, and the sweep does the rest.
+ *
+ * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
+ * 2 idle queries in each sweep with room for its 6 calls. A sweep of 48 or 50 has no room.
  */
 const BAN_FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [50, 31, 0, [36]],
-  7: [50, 17, 7, [48, 23]],
-  20: [50, 1, 15, [48, 49]],
+  0: [50, 28, 0, [42]],
+  7: [50, 14, 7, [48, 29]],
+  20: [50, 2, 13, [48, 50, 26]],
 };
 
 describe("the OAuth families of a ban on D1 (ruling 55 of plan 12d)", () => {

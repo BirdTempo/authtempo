@@ -1744,6 +1744,10 @@ export async function runReset(
   // The claim retries, apart from the unique-key retry (CLAIM_RUNS).
   let lost = 0;
   for (let attempt = 0; reset === null; attempt++) {
+    // The tree ends of a failed attempt rolled back with it, so only the last attempt
+    // counts in `agents.end` (review M1 of plan 14a Task 10). The family scopes stay: a
+    // second read of a scope ends no family twice.
+    families.trees.length = 0;
     try {
       reset = await hookGuard(() =>
         applyReset(config, input, proof, consume, hash, now, ended, trust, made, verify, families),
@@ -2023,7 +2027,7 @@ function applyReset(
     // The OAuth refresh tokens and codes end with the sessions: a reset after a
     // compromise must cut off every agent too. The consents stay, so the
     // person signs each client in again with no new consent (plan 9g final fix wave).
-    await deleteOAuthTokens(tx, user.id, families);
+    await deleteOAuthTokens(tx, config, user.id, families);
     // The other links and codes for this address. A person who reads the
     // mailbox later must not set a password with a second proof (plan 9e).
     await tx.delete("verification", [
@@ -2211,6 +2215,7 @@ export async function changePassword(
       // in a reset (plan 9f).
       endedCount = await endOtherAccess(
         tx,
+        config,
         user.id,
         session.id,
         ended ?? null,
