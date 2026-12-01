@@ -2,11 +2,16 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { checkFacts } from "../scripts/check-facts.ts";
+import { CLERK_PRODUCT, checkFacts, type FactRow } from "../scripts/check-facts.ts";
 import { checkSentences } from "../scripts/check-sentences.ts";
 import { checkTerms } from "../scripts/check-terms.ts";
-import { COMPARE_PROSE_PATH, compareProsePage } from "../scripts/lib/compare-prose.ts";
-import { docsPages } from "../scripts/lib/load.ts";
+import {
+  CLERK_PROSE_PATH,
+  COMPARE_PROSE_PATH,
+  clerkProsePage,
+  compareProsePage,
+} from "../scripts/lib/compare-prose.ts";
+import { docsPages, sitePages } from "../scripts/lib/load.ts";
 import { REPO } from "../scripts/lib/paths.ts";
 import { prosePages } from "../scripts/lib/prose.ts";
 import { trackedFiles } from "../scripts/lib/tracked.ts";
@@ -17,6 +22,15 @@ import {
   type CompareRow,
   type HostedModel,
 } from "../src/data/compare.ts";
+import {
+  CLERK_DOCS,
+  CLERK_DOCS_BASE,
+  CLERK_HEADINGS,
+  CLERK_PAGE,
+  CLERK_READ,
+  CLERK_ROWS,
+  CLERK_SIDES,
+} from "../src/data/compare-clerk.ts";
 
 /** The build day of every test (plan 11b Task 6). */
 const TODAY = new Date("2026-10-14");
@@ -511,5 +525,241 @@ describe("the sides of /compare/ (rulings 25 and 26 of the plan 11b lane)", () =
         id,
         cites: true,
       });
+  });
+});
+
+// /compare/clerk/: the same check with the rows, the sides, and the public sources of another product.
+describe("checkFacts for /compare/clerk/", () => {
+  const LOCKOUT = `${CLERK_DOCS_BASE}guides/protect/user-lockout`;
+  const TELEMETRY = `${CLERK_DOCS_BASE}guides/how-clerk-works/security/clerk-telemetry`;
+  const STATED = "We read each Clerk cell on 2026-10-14";
+  /** One row of each side of the page. */
+  const clerkRows = (): FactRow[] => [
+    {
+      id: "users",
+      side: "model",
+      source: `${LOCKOUT}; docs/superpowers/plans/x.md`,
+      read: "2026-10-14",
+    },
+    { id: "telemetry", side: "authtempo", source: TELEMETRY, read: "2026-10-14" },
+    { id: "phone", side: "parity", source: LOCKOUT, read: "2026-10-14" },
+    { id: "lockout", side: "clerk", source: LOCKOUT, read: "2026-10-14" },
+  ];
+  const IDS = ["clk-users", "clk-telemetry", "clk-phone", "clk-lockout"];
+  const clerkPage = (ids: readonly string[] = IDS, stated = STATED) =>
+    `<main id="main"><p>${stated}, in the Clerk docs.</p><table>${ids.map((id) => tr(id, "2026-10-14")).join("")}</table></main>`;
+  const runClerk = (over: Partial<{ rows: FactRow[]; built: string; states: string[] }> = {}) =>
+    checkFacts({
+      rows: over.rows ?? clerkRows(),
+      built: over.built ?? clerkPage(),
+      files: FILES,
+      tracked: { files: TRACKED },
+      today: TODAY,
+      product: CLERK_PRODUCT,
+      states: over.states ?? [STATED],
+    });
+
+  it("passes a page with no table of models, and holds no count of models", () => {
+    const r = runClerk();
+    expect(r.failures).toEqual([]);
+    expect(r.counts).toEqual({ rows: 4, models: 0, oldest_days: 0, tracked: 2 });
+  });
+
+  it("takes a docs page of CLERK_DOCS only, and no source of another product", () => {
+    const withSource = (source: string) =>
+      runClerk({ rows: clerkRows().map((x) => (x.id === "phone" ? { ...x, source } : x)) })
+        .failures;
+    for (const source of [
+      // A path that the read did not fetch, as a typo of a real page.
+      `${CLERK_DOCS_BASE}guides/protect/user-lockouts`,
+      // Another host that starts with the name.
+      "https://clerk.com.evil.example/docs/guides/protect/user-lockout",
+      // The marketing site of Clerk is not the docs.
+      "https://clerk.com/pricing",
+      // A public source of /compare/ is not a public source of this page.
+      "https://better-auth.com/docs/plugins/magic-link",
+    ])
+      expect([source, withSource(source)]).toEqual([
+        source,
+        [`clk-phone names "${source}", which is not public and not a tracked file`],
+      ]);
+    // A Clerk docs page is not a public source of /compare/.
+    const cmp = rows().map((x) => (x.id === "b5" ? { ...x, source: LOCKOUT } : x));
+    expect(run({ rows: cmp }).failures).toEqual([
+      `cmp-b5 names "${LOCKOUT}", which is not public and not a tracked file`,
+    ]);
+  });
+
+  it("fails a side with no row, and a side that the page does not show", () => {
+    const three = clerkRows().filter((x) => x.side !== "model");
+    expect(runClerk({ rows: three, built: clerkPage(IDS.slice(1)) }).failures).toEqual([
+      'no row has the side "model"',
+    ]);
+    // A row with a side of /compare/ would be on no table of this page.
+    const other = clerkRows().map((x) => (x.id === "phone" ? { ...x, side: "better-auth" } : x));
+    expect(runClerk({ rows: other }).failures).toEqual([
+      'no row has the side "parity"',
+      'clk-phone has the side "better-auth", which the page does not show',
+    ]);
+  });
+
+  it("reads the ids of its own prefix, and fails a model row on a page with no models", () => {
+    expect(runClerk({ built: clerkPage(IDS.slice(1)) }).failures).toEqual([
+      "the page has no clk-users",
+    ]);
+    expect(runClerk({ built: clerkPage([...IDS, "clk-z9", "host-clerk"]) }).failures).toEqual([
+      "the page has clk-z9, and no row names it",
+      "the page has host-clerk, and no row names it",
+    ]);
+  });
+
+  it("fails a page that does not state the day of the read", () => {
+    for (const stated of ["We read each Clerk cell on 2026-10-13", "We read each cell"])
+      expect(runClerk({ built: clerkPage(IDS, stated) }).failures).toEqual([
+        `the page does not state "${STATED}"`,
+      ]);
+  });
+
+  it("fails an old row, a price, and zero rows as /compare/ does", () => {
+    const old = clerkRows().map((x) => (x.id === "phone" ? { ...x, read: "2026-04-16" } : x));
+    const built = clerkPage().replace(tr("clk-phone", "2026-10-14"), tr("clk-phone", "2026-04-16"));
+    expect(runClerk({ rows: old, built }).failures).toEqual([
+      "clk-phone was read 181 days ago; the limit is 180",
+    ]);
+    expect(
+      runClerk({ built: clerkPage().replace("<td>Cell</td>", "<td>$25 a month</td>") }).failures,
+    ).toEqual(['the page names a price: "$25"']);
+    expect(runClerk({ rows: [], built: clerkPage([]) }).failures).toEqual([
+      'no row has the side "model"',
+      'no row has the side "authtempo"',
+      'no row has the side "parity"',
+      'no row has the side "clerk"',
+      "read 0 rows",
+    ]);
+  });
+});
+
+describe("the rows of /compare/clerk/", () => {
+  it("reads each row on the day of the read, and the entry states that day", () => {
+    expect(CLERK_READ).toBe("2026-11-30");
+    for (const r of CLERK_ROWS)
+      expect({ id: r.id, read: r.read }).toEqual({ id: r.id, read: CLERK_READ });
+    expect(CLERK_PAGE.stated).toBe(`We read each Clerk cell on ${CLERK_READ}`);
+    const entry = sitePages().find((p) => p.path.endsWith("compare-clerk.md"))?.source ?? "";
+    expect(entry).toContain(`${CLERK_PAGE.stated},`);
+  });
+
+  it("names a docs page of Clerk on each row, and each page of CLERK_DOCS on a row", () => {
+    const named = new Set<string>();
+    for (const r of CLERK_ROWS) {
+      const docs = r.source.split("; ").filter((part) => part.startsWith(CLERK_DOCS_BASE));
+      expect({ id: r.id, docs: docs.length > 0 }).toEqual({ id: r.id, docs: true });
+      for (const part of docs) named.add(part.slice(CLERK_DOCS_BASE.length));
+    }
+    // A page that no row names is a page that the next read fetches for nothing.
+    expect([...named].sort()).toEqual([...CLERK_DOCS].sort());
+    expect(new Set(CLERK_DOCS).size).toBe(CLERK_DOCS.length);
+  });
+
+  it("puts each row on its side, with one heading a side", () => {
+    const of = (side: string) => CLERK_ROWS.filter((r) => r.side === side).map((r) => r.id);
+    expect(CLERK_SIDES).toEqual(["model", "authtempo", "parity", "clerk"]);
+    expect(Object.keys(CLERK_HEADINGS)).toEqual([...CLERK_SIDES]);
+    expect(of("model")).toEqual([
+      "users",
+      "sign-in",
+      "maintenance",
+      "server-calls",
+      "export",
+      "cookie",
+      "magic-link",
+      "events",
+      "logs",
+      "agents",
+      "preview",
+      // No telemetry is a choice of design, not a feature that Clerk lacks.
+      "telemetry",
+    ]);
+    // The strict rule of /compare/: authtempo has each part of the Clerk cell, and more.
+    // On both rows a page of Clerk states the limit.
+    expect(of("authtempo")).toEqual(["passkeys", "grants"]);
+    expect(of("parity")).toEqual([
+      "email-codes",
+      "phone",
+      "username",
+      "one-tap",
+      "multi-session",
+      "last-method",
+      "session-lifetime",
+      "fresh",
+      "self-service",
+      "enumeration",
+      "oauth-clients",
+      "introspection",
+      "metadata",
+      "oidc",
+      "mcp",
+      "api-tokens",
+      "workers",
+      "disclosure",
+      "openapi",
+    ]);
+    // Each row where Clerk keeps a part, also when authtempo has a part that Clerk lacks.
+    expect(of("clerk")).toEqual([
+      "ui",
+      "delivery",
+      "social",
+      "web3",
+      "second-factor",
+      "lockout",
+      "breach",
+      "sign-up",
+      "organizations",
+      "sso",
+      "scim",
+      "admin",
+      "billing",
+      "sdks",
+      // The review of 2026-11-30 moved these four rows here. Clerk keeps a part on each one.
+      "provider-tokens",
+      "captcha",
+      "pkce",
+      "import",
+    ]);
+  });
+
+  // A Clerk cell states what a docs page states. Only the row of the grants says that Clerk lacks a part.
+  it("says that Clerk lacks a part on the row of the grants only", () => {
+    const lacks = /\b(?:no|not|never|without|lacks?)\b/i;
+    const denying = CLERK_ROWS.filter((r) => lacks.test(r.clerk)).map((r) => r.id);
+    // cookie: the docs say that __session is not HttpOnly. captcha: the docs say "never challenges a sign-in".
+    // api-tokens: "no expiry by default" is a quote of the docs. enumeration: "no answer" is the strict setting.
+    // pkce: "no PKCE" is the request that the setting refuses.
+    expect(denying).toEqual(["cookie", "grants", "enumeration", "api-tokens", "captcha", "pkce"]);
+    expect(CLERK_ROWS.find((r) => r.id === "grants")?.clerk).toContain(
+      "The docs say that Clerk does not yet",
+    );
+  });
+
+  it("joins prosePages(), so check-terms and check-sentences read each cell", () => {
+    expect(prosePages().map((p) => p.path)).toContain(CLERK_PROSE_PATH);
+    const body = clerkProsePage().source.split("\n---\n")[1] ?? "";
+    const paragraphs = body.split("\n\n").map((p) => p.trim());
+    for (const r of CLERK_ROWS)
+      for (const text of [r.topic, r.authtempo, r.clerk])
+        expect({ text, found: paragraphs.includes(text) }).toEqual({ text, found: true });
+    const long = Array.from({ length: 26 }, () => "word").join(" ");
+    const bad = clerkProsePage([
+      {
+        ...(CLERK_ROWS[0] as (typeof CLERK_ROWS)[number]),
+        authtempo: "A login link.",
+        clerk: `${long}.`,
+      },
+    ]);
+    const ofClerk = (failures: string[]) => failures.filter((f) => f.startsWith(CLERK_PROSE_PATH));
+    expect(ofClerk(checkTerms([...docsPages(), bad]).failures)).toEqual([
+      `${CLERK_PROSE_PATH}:12: "login" is forbidden; write "sign in"`,
+    ]);
+    expect(ofClerk(checkSentences([bad]).failures)).toHaveLength(1);
   });
 });

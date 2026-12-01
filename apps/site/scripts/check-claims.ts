@@ -15,7 +15,14 @@ export const ALLOWED_PHRASES: readonly string[] = [
   "an app that moves from Better Auth",
 ];
 
-/** A claim about a customer of authtempo: no page outside /compare/ holds one. */
+/**
+ * The fact pages, by built file: /compare/ and /compare/clerk/. They name
+ * other products by design, and check-facts holds each of their rows. This
+ * rule reads each other root page.
+ */
+export const FACT_PAGES: readonly string[] = ["compare/index.html", "compare/clerk/index.html"];
+
+/** A claim about a customer of authtempo: no page outside the fact pages holds one. */
 const CLAIM = /\b(?:customers?|trusted by|used by|testimonials?|case stud(?:y|ies))\b/i;
 /** An element that holds a quote or an image, as a logo of another company. */
 const QUOTE_OR_IMAGE = /<(blockquote|q|img|picture|figure)\b/i;

@@ -1,0 +1,48 @@
+---
+// biome-ignore-all lint/correctness/noUnusedImports: the template uses each import, and Biome 2.5.15 reads the frontmatter only
+// biome-ignore-all lint/correctness/noUnusedVariables: the template uses each const, and Biome 2.5.15 reads the frontmatter only
+// /compare/clerk/: authtempo beside Clerk, by the rules of /compare/ (spec 24
+// item 2, owner decision 3). The prose is the entry compare-clerk.md. Each
+// row comes from src/data/compare-clerk.ts with its source and its read
+// date, and check-facts holds each row id and each date of this page. The
+// page shows no price and no logo of another product. It is its own page
+// because /compare/ is near the weight limit of a root page.
+import { getEntry } from "astro:content";
+import FactTable from "../../components/FactTable.astro";
+import PageHero from "../../components/PageHero.astro";
+import { COMPARE_PAGE } from "../../data/compare.ts";
+import { CLERK_HEADINGS, CLERK_PAGE, CLERK_ROWS, CLERK_SIDES } from "../../data/compare-clerk.ts";
+import { entryParts, sectionOf } from "../../data/entry.ts";
+import { renderMarkdown } from "../../data/markdown.ts";
+import Site from "../../layouts/Site.astro";
+
+const entry = await getEntry("site", "compare-clerk");
+if (entry === undefined)
+  throw new Error("compare/clerk.astro: src/content/site/compare-clerk.md is missing");
+const parts = entryParts(entry.body ?? "");
+const where = "src/content/site/compare-clerk.md";
+// One table per side, in the order of CLERK_SIDES, under the heading of its entry section.
+const groups = CLERK_SIDES.map((side) => ({
+  markdown: sectionOf(parts, CLERK_HEADINGS[side], where),
+  rows: CLERK_ROWS.filter((r) => r.side === side),
+}));
+// The age sentence closes the first paragraph, as on /compare/.
+const [introFirst = "", ...introRest] = parts.intro.split(/\n\s*\n/);
+const P = COMPARE_PAGE;
+---
+<Site title={entry.data.title} description={entry.data.description} path={entry.data.page}>
+  <PageHero title={entry.data.title}><Fragment set:html={await renderMarkdown(parts.lede)} /></PageHero>
+  <div class="cmp prose">
+    <Fragment set:html={await renderMarkdown(`${introFirst} ${P.age}`)} />
+    <Fragment set:html={await renderMarkdown(introRest.join("\n\n"))} />
+  </div>
+  {groups.map(async (g) => (
+    <section class="cmp">
+      <div class="prose"><Fragment set:html={await renderMarkdown(g.markdown)} /></div>
+      <FactTable
+        labels={{ topic: P.topic, authtempo: P.authtempo, other: CLERK_PAGE.clerk, read: P.read }}
+        rows={g.rows.map((r) => ({ ...r, id: `clk-${r.id}`, other: r.clerk }))}
+      />
+    </section>
+  ))}
+</Site>

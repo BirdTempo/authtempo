@@ -5,8 +5,10 @@
 // brand spec 10. The prose is the entry compare.md. Each row comes from
 // src/data/compare.ts with its source and its read date, and check-facts
 // holds each row id and each date of this page. The page shows no price and
-// no logo of another product.
+// no logo of another product. FactTable holds the table of a side and the
+// style of both tables, and /compare/clerk/ uses it too.
 import { getEntry } from "astro:content";
+import FactTable from "../components/FactTable.astro";
 import PageHero from "../components/PageHero.astro";
 import { COMPARE_PAGE, COMPARE_ROWS, type CompareSide, HOSTED_MODELS } from "../data/compare.ts";
 import { entryParts, sectionOf } from "../data/entry.ts";
@@ -41,24 +43,10 @@ const P = COMPARE_PAGE;
   {groups.map(async (g) => (
     <section class="cmp">
       <div class="prose"><Fragment set:html={await renderMarkdown(g.markdown)} /></div>
-      <table class="facts" role="table">
-        <thead role="rowgroup">
-          <tr role="row"><th scope="col" role="columnheader">{P.topic}</th><th scope="col" role="columnheader">{P.authtempo}</th><th scope="col" role="columnheader">{P.betterAuth}</th><th scope="col" role="columnheader">{P.read}</th></tr>
-        </thead>
-        <tbody role="rowgroup">
-          {g.rows.map((r) => (
-            <tr
-              id={`cmp-${r.id}`}
-              role="row"
-            >
-              <th scope="row" role="rowheader">{r.topic}</th>
-              <td role="cell" data-label={P.authtempo}>{r.authtempo}</td>
-              <td role="cell" data-label={P.betterAuth}>{r.betterAuth}</td>
-              <td role="cell" class="read">{P.read} {r.read}<span class="source">{r.source}</span></td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <FactTable
+        labels={{ topic: P.topic, authtempo: P.authtempo, other: P.betterAuth, read: P.read }}
+        rows={g.rows.map((r) => ({ ...r, id: `cmp-${r.id}`, other: r.betterAuth }))}
+      />
     </section>
   ))}
   <section class="cmp">
@@ -84,37 +72,3 @@ const P = COMPARE_PAGE;
     </table>
   </section>
 </Site>
-<style is:global>
-  /*
-   * Global, with each selector under the class cmp of each top block. A
-   * scoped style puts a class on each cell, and those classes take about a
-   * fifth of the page weight that check-weight holds.
-   */
-  .cmp.prose, .cmp .prose { max-width: var(--at-measure); }
-  section.cmp { margin-bottom: calc(var(--at-rhythm) * 2); }
-  .cmp.prose p, .cmp .prose p { margin: 0 0 var(--at-rhythm); }
-  .cmp .prose h2 { margin: calc(var(--at-rhythm) * 2) 0 var(--at-rhythm); font-size: var(--at-text-h2); line-height: var(--at-leading-h2); letter-spacing: var(--at-tracking-h2); font-weight: 600; }
-  /* The hairline rules of brand spec 6. A long name or path breaks, so no cell widens the page. */
-  .cmp table { width: 100%; border-collapse: collapse; }
-  .cmp th, .cmp td { padding: var(--at-unit) calc(var(--at-unit) * 2) var(--at-unit) 0; border-bottom: 1px solid var(--at-line); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
-  .cmp thead th { color: var(--at-mute); font-size: var(--at-text-small); font-weight: 500; }
-  .cmp tbody th { font-weight: 600; }
-  .cmp .read { color: var(--at-mute); font-size: var(--at-text-small); white-space: nowrap; }
-  .cmp .source { display: block; white-space: normal; overflow-wrap: anywhere; font-family: var(--at-font-mono); }
-  .cmp code { font-family: var(--at-font-mono); font-size: var(--at-text-small); }
-  .cmp .facts:not(.hosted) tbody th { width: 18%; }
-  /*
-   * Below 48rem a row is a block: the topic, then each cell with its label,
-   * so a cell keeps the width of the phone. The header row stays for a
-   * screen reader only, and the roles keep the table semantics.
-   */
-  @media (max-width: 47.99rem) {
-    .cmp thead tr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-    .cmp table, .cmp tbody, .cmp tr, .cmp th, .cmp td { display: block; }
-    .cmp tr { padding-block: var(--at-unit); border-bottom: 1px solid var(--at-line); }
-    .cmp th, .cmp td { border-bottom: 0; padding: calc(var(--at-unit) / 2) 0; }
-    .cmp .facts:not(.hosted) tbody th { width: auto; }
-    .cmp td[data-label]::before { content: attr(data-label); display: block; color: var(--at-mute); font-size: var(--at-text-small); font-weight: 500; }
-    .cmp .read { white-space: normal; }
-  }
-</style>

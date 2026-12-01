@@ -1,11 +1,11 @@
 import { BETTER_AUTH_DOCS } from "../src/data/better-auth-docs.ts";
 import {
   BETTER_AUTH_DOCS_BASE,
-  type CompareRow,
   type CompareSide,
   FACT_MAX_DAYS,
   type HostedModel,
 } from "../src/data/compare.ts";
+import { CLERK_DOCS, CLERK_DOCS_BASE, CLERK_SIDES } from "../src/data/compare-clerk.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
 const DAY_MS = 86_400_000;
@@ -63,6 +63,41 @@ function isPublic(part: string): boolean {
   return PUBLIC_SOURCE.test(part);
 }
 
+/** One row of a fact table: the parts that this check reads. */
+export interface FactRow {
+  id: string;
+  side: string;
+  source: string;
+  read: string;
+}
+
+/**
+ * The other product of a fact page. `prefix` starts the id of each row on
+ * the page: `cmp` gives `cmp-<id>`. Each side of `sides` needs one row at
+ * least. `isPublic` is true for a public source part of that product.
+ */
+export interface FactProduct {
+  prefix: string;
+  sides: readonly string[];
+  isPublic: (part: string) => boolean;
+}
+
+/** /compare/: the rows of Better Auth. It is the default product. */
+export const BETTER_AUTH_PRODUCT: FactProduct = { prefix: "cmp", sides: SIDES, isPublic };
+
+const CLERK_PAGES = new Set<string>(CLERK_DOCS);
+/**
+ * /compare/clerk/: the rows of Clerk. A public source is a docs page of
+ * CLERK_DOCS, the list of the pages that the read fetched. So a path that the
+ * read did not fetch, or a path with a wrong letter, fails.
+ */
+export const CLERK_PRODUCT: FactProduct = {
+  prefix: "clk",
+  sides: CLERK_SIDES,
+  isPublic: (part) =>
+    part.startsWith(CLERK_DOCS_BASE) && CLERK_PAGES.has(part.slice(CLERK_DOCS_BASE.length)),
+};
+
 /** The text of an HTML part: each tag is a space, and each currency entity is its sign. */
 export function textOfHtml(html: string): string {
   return html.replace(/<[^>]*>/g, " ").replace(/&#?\w+;/g, (e) => ENTITIES[e.toLowerCase()] ?? e);
@@ -103,11 +138,16 @@ function rowHtml(built: string, id: string): string {
  * 6. With `betterAuth`, each npm source names that version, and the page
  *    states the version and the day of its read. So a cell that was read in
  *    an older package cannot stay beside the new version on the page.
+ * 7. With `product`, the row ids, the sides, and the public sources are those
+ *    of that product. With no `models`, the page has no table of models: a
+ *    `host-` id on it fails, and the rules of the models do not run.
+ * 8. The page states each text of `states`. So the day of a read in the
+ *    prose of the page cannot differ from the day in the data.
  */
 export function checkFacts(input: {
-  rows: readonly CompareRow[];
-  models: readonly HostedModel[];
-  providers: readonly string[];
+  rows: readonly FactRow[];
+  models?: readonly HostedModel[];
+  providers?: readonly string[];
   built: string;
   files: ReadonlySet<string>;
   /** The files that git tracks, or the error of git ls-files (lib/tracked.ts). */
@@ -115,10 +155,16 @@ export function checkFacts(input: {
   today: Date;
   /** BETTER_AUTH_VERSION and BETTER_AUTH_READ of the data file. */
   betterAuth?: { version: string; read: string };
+  /** The other product of the page. The default is BETTER_AUTH_PRODUCT. */
+  product?: FactProduct;
+  /** Each text that the main element of the page must state. */
+  states?: readonly string[];
 }): CheckReport {
+  const product = input.product ?? BETTER_AUTH_PRODUCT;
+  const models = input.models ?? [];
   const r: CheckReport = {
     name: "check-facts",
-    counts: { rows: input.rows.length, models: input.models.length, oldest_days: 0 },
+    counts: { rows: input.rows.length, models: models.length, oldest_days: 0 },
     failures: [],
   };
   const tracked = "files" in input.tracked ? input.tracked.files : new Set<string>();
@@ -128,8 +174,8 @@ export function checkFacts(input: {
   const today = Math.floor(input.today.getTime() / DAY_MS);
   const todayIso = new Date(today * DAY_MS).toISOString().slice(0, 10);
   const facts = [
-    ...input.rows.map((x) => ({ id: `cmp-${x.id}`, source: x.source, read: x.read })),
-    ...input.models.map((m) => ({ id: `host-${m.provider}`, source: m.source, read: m.read })),
+    ...input.rows.map((x) => ({ id: `${product.prefix}-${x.id}`, source: x.source, read: x.read })),
+    ...models.map((m) => ({ id: `host-${m.provider}`, source: m.source, read: m.read })),
   ];
   const seen = new Map<string, number>();
   for (const f of facts) seen.set(f.id, (seen.get(f.id) ?? 0) + 1);
@@ -138,7 +184,7 @@ export function checkFacts(input: {
     if (f.source.trim() === "") r.failures.push(`${f.id} names no source`);
     else
       for (const part of f.source.split("; "))
-        if (!isPublic(part) && !tracked.has(part) && !("error" in input.tracked))
+        if (!product.isPublic(part) && !tracked.has(part) && !("error" in input.tracked))
           r.failures.push(`${f.id} names "${part}", which is not public and not a tracked file`);
     if (input.betterAuth !== undefined)
       for (const part of f.source.split("; ")) {
@@ -159,12 +205,17 @@ export function checkFacts(input: {
     if (age < 0) r.failures.push(`${f.id} was read on ${f.read}, after the build day ${todayIso}`);
     r.counts.oldest_days = Math.max(r.counts.oldest_days ?? 0, age);
   }
-  for (const side of SIDES)
+  for (const side of product.sides)
     if (!input.rows.some((x) => x.side === side)) r.failures.push(`no row has the side "${side}"`);
+  for (const x of input.rows)
+    if (!product.sides.includes(x.side))
+      r.failures.push(
+        `${product.prefix}-${x.id} has the side "${x.side}", which the page does not show`,
+      );
 
-  const providers = new Set(input.providers);
+  const providers = new Set(input.providers ?? []);
   const imported = new Set<string>();
-  for (const m of input.models) {
+  for (const m of models) {
     if (m.importer !== null) {
       const name = /^authtempo import (\S+)$/.exec(m.importer)?.[1] ?? "";
       if (!providers.has(name))
@@ -176,12 +227,12 @@ export function checkFacts(input: {
     if (!input.files.has(`${m.guide.replace(/^\//, "")}index.html`))
       r.failures.push(`host-${m.provider} links ${m.guide}, which is not a page of the build`);
   }
-  for (const p of input.providers)
+  for (const p of input.providers ?? [])
     if (!imported.has(p))
       r.failures.push(`${p} is a member of PROVIDERS, and no hosted row names its importer`);
 
   const onPage = new Map<string, number>();
-  for (const m of input.built.matchAll(/ id="((?:cmp|host)-[^"]*)"/g))
+  for (const m of input.built.matchAll(new RegExp(` id="((?:${product.prefix}|host)-[^"]*)"`, "g")))
     onPage.set(m[1] ?? "", (onPage.get(m[1] ?? "") ?? 0) + 1);
   for (const f of facts) {
     const n = onPage.get(f.id) ?? 0;
@@ -197,18 +248,16 @@ export function checkFacts(input: {
   if (main === undefined) r.failures.push('the page has no <main id="main"> element');
   const price = PRICE.exec(textOfHtml(main ?? ""));
   if (price !== null) r.failures.push(`the page names a price: "${price[0].trim()}"`);
+  const text = textOfHtml(main ?? "").replace(/\s+/g, " ");
   if (input.betterAuth !== undefined) {
     const stated = `version ${input.betterAuth.version} on ${input.betterAuth.read}`;
-    if (
-      !textOfHtml(main ?? "")
-        .replace(/\s+/g, " ")
-        .includes(stated)
-    )
+    if (!text.includes(stated))
       r.failures.push(`the page does not state "${stated}", the read of the Better Auth cells`);
   }
+  for (const stated of input.states ?? [])
+    if (!text.includes(stated)) r.failures.push(`the page does not state "${stated}"`);
   r.counts.tracked = tracked.size;
-  return requireCounts(
-    r,
-    "error" in input.tracked ? ["rows", "models"] : ["rows", "models", "tracked"],
-  );
+  // A page with no table of models reads none, so that count is not held.
+  const held = input.models === undefined ? ["rows"] : ["rows", "models"];
+  return requireCounts(r, "error" in input.tracked ? held : [...held, "tracked"]);
 }

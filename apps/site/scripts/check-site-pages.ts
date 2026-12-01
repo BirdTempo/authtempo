@@ -7,9 +7,10 @@ import { type CheckReport, requireCounts } from "./lib/report.ts";
  * Task 4 adds features.md, Task 5 adds pricing.md and security.md, Task 6
  * adds compare.md, and Task 12 adds demo.md. Each task that adds an entry
  * raises this number in the same commit, so a lost entry fails here. Task 13
- * holds it to the root pages that plan 11b lists.
+ * holds it to the root pages that plan 11b lists. The change of 2026-11-30
+ * adds compare-clerk.md, the entry of /compare/clerk/.
  */
-export const MINIMUM_ENTRIES = 5;
+export const MINIMUM_ENTRIES = 6;
 
 /**
  * The root pages that need no entry, by built file, each with its reason.
