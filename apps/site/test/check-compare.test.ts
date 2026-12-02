@@ -6,6 +6,7 @@ import { configKeyPaths } from "../scripts/lib/config-keys.ts";
 import { REPO } from "../scripts/lib/paths.ts";
 import { trackedFiles } from "../scripts/lib/tracked.ts";
 import { COMPARE_ROWS } from "../src/data/compare.ts";
+import { CLERK_ROWS } from "../src/data/compare-clerk.ts";
 
 /** The real code facts of this tree. */
 const code = {
@@ -191,7 +192,7 @@ describe("check-compare", () => {
   it("passes the rows of /compare/ on this tree, with every fact held", () => {
     const r = checkCompare({ rows: COMPARE_ROWS, ...code });
     expect(r.failures).toEqual([]);
-    expect(r.counts).toEqual({ rows: 74, facts: 31, held: 31 });
+    expect(r.counts).toEqual({ rows: 74, facts: 35, held: 31 });
     expect(CODE_FACTS.map((f) => f.name)).toEqual([
       "introspection",
       "the device grant",
@@ -224,6 +225,35 @@ describe("check-compare", () => {
       "the upgrade command",
       "SECURITY.md",
       "spans and metrics",
+      "Web3 sign-in",
+      "a waitlist",
+      "a lockout",
+      "billing",
+    ]);
+  });
+
+  // /compare/clerk/: the same rule reads its authtempo cells, and a failure names the row by its page id.
+  it("passes the rows of /compare/clerk/ on this tree, and names a row by its page id", () => {
+    const rows = CLERK_ROWS.map((x) => ({ ...x, prefix: "clk" }));
+    const r = checkCompare({ rows, ...code });
+    expect(r.failures).toEqual([]);
+    expect(r.counts.rows).toBe(CLERK_ROWS.length);
+    // The four denials of that page fail when the config gets the key of the feature.
+    const shipped = checkCompare({
+      rows,
+      ...code,
+      keys: [...code.keys, "web3", "waitlist", "lockout", "billing"],
+    });
+    expect(shipped.failures).toEqual([
+      "clk-web3 denies Web3 sign-in, and the config has the key web3",
+      "clk-sign-up denies a waitlist, and the config has the key waitlist",
+      "clk-lockout denies a lockout, and the config has the key lockout",
+      "clk-billing denies billing, and the config has the key billing",
+    ]);
+    // A row of that page that denies a shipped feature fails as a row of /compare/ does.
+    const denied = [{ id: "scim", prefix: "clk", topic: "SCIM 2.0", authtempo: "No SCIM." }];
+    expect(checkCompare({ rows: denied, ...code }).failures).toEqual([
+      "clk-scim denies SCIM, and ROUTES has the feature scim",
     ]);
   });
 

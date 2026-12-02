@@ -23,3 +23,5 @@ Each row below is a gap of authtempo. We show these rows too, because a page wit
 ## The hosted providers
 
 A hosted provider keeps your users in its database, and its servers run the sign-in. Auth.js is a library: the users stay in your database.
+
+Clerk also has a page of its own, with a row for each topic: [authtempo and Clerk](/compare/clerk/).

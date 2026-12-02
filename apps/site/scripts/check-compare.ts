@@ -118,6 +118,13 @@ export const CODE_FACTS: readonly CodeFact[] = [
     term: "spans|metrics",
     holds: { file: "packages/observe/src/otlp.ts" },
   },
+  // The denials of /compare/clerk/ (2026-11-30). No plan holds these features yet, so each hold
+  // is the config key that the feature would most probably take. A plan that ships one under
+  // another name moves the row and this hold in the same change.
+  { name: "Web3 sign-in", term: "Web3", holds: { key: "web3" } },
+  { name: "a waitlist", term: "waitlist", holds: { key: "waitlist" } },
+  { name: "a lockout", term: "lockout", holds: { key: "lockout" } },
+  { name: "billing", term: "billing", holds: { key: "billing" } },
 ];
 
 /** One route of ROUTES, as this check reads it. */
@@ -183,7 +190,8 @@ export function denies(topic: string, cell: string, term: string): boolean {
  * not read must not pass.
  */
 export function checkCompare(input: {
-  rows: readonly Pick<CompareRow, "id" | "topic" | "authtempo">[];
+  /** `prefix` starts the page id of a row of another fact page. The default is `cmp`, the prefix of /compare/. */
+  rows: readonly (Pick<CompareRow, "id" | "topic" | "authtempo"> & { prefix?: string })[];
   routes: readonly RouteFacts[];
   keys: readonly string[];
   /** The names of COMMANDS of @authtempo/cli. */
@@ -210,7 +218,7 @@ export function checkCompare(input: {
     r.counts.held = (r.counts.held ?? 0) + 1;
     for (const row of input.rows)
       if (denies(row.topic, row.authtempo, fact.term))
-        r.failures.push(`cmp-${row.id} denies ${fact.name}, and ${held}`);
+        r.failures.push(`${row.prefix ?? "cmp"}-${row.id} denies ${fact.name}, and ${held}`);
   }
   return requireCounts(r, ["rows", "facts"]);
 }

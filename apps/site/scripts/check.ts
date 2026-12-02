@@ -28,6 +28,7 @@ import {
   HOSTED_MODELS,
   otherNames,
 } from "../src/data/compare.ts";
+import { CLERK_PAGE, CLERK_ROWS } from "../src/data/compare-clerk.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
@@ -44,7 +45,7 @@ import {
 } from "../src/data/unpublished.ts";
 import { checkAgentIndex, sampleIncludes } from "./check-agent-index.ts";
 import { checkChangelog } from "./check-changelog.ts";
-import { checkClaims } from "./check-claims.ts";
+import { checkClaims, FACT_PAGES } from "./check-claims.ts";
 import { checkCli } from "./check-cli.ts";
 import { checkCompare } from "./check-compare.ts";
 import { checkConfig } from "./check-config.ts";
@@ -58,7 +59,7 @@ import { checkErrors } from "./check-errors.ts";
 import { checkEvents } from "./check-events.ts";
 import { checkExports, readExports } from "./check-exports.ts";
 import { checkExternal } from "./check-external.ts";
-import { checkFacts } from "./check-facts.ts";
+import { CLERK_PRODUCT, checkFacts } from "./check-facts.ts";
 import { checkFaq, FAQ_PAGE, migrationGuides } from "./check-faq.ts";
 import { checkFeatures } from "./check-features.ts";
 import { checkFeed } from "./check-feed.ts";
@@ -488,13 +489,13 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
   },
   // Plan 11b Task 6: each fact of /compare/ has a source, and a read date at most FACT_MAX_DAYS old.
   // `today` is the build time, so a fact grows old with no change of the tree.
-  // Spec 24 item 4 on each root page but /compare/ (final review m1 of plan
+  // Spec 24 item 4 on each root page but the fact pages (final review m1 of plan
   // 11b). The demo pages are not in the build: the demo prose test runs the same rule.
   {
     name: "check-claims",
     run: () =>
       checkClaims({
-        pages: new Map([...rootPages()].filter(([path]) => path !== "compare/index.html")),
+        pages: new Map([...rootPages()].filter(([path]) => !FACT_PAGES.includes(path))),
         names: otherNames(),
       }),
   },
@@ -513,13 +514,30 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         betterAuth: { version: BETTER_AUTH_VERSION, read: BETTER_AUTH_READ },
       }),
   },
+  // /compare/clerk/ by the same rules: its own rows, sides, and public sources, and no table of models.
+  {
+    name: "check-facts-clerk",
+    run: () => ({
+      ...checkFacts({
+        rows: CLERK_ROWS,
+        built: distPageOrEmpty("/compare/clerk/"),
+        files: distFiles(),
+        tracked: trackedFiles(REPO),
+        today: new Date(),
+        product: CLERK_PRODUCT,
+        states: [CLERK_PAGE.stated],
+      }),
+      name: "check-facts-clerk",
+    }),
+  },
   // Ruling 55 of plan 12e. An authtempo cell of /compare/ can deny a route, a
   // config key, a command, or a file. It fails while the code holds that fact.
   {
     name: "check-compare",
     run: () =>
       checkCompare({
-        rows: COMPARE_ROWS,
+        // The authtempo cells of both pages. A failure names a row of /compare/clerk/ by its page id.
+        rows: [...COMPARE_ROWS, ...CLERK_ROWS.map((x) => ({ ...x, prefix: CLERK_PRODUCT.prefix }))],
         routes: ROUTES,
         keys: configKeyPaths(),
         commands: Object.keys(COMMANDS),

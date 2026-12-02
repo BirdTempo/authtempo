@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { ALLOWED_PHRASES, checkClaims } from "../scripts/check-claims.ts";
+import { ALLOWED_PHRASES, checkClaims, FACT_PAGES } from "../scripts/check-claims.ts";
+import { SITE } from "../scripts/lib/paths.ts";
 import { otherNames } from "../src/data/compare.ts";
 
 /** One root page with `body` in its main element. */
@@ -26,6 +28,13 @@ describe("check-claims", () => {
       "WorkOS",
       "Auth.js",
     ]);
+  });
+
+  // The fact pages name other products by design. Each other root page stays under this rule.
+  it("leaves out the two fact pages only, and the runner filters by that list", () => {
+    expect(FACT_PAGES).toEqual(["compare/index.html", "compare/clerk/index.html"]);
+    const runner = readFileSync(`${SITE}scripts/check.ts`, "utf8");
+    expect(runner).toContain("rootPages()].filter(([path]) => !FACT_PAGES.includes(path))");
   });
 
   it("passes a page with no claim, and reads the main element only", () => {

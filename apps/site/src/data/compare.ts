@@ -165,8 +165,11 @@ const SOURCES: Readonly<Record<string, readonly string[]>> = {
   g10: [RELEASES],
   g11: [RELEASES],
   // The review did not read Better Auth for this row; the authtempo cell comes from this proof.
+  // The read of 2026-11-30 corrected the cell: the Postgres and MySQL Workers set nodejs_compat
+  // (reference/runtimes.md), so "Every Worker sets no_nodejs_compat" was false.
   g14: [
     "examples/worker/proof/bundle-no-node.mjs",
+    "apps/site/src/content/docs/docs/reference/runtimes.md",
     npm("@better-auth/core", "dist/async_hooks/index.mjs"),
   ],
 };
@@ -319,7 +322,7 @@ export const COMPARE_ROWS: readonly CompareRow[] = [
     "g14",
     "authtempo",
     "Workers with no Node compatibility",
-    "Every Worker sets no_nodejs_compat, and a bundle proof fails on any node: import.",
+    "Core imports no node: module. The D1 Worker sets no_nodejs_compat, and a bundle proof fails on any node: import.",
     "Loads AsyncLocalStorage from node:async_hooks. With none, it warns that some features may not work.",
   ),
   row(

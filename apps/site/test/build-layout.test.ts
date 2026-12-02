@@ -15,6 +15,7 @@ import { pageCss } from "../scripts/lib/html.ts";
 import { DIST, SITE } from "../scripts/lib/paths.ts";
 import { parseTokens } from "../scripts/lib/tokens.ts";
 import { COMPARE_ROWS } from "../src/data/compare.ts";
+import { CLERK_HEADINGS, CLERK_ROWS, CLERK_SIDES } from "../src/data/compare-clerk.ts";
 import { PLATFORM_COSTS } from "../src/data/costs.ts";
 import { demoEnd, ipv6Prefix } from "../src/data/demo.ts";
 import { FEATURES, featureOrder, PACKAGE_FEATURES } from "../src/data/features.ts";
@@ -123,6 +124,7 @@ describe("the build layout (plan 11a)", () => {
     expect(docsPages).toContain("docs/index.html");
     expect(html.filter((p) => !p.startsWith("docs/")).sort()).toEqual([
       "404.html",
+      "compare/clerk/index.html",
       "compare/index.html",
       "demo/index.html",
       "features/index.html",
@@ -758,6 +760,71 @@ describe("the compare page (plan 11b Task 6)", () => {
     expect(tags(main, "img")).toEqual([]);
     expect(tags(main, "svg")).toEqual([]);
     expect(tags(main, "picture")).toEqual([]);
+  });
+});
+
+describe("the Clerk compare page (/compare/clerk/)", () => {
+  const PAGE = "compare/clerk/index.html";
+
+  it("opens with the hero of brand spec 10", () => {
+    expectHero(PAGE, "authtempo and Clerk");
+  });
+
+  it("shows one table a side, in the order of CLERK_SIDES, and no table of models", () => {
+    const main = mainOf(PAGE);
+    const sections = main.split(/<h2\b[^>]*>/).slice(1);
+    expect(sections.map((s) => s.split("</h2>")[0])).toEqual(
+      CLERK_SIDES.map((side) => CLERK_HEADINGS[side]),
+    );
+    const ids = (s: string) => [...s.matchAll(/<tr\b[^>]* id="([^"]+)"/g)].map((m) => m[1]);
+    CLERK_SIDES.forEach((side, i) => {
+      const want = CLERK_ROWS.filter((r) => r.side === side).map((r) => `clk-${r.id}`);
+      expect({ side, ids: ids(sections[i] ?? "") }).toEqual({ side, ids: want });
+    });
+    expect(main).not.toContain(' id="host-');
+    expect(main).not.toContain(' id="cmp-');
+  });
+
+  it("names Clerk in the header of the third column of each table", () => {
+    const heads = [...mainOf(PAGE).matchAll(/<thead\b[\s\S]*?<\/thead>/g)].map((m) =>
+      [...m[0].matchAll(/<th\b[^>]*>([^<]*)<\/th>/g)].map((h) => h[1]),
+    );
+    expect(heads).toHaveLength(CLERK_SIDES.length);
+    for (const head of heads) expect(head).toEqual(["Topic", "authtempo", "Clerk", "Read"]);
+  });
+
+  it("states the source rule and the age limit in the first paragraph after the hero", () => {
+    const after = mainOf(PAGE).split('<div class="cmp prose">')[1] ?? "";
+    expect(textOf(after.split("</p>")[0] ?? "")).toBe(
+      "Each row names its source and the day we read it. A row older than 180 days fails our build, so this page cannot show an old fact.",
+    );
+  });
+
+  it("links the migration guide and /compare/, and /compare/ links this page", () => {
+    expect(mainOf(PAGE)).toMatch(/<a\b[^>]* href="\/docs\/migrate\/clerk\/"/);
+    expect(mainOf(PAGE)).toMatch(/<a\b[^>]* href="\/compare\/"/);
+    expect(mainOf("compare/index.html")).toMatch(/<a\b[^>]* href="\/compare\/clerk\/"/);
+  });
+
+  it("shows no image and no logo of another product (brand spec 10)", () => {
+    const main = mainOf(PAGE);
+    expect(tags(main, "img")).toEqual([]);
+    expect(tags(main, "svg")).toEqual([]);
+    expect(tags(main, "picture")).toEqual([]);
+  });
+
+  // FactTable holds the style of both pages. A page that lost it would show a table with no rules.
+  it("links the same table style as /compare/", () => {
+    const css = (path: string) =>
+      tags(page(path), "link")
+        .filter((t) => t.includes('rel="stylesheet"'))
+        .map((t) => / href="([^"]*)"/.exec(t)?.[1] ?? "");
+    const text = (path: string) =>
+      css(path)
+        .map((href) => readFileSync(`${DIST}${href.replace(/^\//, "")}`, "utf8"))
+        .join("") + page(path);
+    for (const path of [PAGE, "compare/index.html"])
+      expect({ path, rule: text(path).includes(".cmp .source{") }).toEqual({ path, rule: true });
   });
 });
 
