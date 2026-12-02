@@ -1,5 +1,23 @@
 # @authtempo/client
 
+## 0.3.0
+
+### Minor Changes
+
+- d05637e: `client.oauth.grants()` answers the agent trees of each grant in `agents`, with `agentsTruncated`. The answer holds at most 200 nodes in all, the newest. When the user has more, `agentsTruncated` is true on each grant. Each node is an `AgentGrantNodeJSON`, and each date of a node is an ISO string. `client.oauth.revoke` takes `{ clientId }` or `{ grantId }`, exactly one. `grantId` ends one agent grant of the person and each grant below it.
+  
+  Breaking: `OAuthGrantJSON` has two new required fields, `agents` and `agentsTruncated`. Code that builds an `OAuthGrantJSON` value, such as a test double, must add them.
+
+### Patch Changes
+
+- Updated dependencies [fd2cb6f]
+- Updated dependencies [7198cae]
+- Updated dependencies [655f2fc]
+- Updated dependencies [a9d839c]
+- Updated dependencies [412799f]
+- Updated dependencies [0098c6f]
+  - @authtempo/core@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes

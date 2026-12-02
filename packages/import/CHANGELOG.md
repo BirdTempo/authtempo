@@ -1,5 +1,23 @@
 # @authtempo/import
 
+## 0.3.0
+
+### Patch Changes
+
+- 3b3fb43: A new user record first reads the agent grants of its import id, 1 more query. When rows exist, 2 more queries delete the grants and their refresh rows. An account delete leaves the agent grants of the user to the sweep. A second run of the same export makes the same id again. So an old grant never returns with the new user. On D1 a new user record sends 14, 15, or 8 queries, was 13, 14, or 7.
+- Updated dependencies [7f8b440]
+- Updated dependencies [fd2cb6f]
+- Updated dependencies [1504884]
+- Updated dependencies [7198cae]
+- Updated dependencies [655f2fc]
+- Updated dependencies [a9d839c]
+- Updated dependencies [412799f]
+- Updated dependencies [0098c6f]
+  - @authtempo/adapter-d1@0.3.0
+  - @authtempo/core@0.3.0
+  - @authtempo/compat-better-auth@0.3.0
+  - @authtempo/legacy-hashes@0.3.0
+
 ## 0.2.0
 
 ### Patch Changes
