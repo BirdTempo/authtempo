@@ -552,7 +552,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="last_credential"><code>last_credential</code> 409</h3>
 
-- **Meaning:** The removal would leave the account with no way to sign in. A password counts only while a sign-in reaches it. That is by an address, by a username while `username` is on, or by a phone that signs in.
+- **Meaning:** The removal would leave the account with no way to sign in. A password counts only while a sign-in reaches it. That is by an address, by a username while `username` is on, or by a phone that signs in. A verified address counts only while the magic link or the email code is on.
 - **Do:** Add another way in first: a passkey, a provider, a verified address, a phone, or a password with one of those identifiers. Then remove this one.
 
 | Routes |

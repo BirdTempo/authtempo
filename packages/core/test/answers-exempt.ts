@@ -59,6 +59,10 @@ const NOT_FOUND_ANSWERED: readonly RouteKey[] = [
   "GET /.well-known/webauthn",
   "GET /handoff/start",
   "GET /jwks",
+  // Plan 16a Task 6: the three link routes with magicLink: false (magic-link-off.test.ts).
+  "GET /magic-link/verify",
+  "POST /magic-link/request",
+  "POST /magic-link/verify",
   "GET /oauth/device",
   "GET /oauth/grants",
   "GET /openapi.json",

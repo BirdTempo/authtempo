@@ -118,7 +118,7 @@ The routes are under `<basePath>/operator/`. [Routes](/docs/reference/routes/#op
 
 - It lets the app add the user to an organization before the first sign-in. A member add needs a verified address.
 - Core takes the address as proved. So no later proof resets the account, and the [claim rule](/docs/concepts/claim-rule/) never runs for it.
-- A wrong address gives the account to the owner of that address. That person can sign in by a magic link.
+- A wrong address gives the account to the owner of that address. That person can sign in by a mail, such as a magic link, an email code, or a password reset.
 - The audit row records the flag, so a later reader sees who stated it.
 - It needs an address. A user with a phone number only cannot have the flag.
 

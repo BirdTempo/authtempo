@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { AuthConfig, MailMessage } from "../src/config.js";
 import { createAuth } from "../src/create-auth.js";
 import { FEATURE_INFO } from "../src/openapi/features.js";
-import { randomBase64Url } from "../src/primitives/crypto.js";
+import { fromBase64Url, randomBase64Url } from "../src/primitives/crypto.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
+import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
 import {
   APP_ORIGIN,
   BASE_URL,
@@ -223,5 +224,54 @@ describe("magicLink: false (plan 16a)", () => {
     expect(rows.map((row) => row.expiresAt)).toEqual([
       new Date(clock.now().getTime() + 15 * 60_000),
     ]);
+  });
+});
+
+/**
+ * A user with a verified address and one passkey, made with the link on: a
+ * magic link sign-in, then a passkey registration through the routes. The
+ * app then turns the link off on the same storage. Answers the session
+ * cookie and the passkey id.
+ */
+async function linkUserWithPasskey(storage: ReturnType<typeof createMemoryAdapter>) {
+  const before = setup({ storage });
+  await before.auth.api.requestMagicLink({ email: "ada@example.com", ip: null });
+  const signedIn = await before.auth.api.verifyMagicLink({
+    token: tokenFromMail(before.mails[0]?.text ?? ""),
+    ip: null,
+    userAgent: null,
+  });
+  if (!signedIn.ok || !("token" in signedIn.value)) throw new Error("no link session");
+  const cookie = `__Host-tempo_session=${recordCredential(signedIn.value.token)}`;
+  const options = await before.auth.handle(post("/auth/passkey/register/options", {}, { cookie }));
+  const o = (await options.json()) as { challenge: string; user: { id: string } };
+  const soft = await SoftAuthenticator.create({ rpID: PASSKEY.rpID, origin: BASE_URL });
+  const response = await soft.register(o.challenge, fromBase64Url(o.user.id));
+  const made = await before.auth.handle(
+    post("/auth/passkey/register/verify", { response }, { cookie }),
+  );
+  expect(made.status).toBe(200);
+  const [passkey] = await storage.findMany("passkey", []);
+  if (!passkey) throw new Error("no passkey");
+  return { cookie, passkeyId: passkey.id };
+}
+
+describe("the last-credential guard with magicLink: false (plan 16a, ruling T6-R1)", () => {
+  it("T6-R1a: with the link and the email code off, the last passkey stays: 409 last_credential", async () => {
+    const storage = createMemoryAdapter();
+    const { cookie, passkeyId } = await linkUserWithPasskey(storage);
+    const { auth } = off({ storage, emailOtp: false });
+    const res = await auth.handle(post("/auth/passkeys/delete", { id: passkeyId }, { cookie }));
+    expect([res.status, await res.json()]).toEqual([409, { error: "last_credential" }]);
+    expect(await storage.findMany("passkey", [])).toHaveLength(1);
+  });
+
+  it("T6-R1b: with the link off and the email code on, the delete passes as today", async () => {
+    const storage = createMemoryAdapter();
+    const { cookie, passkeyId } = await linkUserWithPasskey(storage);
+    const { auth } = off({ storage });
+    const res = await auth.handle(post("/auth/passkeys/delete", { id: passkeyId }, { cookie }));
+    expect(res.status).toBe(200);
+    expect(await storage.findMany("passkey", [])).toHaveLength(0);
   });
 });

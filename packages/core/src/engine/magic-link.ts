@@ -51,8 +51,9 @@ export interface MagicLinkVerify {
 }
 
 /**
- * Always `ok` for a well-formed call, so a caller cannot learn whether an
- * address has an account. `rate_limited` is the one visible failure.
+ * With the link on, always `ok` for a well-formed call, so a caller cannot
+ * learn whether an address has an account. `rate_limited` is the one
+ * visible failure. With `magicLink: false` every call answers `not_found`.
  * On a host that sets no client ip, every caller shares one ip budget,
  * which fails closed.
  */

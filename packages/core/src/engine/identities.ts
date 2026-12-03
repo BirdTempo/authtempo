@@ -38,9 +38,10 @@ export interface Credentials {
   passkeys: number;
   identities: IdentityRow[];
   /**
-   * The address is proved, so a mailed proof signs in. The magic link has
-   * no off switch (`ROUTES` mounts it in every deployment), so the proved
-   * address alone decides. A later switch must change this one line.
+   * The address is proved, and a mailed proof signs in: the magic link is
+   * on, or the email code is on (`config.emailOtp` is not null). With
+   * `magicLink: false` and `emailOtp: false` a proved address is no way in
+   * (plan 16a).
    */
   mailbox: boolean;
   /**
@@ -75,9 +76,14 @@ export async function credentialsOf(
     passwordReached: password && named,
     passkeys,
     identities: identities.filter((i) => !isPendingProvider(i.provider)),
-    mailbox: hasAddress(user) && user.emailVerified,
+    mailbox: hasAddress(user) && user.emailVerified && mailedProofSignsIn(config),
     phone,
   };
+}
+
+/** True while a mail to the address signs in: the magic link or the email code (plan 16a). */
+function mailedProofSignsIn(config: ResolvedConfig): boolean {
+  return config.magicLink.enabled || config.emailOtp !== null;
 }
 
 /**
