@@ -1,5 +1,10 @@
 import type { ClientFailure } from "@authtempo/client";
-import { isPublicJwk, JWKS_RETIRED_MAX, type PublicJwk } from "@authtempo/core/credentials";
+import {
+  isPublicJwk,
+  JWKS_RETIRED_MAX,
+  type PublicJwk,
+  SIGNING_KEY_SET_MAX_BYTES,
+} from "@authtempo/core/credentials";
 import { cappedText, type FetchLike } from "./fetch.js";
 
 /** The key set lives this long when its answer names no max-age. Core sends 300. */
@@ -15,13 +20,16 @@ export const FAILED_READ_PAUSE_MS = 5000;
 /**
  * The caps of a key set read (Task 9 review M2).
  * Core's largest set is the signing key and `JWKS_RETIRED_MAX` retired keys: 101 keys today.
- * Measured on 2026-10-15 (memory adapter, Node 26.10.0, after 110 rotations):
- * - the implementer: EdDSA 101 keys 14,251 bytes; ES256 101 keys 18,998 bytes;
- * - the reviewer: ES256 101 keys 18,989 bytes.
- * Measured on 2026-10-19 the same way (plan 12e): RS256 101 keys 43,945 bytes, by the implementer and the reviewer.
- * The body cap of 64 KiB is about 1.49 times the largest of these, the RS256 set.
+ * Measured on 2026-12-04 (memory adapter, Node 26.10.0, after 110 rotations, one-minute load 5.4).
+ * The bytes of 101 keys:
+ * - EdDSA 14,251;
+ * - ES256 18,998;
+ * - RS256 43,945;
+ * - ML-DSA-44 185,648.
+ * The body cap of 256 KiB is about 1.41 times the largest of these, the ML-DSA-44 set.
+ * `test/jwks-caps.test.ts` holds each number. The cap has its one source in core (plan 17a, decision D5).
  */
-export const KEY_SET_MAX_BYTES = 65_536;
+export const KEY_SET_MAX_BYTES = SIGNING_KEY_SET_MAX_BYTES;
 /**
  * The most keys that a set may hold: core's own bound, from its one source.
  * A lower cap refuses a set that core can send, and every token then fails.
@@ -43,7 +51,8 @@ function maxAgeSeconds(cacheControl: string | null): number {
  * The key of one entry of the set, or null (plan 11d, Task 1 review).
  * `PublicJwk` is a compile-time type only, so the cache checks each fetched entry here.
  * The shape rule is `isPublicJwk` of core: OKP, Ed25519, and EdDSA; EC, P-256, and ES256;
- * or RSA of 2048 bits or more and RS256 (plan 12e). A private member fails the entry.
+ * RSA of 2048 bits or more and RS256 (plan 12e); or AKP and ML-DSA-44 (plan 17a).
+ * A private member fails the entry.
  * An entry may leave out `use`; when it has one, the value must be `sig`.
  * An entry may leave out `key_ops`; when it has one, the list must hold `verify`.
  * An entry that fails is dropped, so a token that names it answers null: a bad key fails closed.
@@ -58,11 +67,20 @@ export function publicKeyOf(entry: unknown): PublicJwk | null {
     return null;
   const k: unknown = { ...j, use: "sig" };
   if (!isPublicJwk(k)) return null;
-  if (k.kty === "OKP")
-    return { kty: "OKP", crv: k.crv, x: k.x, kid: k.kid, alg: k.alg, use: "sig" };
-  if (k.kty === "EC")
-    return { kty: "EC", crv: k.crv, x: k.x, y: k.y, kid: k.kid, alg: k.alg, use: "sig" };
-  return { kty: "RSA", n: k.n, e: k.e, kid: k.kid, alg: k.alg, use: "sig" };
+  switch (k.kty) {
+    case "OKP":
+      return { kty: "OKP", crv: k.crv, x: k.x, kid: k.kid, alg: k.alg, use: "sig" };
+    case "EC":
+      return { kty: "EC", crv: k.crv, x: k.x, y: k.y, kid: k.kid, alg: k.alg, use: "sig" };
+    case "RSA":
+      return { kty: "RSA", n: k.n, e: k.e, kid: k.kid, alg: k.alg, use: "sig" };
+    case "AKP":
+      return { kty: "AKP", alg: k.alg, pub: k.pub, kid: k.kid, use: "sig" };
+    default:
+      // A `kty` with no branch is a compile error here. It never becomes RSA.
+      k satisfies never;
+      return null;
+  }
 }
 
 /**

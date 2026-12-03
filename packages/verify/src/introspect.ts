@@ -1,6 +1,5 @@
 import type { ClientFailure } from "@authtempo/client";
 import { cappedText, type FetchLike } from "./fetch.js";
-import { KEY_SET_MAX_BYTES } from "./jwks.js";
 
 /**
  * Token introspection of RFC 7662 (plan 12e, read 2026-10-20). With
@@ -11,11 +10,12 @@ import { KEY_SET_MAX_BYTES } from "./jwks.js";
 
 /**
  * The longest introspection answer. An answer holds the claims of one
- * token, and that token rides in one request header. The cap of the key set
- * read, 64 KiB, is far above any header that a server takes. Core's answer
- * in the tests is under 1 KiB.
+ * token, and that token rides in one request header. The cap of 64 KiB is
+ * far above any header that a server takes. Core's answer in the tests is
+ * under 1 KiB. It is not the cap of the key set read: that cap grew for the
+ * ML-DSA-44 keys, and an answer here holds no key (plan 17a, decision D5).
  */
-export const INTROSPECT_MAX_BYTES = KEY_SET_MAX_BYTES;
+export const INTROSPECT_MAX_BYTES = 65_536;
 
 export interface IntrospectOptions {
   /** The id of a confidential client of the auth app with `introspect: true`. */
