@@ -84,14 +84,14 @@ The refused tokens end at most 60 minutes after the last old instance stops.
 
 If an old instance left a classical key, this read retires it. So no classical key retires after this read.
 
-If the app has an event sink, check this with the [`jwt.key_retire`](/docs/reference/events/) events. The last one with `why: "alg"` marks the end of the overlap. If a new one comes after this read, an old instance still runs. Stop it, and do these three steps again.
+If the app has an event sink, check this with the [`jwt.key_retire`](/docs/reference/events/) events. The last one with `why: "alg"` marks the last change of key. It does not prove that the overlap ended, because an idle old instance can still run. So the three steps above set the clock. If a new one comes after this read, an old instance still runs. Stop it, and do these three steps again.
 
 ### Go back to EdDSA
 
 1. Set `jwtMint.alg` to `"EdDSA"`, and deploy in one of the two ways above.
 2. For 60 minutes after the last ML-DSA-44 instance stops, change no version, runtime, or Workers flag.
 
-If you skip step 2, the ML-DSA-44 tokens that still live fail. Core makes a new EdDSA key, and it never signs with the old one again. The same tokens can fail as in the switch, for the same times. New tokens then have a classical signature again.
+If you skip step 2, the ML-DSA-44 tokens that still live fail only when your change removes ML-DSA-44 support. Examples are a return to 0.4.0 and a removed Workers flag. Core makes a new EdDSA key, and it never signs with the old one again. The same tokens can fail as in the switch, for the same times. New tokens then have a classical signature again.
 
 ### Older verifiers and many keys
 
