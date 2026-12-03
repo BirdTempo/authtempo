@@ -182,9 +182,12 @@ export function checkSupport(input: SupportInput): Report {
   for (const [i, row] of rows.entries()) {
     const older = rows[i - 1];
     if (older === undefined || seen.get(minorParts(row.minor).join(".")) !== 1) continue;
-    if (row.released <= older.released)
+    // The same day is allowed: 0.3.0 and 0.4.0 were both released on
+    // 2026-12-03 (owner decision 2026-12-03). An earlier day still fails,
+    // because it shows rows out of order (review L1).
+    if (row.released < older.released)
       failures.push(
-        `${row.minor} released ${row.released}, not after ${older.minor} released ${older.released}; a newer minor is released later`,
+        `${row.minor} released ${row.released}, before ${older.minor} released ${older.released}; a newer minor is not released before an older minor`,
       );
   }
 
