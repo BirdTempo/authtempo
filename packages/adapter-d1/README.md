@@ -33,6 +33,13 @@ with code `schema_mismatch` until the migrations run. Only a missing
 `ta_meta` table counts as a missing version. Any other read error passes
 through unchanged, and the next operation reads again.
 
+A plain `auth.session(request)` on a live session with no sliding refresh due
+sends 2 D1 queries: the session row and the user row. It sends 1 more when the
+user row changed at or after the session start. It sends 1 more when the
+adapter is built for each request, because the schema version read runs once
+for each new adapter. A test pins these counts
+(`test/session-read-budget.test.ts`, measured 2026-12-03).
+
 Version 2 (plan 6, 2026-10-09) adds `ta_organization`, `ta_member`, and `ta_invitation`. Apply `0002_schema_v2` before you deploy a core at version 2; the adapter refuses a database at version 1.
 
 Version 3 (plan 6b, 2026-10-10) adds `ta_limit` for the owned limiter (with the index `ix_ta_limit__expires_at` for its sweep) and the index `ix_ta_session__active_organization_id`. Apply `0003_schema_v3` before you deploy a core at version 3; the adapter refuses a database at version 2.
