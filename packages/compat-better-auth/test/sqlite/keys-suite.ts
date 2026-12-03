@@ -41,6 +41,7 @@ const session = (id: string, userId: string) => ({
   actorId: null,
   activeTeamId: null,
   proved: false,
+  client: null,
   createdAt: at,
   updatedAt: at,
 });

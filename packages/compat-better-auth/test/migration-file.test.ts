@@ -24,6 +24,7 @@ import shipped0013 from "../migrations/d1/0013_compat_schema_v16.sql?raw";
 import shipped0014 from "../migrations/d1/0014_compat_schema_v17.sql?raw";
 import shipped0015 from "../migrations/d1/0015_compat_schema_v18.sql?raw";
 import shipped0016 from "../migrations/d1/0016_compat_schema_v19.sql?raw";
+import shipped0017 from "../migrations/d1/0017_compat_schema_v20.sql?raw";
 import shippedBefore17 from "../migrations/d1-before-1.7/0001_compat_better_auth.sql?raw";
 import shipped0002Before17 from "../migrations/d1-before-1.7/0002_compat_schema_v5.sql?raw";
 import shipped0003Before17 from "../migrations/d1-before-1.7/0003_compat_schema_v6.sql?raw";
@@ -40,6 +41,7 @@ import shipped0013Before17 from "../migrations/d1-before-1.7/0013_compat_schema_
 import shipped0014Before17 from "../migrations/d1-before-1.7/0014_compat_schema_v17.sql?raw";
 import shipped0015Before17 from "../migrations/d1-before-1.7/0015_compat_schema_v18.sql?raw";
 import shipped0016Before17 from "../migrations/d1-before-1.7/0016_compat_schema_v19.sql?raw";
+import shipped0017Before17 from "../migrations/d1-before-1.7/0017_compat_schema_v20.sql?raw";
 import {
   COMPAT_MIGRATION_0002_SQL,
   COMPAT_MIGRATION_0003_SQL,
@@ -57,6 +59,7 @@ import {
   compatMigration0014Sql,
   compatMigration0015Sql,
   compatMigration0016Sql,
+  compatMigration0017Sql,
   compatMigrationSql,
   MIGRATION_0007_NAME,
   MIGRATION_0008_NAME,
@@ -68,6 +71,7 @@ import {
   MIGRATION_0014_NAME,
   MIGRATION_0015_NAME,
   MIGRATION_0016_NAME,
+  MIGRATION_0017_NAME,
 } from "../src/storage/migration.js";
 import { resolveNames } from "../src/storage/names.js";
 import { compatStatements } from "../src/storage/statements.js";
@@ -1201,6 +1205,13 @@ describe("migration 0013 (plan 12p)", () => {
       { id: "sv", taProved: 1 },
       { id: "sv2", taProved: 1 },
     ]);
+    expect(db.prepare("SELECT key, value FROM ta_meta ORDER BY key").all()).toEqual([
+      { key: "compat_better_auth", value: "13" },
+      { key: "schema_version", value: "16" },
+    ]);
+    // The mapping reads each column of the current version: apply the later files first
+    // (0017 of plan 16a adds taClient).
+    for (const text of [shipped0014, shipped0015, shipped0016, shipped0017]) db.exec(text);
     // Core's field reads the column through the mapping.
     const read = compatStatements("sqlite", resolveNames()).select(
       "session",
@@ -1220,10 +1231,6 @@ describe("migration 0013 (plan 12p)", () => {
     );
     expect(db.prepare(`SELECT "taProved" FROM "session" WHERE "id" = 'sb'`).all()).toEqual([
       { taProved: 0 },
-    ]);
-    expect(db.prepare("SELECT key, value FROM ta_meta ORDER BY key").all()).toEqual([
-      { key: "compat_better_auth", value: "13" },
-      { key: "schema_version", value: "16" },
     ]);
   });
 });
@@ -1575,6 +1582,85 @@ describe("migration 0016 (plan 14a)", () => {
     expect(db.prepare("SELECT key, value FROM ta_meta ORDER BY key").all()).toEqual([
       { key: "compat_better_auth", value: "16" },
       { key: "schema_version", value: "19" },
+    ]);
+  });
+});
+
+describe("migration 0017 (plan 16a)", () => {
+  it("ships both D1 files as the default naming's SQLite text", () => {
+    const text = compatMigration0017Sql("sqlite", resolveNames());
+    expect(normalize(shipped0017)).toBe(normalize(text));
+    expect(normalize(shipped0017Before17)).toBe(normalize(text));
+  });
+
+  it("is the runner's step after 0016, and the step writes '17' and '20' in the app's naming", () => {
+    const names = [...COMPAT_MIGRATION_NAMES];
+    expect(names.indexOf(MIGRATION_0017_NAME)).toBe(names.indexOf(MIGRATION_0016_NAME) + 1);
+    expect(MIGRATION_0017_NAME).toBe("0017_compat_schema_v20");
+    for (const dialect of ["postgres", "sqlite"] as const) {
+      const text = compatMigration0017Sql(dialect, resolveNames());
+      expect(text).toContain("UPDATE ta_meta SET value = '17' WHERE key = 'compat_better_auth';");
+      expect(text).toContain("UPDATE ta_meta SET value = '20' WHERE key = 'schema_version';");
+    }
+    const snake = compatMigration0017Sql(
+      "postgres",
+      resolveNames({ casing: "snake", tables: { session: "sessions" } }),
+    );
+    expect(snake).toContain('ALTER TABLE "sessions" ADD COLUMN "ta_client" text;');
+  });
+
+  it("adds taClient on a store of compat 16, and a session of compat 16 reads client null through the mapping", () => {
+    const db = sqlite(BETTER_AUTH_SQLITE);
+    for (const text of [
+      shipped,
+      shipped0002,
+      shipped0003,
+      shipped0004,
+      shipped0005,
+      shipped0006,
+      shipped0007,
+      shipped0008,
+      shipped0009,
+      shipped0010,
+      shipped0011,
+      shipped0012,
+      shipped0013,
+      shipped0014,
+      shipped0015,
+      shipped0016,
+    ])
+      db.exec(text);
+    // A user and a session of a store at compat 16, as core 19 writes them through the mapping.
+    db.exec(
+      `INSERT INTO "user" ("id","name","email","emailVerified","image","createdAt","updatedAt","isAnonymous") VALUES ('u16','','u16@example.com',1,NULL,'2026-10-01T00:00:00.000Z','2026-10-01T00:00:00.000Z',0)`,
+    );
+    db.exec(
+      `INSERT INTO "session" ("id","expiresAt","token","createdAt","updatedAt","ipAddress","userAgent","userId","activeOrganizationId","taLastSeenAt","taFreshAt","taActorId","activeTeamId","taProved") VALUES ('s16','2100-01-01T00:00:00.000Z','h-s16','2026-10-01T00:00:00.000Z','2026-10-01T00:00:00.000Z',NULL,NULL,'u16',NULL,'2026-10-01T00:00:00.000Z','2026-10-01T00:00:00.000Z',NULL,NULL,1)`,
+    );
+    db.exec(shipped0017);
+    type Column = { name: string; type: string; notnull: number; dflt_value: string | null };
+    expect((db.prepare(`PRAGMA table_info("session")`).all() as Column[]).at(-1)).toMatchObject({
+      name: "taClient",
+      type: "TEXT",
+      notnull: 0,
+      dflt_value: null,
+    });
+    // Core's field reads the column through the mapping.
+    const read = compatStatements("sqlite", resolveNames()).select(
+      "session",
+      [{ field: "id", op: "eq", value: "s16" }],
+      {},
+    );
+    expect(read?.sql).toContain('"taClient" AS "client"');
+    expect(
+      db
+        .prepare(read?.sql ?? "")
+        .all(...((read?.params ?? []) as never[]))
+        .map((r) => (r as { id: string; client: unknown }).client),
+    ).toEqual([null]);
+    expect(db.prepare("SELECT key, value FROM ta_meta ORDER BY key").all()).toEqual([
+      { key: "compat_better_auth", value: "17" },
+      { key: "schema_version", value: "20" },
     ]);
   });
 });

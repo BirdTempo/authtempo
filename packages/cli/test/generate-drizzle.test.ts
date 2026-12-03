@@ -70,6 +70,7 @@ const SESSION: Models["session"] = {
   actorId: null,
   activeTeamId: null,
   proved: true,
+  client: null,
 };
 const VERIFICATION: Models["verification"] = {
   id: "verification-drizzle-1",

@@ -32,14 +32,16 @@ it("adds the agent grants of core 19 to a store of compat 15 on Postgres, and ch
       );
     const before = [...(await betterAuth())];
     expect(before.length).toBeGreaterThan(0);
-    expect(await s.migrate()).toEqual(["0016_compat_schema_v19"]);
-    expect([...(await betterAuth())]).toEqual(before);
+    // The runner applies 0016, then 0017 of plan 16a. 0017 adds taClient to Better Auth's
+    // session and changes no other Better Auth column, so the compare leaves it out.
+    expect(await s.migrate()).toEqual(["0016_compat_schema_v19", "0017_compat_schema_v20"]);
+    expect([...(await betterAuth())].filter((r) => r.c !== "taClient")).toEqual(before);
     const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
       "SELECT key, value FROM ta_meta ORDER BY key",
     );
     expect([...meta]).toEqual([
-      { key: "compat_better_auth", value: "16" },
-      { key: "schema_version", value: "19" },
+      { key: "compat_better_auth", value: "17" },
+      { key: "schema_version", value: "20" },
     ]);
     // No column of ta_agent_grant has a default.
     const defaults = await pg.sql.unsafe<{ c: string }[]>(

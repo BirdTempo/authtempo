@@ -51,6 +51,7 @@ async function seed(db: StorageAdapter) {
       freshAt: at,
       actorId: null,
       proved: true,
+      client: null,
       createdAt: at,
       updatedAt: at,
     });

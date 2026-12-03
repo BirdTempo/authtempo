@@ -13,7 +13,7 @@ sources:
 
 **For:** an operator who deploys a new core, or a developer who reads the tables.
 
-**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 19 needs the migrations up to `0019_schema_v19`.
+**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 20 needs the migrations up to `0020_schema_v20`.
 
 ## Before you start
 
@@ -42,8 +42,9 @@ sources:
 | 17 | `0017_schema_v17` | `ta_sso_setup_link`, `ta_sso_test_run`, `ta_sso_setup_session`. It also adds `draft`, `version`, and `setup_link_id` to `ta_sso_connection`, `pending` and `setup_link_id` to `ta_scim_token`, and `setup_link_id` to `ta_sso_domain`. This is the schema of the setup link. |
 | 18 | `0018_schema_v18` | No table. It adds `organization_id` to `ta_operator_audit`, the status and expiry columns to `ta_sso_connection`, and `expiry_stage` and `expiry_notice_at` to `ta_scim_token` and `ta_sso_setup_link`. This is the schema of the organization audit and the expiry notices. |
 | 19 | `0019_schema_v19` | `ta_agent_grant`. It also adds `grant_id` to `ta_oauth_token`, with an index, and `delegate_at` to `ta_oauth_consent`, with no index. This is the schema of the agent grants (plan 14a). |
+| 20 | `0020_schema_v20` | No table. It adds `client` to `ta_session`: the client label of a handoff session (plan 16a). |
 
-`SCHEMA_VERSION` of `@authtempo/core` is 19.
+`SCHEMA_VERSION` of `@authtempo/core` is 20.
 
 Version 9 adds `secret_version` to `ta_totp`, `ta_second_factor`, `ta_verification`, and `ta_jwk` (plan 12b). Its migration is `0009_schema_v9` in both adapters and `0006_compat_schema_v9` in the compatibility package. Every row of today reads as version 1. A Worker at version 8 that still runs after the migration writes the default 1. That is correct while the app has one secret: add a second secret version only after every Worker runs core at version 9.
 
@@ -171,6 +172,14 @@ Version 19 comes from the `0019_schema_v19` migration of D1 and Postgres, from `
 | `oauthToken.grantId` | `ta_oauth_token.grant_id` | string, nullable | The agent grant of a refresh row, with an index. Null on a plain grant and on each row from before version 19. |
 | `oauthConsent.delegateAt` | `ta_oauth_consent.delegate_at` | date, nullable | The time when the user approved the built-in `delegate` scope. Null: the user did not, and each row from before version 19. A `delegate` string in `scopes` alone is no proof: an app scope can have that name. No index. |
 
+Version 20 comes from the `0020_schema_v20` migration of D1 and Postgres, from `0008_schema_v20` on MySQL, and from `0017_compat_schema_v20` in the compatibility package (plan 16a). It adds no table. The new column is nullable, with no default and no fill. The migration changes no row.
+
+| Field | Column | Type | What it holds |
+| --- | --- | --- | --- |
+| `session.client` | `ta_session.client` | string, nullable | The label of `handoff.clients` whose redirect received the handoff code of the session. It tells which redirect received the code, not which program holds the session. Only the handoff redeem sets it, once, at the creation of the session. A hook cannot set it. Null on every other session and on each row from before version 20. No index. On MySQL it is `TEXT`. |
+
+Core at version 20 refuses a database at version 19 with `schema_mismatch`. Apply the migration before you deploy core at version 20.
+
 The counts are `integer` on Postgres, as every count of core is, except the passkey `counter` and the TOTP `lastStep`.
 
 The table prefix `ta_` and the advisory lock names keep the old product name tempo-auth for compatibility. A change needs a migration.
@@ -293,6 +302,7 @@ The compatibility package keeps the tables of Better Auth 1.7. It adds columns t
 | `0014_compat_schema_v17` | The three tables of version 17, and the columns that version 17 adds to `ta_sso_connection`, `ta_sso_domain`, and `ta_scim_token`, with the same defaults. The text names `ta_` tables only, so it is the same for every naming. |
 | `0015_compat_schema_v18` | No table. The columns and indexes that version 18 adds to `ta_operator_audit`, `ta_sso_connection`, `ta_scim_token`, and `ta_sso_setup_link`. Each new column is nullable with no default. The text names `ta_` tables only, so it is the same for every naming. |
 | `0016_compat_schema_v19` | The table `ta_agent_grant` of version 19, `grant_id` on `ta_oauth_token`, and `delegate_at` on `ta_oauth_consent`, each nullable with no default. The text names `ta_` tables only, so it is the same for every naming. |
+| `0017_compat_schema_v20` | `taClient` on `session`, which holds `client`. Nullable with no default and no fill. The text names the session table, so tables with other names take the text of `compatMigration0017Sql`. |
 
 On D1, a database made by a Better Auth older than 1.7 uses the folder `d1-before-1.7`. [Better Auth compatibility](/docs/reference/compat-better-auth/) tells the rest.
 

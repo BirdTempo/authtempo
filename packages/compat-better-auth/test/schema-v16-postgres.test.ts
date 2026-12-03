@@ -47,20 +47,21 @@ for (const { title, tables, casing } of CASES) {
           [id, `h-${id}`, userId],
         );
       // The runner applies every compat migration: 0013, 0014 of plan 13a, 0015 of plan 13b,
-      // then 0016 of plan 14a last.
+      // 0016 of plan 14a, then 0017 of plan 16a last.
       expect(await s.migrate()).toEqual([...COMPAT_MIGRATION_NAMES]);
-      expect(COMPAT_MIGRATION_NAMES.slice(-4)).toEqual([
+      expect(COMPAT_MIGRATION_NAMES.slice(-5)).toEqual([
         "0013_compat_schema_v16",
         "0014_compat_schema_v17",
         "0015_compat_schema_v18",
         "0016_compat_schema_v19",
+        "0017_compat_schema_v20",
       ]);
       const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
         "SELECT key, value FROM ta_meta ORDER BY key",
       );
       expect([...meta]).toEqual([
-        { key: "compat_better_auth", value: "16" },
-        { key: "schema_version", value: "19" },
+        { key: "compat_better_auth", value: "17" },
+        { key: "schema_version", value: "20" },
       ]);
       const column = await pg.sql.unsafe<
         { is_nullable: string; data_type: string; column_default: string | null }[]
@@ -97,12 +98,14 @@ it("migrates a compat store with no session on Postgres (plan 12p)", async () =>
     const steps = compatPostgresSteps(s.names);
     const i0013 = steps.findIndex((step) => step.name === "0013_compat_schema_v16");
     for (const step of steps.slice(0, i0013)) await pg.sql.begin((tx) => tx.unsafe(step.text));
-    // The runner applies 0013, 0014 of plan 13a, 0015 of plan 13b, then 0016 of plan 14a.
+    // The runner applies 0013, 0014 of plan 13a, 0015 of plan 13b, 0016 of plan 14a, then 0017
+    // of plan 16a.
     expect(await s.migrate()).toEqual([
       "0013_compat_schema_v16",
       "0014_compat_schema_v17",
       "0015_compat_schema_v18",
       "0016_compat_schema_v19",
+      "0017_compat_schema_v20",
     ]);
     expect(await s.storage.findMany("session", [])).toEqual([]);
   } finally {

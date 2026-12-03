@@ -108,6 +108,8 @@ export const TABLE_FIELDS: Record<BetterAuthTable, readonly string[]> = {
     "activeTeamId",
     // Core's proof mark of the session, from migration 0013 (plan 12p).
     "taProved",
+    // Core's client label of the session, from migration 0017 (plan 16a).
+    "taClient",
   ],
   account: [
     "id",

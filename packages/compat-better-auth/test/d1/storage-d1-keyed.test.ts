@@ -68,6 +68,7 @@ const signUpRows =
       actorId: null,
       activeTeamId: null,
       proved: false,
+      client: null,
       createdAt: at,
       updatedAt: at,
     });
