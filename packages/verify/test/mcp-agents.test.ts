@@ -563,7 +563,10 @@ describe.each(["core", "verifier"] as const)(
       expect(enc.encode(atCap).byteLength).toBe(AGENT_BODY_MAX_BYTES);
       expect((await route(post(t, atCap))).status).toBe(200);
       expect(r.seen[0]?.bytes).toEqual(enc.encode(atCap));
-    });
+      // 30 s, not the 5 s default: the test moves about 20 MB. Alone it takes
+      // 0.75 s, but in the full check it passed 5 s on CI (run 47121136283)
+      // and in 3 of 4 local release checks on 2026-12-03.
+    }, 30_000);
 
     it("other method: tools/list runs the handler with the same body bytes and 0 use checks", async () => {
       const w = await world();
