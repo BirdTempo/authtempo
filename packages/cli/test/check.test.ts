@@ -401,17 +401,27 @@ describe("authtempo check (spec 19)", () => {
   it("finds the seed of an AKP key, names priv, and never prints the seed", async () => {
     const { key, priv } = await akpKey("A1");
     expect(priv).toHaveLength(43);
-    const routes = healthy();
-    routes.set("GET /auth/jwks", () => keySet([{ ...key, priv }]));
-    const r = await check([], routes);
-    expect(r.code).toBe(1);
-    expect(result(r.report, "jwks")).toEqual({
-      id: "jwks",
-      status: "fail",
-      code: "jwks_private_part",
-      detail: "a key of the key set holds a private member (d, p, q, dp, dq, qi, oth, k, priv)",
-    });
-    for (const l of [...r.io.stdout, ...r.io.stderr]) expect(l).not.toContain(priv);
+    const detail =
+      "a key of the key set holds a private member (d, p, q, dp, dq, qi, oth, k, priv)";
+    // The second set has a good key first: the scan reads each key, not the first one only.
+    for (const keys of [[{ ...key, priv }], [KEY, { ...key, priv }]]) {
+      const routes = healthy();
+      routes.set("GET /auth/jwks", () => keySet(keys));
+      const r = await check([], routes);
+      expect(r.code).toBe(1);
+      expect(result(r.report, "jwks")).toEqual({
+        id: "jwks",
+        status: "fail",
+        code: "jwks_private_part",
+        detail,
+      });
+      // The text output has its own print code, so it runs too.
+      const text = fakeIo({ fetch: deployment(routes) });
+      expect(await main(["check", BASE], text)).toBe(1);
+      expect(text.stdout).toContain(`fail  jwks jwks_private_part: ${detail}`);
+      for (const l of [...r.io.stdout, ...r.io.stderr, ...text.stdout, ...text.stderr])
+        expect(l).not.toContain(priv);
+    }
   });
 
   it("finds an AKP key whose pub has 1311 bytes, and names each algorithm of core", async () => {
