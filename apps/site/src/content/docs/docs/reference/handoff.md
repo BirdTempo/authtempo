@@ -3,6 +3,7 @@ title: The handoff package
 description: The options of createHandoff, the opener contract, the Expo and Electron helpers, and the failure codes of @authtempo/handoff.
 type: reference
 sources:
+  - packages/handoff/README.md "The flow"
   - packages/handoff/README.md "createHandoff"
   - packages/handoff/README.md "The opener contract"
   - packages/handoff/README.md "Electron"
@@ -72,7 +73,24 @@ The returned URL must sit on the configured `redirect`, byte for byte. Otherwise
 - Call `set` after `app` is ready. Before that, Windows and Linux report no encryption.
 - The token stays in the main process. A renderer asks the main process to make requests.
 
-The path of Windows and Linux is not proven. The macOS proof ran on 2026-10-09 with Electron 44.7.0.
+The path of Windows and Linux is not proven. The macOS proof ran on 2026-10-09 with Electron 44.7.0. The repository holds a runbook for the owner to prove the Windows path.
+
+## Wire forms
+
+An app can rely on these forms. A change of one is a break, and the changelog says it with a `Breaking:` line.
+
+| Value | Form |
+| --- | --- |
+| Handoff id | `^hs_[A-Za-z0-9_-]{43}$` |
+| Code | `^hc_[A-Za-z0-9_-]{43}$` |
+| Verifier | `^[A-Za-z0-9._~-]{43,128}$` |
+| Challenge | `^[A-Za-z0-9_-]{43}$`, the base64url SHA-256 of the verifier |
+| State | `^[A-Za-z0-9_-]{16,128}$`. The API sends it back byte for byte. |
+
+- The redirect gets the query names `code`, then `state` when the start had one.
+- The separator before `code` is `?`. It is `&` when the redirect already has a query, which only a development redirect can have.
+- The start row lives for the longer of 10 minutes and `magicLink.ttlMinutes`, which is 15 by default.
+- The code lives for 2 minutes and works once.
 
 ## The native client
 

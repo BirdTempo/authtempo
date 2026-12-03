@@ -8,6 +8,7 @@ sources:
   - packages/adapter-mysql/README.md "Migrations"
   - packages/adapter-sqlite/README.md "Migrations"
   - packages/core/src/storage/ddl.ts
+  - packages/core/src/primitives/ids.ts
   - 'packages/compat-better-auth/README.md "Storage: in place on the Better Auth tables"'
 ---
 
@@ -305,6 +306,24 @@ The compatibility package keeps the tables of Better Auth 1.7. It adds columns t
 | `0017_compat_schema_v20` | `taClient` on `session`, which holds `client`. Nullable with no default and no fill. The text names the session table, so tables with other names take the text of `compatMigration0017Sql`. |
 
 On D1, a database made by a Better Auth older than 1.7 uses the folder `d1-before-1.7`. [Better Auth compatibility](/docs/reference/compat-better-auth/) tells the rest.
+
+## Ids
+
+Core makes the id of a user, a session, and most other rows with `newId`. The id is a ULID of 26 characters in the Crockford alphabet.
+
+- The first 10 characters are the creation time in milliseconds since the epoch. The last 16 characters are random.
+- An id shows when its row was made. An app that shows a user id to another person shows that time.
+- Core has no option for an id generator. This is a decision, not a gap.
+- An app that needs an opaque id keeps its own random id beside the user id. Show that id, not the user id.
+- An id that the app or an import sets keeps its own form. An id of the compatibility package has no time part.
+
+Code of core reads the time of an id, or relies on the order of ids. A different id form breaks each of these.
+
+- `familyStart` reads the time of a family id to find the start of an OAuth grant.
+- A grant id of an agent is `ag_` and a ULID. Its time reads as the time of the grant.
+- The list of sessions of a user is newest first by id.
+- The operator list of users is in order of id, which is about the order of creation.
+- The audit rows use `newMonotonicId`, which keeps each id after the one before it in one isolate.
 
 ## Next
 

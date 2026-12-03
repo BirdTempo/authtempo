@@ -21,6 +21,27 @@ on Expo or Electron. Its only dependencies are `@authtempo/client` and
 The opener does steps 2 and 3. The package does steps 1 and 4. The
 verifier leaves the process once, in the redeem body.
 
+### Wire forms
+
+An app can rely on these forms. A change of one is a break, and the
+changelog says it with a `Breaking:` line.
+
+- The handoff id is `hs_` and 43 base64url characters:
+  `^hs_[A-Za-z0-9_-]{43}$`.
+- The code is `hc_` and 43 base64url characters: `^hc_[A-Za-z0-9_-]{43}$`.
+- The verifier is 43 to 128 characters of the unreserved set:
+  `^[A-Za-z0-9._~-]{43,128}$`.
+- The challenge is the base64url SHA-256 of the verifier, 43 characters:
+  `^[A-Za-z0-9_-]{43}$`.
+- The state is 16 to 128 base64url characters: `^[A-Za-z0-9_-]{16,128}$`.
+  The API sends it back byte for byte.
+- The redirect gets the query names `code`, then `state` when the start had
+  one. The separator before `code` is `?`. It is `&` when the redirect
+  already has a query, which only a development redirect can have.
+- The start row lives for the longer of 10 minutes and
+  `magicLink.ttlMinutes`, which is 15 by default.
+- The code lives for 2 minutes and works once.
+
 ## createHandoff
 
 ```ts
@@ -184,7 +205,9 @@ async function main() {
   opener dropped a URL off the redirect. The proof used a copy of the
   Electron bundle with the scheme in `Info.plist` and `lsregister -f`.
   `second-instance` is proven on macOS only. The path for Windows and
-  Linux is not proven. The record is
+  Linux is not proven. The owner runs the Windows steps of
+  `examples/electron/proof/windows-runbook.md`, and no result of that run
+  exists yet. The record is
   `examples/electron/proof/results/electron-macos.json`. A run leaves a
   LaunchServices handler preference for `example-app` after the bundle
   is gone; the proof records it.

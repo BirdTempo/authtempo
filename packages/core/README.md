@@ -209,6 +209,20 @@ refresh lets an active session end at its old expiry. The client calls
 `client.session.refresh()`. In process, `auth.api.session.refresh(token)`
 does the same write.
 
+### Ids
+
+The id of a user, a session, and most other rows is a ULID from `newId`. It
+has 26 characters. The first 10 are the creation time in milliseconds. The
+last 16 are random. An app that shows a user id to another person shows that
+time. An app that needs an opaque id keeps its own random id beside the user
+id.
+
+Core has no option for an id generator. Code of core reads the time of an id
+(`familyStart` of the OAuth family, and the ids of agent grants). Code also
+relies on the order of ids: the session list is newest first by id, and the
+operator user list is in order of id. Audit rows use `newMonotonicId`. An id
+that the app or an import sets keeps its own form.
+
 ## Entries for SDKs
 
 Four entries hold the facts that an SDK reads, so each fact has one copy (plans 11d, 11g, and 12k).
