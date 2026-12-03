@@ -12,7 +12,9 @@ import { fail, ok, type Result } from "../result.js";
 import type { SessionRow, UserRow, VerificationRow } from "../schema.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { hookGuard } from "./hooks.js";
-import { openSession, sessionOpened } from "./sessions.js";
+import { writeLogoutPage } from "./oauth-outbox.js";
+import { type ImpersonationStops, impersonationStops, writeStopRow } from "./operator/audit.js";
+import { openSession, sessionOpened, sessionsEnded } from "./sessions.js";
 import { ClaimRacedError, undoSessionIfClaimed } from "./users.js";
 
 export const HANDOFF_ID_PREFIX = "hs_";
@@ -22,6 +24,11 @@ const CODE_RE = /^hc_[A-Za-z0-9_-]{43}$/;
 // RFC 7636 verifier: 43 to 128 characters of the unreserved set (letters, digits, "-", ".", "_", "~").
 const VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 export const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+/**
+ * The app's `state` of a start (plan 16a decision D3c). Base64url only, so
+ * the location holds it with no escape, and the app compares it byte for byte.
+ */
+export const HANDOFF_STATE_RE = /^[A-Za-z0-9_-]{16,128}$/;
 // A start row lives at least 10 minutes, and at least as long as a magic link, so a person who signs in by the link at its last minute can still continue.
 const START_MIN_TTL_MINUTES = 10;
 const CODE_TTL_MS = 2 * 60_000;
@@ -32,19 +39,40 @@ const REDEEM_LIMIT = { seconds: 15 * 60, max: 20 };
 export interface HandoffStart {
   /** PKCE S256 challenge, base64url of SHA-256 of the app's verifier. */
   challenge: string;
-  /** `<scheme>auth` for a configured scheme, or a URL the dev pattern admits. */
+  /**
+   * `<scheme>auth` for a configured scheme, an entry of `handoff.redirects`,
+   * or a URL the dev pattern admits.
+   */
   redirect: string;
+  /**
+   * A label of `handoff.clients` (plan 16a). With the map, a start needs one,
+   * and the redirect must be in its list. Without the map, a start must not
+   * have one. Null and absent are the same.
+   */
+  client?: string | null;
+  /**
+   * The app's state, `HANDOFF_STATE_RE` (plan 16a). The continue appends it
+   * after the code. Null and absent are the same.
+   */
+  state?: string | null;
   ip: string | null;
 }
 
 interface StartData {
   challenge: string;
   redirect: string;
+  client: string | null;
+  state: string | null;
 }
 
 interface CodeData {
   challenge: string;
   redirect: string;
+  /**
+   * The label of the start (plan 16a). The redeem gives it to the session.
+   * A code without it, or with null, makes a session with no label.
+   */
+  client: string | null;
   /**
    * The user's flag when the code was minted, with the `proved` flag of the
    * browser session (plan 12p). A code minted for an unverified user runs
@@ -72,12 +100,91 @@ export function continuePath(config: ResolvedConfig, handoffId: string): string 
   return `${config.basePath}/handoff/continue?h=${encodeURIComponent(handoffId)}`;
 }
 
+/**
+ * Whether a browser session counts for a handoff that started at
+ * `startedAt` (plan 16a decision D3e, rule 1). Always true with
+ * `browserSession: "keep"`. With `"single-use"`, only a sign-in made for this
+ * handoff counts: the sign-in time (`freshAt`, else `createdAt`) must be at
+ * or after the start. Equal times pass. Both times come from
+ * `config.clock.now()`.
+ */
+export function browserCounts(
+  config: ResolvedConfig,
+  session: Pick<SessionRow, "freshAt" | "createdAt">,
+  startedAt: Date,
+): boolean {
+  if (config.handoff?.browserSession !== "single-use") return true;
+  return (session.freshAt ?? session.createdAt).getTime() >= startedAt.getTime();
+}
+
+/**
+ * Thrown in the transaction of the continue when the browser session does
+ * not count (plan 16a). The throw undoes the consume of the start row.
+ */
+class BrowserNotFreshError extends Error {}
+
+/**
+ * The most OAuth client links of the browser session whose logouts the
+ * continue writes (plan 16a, ruling T8-R2). It follows `endSessionPage` of
+ * the operator end (ruling 49 of plan 12e): the session ends in its call,
+ * whatever its count of links. The links that do not fit stay with no
+ * session, and the sweep step `sweepLinks` makes their logouts.
+ *
+ * The cost on D1: the continue with no link takes 15 statements, the read
+ * of the links included. Each link adds 1 statement (its outbox row), and
+ * the links add 1 delete together. So K links up to 20 take 15 + K + 1,
+ * and any count takes 36 at most of the 50 of D1 Free when nothing throws.
+ * The delete binds at most 20 ids, under the 100 bound parameters of a D1
+ * query.
+ *
+ * The undo path (final review of plan 16a, M1): the session delete and its
+ * count check come before the link writes, so no throw follows a link
+ * write. When another request deletes the session first, the undo has no
+ * outbox row to remove: 18 statements with 20 links. All counts are measured
+ * in adapter-d1/test/handoff-end-budget.test.ts.
+ */
+export const HANDOFF_END_LINKS = 20;
+
+/**
+ * Ends the browser session of a single-use continue in the caller's
+ * transaction (plan 16a decision D3e). The session goes by id first. Then
+ * come the outbox rows of at most `HANDOFF_END_LINKS` client links, by link
+ * id, and the stop row when it is an impersonation session. Answers the
+ * delete count. A count other than 1 writes nothing more, so the caller's
+ * throw has no link write to undo (final review of plan 16a, M1).
+ */
+async function endBrowserSession(
+  tx: StorageAdapter,
+  session: Pick<SessionRow, "id" | "userId" | "actorId">,
+  now: Date,
+  stops: ImpersonationStops | null,
+): Promise<number> {
+  // The unique index (sessionId, clientId) leads with sessionId, so the read is by index.
+  const links = await tx.findMany(
+    "oauthSessionClient",
+    [{ field: "sessionId", op: "eq", value: session.id }],
+    { sort: { field: "id", dir: "asc" }, limit: HANDOFF_END_LINKS },
+  );
+  // The delete before the link writes keeps the lock order: the update of the claim check in the caller already holds the session row.
+  const n = await tx.delete("session", [
+    { field: "id", op: "eq", value: session.id },
+    { field: "userId", op: "eq", value: session.userId },
+  ]);
+  if (n !== 1) return n;
+  // No foreign key ties a link to its session, so the links stay readable after the delete.
+  await writeLogoutPage(tx, links, now);
+  if (stops) await writeStopRow(tx, stops, session, now);
+  return n;
+}
+
 export function redirectAllowed(config: ResolvedConfig, redirect: string): boolean {
   const h = config.handoff;
   if (!h) return false;
   // The client refuses every URL with a fragment, so the API must not admit a redirect that has one.
   if (redirect.includes("#")) return false;
   if (h.schemes.some((s) => redirect === `${s}auth`)) return true;
+  // An exact entry only (plan 16a decision D3d): a page that the app owns on a trusted origin. A prefix or a parse would admit a longer path or a query.
+  if (h.redirects.includes(redirect)) return true;
   if (!h.devRedirectPattern?.test(redirect)) return false;
   // A dev pattern may admit a loopback web URL (RFC 8252 section 7.3) or a non-web scheme; never a remote web origin, which would carry the code to a server that also holds the verifier.
   let url: URL;
@@ -93,16 +200,48 @@ export function redirectAllowed(config: ResolvedConfig, redirect: string): boole
 }
 
 /**
+ * The label rule of a start (plan 16a decision D3a, ruling T7-R1). The
+ * caller already checked the redirect with `redirectAllowed`. Answers the
+ * label that the rows keep, or `false` for a refusal.
+ *
+ * With the map, the start needs one label that is a key. Its list must hold
+ * the redirect, and the rows keep the label. A redirect that is neither
+ * `<scheme>auth` nor an entry of `handoff.redirects` came through the dev
+ * pattern. It passes with any key, but the rows keep null: core does not know
+ * the environment, so a label is kept only when a listed redirect gets the
+ * code. Without the map, a start has no label. So a session never has the
+ * label of a redirect that did not receive its code.
+ */
+function startLabel(
+  h: NonNullable<ResolvedConfig["handoff"]>,
+  redirect: string,
+  client: string | null,
+): string | null | false {
+  if (h.clients === null) return client === null ? null : false;
+  if (client === null) return false;
+  const list = h.clients.get(client);
+  if (list === undefined) return false;
+  if (list.includes(redirect)) return client;
+  const devOnly =
+    !h.schemes.some((s) => redirect === `${s}auth`) && !h.redirects.includes(redirect);
+  return devOnly ? null : false;
+}
+
+/**
  * Writes the start row. The app's challenge and redirect live there, so
  * no cookie carries them, and the sign-in page only needs the handoff id.
  */
 export async function startHandoff(
   config: ResolvedConfig,
   input: HandoffStart,
-): Promise<Result<{ handoffId: string }>> {
+): Promise<Result<{ handoffId: string; startedAt: Date }>> {
   if (!config.handoff) return fail("not_found");
   if (!CHALLENGE_RE.test(input.challenge)) return fail("invalid_body");
   if (!redirectAllowed(config, input.redirect)) return fail("invalid_body");
+  const client = startLabel(config.handoff, input.redirect, input.client ?? null);
+  if (client === false) return fail("invalid_body");
+  const state = input.state ?? null;
+  if (state !== null && !HANDOFF_STATE_RE.test(state)) return fail("invalid_body");
   if (!(await limit(config, "handoff-start:ip", ipKey(input.ip), START_LIMIT))) {
     return fail("rate_limited");
   }
@@ -111,6 +250,8 @@ export async function startHandoff(
   const data: StartData = {
     challenge: input.challenge,
     redirect: input.redirect,
+    client,
+    state,
   };
   await config.storage.create("verification", {
     id: newId(now),
@@ -126,7 +267,8 @@ export async function startHandoff(
     updatedAt: now,
     secretVersion: config.keyring.current,
   });
-  return ok({ handoffId });
+  // The `createdAt` of the start row: the time that `browserCounts` compares.
+  return ok({ handoffId, startedAt: now });
 }
 
 /** The same conditional consume as the magic link. Returns the row when this call consumed it. */
@@ -161,7 +303,7 @@ async function consume(
 export async function peekHandoff(
   config: ResolvedConfig,
   handoffId: string,
-): Promise<Result<{ redirect: string }>> {
+): Promise<Result<{ redirect: string; startedAt: Date }>> {
   if (!config.handoff) return fail("not_found");
   if (!ID_RE.test(handoffId)) return fail("invalid_token");
   const now = config.clock.now();
@@ -174,7 +316,7 @@ export async function peekHandoff(
   if (row.expiresAt.getTime() <= now.getTime()) return fail("token_expired");
   const data = row.data as { redirect?: unknown } | null;
   return typeof data?.redirect === "string"
-    ? ok({ redirect: data.redirect })
+    ? ok({ redirect: data.redirect, startedAt: row.createdAt })
     : fail("invalid_token");
 }
 
@@ -184,19 +326,30 @@ export async function peekHandoff(
  * `sessionId` is the browser session the caller checked. The consume, the
  * user read, the code write, and a re-check of that session run in one
  * transaction.
+ *
+ * With `browserSession: "single-use"` (plan 16a decision D3e), the
+ * transaction checks the sign-in time of the session against the start
+ * again, and answers `session_not_fresh` with nothing spent. It also ends
+ * the session after the claim check, and `ended` is true. The redeem reads
+ * only the code row and the user row, so it needs nothing of the ended row.
  */
 export async function continueHandoff(
   config: ResolvedConfig,
   input: { handoffId: string; userId: string; sessionId: string },
-): Promise<Result<{ location: string }>> {
+): Promise<Result<{ location: string; ended: boolean }>> {
   if (!config.handoff) return fail("not_found");
   if (!ID_RE.test(input.handoffId)) return fail("invalid_token");
   const startHash = await sha256Hex(input.handoffId);
   const now = config.clock.now();
   const code = randomToken(HANDOFF_CODE_PREFIX);
   const codeHash = await sha256Hex(code);
+  const singleUse = config.handoff.browserSession === "single-use";
+  // The end is a sign-out of the browser: an impersonation session that ends here writes its stop row with that cause.
+  const stops = singleUse ? impersonationStops(config, "sign_out") : null;
+  const ended: SessionRow[] = [];
+  let result: Result<{ location: string; ended: boolean }>;
   try {
-    return await config.storage.transaction(async (tx): Promise<Result<{ location: string }>> => {
+    result = await config.storage.transaction(async (tx) => {
       const start = await consume(config, startHash, tx);
       if (!start.ok) return start;
       // Defense in depth: the hs_ and hc_ prefixes already keep a start row and a code row apart, so this branch is unreachable through the public API and has no test.
@@ -216,9 +369,13 @@ export async function continueHandoff(
         { field: "userId", op: "eq", value: input.userId },
       ]);
       if (!browser) throw new ClaimRacedError();
+      // The route checked the time already. An api caller may not have, so check it here too, and throw to undo the consume.
+      if (!browserCounts(config, browser, start.value.createdAt)) throw new BrowserNotFreshError();
       const codeData: CodeData = {
         challenge: data.challenge,
         redirect: data.redirect,
+        // A start row of a core before plan 16a has no label.
+        client: typeof data.client === "string" ? data.client : null,
         emailVerified: user?.emailVerified === true && browser.proved,
         proved: browser.proved,
         signedInAt: (browser.freshAt ?? browser.createdAt).getTime(),
@@ -247,14 +404,28 @@ export async function continueHandoff(
         { updatedAt: now },
       );
       if (n === 0) throw new ClaimRacedError();
+      // The end of the single-use session (plan 16a), after the claim check, in the transaction of the code write. A count other than 1 means a claim deleted the row in between: undo the code.
+      if (singleUse) {
+        if ((await endBrowserSession(tx, browser, now, stops)) !== 1) throw new ClaimRacedError();
+        ended.push(browser);
+      }
       // The handoff package matches this string byte for byte; URL serialization would rewrite the redirect. The code is base64url with the hc_ prefix, so it needs no escape.
+      // The state matched HANDOFF_STATE_RE at the start, so it is base64url and needs no escape either (plan 16a).
       const separator = data.redirect.includes("?") ? "&" : "?";
-      return ok({ location: `${data.redirect}${separator}code=${code}` });
+      const stateParam = typeof data.state === "string" ? `&state=${data.state}` : "";
+      return ok({
+        location: `${data.redirect}${separator}code=${code}${stateParam}`,
+        ended: singleUse,
+      });
     });
   } catch (err) {
     if (err instanceof ClaimRacedError) return fail("invalid_token");
+    if (err instanceof BrowserNotFreshError) return fail("session_not_fresh");
     throw err;
   }
+  // After the commit: the hook and the event of the end.
+  if (result.ok && ended.length > 0) await sessionsEnded(config, ended, "handoff", stops, 1);
+  return result;
 }
 
 /**
@@ -302,6 +473,8 @@ export async function redeemHandoff(
               signedInAt: new Date(data.signedInAt),
               // The browser session's flag, not the user's state now (plan 12p).
               carriedProved: data.proved === true,
+              // The label of the start (plan 16a): the label whose list held the redirect that got this code.
+              client: typeof data.client === "string" ? data.client : null,
             },
             tx,
           );

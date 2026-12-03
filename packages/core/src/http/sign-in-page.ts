@@ -8,9 +8,11 @@ export interface SignInPageInput {
   /**
    * Which methods the config enables. `password` is true when the config
    * has a `password` section: the page shows the password form and the
-   * forgot button. `magicLink` is false only when a caller serves no magic
-   * link route (the Better Auth compatibility package without its magicLink
-   * plugin, plan 9). Core passes true.
+   * forgot button. `magicLink` is false when a caller serves no magic link
+   * route: core with `magicLink: false` (plan 16a), or the Better Auth
+   * compatibility package without its magicLink plugin (plan 9). Core passes
+   * `config.magicLink.enabled`. With false the page has no link form and no
+   * link script.
    */
   methods: {
     magicLink: boolean;
@@ -61,6 +63,20 @@ export function defaultSignInPage(input: SignInPageInput): string {
   const nextParam = encodeURIComponent(input.continuePath);
   const social = (name: string, label: string) =>
     `<a class="button" href="${base}/social/${escapeHtml(encodeURIComponent(name))}/start?next=${escapeHtml(nextParam)}">${escapeHtml(label)}</a>`;
+  // The script of the link form. With no form (plan 16a) the page names no link route.
+  const linkScript = input.methods.magicLink
+    ? `  var ml = document.getElementById("magic-link");
+  if (ml) ml.addEventListener("submit", function (e) {
+    e.preventDefault();
+    var email = e.target.elements.email.value;
+    postJson("/magic-link/request", { email: email, next: cont }, ml).then(function (res) {
+      if (res.ok) say("Check your email for a sign-in link.");
+      else if (res.status === 429) say("Too many requests. Try again later.");
+      else return refusal(res).then(say);
+    }).catch(function () { say("Could not reach the server. Try again."); });
+  });
+`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -141,17 +157,7 @@ ${
       return code === "captcha_required" || code === "captcha_failed" ? "Complete the check, then reload the page if it does not pass." : "The request was not accepted.";
     }, function () { return "The request was not accepted."; });
   }
-  var ml = document.getElementById("magic-link");
-  if (ml) ml.addEventListener("submit", function (e) {
-    e.preventDefault();
-    var email = e.target.elements.email.value;
-    postJson("/magic-link/request", { email: email, next: cont }, ml).then(function (res) {
-      if (res.ok) say("Check your email for a sign-in link.");
-      else if (res.status === 429) say("Too many requests. Try again later.");
-      else return refusal(res).then(say);
-    }).catch(function () { say("Could not reach the server. Try again."); });
-  });
-  var pwForm = document.getElementById("password");
+${linkScript}  var pwForm = document.getElementById("password");
   if (pwForm) {
     pwForm.addEventListener("submit", function (e) {
       e.preventDefault();

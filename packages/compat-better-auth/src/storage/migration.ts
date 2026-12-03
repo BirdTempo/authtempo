@@ -1640,6 +1640,26 @@ export function compatMigration0016Sql(dialect: "postgres" | "sqlite"): string {
   ].join("\n")}\n`;
 }
 
+export const MIGRATION_0017_NAME = "0017_compat_schema_v20";
+
+/**
+ * Migration 0017 (plan 16a): core's schema version 20. Core 20 adds
+ * `session.client`, the label of `handoff.clients` whose redirect received
+ * the handoff code. Only the handoff redeem sets it. Better Auth's `session`
+ * gets `taClient`, which holds core's field. It is nullable with no default
+ * and no fill, so a session of compat 16 and a row that Better Auth writes
+ * read null. Better Auth ignores the extra column. The column takes the app's
+ * naming, so the text depends on `names`, as for 0007. The D1 files in this
+ * package are the text of the default naming. Append-only.
+ */
+export function compatMigration0017Sql(dialect: "postgres" | "sqlite", n: Names): string {
+  return `${[
+    `ALTER TABLE ${n.table("session")} ADD COLUMN ${n.column("session", "taClient")} ${dialect === "postgres" ? "text" : "TEXT"};`,
+    "UPDATE ta_meta SET value = '20' WHERE key = 'schema_version';",
+    "UPDATE ta_meta SET value = '17' WHERE key = 'compat_better_auth';",
+  ].join("\n")}\n`;
+}
+
 /**
  * The names of the compat migrations, in order (plan 11c). Each name is the
  * file name, without `.sql`, under `migrations/d1/` and
@@ -1663,6 +1683,7 @@ export const COMPAT_MIGRATION_NAMES: readonly string[] = [
   MIGRATION_0014_NAME,
   MIGRATION_0015_NAME,
   MIGRATION_0016_NAME,
+  MIGRATION_0017_NAME,
 ];
 
 /**
@@ -1688,6 +1709,7 @@ const POSTGRES_TEXTS: readonly ((names: Names) => string)[] = [
   () => compatMigration0014Sql("postgres"),
   () => compatMigration0015Sql("postgres"),
   () => compatMigration0016Sql("postgres"),
+  (names) => compatMigration0017Sql("postgres", names),
 ];
 if (POSTGRES_TEXTS.length !== COMPAT_MIGRATION_NAMES.length)
   throw new Error(
@@ -1741,6 +1763,8 @@ const SQLITE_TEXTS: readonly ((names: Names, variant: SqliteVariant) => string)[
   () => compatMigration0015Sql("sqlite"),
   // Plan 14a: core's schema version 19, the same text for both variants.
   () => compatMigration0016Sql("sqlite"),
+  // Plan 16a: core's schema version 20, the same text for both variants.
+  (names) => compatMigration0017Sql("sqlite", names),
 ];
 if (SQLITE_TEXTS.length !== COMPAT_MIGRATION_NAMES.length)
   throw new Error(

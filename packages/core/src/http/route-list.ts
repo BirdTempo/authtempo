@@ -79,8 +79,9 @@ export interface RouteEntry {
   readonly method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   readonly path: string;
   /**
-   * The config that turns the route on. `session`, `magicLink`, and `tokens`
-   * are in every deployment; `emailOtp` and `jwtMint` are on by default;
+   * The config that turns the route on. `session` and `tokens` are in every
+   * deployment; `magicLink` is on unless the config sets `magicLink: false`
+   * (plan 16a); `emailOtp` and `jwtMint` are on by default;
    * `emailOtpReset` needs `emailOtp` and `password`; `totp` needs `password`,
    * or `totp` set with `emailOtp`;
    * `oauthRegistration` needs `oauth` with `registration.dynamic`;
@@ -595,6 +596,7 @@ export const ROUTES = Object.freeze([
       "invalid_token",
       "token_expired",
       "passkey_failed",
+      "passkey_algorithm",
       "impersonation_session",
       "anonymous_refused",
     ],
@@ -620,6 +622,7 @@ export const ROUTES = Object.freeze([
       "token_expired",
       "passkey_failed",
       "passkey_unknown",
+      "passkey_algorithm",
       "hook_refused",
       "hook_failed",
       "conflict",
@@ -655,6 +658,7 @@ export const ROUTES = Object.freeze([
       "invalid_token",
       "token_expired",
       "passkey_failed",
+      "passkey_algorithm",
       "sign_up_closed",
       "hook_refused",
       "hook_failed",

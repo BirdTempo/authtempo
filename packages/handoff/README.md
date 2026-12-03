@@ -10,14 +10,37 @@ on Expo or Electron. Its only dependencies are `@authtempo/client` and
 
 1. The app makes a PKCE verifier and its S256 challenge.
 2. The app opens the system browser at the start URL, with the challenge
-   and the redirect.
+   and the redirect. With `handoff.clients` on the API, the start also
+   has the `client` label whose list holds the redirect. The start can
+   also have a `state`.
 3. The person signs in. The API redirects to the redirect with a one-time
-   code.
+   code, and then the state when the start had one.
 4. The app redeems the code with the verifier and receives a bearer
    token.
 
 The opener does steps 2 and 3. The package does steps 1 and 4. The
 verifier leaves the process once, in the redeem body.
+
+### Wire forms
+
+An app can rely on these forms. A change of one is a break, and the
+changelog says it with a `Breaking:` line.
+
+- The handoff id is `hs_` and 43 base64url characters:
+  `^hs_[A-Za-z0-9_-]{43}$`.
+- The code is `hc_` and 43 base64url characters: `^hc_[A-Za-z0-9_-]{43}$`.
+- The verifier is 43 to 128 characters of the unreserved set:
+  `^[A-Za-z0-9._~-]{43,128}$`.
+- The challenge is the base64url SHA-256 of the verifier, 43 characters:
+  `^[A-Za-z0-9_-]{43}$`.
+- The state is 16 to 128 base64url characters: `^[A-Za-z0-9_-]{16,128}$`.
+  The API sends it back byte for byte.
+- The redirect gets the query names `code`, then `state` when the start had
+  one. The separator before `code` is `?`. It is `&` when the redirect
+  already has a query, which only a development redirect can have.
+- The start row lives for the longer of 10 minutes and
+  `magicLink.ttlMinutes`, which is 15 by default.
+- The code lives for 2 minutes and works once.
 
 ## createHandoff
 
@@ -37,14 +60,26 @@ const result = await handoff.signIn();
 | `baseURL` | The API origin. One trailing `/` is removed. |
 | `basePath` | The mount path of the auth routes. Default `/auth`. |
 | `redirect` | `<scheme>auth`, where `<scheme>` is an entry of the API's `handoff.schemes` with its `://`. For `schemes: ["consumera://"]` the redirect is `consumera://auth`. Or a development URL that `devRedirectPattern` admits. A redirect that contains `#` is refused. |
+| `client` | The label of the API's `handoff.clients` whose list holds `redirect`. Required when the API sets `handoff.clients`. Default: no label. A label that does not match `^[a-z0-9-]{1,32}$`, an empty one included, throws at construction. |
 | `opener` | The browser side. See the next section. |
 | `fetch` | The fetch to use. Default `globalThis.fetch`. |
 | `crypto` | The crypto seam. Default Web Crypto. Hermes needs `expoCrypto`. |
 
 `signIn()` returns `{ ok: true, value: { token, user, session } }` or a
 failure. `signIn()` is single flight. A second call while one runs gets
-the result of the first call, and the opener runs once. `startUrl(challenge)` returns the start URL for apps that open
-the browser themselves.
+the result of the first call, and the opener runs once.
+
+Each `signIn()` makes a new state of 32 random bytes, 43 base64url
+characters. The start URL sends it with one `state` parameter, and with
+one `client` parameter when `client` is set. The returned URL must hold
+one `state`, equal to the sent state byte for byte. Otherwise no redeem
+happens, and the code is `state_mismatch`. Use a core of the same
+version: an older core sends back no state.
+
+`startUrl(challenge, state?)` returns the start URL for apps that open
+the browser themselves. It adds `&state=<state>` only when `state` is
+given, and `&client=<client>` only when `client` is set. Such an app
+compares the returned state itself.
 
 PKCE and the parser of the returned URL live in `@authtempo/client/oauth`
 (plan 11d). Import `makePkce`, `webCrypto`, `base64Url`, `parseReturnedUrl`,
@@ -182,7 +217,9 @@ async function main() {
   opener dropped a URL off the redirect. The proof used a copy of the
   Electron bundle with the scheme in `Info.plist` and `lsregister -f`.
   `second-instance` is proven on macOS only. The path for Windows and
-  Linux is not proven. The record is
+  Linux is not proven. The owner runs the Windows steps of
+  `examples/electron/proof/windows-runbook.md`, and no result of that run
+  exists yet. The record is
   `examples/electron/proof/results/electron-macos.json`. A run leaves a
   LaunchServices handler preference for `example-app` after the bundle
   is gone; the proof records it.
@@ -239,6 +276,7 @@ Use `127.0.0.1`.
 | --- | --- |
 | `cancelled` | The person closed the browser, or the wait ended. |
 | `redirect_mismatch` | The returned URL is not on the configured `redirect`. No redeem happened. In Electron the opener drops a URL off the redirect, so this code does not appear there and the wait continues. |
+| `state_mismatch` | The returned URL has no `state`, an empty `state`, two `state` values, or a `state` that is not the state of this sign-in. No redeem happened. Start again. |
 | Core codes | The server's codes pass through, for example `invalid_token`, `token_expired`, `rate_limited`. |
 | `network`, `unexpected` | The same as in `@authtempo/client`. |
 

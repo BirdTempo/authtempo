@@ -67,7 +67,7 @@ for (const server of MYSQL_SERVERS) {
       // The lock lets one runner apply every step; the other finds each step recorded.
       expect(results.flat()).toEqual(MYSQL_MIGRATIONS.map((m) => m.name));
       expect(await recorded(db)).toEqual(ALL_STEPS);
-      expect(await version(db)).toBe("19");
+      expect(await version(db)).toBe("20");
       expect(await applyMysqlMigrations(db.pool)).toEqual([]);
     });
 
@@ -85,7 +85,7 @@ for (const server of MYSQL_SERVERS) {
       expect(await version(db)).toBeNull();
       expect(await applyMysqlMigrations(db.pool)).toEqual(MYSQL_MIGRATIONS.map((m) => m.name));
       expect(await recorded(db)).toEqual(ALL_STEPS);
-      expect(await version(db)).toBe("19");
+      expect(await version(db)).toBe("20");
       // The third step made its table: a step recorded before it ran would leave it out.
       const tables = await db.q<RowDataPacket[]>`SELECT COUNT(*) AS n FROM information_schema.tables
         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 'ta\\_%'`;
@@ -104,11 +104,12 @@ for (const server of MYSQL_SERVERS) {
       // fill of 0004 (plan 12p), the ALTER of 0005 with the three connection columns and the
       // first new table of 0005 (plan 13a). They also include the ALTER of 0006 with the audit
       // column and the ALTER with its key (plan 13b). They also include the column, the key, and
-      // the new table of 0007 (plan 14a), and the version update of the last file. 0006 adds each
-      // column and each key in separate steps (final review M3 of plan 13b): 8 ALTER steps and the
-      // version update. 0007 has 5 steps: the column and the key of ta_oauth_token, the new
-      // table, the consent column (ruling T17-R1), and the version. The fill sets the same value
-      // when it runs again.
+      // the new table of 0007 (plan 14a), the client column of 0008 (plan 16a), and the version
+      // update of the last file. 0006 adds each column and each key in separate steps (final
+      // review M3 of plan 13b): 8 ALTER steps and the version update. 0007 has 5 steps: the
+      // column and the key of ta_oauth_token, the new table, the consent column (ruling
+      // T17-R1), and the version. 0008 has 2 steps: the column and the version. The fill sets
+      // the same value when it runs again.
       const userColumns = ALL_STEPS.indexOf("0003_schema_v15:2") + 1;
       const proved = ALL_STEPS.indexOf("0004_schema_v16:1") + 1;
       const fill = ALL_STEPS.indexOf("0004_schema_v16:2") + 1;
@@ -120,6 +121,7 @@ for (const server of MYSQL_SERVERS) {
       const grantKey = ALL_STEPS.indexOf("0007_schema_v19:2") + 1;
       const agentGrant = ALL_STEPS.indexOf("0007_schema_v19:3") + 1;
       const consentColumn = ALL_STEPS.indexOf("0007_schema_v19:4") + 1;
+      const clientColumn = ALL_STEPS.indexOf("0008_schema_v20:1") + 1;
       expect(userColumns).toBeGreaterThan(baseline.length);
       expect([
         proved > userColumns,
@@ -132,6 +134,7 @@ for (const server of MYSQL_SERVERS) {
         grantKey,
         agentGrant,
         consentColumn,
+        clientColumn,
         last,
       ]).toEqual([
         true,
@@ -144,7 +147,8 @@ for (const server of MYSQL_SERVERS) {
         grantColumn + 1,
         grantColumn + 2,
         grantColumn + 3,
-        grantColumn + 4,
+        grantColumn + 5,
+        clientColumn + 1,
       ]);
       for (const at of [
         2,
@@ -160,6 +164,7 @@ for (const server of MYSQL_SERVERS) {
         grantKey,
         agentGrant,
         consentColumn,
+        clientColumn,
         last,
       ]) {
         db = await freshDatabase(server, { migrate: false });
@@ -171,7 +176,7 @@ for (const server of MYSQL_SERVERS) {
         const open = MYSQL_MIGRATIONS.slice(MYSQL_MIGRATIONS.findIndex((m) => m.name === file));
         expect(await applyMysqlMigrations(db.pool)).toEqual(open.map((m) => m.name));
         expect(await recorded(db)).toEqual(ALL_STEPS);
-        expect(await version(db)).toBe("19");
+        expect(await version(db)).toBe("20");
         expect(await readMysqlShape(db.pool)).toEqual(cleanShape);
         await db.close();
         db = null;
@@ -289,14 +294,16 @@ for (const server of MYSQL_SERVERS) {
       ] as const)
         await session(id, userId);
       // The runner applies 0004 and the later files (0005 since plan 13a, 0006 since plan 13b,
-      // 0007 since plan 14a). No later file changes ta_session.
+      // 0007 since plan 14a, 0008 since plan 16a). 0008 adds client to ta_session with no fill,
+      // and no later file changes proved.
       expect(await applyMysqlMigrations(d.pool)).toEqual([
         "0004_schema_v16",
         "0005_schema_v17",
         "0006_schema_v18",
         "0007_schema_v19",
+        "0008_schema_v20",
       ]);
-      expect(await version(d)).toBe("19");
+      expect(await version(d)).toBe("20");
       const rows = await d.q<RowDataPacket[]>`SELECT id, proved FROM ta_session ORDER BY id`;
       expect(rows.map((r) => [r.id, r.proved])).toEqual([
         ["sn", 0],
@@ -339,13 +346,15 @@ for (const server of MYSQL_SERVERS) {
       await d.pool.query(
         "INSERT INTO ta_scim_token (id, created_at, updated_at, organization_id, name, token_hash, hint, scopes, expires_at, last_used_at) VALUES ('t16', 1, 1, 'o1', 'Okta', 'h-t16', 'abcd', '[\"users\"]', NULL, NULL)",
       );
-      // The runner applies 0005 and the later files (0006 since plan 13b, 0007 since plan 14a).
+      // The runner applies 0005 and the later files (0006 since plan 13b, 0007 since plan 14a,
+      // 0008 since plan 16a).
       expect(await applyMysqlMigrations(d.pool)).toEqual([
         "0005_schema_v17",
         "0006_schema_v18",
         "0007_schema_v19",
+        "0008_schema_v20",
       ]);
-      expect(await version(d)).toBe("19");
+      expect(await version(d)).toBe("20");
       // The new columns keep the field order of the schema. The defaults live here only. 0006
       // adds columns after them (plan 13b), so the read takes the columns by name.
       const columnsOf = async (table: string, names: string[]) => {
@@ -447,8 +456,8 @@ for (const server of MYSQL_SERVERS) {
       const digest = createHash("sha256").update(JSON.stringify(baseline)).digest("hex");
       expect(digest).toBe("1c55f449b21a23f5aa8d489d1877d276c88d504e275929993cedffbe0a94bbd9");
       // Plan 12d appends the file of schema version 14 after it, plan 12i the file of 15,
-      // plan 12p the file of 16, plan 13a the file of 17, plan 13b the file of 18, and plan 14a
-      // the file of 19.
+      // plan 12p the file of 16, plan 13a the file of 17, plan 13b the file of 18, plan 14a the
+      // file of 19, and plan 16a the file of 20.
       expect(MYSQL_MIGRATIONS.map((m) => m.name)).toEqual([
         "0001_schema_v13",
         "0002_schema_v14",
@@ -457,6 +466,7 @@ for (const server of MYSQL_SERVERS) {
         "0005_schema_v17",
         "0006_schema_v18",
         "0007_schema_v19",
+        "0008_schema_v20",
       ]);
     });
 
@@ -495,6 +505,8 @@ for (const server of MYSQL_SERVERS) {
         // delegate_at. `authtempo check --schema` reports each key and column that differs. Such
         // a database exists only where this branch ran before the change, and it needs a reset.
         ["0007_schema_v19", "cd264318597888ea5c28e8ecf38b52a84a9c9c6076c04272484895435913537d"],
+        // Plan 16a Task 1 (2026-12-03): the client label of a session.
+        ["0008_schema_v20", "17faa5eb2b9101ade67529ccdc4108d8dfabe565a57f7aefa5d7e017af19eb8b"],
       ]);
     });
   });

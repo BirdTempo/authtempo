@@ -84,8 +84,14 @@ const CONSENT_OF_VERSION_18 =
 
 describe("schema version 19 on D1 (plan 14a)", () => {
   it("makes ta_agent_grant with the unique key on path and the seven indexes on a fresh database", async () => {
-    // test/setup.ts applies every shipped file to env.DB.
-    expect(await version(env.DB)).toBe("19");
+    // test/setup.ts applies every shipped file to env.DB. The 0019 file writes version 19
+    // (plan 16a moves the version on to 20).
+    const m0019 = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0019_"));
+    expect(
+      m0019?.queries.some((q) =>
+        q.includes("UPDATE ta_meta SET value = '19' WHERE key = 'schema_version'"),
+      ),
+    ).toBe(true);
     expect(await columns(env.DB, "ta_agent_grant")).toEqual(AGENT_GRANT_COLUMNS);
     expect(await indexes(env.DB, "ta_agent_grant")).toEqual(AGENT_GRANT_INDEXES);
     expect((await columns(env.DB, "ta_oauth_token")).slice(-1)).toEqual([
@@ -114,6 +120,8 @@ describe("schema version 19 on D1 (plan 14a)", () => {
     await env.STAGED.prepare(CONSENT_OF_VERSION_18).run();
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS.slice(0, i0019 + 1));
     expect(await version(env.STAGED)).toBe("19");
+    // The gate asks for the current version, so the later files go on first (0020 since plan 16a).
+    await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS);
     const db = createD1Adapter(env.STAGED);
     expect(await db.findOne("oauthToken", [{ field: "id", op: "eq", value: "r18" }])).toEqual({
       id: "r18",

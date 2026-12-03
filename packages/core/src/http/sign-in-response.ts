@@ -10,7 +10,8 @@ import { defaultSignInPage } from "./sign-in-page.js";
  */
 export function signInPageResponse(config: ResolvedConfig, continuePath: string): Response {
   const methods = {
-    magicLink: true as const,
+    // False with `magicLink: false` (plan 16a): the page has no link form and no link script.
+    magicLink: config.magicLink.enabled,
     google: config.social.providers.some((p) => p.name === "google"),
     apple: config.social.providers.some((p) => p.name === "apple"),
     passkey: config.passkey !== null,

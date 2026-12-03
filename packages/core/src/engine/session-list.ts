@@ -52,6 +52,8 @@ export interface SessionSummary {
   activeOrganizationId: string | null;
   /** The team the session acts in, a team of the active organization (plan 12k). */
   activeTeamId: string | null;
+  /** The `handoff.clients` label of a session that a handoff redeem opened, else null (plan 16a D3b). */
+  client: string | null;
   /** True for the session of the caller. */
   current: boolean;
   /**
@@ -88,6 +90,7 @@ export async function listSessions(
       userAgent: s.userAgent,
       activeOrganizationId: s.activeOrganizationId,
       activeTeamId: s.activeTeamId,
+      client: s.client,
       current: s.id === input.session.session.id,
       impersonation: s.actorId !== null,
     })),

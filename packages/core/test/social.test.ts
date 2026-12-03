@@ -511,6 +511,7 @@ describe("resolveSocialUser", () => {
       actorId: null,
       activeTeamId: null,
       proved: false,
+      client: null,
       createdAt: now,
       updatedAt: now,
     });

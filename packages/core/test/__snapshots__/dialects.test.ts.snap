@@ -2790,7 +2790,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "DELETE FROM ta_session WHERE id = ? RETURNING id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved",
+    "sql": "DELETE FROM ta_session WHERE id = ? RETURNING id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client",
   },
   "session.insert": {
     "params": [
@@ -2808,8 +2808,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-actorId",
       "s-activeTeamId",
       1,
+      "s-client",
     ],
-    "sql": "INSERT INTO ta_session (id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "sql": "INSERT INTO ta_session (id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   },
   "session.reinsertRow": {
     "params": [
@@ -2827,8 +2828,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-actorId",
       "s-activeTeamId",
       1,
+      "s-client",
     ],
-    "sql": "INSERT INTO ta_session (id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "sql": "INSERT INTO ta_session (id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   },
   "session.restoreRow": {
     "params": [
@@ -2858,9 +2860,11 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-activeTeamId",
       1,
       1,
+      "s-client",
+      "s-client",
       "id-1",
     ],
-    "sql": "UPDATE ta_session SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, token_hash = CASE WHEN token_hash IS ? THEN ? ELSE token_hash END, expires_at = CASE WHEN expires_at IS ? THEN ? ELSE expires_at END, last_seen_at = CASE WHEN last_seen_at IS ? THEN ? ELSE last_seen_at END, ip = CASE WHEN ip IS ? THEN ? ELSE ip END, user_agent = CASE WHEN user_agent IS ? THEN ? ELSE user_agent END, active_organization_id = CASE WHEN active_organization_id IS ? THEN ? ELSE active_organization_id END, fresh_at = CASE WHEN fresh_at IS ? THEN ? ELSE fresh_at END, actor_id = CASE WHEN actor_id IS ? THEN ? ELSE actor_id END, active_team_id = CASE WHEN active_team_id IS ? THEN ? ELSE active_team_id END, proved = CASE WHEN proved IS ? THEN ? ELSE proved END WHERE id = ?",
+    "sql": "UPDATE ta_session SET created_at = CASE WHEN created_at IS ? THEN ? ELSE created_at END, updated_at = CASE WHEN updated_at IS ? THEN ? ELSE updated_at END, user_id = CASE WHEN user_id IS ? THEN ? ELSE user_id END, token_hash = CASE WHEN token_hash IS ? THEN ? ELSE token_hash END, expires_at = CASE WHEN expires_at IS ? THEN ? ELSE expires_at END, last_seen_at = CASE WHEN last_seen_at IS ? THEN ? ELSE last_seen_at END, ip = CASE WHEN ip IS ? THEN ? ELSE ip END, user_agent = CASE WHEN user_agent IS ? THEN ? ELSE user_agent END, active_organization_id = CASE WHEN active_organization_id IS ? THEN ? ELSE active_organization_id END, fresh_at = CASE WHEN fresh_at IS ? THEN ? ELSE fresh_at END, actor_id = CASE WHEN actor_id IS ? THEN ? ELSE actor_id END, active_team_id = CASE WHEN active_team_id IS ? THEN ? ELSE active_team_id END, proved = CASE WHEN proved IS ? THEN ? ELSE proved END, client = CASE WHEN client IS ? THEN ? ELSE client END WHERE id = ?",
   },
   "session.select": {
     "params": [
@@ -2870,7 +2874,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-",
       5,
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved FROM ta_session WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
+    "sql": "SELECT id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client FROM ta_session WHERE id IN (?, ?) AND substr(id, 1, ?) = ? ORDER BY created_at IS NULL DESC, created_at DESC, id IS NULL, id ASC LIMIT ?",
   },
   "session.undoCreate": {
     "params": [
@@ -2882,7 +2886,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved FROM ta_session WHERE id = ?",
+    "sql": "SELECT id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client FROM ta_session WHERE id = ?",
   },
   "session.update": {
     "params": [
@@ -2899,9 +2903,10 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-actorId",
       "s-activeTeamId",
       1,
+      "s-client",
       "id-1",
     ],
-    "sql": "UPDATE ta_session SET created_at = ?, updated_at = ?, user_id = ?, token_hash = ?, expires_at = ?, last_seen_at = ?, ip = ?, user_agent = ?, active_organization_id = ?, fresh_at = ?, actor_id = ?, active_team_id = ?, proved = ? WHERE id = ?",
+    "sql": "UPDATE ta_session SET created_at = ?, updated_at = ?, user_id = ?, token_hash = ?, expires_at = ?, last_seen_at = ?, ip = ?, user_agent = ?, active_organization_id = ?, fresh_at = ?, actor_id = ?, active_team_id = ?, proved = ?, client = ? WHERE id = ?",
   },
   "ssoConnection.delete": {
     "params": [
@@ -6965,7 +6970,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "DELETE FROM ta_session WHERE id = $1 RETURNING id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved",
+    "sql": "DELETE FROM ta_session WHERE id = $1 RETURNING id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client",
   },
   "session.insert": {
     "params": [
@@ -6983,8 +6988,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-actorId",
       "s-activeTeamId",
       true,
+      "s-client",
     ],
-    "sql": "INSERT INTO ta_session (id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+    "sql": "INSERT INTO ta_session (id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
   },
   "session.reinsertRow": {
     "params": [
@@ -7002,8 +7008,9 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-actorId",
       "s-activeTeamId",
       true,
+      "s-client",
     ],
-    "sql": "INSERT INTO ta_session (id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)",
+    "sql": "INSERT INTO ta_session (id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)",
   },
   "session.restoreRow": {
     "params": [
@@ -7033,9 +7040,11 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-activeTeamId",
       true,
       true,
+      "s-client",
+      "s-client",
       "id-1",
     ],
-    "sql": "UPDATE ta_session SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $5 THEN $6 ELSE user_id END, token_hash = CASE WHEN token_hash IS NOT DISTINCT FROM $7 THEN $8 ELSE token_hash END, expires_at = CASE WHEN expires_at IS NOT DISTINCT FROM $9 THEN $10 ELSE expires_at END, last_seen_at = CASE WHEN last_seen_at IS NOT DISTINCT FROM $11 THEN $12 ELSE last_seen_at END, ip = CASE WHEN ip IS NOT DISTINCT FROM $13 THEN $14 ELSE ip END, user_agent = CASE WHEN user_agent IS NOT DISTINCT FROM $15 THEN $16 ELSE user_agent END, active_organization_id = CASE WHEN active_organization_id IS NOT DISTINCT FROM $17 THEN $18 ELSE active_organization_id END, fresh_at = CASE WHEN fresh_at IS NOT DISTINCT FROM $19 THEN $20 ELSE fresh_at END, actor_id = CASE WHEN actor_id IS NOT DISTINCT FROM $21 THEN $22 ELSE actor_id END, active_team_id = CASE WHEN active_team_id IS NOT DISTINCT FROM $23 THEN $24 ELSE active_team_id END, proved = CASE WHEN proved IS NOT DISTINCT FROM $25 THEN $26 ELSE proved END WHERE id = $27",
+    "sql": "UPDATE ta_session SET created_at = CASE WHEN created_at IS NOT DISTINCT FROM $1 THEN $2 ELSE created_at END, updated_at = CASE WHEN updated_at IS NOT DISTINCT FROM $3 THEN $4 ELSE updated_at END, user_id = CASE WHEN user_id IS NOT DISTINCT FROM $5 THEN $6 ELSE user_id END, token_hash = CASE WHEN token_hash IS NOT DISTINCT FROM $7 THEN $8 ELSE token_hash END, expires_at = CASE WHEN expires_at IS NOT DISTINCT FROM $9 THEN $10 ELSE expires_at END, last_seen_at = CASE WHEN last_seen_at IS NOT DISTINCT FROM $11 THEN $12 ELSE last_seen_at END, ip = CASE WHEN ip IS NOT DISTINCT FROM $13 THEN $14 ELSE ip END, user_agent = CASE WHEN user_agent IS NOT DISTINCT FROM $15 THEN $16 ELSE user_agent END, active_organization_id = CASE WHEN active_organization_id IS NOT DISTINCT FROM $17 THEN $18 ELSE active_organization_id END, fresh_at = CASE WHEN fresh_at IS NOT DISTINCT FROM $19 THEN $20 ELSE fresh_at END, actor_id = CASE WHEN actor_id IS NOT DISTINCT FROM $21 THEN $22 ELSE actor_id END, active_team_id = CASE WHEN active_team_id IS NOT DISTINCT FROM $23 THEN $24 ELSE active_team_id END, proved = CASE WHEN proved IS NOT DISTINCT FROM $25 THEN $26 ELSE proved END, client = CASE WHEN client IS NOT DISTINCT FROM $27 THEN $28 ELSE client END WHERE id = $29",
   },
   "session.select": {
     "params": [
@@ -7045,7 +7054,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "id-",
       5,
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved FROM ta_session WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
+    "sql": "SELECT id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client FROM ta_session WHERE id IN ($1, $2) AND substr(id, 1, $3) = $4 ORDER BY created_at DESC, id ASC LIMIT $5",
   },
   "session.undoCreate": {
     "params": [
@@ -7057,7 +7066,7 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
     "params": [
       "id-1",
     ],
-    "sql": "SELECT id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved FROM ta_session WHERE id = $1",
+    "sql": "SELECT id, created_at, updated_at, user_id, token_hash, expires_at, last_seen_at, ip, user_agent, active_organization_id, fresh_at, actor_id, active_team_id, proved, client FROM ta_session WHERE id = $1",
   },
   "session.update": {
     "params": [
@@ -7074,9 +7083,10 @@ exports[`the dialects (plan 12g) > keeps the SQLite and Postgres strings of ever
       "s-actorId",
       "s-activeTeamId",
       true,
+      "s-client",
       "id-1",
     ],
-    "sql": "UPDATE ta_session SET created_at = $1, updated_at = $2, user_id = $3, token_hash = $4, expires_at = $5, last_seen_at = $6, ip = $7, user_agent = $8, active_organization_id = $9, fresh_at = $10, actor_id = $11, active_team_id = $12, proved = $13 WHERE id = $14",
+    "sql": "UPDATE ta_session SET created_at = $1, updated_at = $2, user_id = $3, token_hash = $4, expires_at = $5, last_seen_at = $6, ip = $7, user_agent = $8, active_organization_id = $9, fresh_at = $10, actor_id = $11, active_team_id = $12, proved = $13, client = $14 WHERE id = $15",
   },
   "ssoConnection.delete": {
     "params": [

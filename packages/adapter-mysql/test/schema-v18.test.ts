@@ -130,10 +130,14 @@ for (const server of MYSQL_SERVERS) {
       const before: Record<string, number> = {};
       for (const table of Object.keys(NEW_COLUMNS))
         before[table] = await rowVersionsOf(d.pool, table);
-      // The runner applies 0006 and the later files (0007 since plan 14a). No later file changes
-      // the four tables of 0006.
-      expect(await applyMysqlMigrations(d.pool)).toEqual(["0006_schema_v18", "0007_schema_v19"]);
-      expect(await versionOf(d.pool)).toBe("19");
+      // The runner applies 0006 and the later files (0007 since plan 14a, 0008 since plan 16a).
+      // No later file changes the four tables of 0006.
+      expect(await applyMysqlMigrations(d.pool)).toEqual([
+        "0006_schema_v18",
+        "0007_schema_v19",
+        "0008_schema_v20",
+      ]);
+      expect(await versionOf(d.pool)).toBe("20");
       // Final review M3: each column add of 0006 is INSTANT, so each table gets one row version
       // more. A rebuild sets the count to 0. The key steps after it keep the count.
       for (const table of Object.keys(NEW_COLUMNS))

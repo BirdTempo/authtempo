@@ -1279,7 +1279,11 @@ const SITES: Record<string, readonly string[] | string> = {
     "an account delete with two solo organizations",
   ],
   "email-change applyChange": ["an email change"],
-  "handoff continueHandoff": "one kind: an update of the browser session, then a verification row",
+  // Plan 16a ruling T8-R4: with `browserSession: "single-use"` the same session row ends the
+  // transaction. The client link rows of that session come between, and no flow takes link rows
+  // before a session row.
+  "handoff continueHandoff":
+    "one kind: verification rows, the update of the browser session, then with single-use the client link rows of that session and the delete of the session",
   "handoff redeemHandoff": "a sign-in by a handoff code",
   "identities guardedRemove": "one kind: the compare-and-set of the user row, then identity rows",
   "invitations inviteMember": [

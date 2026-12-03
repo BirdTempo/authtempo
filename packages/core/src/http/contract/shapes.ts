@@ -32,6 +32,8 @@ export const SessionJson = z.strictObject({
   actorId: z.string().nullable(),
   /** A team of the active organization (plan 12k). */
   activeTeamId: z.string().nullable(),
+  /** The `handoff.clients` label of a session that a handoff redeem opened, else null (plan 16a D3b). */
+  client: z.string().nullable(),
 });
 
 /**

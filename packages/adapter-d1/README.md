@@ -33,6 +33,14 @@ with code `schema_mismatch` until the migrations run. Only a missing
 `ta_meta` table counts as a missing version. Any other read error passes
 through unchanged, and the next operation reads again.
 
+A plain `auth.session(request)` on a live session with no sliding refresh due
+sends 2 D1 queries: the session row and the user row. It sends 1 more when the
+user row changed at or after the session start. It sends 1 more when the
+adapter is built for each request, because the schema version read runs once
+for each new adapter. A test pins these counts
+(`test/session-read-budget.test.ts`, measured 2026-12-03 at 12:29 CST on 18
+CPUs, one-minute load 13.40).
+
 Version 2 (plan 6, 2026-10-09) adds `ta_organization`, `ta_member`, and `ta_invitation`. Apply `0002_schema_v2` before you deploy a core at version 2; the adapter refuses a database at version 1.
 
 Version 3 (plan 6b, 2026-10-10) adds `ta_limit` for the owned limiter (with the index `ix_ta_limit__expires_at` for its sweep) and the index `ix_ta_session__active_organization_id`. Apply `0003_schema_v3` before you deploy a core at version 3; the adapter refuses a database at version 2.
@@ -103,6 +111,8 @@ Version 17 (plan 13a, 2026-11-23) is the enterprise setup. It adds the tables `t
 Version 18 (plan 13b, 2026-11-23) is the organization audit and the expiry notices. `ta_operator_audit` gets `organization_id`, with an index on `organization_id` and `id`. `ta_sso_connection` gets `certificate_ends_at`, `expiry_stage`, `expiry_notice_at`, `last_success_at`, `last_failure_at`, and `last_failure_step`. `ta_scim_token` and `ta_sso_setup_link` get `expiry_stage` and `expiry_notice_at`. Each of these three tables gets an index on `expiry_notice_at`. Each new column is nullable, with no default and no fill: a row of version 17 reads null in each. An audit row from before version 18 keeps a null `organization_id`. Apply `0018_schema_v18` before you deploy a core at version 18; the adapter refuses a database at version 17.
 
 Version 19 (plan 14a, 2026-11-27) is the agent grants. It adds the table `ta_agent_grant`, with a unique index on `path`. Its indexes are on `root_id`, `parent_id`, (`user_id`, `root_client_id`, `depth`, `expires_at`), (`user_id`, `id`), (`client_id`, `user_id`), `root_client_id`, and `expires_at`. No column of the table has a default. `ta_oauth_token` gets `grant_id`, with an index on it. The column is nullable, with no default and no fill: a refresh row of version 18 reads a null `grant_id`. `ta_oauth_consent` gets `delegate_at`, nullable with no default and no index: a consent row of version 18 reads null. The file changes no row. Apply `0019_schema_v19` before you deploy a core at version 19; the adapter refuses a database at version 18.
+
+Version 20 (plan 16a, 2026-12-03) is the client label of a session. `ta_session` gets `client`: the label of `handoff.clients` whose redirect received the handoff code. Only the handoff redeem sets it. The column is nullable, with no default and no fill: a session of version 19 reads null. The file changes no row. Apply `0020_schema_v20` before you deploy a core at version 20; the adapter refuses a database at version 19.
 
 ## Limiter
 

@@ -17,6 +17,8 @@ export const SessionSummary = z.strictObject({
   userAgent: z.string().nullable(),
   activeOrganizationId: z.string().nullable(),
   activeTeamId: z.string().nullable(),
+  /** The `handoff.clients` label of a session that a handoff redeem opened, else null (plan 16a D3b). */
+  client: z.string().nullable(),
   current: z.boolean(),
   /** True for a session that a platform operator opened (plan 12f). It names no operator. */
   impersonation: z.boolean(),

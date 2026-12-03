@@ -62,6 +62,7 @@ import test from "../../../../../samples/guides/passkey-sign-up.test.ts?raw";
 - [`rate_limited`](/docs/reference/errors/#rate_limited): the IP made 10 option requests this hour, or the deployment reached the daily cap.
 - [`captcha_required`](/docs/reference/errors/#captcha_required), [`captcha_failed`](/docs/reference/errors/#captcha_failed), and [`captcha_unavailable`](/docs/reference/errors/#captcha_unavailable): the captcha flow `passkey-sign-up` refused the request.
 - [`passkey_failed`](/docs/reference/errors/#passkey_failed): the response did not verify, or another user holds the credential.
+- [`passkey_algorithm`](/docs/reference/errors/#passkey_algorithm): the key algorithm of the new passkey is outside `passkey.algorithms`. Core makes no user.
 - [`invalid_token`](/docs/reference/errors/#invalid_token) and [`token_expired`](/docs/reference/errors/#token_expired): the challenge is spent or older than five minutes. Start again.
 - [`hook_refused`](/docs/reference/errors/#hook_refused) and [`hook_failed`](/docs/reference/errors/#hook_failed): a hook of your app refused the user or threw.
 

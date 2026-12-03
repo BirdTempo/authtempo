@@ -527,13 +527,16 @@ describe("sign-in page", () => {
     const off = defaultSignInPage({ ...pw, methods: { ...pw.methods, password: false } });
     expect(off).not.toContain(`id="sign-up"`);
   });
-  it("shows the magic link form only when methods.magicLink is true, and its script checks for it (plan 9)", () => {
+  it("shows the magic link form and its script only when methods.magicLink is true (plans 9 and 16a)", () => {
     const off = defaultSignInPage({ ...input, methods: { ...input.methods, magicLink: false } });
     expect(off).not.toContain(`id="magic-link"`);
-    expect(off).toContain(`if (ml) ml.addEventListener("submit"`);
-    expect(defaultSignInPage(input)).toContain(
-      `<form id="magic-link" method="post" autocomplete="on">`,
-    );
+    // Plan 16a: with no form, the page names no link route.
+    expect(off).not.toContain(`ml.addEventListener`);
+    expect(off).not.toContain("/magic-link/request");
+    const on = defaultSignInPage(input);
+    expect(on).toContain(`<form id="magic-link" method="post" autocomplete="on">`);
+    // The script still checks for the form: a custom page can drop it.
+    expect(on).toContain(`if (ml) ml.addEventListener("submit"`);
   });
   it("says 'not correct' for a 401 only and 'not accepted' for every other failure but 429 (plan 8 final review M-1)", () => {
     const html = defaultSignInPage({ ...input, methods: { ...input.methods, password: true } });

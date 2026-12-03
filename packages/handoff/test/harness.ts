@@ -3,7 +3,8 @@ import type { HandoffOpener } from "../src/handoff.js";
 
 export const BASE_URL = "https://api.example.com";
 
-export function makeServer() {
+/** `clients` is the label map of `handoff.clients` (plan 16a). Absent, the start takes no label. */
+export function makeServer(options: { clients?: Record<string, readonly string[]> } = {}) {
   const mail: MailMessage[] = [];
   let current = new Date("2026-01-01T00:00:00.000Z");
   const clock = {
@@ -24,12 +25,27 @@ export function makeServer() {
       },
     },
     clock,
-    handoff: { schemes: ["consumera://"], devRedirectPattern: /^http:\/\/127\.0\.0\.1:\d+\/auth/ },
+    handoff: {
+      schemes: ["consumera://"],
+      devRedirectPattern: /^http:\/\/127\.0\.0\.1:\d+\/auth/,
+      ...(options.clients ? { clients: options.clients } : {}),
+    },
   });
   /** The app's fetch: in-process, no cookies, as a native app has none. */
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) =>
     auth.handle(new Request(input, init))) as typeof globalThis.fetch;
   return { auth, storage, mail, clock, fetch };
+}
+
+/** The app's fetch to `server`, which keeps the URL of each redeem call. */
+export function countingFetch(server: ReturnType<typeof makeServer>) {
+  const redeems: string[] = [];
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new Request(input, init).url;
+    if (url.endsWith("/handoff/redeem")) redeems.push(url);
+    return server.fetch(input, init);
+  }) as typeof globalThis.fetch;
+  return { fetch, redeems };
 }
 
 /**

@@ -352,7 +352,7 @@ describe("the captcha port (plan 12b)", () => {
     expect(() =>
       noPassword(["password-sign-in", "password-sign-up", "password-reset-request"]),
     ).not.toThrow();
-    // The magic link form is always on the page.
+    // The magic link form is on the page while the link is on.
     expect(() => noPassword(["magic-link-request"])).toThrow(new ConfigError(message));
     // No page of core is served: no page is needed.
     expect(() => setup({ port })).not.toThrow();

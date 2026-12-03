@@ -46,7 +46,7 @@ These routes exist in every deployment.
 | --- | --- |
 | Needs | A session cookie, or a `ts_` bearer token |
 | Input | None |
-| Answer | `{ user, session }`; a sliding refresh renews the cookie. With `session.deferRefresh` on, the answer adds `needsRefresh`, and the route writes nothing and renews no cookie. `session.actorId` is the user id of the operator for an [impersonation](#impersonation) session, else null |
+| Answer | `{ user, session }`; a sliding refresh renews the cookie. With `session.deferRefresh` on, the answer adds `needsRefresh`, and the route writes nothing and renews no cookie. `session.actorId` is the user id of the operator for an [impersonation](#impersonation) session, else null. `session.client` is the `handoff.clients` label of a session that a handoff redeem opened, else null. The label tells which redirect received the code, not which program holds the session |
 | Errors | [`unauthorized`](/docs/reference/errors/#unauthorized) |
 
 <h3 id="post-session-refresh"><code>POST /session/refresh</code></h3>
@@ -104,7 +104,7 @@ These routes serve a settings page (plan 12a). They exist in every deployment un
 | --- | --- |
 | Needs | A session cookie, or a `ts_` bearer token |
 | Input | None |
-| Answer | `{ sessions }`: the live sessions of the user, newest first, at most 100. Each has `id`, `createdAt`, `lastSeenAt`, `expiresAt`, `freshAt`, `ip`, `userAgent`, `activeOrganizationId`, `activeTeamId`, `current`, and `impersonation`. `impersonation` is true for a session that a platform operator opened, and the list names no operator. `lastSeenAt` moves only at the sliding refresh. `expiresAt` is the earlier of the row's expiry and the absolute cap |
+| Answer | `{ sessions }`: the live sessions of the user, newest first, at most 100. Each has `id`, `createdAt`, `lastSeenAt`, `expiresAt`, `freshAt`, `ip`, `userAgent`, `activeOrganizationId`, `activeTeamId`, `client`, `current`, and `impersonation`. `client` is the `handoff.clients` label of a session that a handoff redeem opened, else null. `impersonation` is true for a session that a platform operator opened, and the list names no operator. `lastSeenAt` moves only at the sliding refresh. `expiresAt` is the earlier of the row's expiry and the absolute cap |
 | Errors | [`unauthorized`](/docs/reference/errors/#unauthorized) |
 
 <h3 id="post-sessions-revoke"><code>POST /sessions/revoke</code></h3>
@@ -226,7 +226,7 @@ These routes serve a settings page (plan 12a). They exist in every deployment un
 
 ## Magic link
 
-These routes exist in every deployment.
+These routes exist unless the config sets `magicLink: false`. With `false`, each of the three answers 404 `not_found`, as a route that does not exist.
 
 <h3 id="post-magic-link-request"><code>POST /magic-link/request</code></h3>
 
@@ -342,7 +342,7 @@ These routes exist when the config sets `passkey`.
 | Needs | A session cookie, or a `ts_` bearer token. The address is verified, or the user has no address and is not anonymous |
 | Input | JSON `{ response, name? }`. A `name` that is blank after the trim, or that breaks the rule of [`POST /passkeys/rename`](#post-passkeys-rename), is stored as no name. The registration never refuses a credential for its name |
 | Answer | `{ passkey }` |
-| Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`passkey_failed`](/docs/reference/errors/#passkey_failed), [`unauthorized`](/docs/reference/errors/#unauthorized), [`email_unverified`](/docs/reference/errors/#email_unverified), [`impersonation_session`](/docs/reference/errors/#impersonation_session), [`anonymous_refused`](/docs/reference/errors/#anonymous_refused) |
+| Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`passkey_failed`](/docs/reference/errors/#passkey_failed), [`passkey_algorithm`](/docs/reference/errors/#passkey_algorithm), [`unauthorized`](/docs/reference/errors/#unauthorized), [`email_unverified`](/docs/reference/errors/#email_unverified), [`impersonation_session`](/docs/reference/errors/#impersonation_session), [`anonymous_refused`](/docs/reference/errors/#anonymous_refused) |
 
 <h3 id="post-passkey-authenticate-options"><code>POST /passkey/authenticate/options</code></h3>
 
@@ -360,7 +360,7 @@ These routes exist when the config sets `passkey`.
 | Needs | Nothing |
 | Input | JSON `{ response }`. Core drops `prf.results` and `largeBlob.blob` from `clientExtensionResults` before any read, store, or log |
 | Answer | `{ user, session }` with the session cookie. A credential with no row answers `passkey_unknown`, so the app can call `PublicKeyCredential.signalUnknownCredential` |
-| Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`passkey_failed`](/docs/reference/errors/#passkey_failed), [`passkey_unknown`](/docs/reference/errors/#passkey_unknown), [`rate_limited`](/docs/reference/errors/#rate_limited), [`hook_refused`](/docs/reference/errors/#hook_refused), [`hook_failed`](/docs/reference/errors/#hook_failed), [`conflict`](/docs/reference/errors/#conflict), [`account_banned`](/docs/reference/errors/#account_banned), [`sso_required`](/docs/reference/errors/#sso_required) |
+| Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`passkey_failed`](/docs/reference/errors/#passkey_failed), [`passkey_unknown`](/docs/reference/errors/#passkey_unknown), [`passkey_algorithm`](/docs/reference/errors/#passkey_algorithm), [`rate_limited`](/docs/reference/errors/#rate_limited), [`hook_refused`](/docs/reference/errors/#hook_refused), [`hook_failed`](/docs/reference/errors/#hook_failed), [`conflict`](/docs/reference/errors/#conflict), [`account_banned`](/docs/reference/errors/#account_banned), [`sso_required`](/docs/reference/errors/#sso_required) |
 
 <h3 id="post-passkey-sign-up-options"><code>POST /passkey/sign-up/options</code></h3>
 
@@ -383,7 +383,7 @@ A script with a software authenticator can make a user at each verify, with no a
 | Needs | Nothing. The challenge of one options call makes one user |
 | Input | JSON `{ response }`. Core drops `prf.results` and `largeBlob.blob` from `clientExtensionResults` before any read, store, or log |
 | Answer | `{ user, session }` with the session cookie. The user has no address. `user.beforeCreate` and the session hooks see `via: "passkey"`. No second factor gates it: the passkey has user verification. A credential id that another user holds answers `passkey_failed` and makes nothing. Only `signUp: "open"` lets the user in |
-| Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`rate_limited`](/docs/reference/errors/#rate_limited), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`passkey_failed`](/docs/reference/errors/#passkey_failed), [`sign_up_closed`](/docs/reference/errors/#sign_up_closed), [`hook_refused`](/docs/reference/errors/#hook_refused), [`hook_failed`](/docs/reference/errors/#hook_failed) |
+| Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`rate_limited`](/docs/reference/errors/#rate_limited), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`passkey_failed`](/docs/reference/errors/#passkey_failed), [`passkey_algorithm`](/docs/reference/errors/#passkey_algorithm), [`sign_up_closed`](/docs/reference/errors/#sign_up_closed), [`hook_refused`](/docs/reference/errors/#hook_refused), [`hook_failed`](/docs/reference/errors/#hook_failed) |
 
 <h3 id="get-passkeys"><code>GET /passkeys</code></h3>
 
@@ -780,8 +780,8 @@ These routes exist when the config sets `handoff`.
 | Field | Value |
 | --- | --- |
 | Needs | Nothing; or a session cookie, or a `ts_` bearer token |
-| Input | Query `{ challenge, redirect }` |
-| Answer | 200, the sign-in page, or 302 to the confirm page when the browser has a session |
+| Input | Query `{ challenge, redirect, client?, state? }`. `redirect` is `<scheme>auth` of `handoff.schemes`, an exact entry of `handoff.redirects`, or a URL that `devRedirectPattern` admits. With `handoff.clients`, `client` is a label whose list holds `redirect`. A redirect that only `devRedirectPattern` admits needs one label that is a key of `handoff.clients`, and its session has no label. Without the map, `client` is refused. `state` matches `^[A-Za-z0-9_-]{16,128}$`. Two values of one parameter are refused |
+| Answer | 200, the sign-in page, or 302 to the confirm page when the browser has a session. With `handoff.browserSession: "single-use"`, a session whose sign-in is older than the start gets the sign-in page |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`rate_limited`](/docs/reference/errors/#rate_limited), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
 <h3 id="get-handoff-continue"><code>GET /handoff/continue</code></h3>
@@ -790,7 +790,7 @@ These routes exist when the config sets `handoff`.
 | --- | --- |
 | Needs | Nothing; or a session cookie, or a `ts_` bearer token. The confirm page needs the session |
 | Input | Query `{ h }` |
-| Answer | 200, the confirm page, or the sign-in page without a session |
+| Answer | 200, the confirm page, or the sign-in page without a session. With `handoff.browserSession: "single-use"`, a session whose sign-in is older than the start gets the sign-in page |
 | Errors | [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
 <h3 id="post-handoff-continue"><code>POST /handoff/continue</code></h3>
@@ -799,7 +799,7 @@ These routes exist when the config sets `handoff`.
 | --- | --- |
 | Needs | Nothing; or a session cookie, or a `ts_` bearer token. The confirm needs the session, and `Origin` equal to `baseURL` |
 | Input | JSON or form `{ h }` |
-| Answer | 302 to `<redirect>?code=` |
+| Answer | 302 to `<redirect>?code=<code>`, then `&state=<state>` when the start had a state. With `handoff.browserSession: "single-use"`, the browser session ends with the reason `handoff`, and the 302 clears the session cookie. A session whose sign-in is older than the start gets the sign-in page and mints no code |
 | Errors | [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
 <h3 id="post-handoff-redeem"><code>POST /handoff/redeem</code></h3>
@@ -808,7 +808,7 @@ These routes exist when the config sets `handoff`.
 | --- | --- |
 | Needs | Nothing |
 | Input | JSON `{ code, verifier }` |
-| Answer | `{ token, user, session }` as a bearer answer, with no cookie |
+| Answer | `{ token, user, session }` as a bearer answer, with no cookie. The new session row keeps the `client` label of the start, and `session.client` answers it (null for a start with no label). A trusted origin gets CORS, so a web client on that origin can redeem |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`rate_limited`](/docs/reference/errors/#rate_limited), [`hook_refused`](/docs/reference/errors/#hook_refused), [`hook_failed`](/docs/reference/errors/#hook_failed), [`conflict`](/docs/reference/errors/#conflict), [`account_banned`](/docs/reference/errors/#account_banned) |
 
 ## Organizations

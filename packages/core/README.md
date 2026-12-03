@@ -24,7 +24,7 @@ The estimate of a secret is its length times log2 of its distinct characters. `c
 
 | Method | Path | Body or query | Answer |
 | --- | --- | --- | --- |
-| POST | `/magic-link/request` | `{ email, next? }` | `{ sent: true }` always; 429 when rate limited; 400 on a bad body |
+| POST | `/magic-link/request` | `{ email, next? }` | `{ sent: true }` always; 429 when rate limited; 400 on a bad body. With `magicLink: false`, the three link routes do not mount, and each answers 404 `not_found` |
 | GET | `/magic-link/verify` | `?token=` | 200 HTML confirm page with a form that posts the token; 302 to `/?auth_error=invalid_token` on a malformed token. No side effect, so a mail scanner burns nothing |
 | POST | `/magic-link/verify` | form or JSON `token`, `trustDevice?` | form body: 302 to `appURL` plus `next` with the session cookie, or, for a user with the second factor on, 302 to the challenge page with no cookie, or 302 to `/?auth_error=<code>`; JSON body: 200 `{ user, session }` with the cookie, or 200 `{ twoFactor: { challenge, expiresAt, methods } }` with no cookie (plan 12c), or the error as JSON |
 | GET | `/social/google/start`, `/social/apple/start` | `?next=` | 302 to the provider with a binding cookie; 302 to `/?auth_error=rate_limited` when limited. A route exists only for a configured provider |
@@ -40,9 +40,9 @@ The estimate of a secret is its length times log2 of its distinct characters. `c
 | POST | `/multi-session/switch` | session cookie, `{ sessionId }` | `{ user, session }` of the new active session; the old one moves into the bag. 404 `not_found` for an id outside the browser (plan 12i) |
 | POST | `/multi-session/sign-out` | session cookie, `{ sessionId }` | `{ ok: true }`; only that session ends. 404 `not_found` for an id outside the browser (plan 12i) |
 | POST | `/passkey/register/options` | session (fresh) | the creation options JSON for `navigator.credentials.create`; 401; 403 `email_unverified`, `session_not_fresh` |
-| POST | `/passkey/register/verify` | session, `{ response, name? }` | `{ passkey }`; 400 `invalid_body`, `invalid_token`, `token_expired`, `passkey_failed`; 401; 403 `email_unverified`. A credential id that is already registered answers `passkey_failed`. A `name` that is blank after the trim, or that breaks the passkey name rule, is stored as no name (see "Passkeys") |
+| POST | `/passkey/register/verify` | session, `{ response, name? }` | `{ passkey }`; 400 `invalid_body`, `invalid_token`, `token_expired`, `passkey_failed`, `passkey_algorithm` (a key outside `passkey.algorithms`); 401; 403 `email_unverified`. A credential id that is already registered answers `passkey_failed`. A `name` that is blank after the trim, or that breaks the passkey name rule, is stored as no name (see "Passkeys") |
 | POST | `/passkey/authenticate/options` | `{ hints?, extensions? }` | the request options JSON for `navigator.credentials.get`; 400 `invalid_body` (a PRF salt that is not 32 bytes, or an extension that `passkey.extensions` does not turn on); 429 `rate_limited` |
-| POST | `/passkey/authenticate/verify` | `{ response }` | `{ user, session }` with the session cookie; 400 `invalid_body`, `invalid_token`, `token_expired`, `passkey_failed` (an unknown credential or a bad signature); 429 `rate_limited` |
+| POST | `/passkey/authenticate/verify` | `{ response }` | `{ user, session }` with the session cookie; 400 `invalid_body`, `invalid_token`, `token_expired`, `passkey_failed` (an unknown credential or a bad signature), `passkey_algorithm` (a stored key outside `passkey.algorithms`); 429 `rate_limited` |
 | GET | `/passkeys` | session | `{ passkeys: [{ id, credentialId, name, deviceType, backedUp, discoverable, prf, largeBlob, createdAt }], rpId, userHandle, userName, userDisplayName }`; 401 |
 | POST | `/passkeys/delete` | session (fresh), `{ id }` | `{ ok: true }`; 400 `invalid_body`; 401; 403 `session_not_fresh`; 404 `not_found`; 409 `last_credential` (the last way in, see "The last-credential guard"), `second_factor_last_method`, `conflict` |
 | POST | `/passkeys/rename` | session, `{ id, name }` | `{ passkey }` in the shape of `GET /passkeys` (plan 12a). No fresh rule: a name is no way in. 400 `invalid_body` (a `name` that breaks the passkey name rule, or any other field); 401; 404 `not_found` (an unknown id, or an id of another user); 429 `rate_limited` |
@@ -209,6 +209,27 @@ refresh lets an active session end at its old expiry. The client calls
 `client.session.refresh()`. In process, `auth.api.session.refresh(token)`
 does the same write.
 
+Each session answer and each row of `GET /sessions` has `client`. It is
+the `handoff.clients` label of a session that a handoff redeem opened, else
+null. Only the redeem sets it, and a hook cannot set it. The label tells
+which redirect received the code, not which program holds the session.
+
+### Ids
+
+The id of a user, a session, and most other rows is a ULID from `newId`. It
+has 26 characters. The first 10 are the creation time in milliseconds. The
+last 16 are random. An app that shows a user id to another person shows that
+time. An app that needs an opaque id keeps its own random id beside the user
+id.
+
+Core has no option for an id generator. Code of core reads the time of an id
+(`familyStart` of the OAuth family, and the ids of agent grants). Code also
+relies on the order of ids. `listSessions` sorts the session list by `id`
+descending (`engine/session-list.ts`). `listUsers` sorts the operator user list
+by `id` ascending (`engine/operator/users.ts`). The prefix search of that list
+sorts by `email`, then by `id`. Audit rows use `newMonotonicId`. An id
+that the app or an import sets keeps its own form.
+
 ## Entries for SDKs
 
 Four entries hold the facts that an SDK reads, so each fact has one copy (plans 11d, 11g, and 12k).
@@ -284,7 +305,8 @@ as before.
 Set `handoff: { schemes: ["consumera://"] }`. The app makes a PKCE
 verifier and its S256 challenge, then opens the system browser at
 `GET /auth/handoff/start?challenge=<c>&redirect=consumera://auth`. Core
-shows the sign-in page: a magic link form, the configured social
+shows the sign-in page: a magic link form (none with
+`magicLink: false`), the configured social
 buttons, a passkey button, and, with a `password` config, an email and
 password form with a Forgot password button.
 With a `password` config the form also has a Create account button. It
@@ -309,6 +331,59 @@ The handoff confirm page adds the source of the matched dev redirect to
 `form-action`: its scheme (`exp:`), or the origin of a loopback URL
 (`http://127.0.0.1:8081`). A dev redirect on `[::1]` cannot be listed.
 Use `127.0.0.1`.
+
+Three keys serve an app with a desktop client and a web client (plan 16a).
+Each is off by default.
+
+- `redirects` lists 1 to 16 exact `https:` redirects. Each is in the normal
+  form of the URL parser, has no fragment, no query, and no user name or
+  password, and has its origin in `trustedOrigins`. Use a page that the app
+  owns, and keep the verifier in the browser. A server-rendered app must not
+  use it: its server sees the code.
+- `clients` maps 1 to 16 labels (`HANDOFF_CLIENT_RE`) to their redirects.
+  Each entry is `<scheme>auth` of `schemes` or an entry of `redirects`, and
+  one redirect is in one list only. With the map, a start needs a `client`
+  label, and the session keeps it. The label tells which redirect received
+  the code, not which program holds the session.
+- `browserSession: "single-use"` counts only a sign-in made for this
+  handoff, and the continue ends the browser session. The default is
+  `"keep"`.
+
+With `browserSession: "single-use"`, the start, the GET continue, and the
+POST continue accept a browser session only when its sign-in time
+(`freshAt`, else `createdAt`) is at or after the start. Equal times pass.
+An older session gets the sign-in page for that handoff, never the confirm
+page and never a code. `api.continueHandoff` checks again in its
+transaction and answers `session_not_fresh`. The continue ends the browser
+session in the transaction of the code write, with the reason `handoff`,
+and its 302 clears the session cookie. The redeem reads only the code row
+and the user row, so the end does not change the new session. A browser
+session from an abandoned sign-in lives until it expires, and it can call
+the cookie routes. An app that uses no cookie session can remove the
+`Cookie` header before `auth.handle`, except on the sign-in routes of its
+page and the handoff routes.
+
+The start takes two optional parameters. `client` is a label of
+`clients`: the redirect must be in its list. A redirect that only
+`devRedirectPattern` admits needs one label that is a key of
+`handoff.clients`, and its session has no label: core does not know the
+environment, so it keeps a label only when a listed redirect receives the
+code. Without `clients`, a start with a
+`client` is refused. `state` matches `^[A-Za-z0-9_-]{16,128}$`. The
+continue redirects to `<redirect>?code=<code>&state=<state>`, byte for
+byte, when the start had a state. Two values of one start parameter are
+refused. Each refusal answers `invalid_body` and writes no start row. The
+redeem gives the label to the new session.
+
+An entry of `redirects` matches as an exact string. The confirm page
+already lists each `trustedOrigins` origin in `form-action`, and the
+router gives a trusted origin CORS on `POST /auth/handoff/redeem`. So a
+web page of the app redeems its own code. Keep the verifier and the state
+in `sessionStorage` of that page. Send the callback page with
+`Referrer-Policy: no-referrer`, remove its query with
+`history.replaceState` before any other load, and do not log that query.
+A server-rendered app must not use an https redirect: its server sees the
+code.
 
 `signInPage` replaces the page. The function gets the base path, the continue
 path, the enabled methods, and the script nonce. It must put the nonce on its
@@ -515,6 +590,24 @@ blob never reach a read, a store, or a log of core.
 `webauthn` in the config replaces the seam. The default is
 @simplewebauthn/server 14.0.3, which runs on Workers without
 `nodejs_compat` (proved by the example Worker's spike test).
+
+`passkey.algorithms` (plan 16a) lists the COSE algorithm ids that a passkey
+may use, in order of preference. `COSE_ALGORITHMS` names the ids that core
+knows: EdDSA -8, ES256 -7, RS256 -257, and ML-DSA-44 -48. The list is not
+empty, and holds each id once. The registration offers exactly the list.
+Core reads the key algorithm itself through the seam member
+`credentialAlgorithm`, so the library is not the only guard. A custom seam
+needs that member with the list, else `createAuth` throws. With no list, the
+library default applies.
+
+With a list, core refuses three things with 400 `passkey_algorithm` and the
+event `passkey.algorithm_refused`. These are a registration and a passkey
+sign-up whose key is outside the list, and a sign-in by a stored passkey
+outside it. The sign-in check runs before the signature check, so the counter
+does not move, and a passkey stored before the list was set is refused too.
+A key whose algorithm the seam cannot read is refused the same way. The
+re-authentication answers `passkey_failed`, and the second factor answers its
+own failure. The event fires on each path.
 
 ## Passwords
 
@@ -749,7 +842,7 @@ send mail or write rows. Core names no supplier, and
 - When the port gives no answer or throws, `onUnavailable: "allow"` (the default) writes one log line and goes on, and `"refuse"` answers 503 `captcha_unavailable`.
 - An in-process `api` call with no `captchaToken` skips the check. An app that proxies a browser request through `api` must pass the browser's token as `captchaToken`; without it, the check does not run.
 - While core serves its own sign-in page (`handoff` or `oauth`, with no `handoff.signInPage`), `captcha.port.page` is required when a gated flow is on that page.
-- The page has the magic link form, and the password forms only with `password`. Without the widget, each gated flow on it answers `captcha_required`.
+- The page has the magic link form only while the link is on, and the password forms only with `password`. Without the widget, each gated flow on it answers `captcha_required`.
 - With `port.page`, core's sign-in page loads the widget's script under its nonce, adds the widget to the magic link and password forms, and adds `cspSources` to `script-src` and `frame-src`.
 
 ## Email codes
@@ -1265,7 +1358,7 @@ The link opens a confirm page that does nothing on load, so a mail scanner spend
 
 A change of address keeps the social identities: a later social sign-in finds the user by its subject. Pending invitations to the old address stay with that address. An authenticator app keeps the old address as its label.
 
-**The last-credential guard.** A user keeps at least one way in. The ways in are an active password, a passkey, an identity of a configured provider, and a verified address. The magic link signs in with a verified address in every deployment. The unlink and the passkey delete (`POST /passkeys/delete`) run the guard. They answer 409 `last_credential` when the removal would leave no way in, and remove nothing. The unlink checks the count before `identity.beforeUnlink`, so a refused unlink runs no hook.
+**The last-credential guard.** A user keeps at least one way in. The ways in are an active password, a passkey, an identity of a configured provider, and a verified address. A verified address counts while a mail signs in: the magic link is on, or `emailOtp` is on. With `magicLink: false` and `emailOtp: false` it does not count. The unlink and the passkey delete (`POST /passkeys/delete`) run the guard. They answer 409 `last_credential` when the removal would leave no way in, and remove nothing. The unlink checks the count before `identity.beforeUnlink`, so a refused unlink runs no hook.
 
 The guard holds the user row by a compare-and-set, then removes, then counts again, in one transaction. So two removals at the same moment cannot both take a way in. On Postgres the second waits, reads the row again, and counts again. A parallel write to the user row makes the guard read it again. After 5 lost rounds the answer is 409 `conflict`, and core logs `authtempo: credential removal gave up <user id>`; send it again. `identity.beforeUnlink` and `identity.afterUnlink` get the user row as the guard holds it and `{ provider, subject }`.
 
@@ -1485,8 +1578,9 @@ const auth = createAuth({
   `anonymous_upgrade`. Since plan 12q it can be `claimed`: a session read
   ended a session from before the proof of its user's address, after the
   proof. The sweep also ends with it a session that a claim left. It can
-  also be `capped`, a session past `session.maxPerUser`. It fires once per
-  ended row.
+  also be `capped`, a session past `session.maxPerUser`. Since plan 16a it
+  can be `handoff`: with `handoff.browserSession: "single-use"`, the
+  continue ended the browser session. It fires once per ended row.
   `sweepExpired` deletes expired rows in bulk and fires no hook for them, so
   `expired` fires only when a request presents the token after its expiry.
   A claim ends a claimant's sessions with `claim` in every flow that

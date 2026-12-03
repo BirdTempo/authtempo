@@ -26,8 +26,10 @@ import {
  * The invitation link of a user that an operator created (plan 12f2 Task 3).
  * The routes exist with `operator.users` on, the config that lets an
  * operator create a user. The last method of the invitation is
- * `magic_link`: a mailed link proves the mailbox, and the sign-in page
- * then offers the magic link, the way back in without an operator.
+ * `magic_link`: a mailed link proves the mailbox. With the magic link on,
+ * the sign-in page then offers it, the way back in without an operator.
+ * With `magicLink: false`, the page offers no link. The way back in is
+ * then the email code, a password reset, or a provider, whichever is on.
  */
 export function userInviteRoutes(config: ResolvedConfig): Route[] {
   if (!config.operator?.users) return [];

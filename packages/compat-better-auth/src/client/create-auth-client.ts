@@ -1807,13 +1807,15 @@ export function createAuthClient<O extends ClientOptions = ClientOptions>(
  * The client error of a failed handoff sign-in. One status per code (plan
  * 9b): the redirect mismatch answers `INVALID_REDIRECT_URL` with the status
  * the shim's table gives it, 403, the same as the server's refusal, though
- * the app finds the mismatch with no HTTP response.
+ * the app finds the mismatch with no HTTP response. A returned URL with
+ * another state (plan 16a) gets the same answer: the URL that came back is
+ * not the redirect of this sign-in.
  */
 export function handoffError(r: {
-  code: keyof typeof BETTER_AUTH_CODES | "redirect_mismatch";
+  code: keyof typeof BETTER_AUTH_CODES | "redirect_mismatch" | "state_mismatch";
   status: number;
 }): CompatClientError {
-  return r.code === "redirect_mismatch"
+  return r.code === "redirect_mismatch" || r.code === "state_mismatch"
     ? compatClientError("INVALID_REDIRECT_URL")
     : clientError(BETTER_AUTH_CODES[r.code], r.status);
 }

@@ -163,6 +163,7 @@ describe("the compat runner on postgres (plan 11c)", () => {
         "0014_compat_schema_v17",
         "0015_compat_schema_v18",
         "0016_compat_schema_v19",
+        "0017_compat_schema_v20",
       ]);
       expect(await s.migrate()).toEqual([]);
     } finally {
@@ -214,8 +215,8 @@ describe("the Better Auth mapping on postgres", () => {
     await pg.close();
   });
 
-  it("serves core schema version 19; a new core version needs migration 0017 and a mapping change", () => {
-    expect(SCHEMA_VERSION).toBe(19);
+  it("serves core schema version 20; a new core version needs migration 0018 and a mapping change", () => {
+    expect(SCHEMA_VERSION).toBe(20);
   });
 
   it("names only columns the table field list knows", () => {
@@ -269,6 +270,7 @@ describe("the Better Auth mapping on postgres", () => {
       actorId: null,
       activeTeamId: null,
       proved: true,
+      client: null,
       createdAt: at,
       updatedAt: at,
     });
@@ -668,8 +670,8 @@ describe("the compat migration on postgres", () => {
         "teamMember",
       ]);
       expect(await pg.sql.unsafe("SELECT key, value FROM ta_meta ORDER BY key")).toEqual([
-        { key: "compat_better_auth", value: "16" },
-        { key: "schema_version", value: "19" },
+        { key: "compat_better_auth", value: "17" },
+        { key: "schema_version", value: "20" },
       ]);
       // Core's columns in core's order (plans 9f and 9g), so core's statements read these tables.
       for (const model of [
@@ -931,6 +933,7 @@ describe("the compat undo of a created user", () => {
       actorId: null,
       activeTeamId: null,
       proved: true,
+      client: null,
       createdAt: at,
       updatedAt: at,
     });
@@ -981,6 +984,7 @@ describe("the Better Auth foreign keys on postgres", () => {
       actorId: null,
       activeTeamId: null,
       proved: false,
+      client: null,
       createdAt: at,
       updatedAt: at,
     });

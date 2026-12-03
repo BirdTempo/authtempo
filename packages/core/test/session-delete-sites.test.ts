@@ -278,6 +278,15 @@ const SITES: Site[] = [
     reason: "the redeem drops its own new session when a claim took the code (plan 12p)",
   },
   {
+    file: "engine/handoff.ts",
+    fn: "endBrowserSession",
+    call: 'delete("session"',
+    count: 1,
+    kind: "by id",
+    reason:
+      "the single-use continue of a handoff ends its browser session (plan 16a): the outbox rows of at most 20 links come first and are due now, and the sweep makes the rest",
+  },
+  {
     file: "engine/social.ts",
     fn: "resolveSocialUser",
     call: 'delete("session"',

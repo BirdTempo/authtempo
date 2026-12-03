@@ -1,5 +1,6 @@
 import type { ResolvedConfig } from "../../config.js";
 import {
+  browserCounts,
   continueHandoff,
   continuePath,
   peekHandoff,
@@ -7,6 +8,7 @@ import {
   startHandoff,
 } from "../../engine/handoff.js";
 import { publicSession, sessionFromRequest } from "../../engine/sessions.js";
+import { fail } from "../../result.js";
 import { readBody } from "../body.js";
 import { continueBody, redeemBody } from "../contract/handoff.js";
 import { confirmPagePolicy, pageHeaders } from "../csp.js";
@@ -14,6 +16,10 @@ import { json, readJson, respond } from "../json.js";
 import { authErrorRedirect, redirect } from "../redirect.js";
 import type { Route } from "../router.js";
 import { signInPageResponse } from "../sign-in-response.js";
+import { clearSessionCookies } from "./sessions.js";
+
+/** The parameters of `GET /handoff/start`. Each may come once only (plan 16a). */
+const START_PARAMS = ["challenge", "redirect", "client", "state"] as const;
 
 export function handoffRoutes(config: ResolvedConfig): Route[] {
   const handoff = config.handoff;
@@ -39,15 +45,22 @@ export function handoffRoutes(config: ResolvedConfig): Route[] {
       path: "/handoff/start",
       key: "GET /handoff/start",
       async handler(ctx) {
+        // Two values of one parameter are refused, not read as the first (plan 16a): a proxy and core could read different ones, and the redirect binds the label.
+        const params = ctx.url.searchParams;
+        if (START_PARAMS.some((name) => params.getAll(name).length > 1))
+          return respond(fail("invalid_body"));
         const r = await startHandoff(ctx.config, {
-          challenge: ctx.url.searchParams.get("challenge") ?? "",
-          redirect: ctx.url.searchParams.get("redirect") ?? "",
+          challenge: params.get("challenge") ?? "",
+          redirect: params.get("redirect") ?? "",
+          client: params.get("client"),
+          state: params.get("state"),
           ip: ctx.ip,
         });
         if (!r.ok) return respond(r);
         // A browser that already holds a session still sees the confirm page. A GET never mints a code.
+        // With `browserSession: "single-use"`, only a sign-in at or after the start counts (plan 16a).
         const session = await sessionFromRequest(ctx.config, ctx.request);
-        if (session)
+        if (session && browserCounts(ctx.config, session.session, r.value.startedAt))
           return redirect(`${ctx.config.baseURL}${continuePath(ctx.config, r.value.handoffId)}`);
         return page(r.value.handoffId);
       },
@@ -63,8 +76,10 @@ export function handoffRoutes(config: ResolvedConfig): Route[] {
         if (!live.ok) return authErrorRedirect(ctx.config, live.code);
         const session = await sessionFromRequest(ctx.config, ctx.request);
         // No session yet: the person came back here before any sign-in
-        // completed, so show the page again for the same handoff.
-        if (!session) return page(handoffId);
+        // completed, so show the page again for the same handoff. A session
+        // that does not count for this start gets the same page (plan 16a).
+        if (!session || !browserCounts(ctx.config, session.session, live.value.startedAt))
+          return page(handoffId);
         return confirm(handoffId, session.user.email, live.value.redirect);
       },
     },
@@ -86,14 +101,22 @@ export function handoffRoutes(config: ResolvedConfig): Route[] {
         const live = await peekHandoff(ctx.config, handoffId);
         if (!live.ok) return authErrorRedirect(ctx.config, live.code);
         const session = await sessionFromRequest(ctx.config, ctx.request);
-        // No session: mint nothing, and show the sign-in page for this id.
-        if (!session) return page(handoffId);
+        // No session, or one that does not count for this start (plan 16a): mint nothing, and show the sign-in page for this id.
+        if (!session || !browserCounts(ctx.config, session.session, live.value.startedAt))
+          return page(handoffId);
         const r = await continueHandoff(ctx.config, {
           handoffId,
           userId: session.user.id,
           sessionId: session.session.id,
         });
-        return r.ok ? redirect(r.value.location) : authErrorRedirect(ctx.config, r.code);
+        if (!r.ok)
+          return r.code === "session_not_fresh"
+            ? page(handoffId)
+            : authErrorRedirect(ctx.config, r.code);
+        // The continue ended the browser session: the browser drops its cookie too.
+        return r.value.ended
+          ? clearSessionCookies(ctx.config, redirect(r.value.location))
+          : redirect(r.value.location);
       },
     },
     {

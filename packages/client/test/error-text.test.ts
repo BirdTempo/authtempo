@@ -21,8 +21,25 @@ describe("error texts and docs links (plan 11d)", () => {
       "cancelled",
       "network",
       "redirect_mismatch",
+      "state_mismatch",
       "unexpected",
     ]);
+  });
+
+  it("knows the handoff code state_mismatch: a text and the failure codes of the handoff (plan 16a)", () => {
+    expect(errorText("state_mismatch")).toBe(
+      "The browser came back with a state that this sign-in did not send. Start the sign-in again.",
+    );
+    expect(errorDocsURL("state_mismatch")).toBe(
+      `${DOCS_ORIGIN}/docs/reference/handoff/#failure-codes`,
+    );
+  });
+
+  it("names each proof of the address for email_taken_unverified, not only the mailed sign-in (plan 16a)", () => {
+    // With `magicLink: false` and `emailOtp: false`, a password reset is the proof that stays.
+    expect(errorText("email_taken_unverified")).toBe(
+      "An account with this email address waits for its verification. Prove the address with an email link, an email code, or a password reset.",
+    );
   });
 
   it("answers the text of a core code, of an OAuth code, and of an SDK code", () => {

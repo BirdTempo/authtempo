@@ -11,8 +11,9 @@ describe("schema version 16 (plan 12p)", () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(16);
   });
 
-  it("adds proved to the session as its last field, a boolean that is never null", () => {
-    expect(Object.entries(schema.session.fields).at(-1)).toEqual(["proved", { type: "boolean" }]);
+  it("adds proved to the session after activeTeamId, a boolean that is never null", () => {
+    // Plan 16a adds client after proved: test/schema-v20.test.ts pins it.
+    expect(Object.entries(schema.session.fields).at(-2)).toEqual(["proved", { type: "boolean" }]);
     // The keys of the session do not change.
     expect(schema.session.unique).toEqual([["tokenHash"]]);
     expect(schema.session.indexes).toEqual([["userId"], ["activeOrganizationId"]]);

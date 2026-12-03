@@ -73,6 +73,16 @@ Local workerd is not a deployed Worker. A deployed Worker runs at the edge, near
 - The client time is the wall time of the call on the same machine. It includes the body of the answer.
 - p50 and p95 are nearest-rank percentiles of the measured calls.
 
+## The D1 queries of one session read
+
+A plain `auth.session(request)` on a live session with no sliding refresh due sends these D1 queries. A test pins them (`packages/adapter-d1/test/session-read-budget.test.ts`, measured 2026-12-03 at 12:29 CST on 18 CPUs at a one-minute load of 13.40).
+
+| Case | Queries |
+| --- | --- |
+| Warm instance, session began after the last write of the user | 2 |
+| Warm instance, user row written at or after the session start (a new user) | 3 |
+| Adapter built for each request | 1 more: the schema version read |
+
 ## The observer timing run
 
 An observer must not slow a sign-in. The timing test of core runs 5000 password sign-ins in one process, twice. The first run has a sink that never settles, and the second run has no observer. The test fails when the first median is more than 1.1 times the second median.

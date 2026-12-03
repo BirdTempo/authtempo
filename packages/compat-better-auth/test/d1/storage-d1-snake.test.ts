@@ -17,6 +17,7 @@ import {
   compatMigration0014Sql,
   compatMigration0015Sql,
   compatMigration0016Sql,
+  compatMigration0017Sql,
 } from "../../src/storage/migration.js";
 import { type NamingOptions, resolveNames } from "../../src/storage/names.js";
 import { BETTER_AUTH_SQLITE } from "../fixtures.js";
@@ -41,6 +42,7 @@ import { before17, renamed } from "./sql.js";
 // Then 0014 runs, which names ta_ tables only (plan 13a).
 // Then 0015 runs, which names ta_ tables only (plan 13b).
 // Then 0016 runs, which names ta_ tables only (plan 14a).
+// Then 0017 runs, which names the session table and its column (plan 16a).
 const naming = {
   casing: "snake",
   tables: {
@@ -75,6 +77,7 @@ await execD1(compatMigration0013Sql("sqlite", resolveNames(naming)));
 await execD1(compatMigration0014Sql("sqlite"));
 await execD1(compatMigration0015Sql("sqlite"));
 await execD1(compatMigration0016Sql("sqlite"));
+await execD1(compatMigration0017Sql("sqlite", resolveNames(naming)));
 
 it("builds the tables with snake_case columns and plural names", async () => {
   const cols = await env.DB.prepare(

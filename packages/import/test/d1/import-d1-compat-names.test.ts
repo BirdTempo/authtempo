@@ -12,6 +12,7 @@ import {
   compatMigration0014Sql,
   compatMigration0015Sql,
   compatMigration0016Sql,
+  compatMigration0017Sql,
   resolveNames,
 } from "@authtempo/compat-better-auth";
 import { expect, it } from "vitest";
@@ -108,6 +109,12 @@ await env.DB.batch(statements(compatMigration0014Sql("sqlite")).map((s) => env.D
 await env.DB.batch(statements(compatMigration0015Sql("sqlite")).map((s) => env.DB.prepare(s)));
 // 0016 names ta_ tables only, so its text is the same for every naming (plan 14a).
 await env.DB.batch(statements(compatMigration0016Sql("sqlite")).map((s) => env.DB.prepare(s)));
+// 0017 names the session table and its column, so its text takes the naming (plan 16a).
+await env.DB.batch(
+  statements(compatMigration0017Sql("sqlite", resolveNames({ casing: "snake" }))).map((s) =>
+    env.DB.prepare(s),
+  ),
+);
 
 const count = async (table: string) =>
   (await env.DB.prepare(`SELECT count(*) AS n FROM "${table}"`).first<number>("n")) ?? -1;

@@ -51,8 +51,9 @@ export interface MagicLinkVerify {
 }
 
 /**
- * Always `ok` for a well-formed call, so a caller cannot learn whether an
- * address has an account. `rate_limited` is the one visible failure.
+ * With the link on, always `ok` for a well-formed call, so a caller cannot
+ * learn whether an address has an account. `rate_limited` is the one
+ * visible failure. With `magicLink: false` every call answers `not_found`.
  * On a host that sets no client ip, every caller shares one ip budget,
  * which fails closed.
  */
@@ -60,6 +61,8 @@ export async function requestMagicLink(
   config: ResolvedConfig,
   input: MagicLinkRequest,
 ): Promise<Result<{ sent: true }>> {
+  // `magicLink: false` (plan 16a): no mail, no row, no limiter call.
+  if (!config.magicLink.enabled) return fail("not_found");
   const email = normalizeEmail(input.email);
   if (email === null) return ok({ sent: true });
   if (!(await limit(config, "magic-link:ip", ipKey(input.ip), PER_IP))) return fail("rate_limited");
@@ -134,6 +137,8 @@ export async function verifyMagicLink(
   config: ResolvedConfig,
   input: MagicLinkVerify,
 ): Promise<Result<{ token: string; next: string; user: UserRow } | SignInChallenge>> {
+  // `magicLink: false` (plan 16a): a link mailed before the change is not spent.
+  if (!config.magicLink.enabled) return fail("not_found");
   if (!MAGIC_LINK_TOKEN_RE.test(input.token)) return fail("invalid_token");
   const now = config.clock.now();
   const consumed = await consumeVerification(config.storage, {

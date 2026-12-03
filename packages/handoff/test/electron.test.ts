@@ -8,6 +8,8 @@ import {
   type TokenCipher,
   TokenStoreError,
 } from "../src/electron.js";
+import { createHandoff } from "../src/handoff.js";
+import { BASE_URL, makeServer, scriptedOpener } from "./harness.js";
 
 type Listener = (event: unknown, url: string) => void;
 
@@ -87,6 +89,32 @@ describe("electronOpener", () => {
     });
     expect(await opener.open("https://api/start", "consumera://auth")).toBeNull();
     expect(app.listeners.length).toBe(0);
+  });
+  it("T9-6 signs in when the URL comes through receive() (the Windows path), state and all", async () => {
+    const server = makeServer();
+    const browser = scriptedOpener(server);
+    const app = fakeApp();
+    const opener = electronOpener({
+      shell: {
+        openExternal: async (url) => {
+          const location = await browser.open(url, "consumera://auth");
+          // The second instance hands the URL over after the browser is done.
+          setTimeout(() => {
+            if (location) opener.receive(location);
+          }, 0);
+        },
+      },
+      app,
+    });
+    const handoff = createHandoff({
+      baseURL: BASE_URL,
+      redirect: "consumera://auth",
+      opener,
+      fetch: server.fetch,
+    });
+    const r = await handoff.signIn();
+    expect(r.ok).toBe(true);
+    expect(browser.opened[0]).toMatch(/&state=[A-Za-z0-9_-]{43}$/);
   });
   it("resolves null at the timeout", async () => {
     const app = fakeApp();

@@ -580,6 +580,14 @@ export const EVENTS = {
     errorClass: ERROR_CLASS,
   }),
   "passkey.counter_moved": fault("error", "authtempo: passkey counter moved", {}),
+  // Plan 16a D1: a key algorithm outside `passkey.algorithms`. At registration,
+  // when the seam's pre-check refuses, the algorithm is the response's claim,
+  // and no library check has verified it. When core's check after the seam
+  // refuses, the library has verified the response. At an assertion it is the
+  // stored key's.
+  "passkey.algorithm_refused": fault("error", "authtempo: passkey algorithm refused", {
+    ceremony: enumOf(["registration", "authentication"]),
+  }),
   // The bound of ruling 7 of plan 12g: WebAuthn Level 3 bounds a credential id to 1023 bytes.
   "passkey.credential_id_too_long": fault(
     "error",

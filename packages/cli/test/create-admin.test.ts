@@ -79,7 +79,7 @@ describe("authtempo create-admin (plan 12f Task 12)", () => {
     const userId = io.stdout[0] ?? "";
     expect(userId).toMatch(/^[0-9A-Z]{26}$/);
     expect(io.stderr.at(-1)).toBe(
-      "Next: sign in with a mailed link or code at this address, then turn a second factor on. Until then the account has no operator power.",
+      "Next: prove the mailbox at this address, then turn a second factor on. Until then the account has no operator power.",
     );
     for (const line of io.stderr) expect(line).not.toContain(ADMIN);
 

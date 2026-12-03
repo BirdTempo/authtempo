@@ -240,6 +240,8 @@ export const MAPPING: { [M in MappedModel]: ModelMap<M> } = {
       activeTeamId: as("activeTeamId"),
       // Core's proof mark (plan 12p). Migration 0013 adds it with the default false.
       proved: as("taProved"),
+      // Core's client label (plan 16a). Migration 0017 adds it, nullable with no fill.
+      client: as("taClient"),
     },
   },
   verification: {

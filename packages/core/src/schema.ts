@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 19;
+export const SCHEMA_VERSION = 20;
 
 export interface BaseRow {
   id: string;
@@ -75,6 +75,15 @@ export interface SessionRow extends BaseRow {
    * user: true for a verified user with an address, else false.
    */
   proved: boolean;
+  /**
+   * The client label of the session (plan 16a decision D3b): the label of
+   * `handoff.clients` whose redirect received the handoff code. It tells which
+   * redirect received the code, not which program holds the session. Only the
+   * handoff redeem sets it, and a hook cannot set it. Every other session holds
+   * null. Migration 0020 adds the column with no fill, so a row of version 19
+   * reads null.
+   */
+  client: string | null;
 }
 
 export type VerificationPurpose =
@@ -1246,6 +1255,8 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
       // NOT NULL. The default false lives in migration 0016 only (plan 12p):
       // a field here has no default, and core writes every field on each insert.
       proved: { type: "boolean" },
+      // Nullable with no fill (plan 16a): only the handoff redeem writes a label.
+      client: { type: "string", nullable: true },
     },
     unique: [["tokenHash"]],
     indexes: [["userId"], ["activeOrganizationId"]],

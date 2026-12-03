@@ -8,11 +8,13 @@ import { newId } from "../primitives/ids.js";
 import type { PasskeyHint } from "../primitives/passkey-hints.js";
 import { fail, ok, type Result } from "../result.js";
 import type { PasskeyRow, SessionRow, UserRow, VerificationRow } from "../schema.js";
-import type {
-  AuthenticationResponseJSON,
-  PublicKeyCredentialCreationOptionsJSON,
-  PublicKeyCredentialRequestOptionsJSON,
-  RegistrationResponseJSON,
+import {
+  type AuthenticationResponseJSON,
+  PasskeyAlgorithmError,
+  type PublicKeyCredentialCreationOptionsJSON,
+  type PublicKeyCredentialRequestOptionsJSON,
+  type RegisteredPasskey,
+  type RegistrationResponseJSON,
 } from "../seams/webauthn.js";
 import { StorageError, type Where } from "../storage/port.js";
 import { passkeyUserName, provedAccount } from "./address.js";
@@ -240,6 +242,86 @@ async function consumeChallenge(
   return ok(row);
 }
 
+/** The `algorithms` member of a seam call: the list of `passkey.algorithms`, or none. */
+function algorithmsOf(config: ResolvedConfig): { algorithms?: readonly number[] } {
+  const list = config.passkey?.algorithms;
+  return list ? { algorithms: list } : {};
+}
+
+/**
+ * True when `passkey.algorithms` is set and the COSE key is outside it (plan
+ * 16a D1). Core reads the key itself, so the library is not the only guard.
+ * A key whose algorithm the seam cannot read is refused too. `createAuth`
+ * requires `credentialAlgorithm` with a list, so a missing member also reads
+ * as null. A throw of a custom member reads as null too, so the refusal
+ * fires its event and answers `passkey_algorithm`, not an internal error.
+ */
+function algorithmRefused(config: ResolvedConfig, publicKey: Uint8Array): boolean {
+  const list = config.passkey?.algorithms;
+  if (!list) return false;
+  let algorithm: number | null;
+  try {
+    algorithm = config.webauthn.credentialAlgorithm?.(publicKey) ?? null;
+  } catch {
+    algorithm = null;
+  }
+  return algorithm === null || !list.includes(algorithm);
+}
+
+/**
+ * The passkeys of `rows` that can sign in (plan 16a, ruling F-R1): with
+ * `passkey.algorithms` set, only the rows that `algorithmRefused` admits. A
+ * refused passkey is no way in, so the last-credential guard, the rule of the
+ * passkey method, and `excludeCredentials` do not count it. With no list,
+ * all rows, and no key is read.
+ */
+export function admittedPasskeys(
+  config: ResolvedConfig,
+  rows: readonly PasskeyRow[],
+): PasskeyRow[] {
+  if (!config.passkey?.algorithms) return [...rows];
+  return rows.filter((p) => !algorithmRefused(config, fromBase64Url(p.publicKey)));
+}
+
+/** The event and the answer of a key algorithm outside the list (plan 16a D1). */
+function refuseAlgorithm(
+  config: ResolvedConfig,
+  ceremony: "registration" | "authentication",
+): Result<never> {
+  config.observe.emit({ name: "passkey.algorithm_refused", ceremony });
+  return fail("passkey_algorithm");
+}
+
+/**
+ * The seam's registration verify, with the list (plan 16a D1). A seam throw
+ * of `PasskeyAlgorithmError` answers `passkey_algorithm`; any other throw
+ * answers `passkey_failed`. Then core checks the returned key itself. The
+ * caller consumed the challenge row first, so each forged response costs one
+ * ceremony.
+ */
+async function verifiedRegistration(
+  config: ResolvedConfig,
+  input: { response: unknown; challenge: string; origins: string[]; rpID: string },
+): Promise<Result<RegisteredPasskey>> {
+  let registered: RegisteredPasskey;
+  try {
+    registered = await config.webauthn.verifyRegistration({
+      response: input.response as RegistrationResponseJSON,
+      expectedChallenge: input.challenge,
+      expectedOrigin: input.origins,
+      expectedRPID: input.rpID,
+      ...algorithmsOf(config),
+    });
+  } catch (e) {
+    if (e instanceof PasskeyAlgorithmError) return refuseAlgorithm(config, "registration");
+    config.observe.emit({ name: "passkey.registration_rejected", errorClass: e });
+    return fail("passkey_failed");
+  }
+  if (algorithmRefused(config, registered.publicKey))
+    return refuseAlgorithm(config, "registration");
+  return ok(registered);
+}
+
 /** The options of a passkey registration (plan 12p): the caller's session, not a bare user. */
 export interface PasskeyRegistrationOptionsInput {
   /** The session that registers, with its user. Its `proved` flag must hold. */
@@ -274,10 +356,13 @@ export async function passkeyRegistrationOptions(
     userName: passkeyUserName(config, user),
     userDisplayName: user.name ?? passkeyUserName(config, user),
     challenge: bytes,
-    excludeCredentials: existing.map((p) => ({
+    // A refused passkey stays out (ruling F-R2), so its device can make a
+    // new key of a listed algorithm in its place.
+    excludeCredentials: admittedPasskeys(config, existing).map((p) => ({
       id: p.credentialId,
       transports: p.transports ? p.transports.split(",") : null,
     })),
+    ...algorithmsOf(config),
   });
   return ok(
     withHints(
@@ -306,18 +391,14 @@ export async function verifyPasskeyRegistration(
   if (!challenge) return fail("invalid_token");
   const consumed = await consumeChallenge(config, challenge, user.id, "registration");
   if (!consumed.ok) return consumed;
-  let registered: Awaited<ReturnType<typeof config.webauthn.verifyRegistration>>;
-  try {
-    registered = await config.webauthn.verifyRegistration({
-      response: response as RegistrationResponseJSON,
-      expectedChallenge: challenge,
-      expectedOrigin: config.passkey.origins,
-      expectedRPID: config.passkey.rpID,
-    });
-  } catch (e) {
-    config.observe.emit({ name: "passkey.registration_rejected", errorClass: e });
-    return fail("passkey_failed");
-  }
+  const verified = await verifiedRegistration(config, {
+    response,
+    challenge,
+    origins: config.passkey.origins,
+    rpID: config.passkey.rpID,
+  });
+  if (!verified.ok) return verified;
+  const registered = verified.value;
   // WebAuthn Level 3 bounds a credential id to 1023 bytes. The MySQL column
   // holds its base64url form of 1364 characters (ruling 7 of plan 12g).
   // An id over the bound answers like any other failed ceremony.
@@ -418,6 +499,7 @@ export async function passkeySignUpOptions(
     userDisplayName: input.name,
     challenge: bytes,
     excludeCredentials: [],
+    ...algorithmsOf(config),
   });
   return ok(
     withHints(
@@ -479,18 +561,14 @@ export async function verifyPasskeySignUp(
   if (!consumed.ok) return consumed;
   const data = signUpData(consumed.value.data);
   if (!data) return fail("invalid_token");
-  let registered: Awaited<ReturnType<typeof config.webauthn.verifyRegistration>>;
-  try {
-    registered = await config.webauthn.verifyRegistration({
-      response: response as RegistrationResponseJSON,
-      expectedChallenge: challenge,
-      expectedOrigin: rp.origins,
-      expectedRPID: rp.rpID,
-    });
-  } catch (e) {
-    config.observe.emit({ name: "passkey.registration_rejected", errorClass: e });
-    return fail("passkey_failed");
-  }
+  const verified = await verifiedRegistration(config, {
+    response,
+    challenge,
+    origins: rp.origins,
+    rpID: rp.rpID,
+  });
+  if (!verified.ok) return verified;
+  const registered = verified.value;
   if (base64UrlBytes(registered.id) > CREDENTIAL_ID_MAX_BYTES) {
     config.observe.emit({ name: "passkey.credential_id_too_long" });
     return fail("passkey_failed");
@@ -623,6 +701,11 @@ async function checkAssertion(
   ]);
   if (!passkey) return fail("passkey_unknown");
   if (userId !== null && passkey.userId !== userId) return fail("passkey_failed");
+  // Before the signature check (plan 16a D1): a stored key outside the list
+  // never signs in, also a key that registered before the list was set. The
+  // counter does not move.
+  if (algorithmRefused(config, fromBase64Url(passkey.publicKey)))
+    return refuseAlgorithm(config, "authentication");
   let verified: Awaited<ReturnType<typeof config.webauthn.verifyAuthentication>>;
   try {
     verified = await config.webauthn.verifyAuthentication({
@@ -987,7 +1070,8 @@ export async function deletePasskey(
         const left = await tx.findMany("passkey", [
           { field: "userId", op: "eq", value: input.user.id },
         ]);
-        if (left.length === 0) throw new LastMethodError();
+        // A passkey outside the list cannot pass the second factor (ruling F-R1).
+        if (admittedPasskeys(config, left).length === 0) throw new LastMethodError();
       }
       return deleted;
     });

@@ -39,12 +39,12 @@ The keys of `createAuth(config)`. `baseURL`, `trustedOrigins`, `storage`, and `m
 | `clock` | `Clock` | the system clock | `{ now(): Date }`. Tests inject one. |
 | `cookieName` | string | `"__Host-tempo_session"` | The session cookie. The binding cookie drops a `__Host-` or `__Secure-` prefix, takes `__Secure-`, and adds `_oauth`. Core read the old `tempo_session` cookie until 0.2.0, and reads it no more. |
 | `session` | object | `{ ttlDays: 30, slidingRefreshDays: 7 }`, no `absoluteDays` | See the keys under Session. |
-| `magicLink` | object | the defaults below | See the keys under Magic link. |
+| `magicLink` | object or `false` | on, with the defaults below | See the keys under Magic link. `false` turns the link off. Another value is refused. |
 | `social` | object | no provider | See the keys under Social. |
 | `jwt` | `JwtSeam` | jose 6.2.12 | The ID token verifier and the Apple secret signer. Tests inject a fake. A seam must read the JWKS through `fetch` of `VerifyIdTokenInput` when the call gives one. An SSO sign-in gives the capped `sso.fetch`. |
 | `passkey` | object | off | Passkeys are on when it is set. |
 | `webauthn` | `WebAuthnSeam` | @simplewebauthn/server 14.0.3 | The WebAuthn ceremonies. Tests inject a fake. |
-| `handoff` | object | off | The handoff is on when it is set. |
+| `handoff` | object | off | The handoff is on when it is set. See the keys under Handoff. |
 | `organizations` | object or `false` | off | `{}` turns organizations on with the defaults. |
 | `tokens` | object | no window, no moved prefix | The limits of API tokens. Tokens are always on. |
 | `signUp` | `"open"` \| `"invited"` \| `false` | `"open"` | Who may become a user. `"invited"` needs `organizations` and a pending invitation of the address. `false` lets nobody new in. |
@@ -78,6 +78,8 @@ The keys of `createAuth(config)`. `baseURL`, `trustedOrigins`, `storage`, and `m
 | `session.deferRefresh` | boolean | `false` | With `true`, a GET request writes no session row, and `POST /session/refresh` slides the expiry. `GET /session` answers `needsRefresh`. Use it when a GET reads from a replica. Off by default: a client that never posts the refresh lets an active session end at its old expiry. |
 
 ## Magic link
+
+With `magicLink: false`, the three link routes do not mount, and `api.requestMagicLink` and `api.verifyMagicLink` answer `not_found` and send no mail. Core's sign-in page shows no link form. The three keys below keep their defaults, because the password verify link, the address change, the invitation page, and the handoff start life read them. `createAuth` refuses `false` when no sign-in method stays on. It also refuses `false` when core serves its sign-in page with no method on it. Then set `handoff.signInPage`, or turn on `passkey`, `password`, a social provider, or `sso`.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
@@ -189,6 +191,7 @@ Each provider adds a start route and a callback route. A field of a preset must 
 | `passkey.signUp` | boolean or object | `false` | With `true` or an object, `POST /passkey/sign-up/options` and `/verify` make a user with a passkey and no address. Only `signUp: "open"` lets such a user in. `true` is the object `{}`. |
 | `passkey.signUp.dailyCap` | number | 1000 | An integer from 1 to 100000. The sign-up options that the deployment answers per 24 hours. An options request over the cap answers 429 `rate_limited`, and `limit.hit` names the family `passkey-sign-up:all-day`. The cap is per deployment, so the sign-up needs a shared limiter: the D1, Postgres, or MySQL limiter. A limiter that counts per isolate, such as the memory limiter, is refused at build. A script with a software authenticator makes a user at each verify. Turn on the captcha flow `passkey-sign-up` on a public site, so that a script cannot spend the cap. |
 | `passkey.signUp.isolateLimiter` | `"allow"` | absent | Lets a limiter that counts per isolate build, for tests only. The cap is then per isolate. |
+| `passkey.algorithms` | number list | the library default | The COSE algorithm ids that a passkey may use, in order of preference. Core knows the ids of `COSE_ALGORITHMS`: `-8` (EdDSA), `-7` (ES256), `-257` (RS256), and `-48` (ML-DSA-44). Not empty, each id once, and integers only. The registration offers exactly this list. Core refuses a registration and each assertion with a key outside it, also a key stored before the list. A stored passkey outside the list is no way in. The last-credential guard and the passkey second factor do not count it. The registration options do not exclude it, so its device can make a new key. `-48` needs ML-DSA-44 in the Web Crypto of the runtime. `createAuth` does not check this. On a runtime without it, each registration of an ML-DSA-44 key answers `passkey_failed`. A custom `webauthn` seam needs `credentialAlgorithm` with the list, else `createAuth` throws. |
 
 ## Handoff
 
@@ -198,6 +201,9 @@ Each provider adds a start route and a callback route. A field of a preset must 
 | `handoff.devRedirectPattern` | `RegExp` | none | Development only. The `g` and `y` flags are refused. An `http` or `https` match must be on a loopback host. |
 | `handoff.signInPage` | function of `SignInPageInput` | `defaultSignInPage` | Answers the markup of the sign-in page. It must put the nonce on its script tag. |
 | `handoff.confirmPage` | function of `HandoffConfirmPageInput` | `defaultHandoffConfirmPage` | Answers the markup of the continue page. |
+| `handoff.clients` | map of label to redirect list | none | 1 to 16 labels, each `^[a-z0-9-]{1,32}$` (`HANDOFF_CLIENT_RE`). Each list holds at least one redirect, each once. Each entry is `<scheme>auth` of a `handoff.schemes` entry or an entry of `handoff.redirects`. One redirect is in the list of one label only. With the map, a start needs a `client` label, and its `redirect` must be in the list of that label. A redirect that only `devRedirectPattern` admits needs one label that is a key of `handoff.clients`, and its session has no label. Without the map, a start with `client` answers `invalid_body`. The session keeps the label. The label tells which redirect received the code, not which program holds the session. |
+| `handoff.redirects` | string list | none | 1 to 16 exact `https:` URLs, each once. Each is in the normal form of the URL parser, with its origin in `trustedOrigins`. Each has no fragment, no query, and no user name or password. Use a page that the app owns, and keep the verifier in the browser. A server-rendered app must not use it: its server sees the code. |
+| `handoff.browserSession` | `"keep"` or `"single-use"` | `"keep"` | With `"single-use"`, only a sign-in made for this handoff counts, and the continue ends the browser session with the reason `handoff`. Another value is refused. A browser session from an abandoned sign-in lives until it expires, and it can call the cookie routes. An app with no cookie session can remove the `Cookie` header before `auth.handle`. It must keep it on the sign-in routes of its page and on the handoff routes. |
 
 ## Organizations
 
@@ -293,7 +299,7 @@ Another key of `totp` is refused.
 | `totp.trustCookieName` | string | `"tempo_totp_trust"` | 1 to 64 letters, digits, `.`, `_`, or `-`, and not `cookieName` or `tempo_session`. |
 | `totp.challengePage` | function of `TotpChallengePageInput` | `defaultTotpPage` | Answers the markup of the challenge form. |
 | `totp.gate` | object | each key on | The second factor's gate on the sign-in methods other than the password. Another key is refused. The handoff has no key: it continues a browser session that passed the gate. |
-| `totp.gate.magicLink` | boolean | `true` | `false` lets the magic link open a session with no second factor. |
+| `totp.gate.magicLink` | boolean | `true` | `false` lets the magic link open a session with no second factor. With `magicLink: false` the key is accepted and has no effect. |
 | `totp.gate.emailOtp` | boolean | `true` | `false` lets the email code sign-in open a session with no second factor. |
 | `totp.gate.social` | boolean | `true` | `false` lets every social provider open a session with no second factor. |
 | `totp.gate.sso` | boolean | `true` | `false` lets every SSO connection open a session with no second factor. A connection's `mfa` list passes the gate when the provider asserts one of its values. |
@@ -431,7 +437,7 @@ Another key of `operator` is refused. Set `operator.secretHash` or `operator.sec
 ## Captcha
 
 The token comes in the header `x-captcha-response`. Core checks it after the per-IP limit of the flow. The check runs before every per-email limit, the password policy, the breach check, and the first read of a user. So a request with no token spends no per-email limit of an address, and costs no breach call. An in-process `api` call with no `captchaToken` skips the check. An app that proxies a browser request through `api` must pass the browser's token as `captchaToken`; without it, the check does not run.
-Core serves its own sign-in page with `handoff` or `oauth`, unless `handoff.signInPage` replaces it. Then `captcha.port.page` is required when a gated flow is on that page. The page has the magic link form, and the password forms only with `password`. It has no email code form. Without the widget, the page sends no token, and every gated flow on it answers `captcha_required`.
+Core serves its own sign-in page with `handoff` or `oauth`, unless `handoff.signInPage` replaces it. Then `captcha.port.page` is required when a gated flow is on that page. The page has the magic link form only while the link is on, and the password forms only with `password`. It has no email code form. Without the widget, the page sends no token, and every gated flow on it answers `captcha_required`.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |

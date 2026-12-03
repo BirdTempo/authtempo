@@ -1566,6 +1566,8 @@ export function runAdapterConformance(
         activeTeamId: null,
         // The user is not verified, so the engine sets false (plan 12p).
         proved: false,
+        // No handoff redeem made it, so it has no label (plan 16a).
+        client: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -1619,6 +1621,7 @@ export function runAdapterConformance(
         actorId: null,
         activeTeamId: null,
         proved,
+        client: null,
         createdAt: at,
         updatedAt: at,
       });
@@ -1690,6 +1693,7 @@ export function runAdapterConformance(
           activeTeamId: null,
           // An impersonation takes the state of its target, who is not verified (plan 12p).
           proved: false,
+          client: null,
           createdAt: at,
           updatedAt: at,
         };
@@ -2133,6 +2137,7 @@ export function runAdapterConformance(
         activeTeamId: null,
         // The user is not verified, so the engine sets false (plan 12p).
         proved: false,
+        client: null,
         createdAt: at,
         updatedAt: at,
       });
@@ -2328,6 +2333,7 @@ export function runAdapterConformance(
         actorId: null,
         activeTeamId: null,
         proved: false,
+        client: null,
         createdAt: at,
         updatedAt: at,
       });
@@ -2690,6 +2696,7 @@ export function runAdapterConformance(
         actorId: null,
         activeTeamId: null,
         proved: false,
+        client: null,
         createdAt: at,
         updatedAt: at,
       });

@@ -363,6 +363,7 @@ export function mappingCases(
             actorId: null,
             activeTeamId: null,
             proved: true,
+            client: null,
             createdAt: at,
             updatedAt: at,
           });

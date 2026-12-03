@@ -87,7 +87,11 @@ nullable with no default, so a refresh row of version 18 reads null in it. No
 column of `ta_agent_grant` has a default. `path` is `VARCHAR(150)` ascii: five
 path parts of 30 characters (a grant id and a slash). It adds `delegate_at` to
 `ta_oauth_consent`, nullable with no default and no key, so a consent row of
-version 18 reads null in it. No step changes a row.
+version 18 reads null in it. No step changes a row. `0008_schema_v20` adds
+`client` to `ta_session`: the label of `handoff.clients` whose redirect
+received the handoff code. It is `TEXT`, nullable with no default, no fill,
+and no key, so a session of version 19 reads null in it. The column add is
+INSTANT. No step changes a row.
 
 Rule for a column and a key: add them in two statements. A key has no
 INSTANT algorithm, so one ALTER with both runs INPLACE, and InnoDB rebuilds

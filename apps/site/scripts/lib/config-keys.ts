@@ -117,6 +117,7 @@ export const CONFIG_KEYS = {
     deferRefresh: true,
     maxPerUser: true,
   } satisfies Keys<Part<"session">>,
+  // `Part` drops the `false` of `magicLink` (plan 16a), so the list reads `MagicLinkConfig`.
   magicLink: {
     ttlMinutes: true,
     linkBuilder: true,
@@ -241,6 +242,7 @@ export const CONFIG_KEYS = {
     hints: true,
     extensions: true,
     signUp: true,
+    algorithms: true,
   } satisfies Keys<Part<"passkey">>,
   "passkey.hints": { register: true, signIn: true } satisfies Keys<
     NonNullable<Part<"passkey">["hints"]>
@@ -256,6 +258,9 @@ export const CONFIG_KEYS = {
     devRedirectPattern: true,
     signInPage: true,
     confirmPage: true,
+    clients: true,
+    redirects: true,
+    browserSession: true,
   } satisfies Keys<Part<"handoff">>,
   organizations: {
     ranks: true,

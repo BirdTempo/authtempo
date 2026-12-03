@@ -117,6 +117,8 @@ async function sessionOfVersion15(w: World, userId: string): Promise<SessionRow>
     actorId: null,
     activeTeamId: null,
     proved: false,
+    // Migration 0020 adds the label with no fill (plan 16a).
+    client: null,
     createdAt: now,
     updatedAt: now,
   });

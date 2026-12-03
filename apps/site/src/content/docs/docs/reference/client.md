@@ -75,7 +75,7 @@ Every operation answers a `ClientResult`. A success is `{ ok: true, value }`. A 
 
 | Operation | Route | Value |
 | --- | --- | --- |
-| `client.session()` | `GET /session` | `PublicSession` or `null`. A 401 gives `null`, not a failure. With core's `session.deferRefresh` on, the session holds `needsRefresh`. `session.actorId` is the operator's user id in an impersonation session, else null |
+| `client.session()` | `GET /session` | `PublicSession` or `null`. A 401 gives `null`, not a failure. With core's `session.deferRefresh` on, the session holds `needsRefresh`. `session.actorId` is the operator's user id in an impersonation session, else null. `session.client` is the `handoff.clients` label of a session that a handoff redeem opened, else null |
 | `client.session.refresh()` | `POST /session/refresh` | As `session()`. It slides the expiry and renews the cookie when the refresh is due. The store reads again. The store's own read calls it when `needsRefresh` is true, and keeps the GET answer if it fails. Call it yourself after a direct `session()`. |
 | `client.signOut()` | `POST /sign-out` | `{ ok: true }` |
 | `client.readRedirectError(url)` | none | The code of `?auth_error=<code>`: an `ErrorCode` or an `OAuthErrorCode`, because core's OAuth sign-in route sends a code of `OAUTH_ERRORS`. `unexpected` for a code that neither table has, or `null` |
@@ -223,7 +223,7 @@ These operations serve the settings page of the signed-in person. Each one needs
 
 | Operation | Route | Value |
 | --- | --- | --- |
-| `client.sessions.list()` | `GET /sessions` | `SessionSummaryJSON[]`, newest first. `current` marks the caller's session. `impersonation` marks a session that a platform operator opened, and names no operator |
+| `client.sessions.list()` | `GET /sessions` | `SessionSummaryJSON[]`, newest first. `current` marks the caller's session. `impersonation` marks a session that a platform operator opened, and names no operator. `client` is the `handoff.clients` label of a session that a handoff redeem opened, else null |
 | `client.sessions.revoke({ id })` | `POST /sessions/revoke` | `{ ok: true, current }`. See the rule below the table |
 | `client.sessions.revokeOthers()` | `POST /sessions/revoke-others` | `{ ended }`, the count of ended sessions |
 | `client.sessions.revokeAll()` | `POST /sessions/revoke-all` | `{ ended }`, the count of ended sessions, with the caller's own. The caller is then signed out |
@@ -271,7 +271,7 @@ A failed re-authentication is the answer, and the change does not run again. A s
 
 ## Error texts and links
 
-`errorText(code)` answers one sentence for a code, for an app to show to a person. `errorDocsURL(code)` answers the docs page of the code: its anchor on [Error codes](/docs/reference/errors/), or the [Results](#results) section for `network`, `unexpected`, and `cancelled`. `redirect_mismatch` links to the [failure codes of the handoff](/docs/reference/handoff/#failure-codes). Pass `"oauth"` as the second argument for a code of the OAuth client, because `invalid_token` and `rate_limited` are in both tables. `ERROR_TEXT` holds every text, by table.
+`errorText(code)` answers one sentence for a code, for an app to show to a person. `errorDocsURL(code)` answers the docs page of the code: its anchor on [Error codes](/docs/reference/errors/), or the [Results](#results) section for `network`, `unexpected`, and `cancelled`. `redirect_mismatch` and `state_mismatch` link to the [failure codes of the handoff](/docs/reference/handoff/#failure-codes). Pass `"oauth"` as the second argument for a code of the OAuth client, because `invalid_token` and `rate_limited` are in both tables. `ERROR_TEXT` holds every text, by table.
 
 `errorText(code, locale)` answers the text in a language of `LOCALES`. English (`"en"`) is the default and the only language of the list. For a code of the OAuth client, the locale is the third argument: `errorText(code, "oauth", locale)`. `resolveLocale(navigator.language)` picks the locale of a language tag, else English. The docs link of a code is the same in every language.
 

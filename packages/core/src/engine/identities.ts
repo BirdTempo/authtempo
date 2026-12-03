@@ -7,6 +7,9 @@ import { hasAddress } from "./address.js";
 import { requireFresh } from "./fresh.js";
 import { hookGuard, runAfter, runBefore, stopWith } from "./hooks.js";
 import { sendNotice } from "./notices.js";
+// A cycle: passkeys.ts imports `guardedRemove`. Each side calls the other
+// only inside a function, never at module load.
+import { admittedPasskeys } from "./passkeys.js";
 import { isPendingProvider, PENDING_HASH_PREFIX } from "./password.js";
 import { phoneSignsIn } from "./phone.js";
 import { unchanged } from "./profile.js";
@@ -35,12 +38,20 @@ export interface Credentials {
    * counts this, not `password`.
    */
   passwordReached: boolean;
+  /** The stored passkeys. The identity list answers this count. */
   passkeys: number;
+  /**
+   * The passkeys that sign in: with `passkey.algorithms` set, only the rows
+   * that the list admits (`admittedPasskeys`, plan 16a ruling F-R1). The guard
+   * counts this, not `passkeys`.
+   */
+  passkeysAdmitted: number;
   identities: IdentityRow[];
   /**
-   * The address is proved, so a mailed proof signs in. The magic link has
-   * no off switch (`ROUTES` mounts it in every deployment), so the proved
-   * address alone decides. A later switch must change this one line.
+   * The address is proved, and a mailed proof signs in: the magic link is
+   * on, or the email code is on (`config.emailOtp` is not null). With
+   * `magicLink: false` and `emailOtp: false` a proved address is no way in
+   * (plan 16a).
    */
   mailbox: boolean;
   /**
@@ -60,8 +71,8 @@ export async function credentialsOf(
     ? await storage.findOne("password", [{ field: "userId", op: "eq", value: user.id }])
     : null;
   const passkeys = config.passkey
-    ? (await storage.findMany("passkey", [{ field: "userId", op: "eq", value: user.id }])).length
-    : 0;
+    ? await storage.findMany("passkey", [{ field: "userId", op: "eq", value: user.id }])
+    : [];
   const password = row !== null && !row.hash.startsWith(PENDING_HASH_PREFIX);
   const phone = phoneSignsIn(config, user);
   const named = hasAddress(user) || (config.username !== null && user.username !== null) || phone;
@@ -73,11 +84,17 @@ export async function credentialsOf(
   return {
     password,
     passwordReached: password && named,
-    passkeys,
+    passkeys: passkeys.length,
+    passkeysAdmitted: admittedPasskeys(config, passkeys).length,
     identities: identities.filter((i) => !isPendingProvider(i.provider)),
-    mailbox: hasAddress(user) && user.emailVerified,
+    mailbox: hasAddress(user) && user.emailVerified && mailedProofSignsIn(config),
     phone,
   };
+}
+
+/** True while a mail to the address signs in: the magic link or the email code (plan 16a). */
+function mailedProofSignsIn(config: ResolvedConfig): boolean {
+  return config.magicLink.enabled || config.emailOtp !== null;
 }
 
 /**
@@ -92,7 +109,7 @@ function signsIn(config: ResolvedConfig, identity: IdentityRow): boolean {
 function count(config: ResolvedConfig, c: Credentials): number {
   return (
     (c.passwordReached ? 1 : 0) +
-    c.passkeys +
+    c.passkeysAdmitted +
     c.identities.filter((i) => signsIn(config, i)).length +
     (c.mailbox ? 1 : 0) +
     (c.phone ? 1 : 0)

@@ -98,6 +98,15 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 | --- |
 | [`POST /passkey/authenticate/verify`](/docs/reference/routes/#post-passkey-authenticate-verify). |
 
+<h3 id="passkey_algorithm"><code>passkey_algorithm</code> 400</h3>
+
+- **Meaning:** The key algorithm of the passkey is outside `passkey.algorithms`. At a registration or a passkey sign-up, the new key has another algorithm, and core stores nothing. At a sign-in, the stored passkey has another algorithm, also when it registered before the list was set. Core checks the list before the signature.
+- **Do:** Offer another passkey or another method. At a sign-in, ask the person to add a new passkey after another sign-in. The re-authentication answers `passkey_failed` for such a passkey, and the second factor answers its own failure.
+
+| Routes |
+| --- |
+| [`POST /passkey/register/verify`](/docs/reference/routes/#post-passkey-register-verify), [`POST /passkey/authenticate/verify`](/docs/reference/routes/#post-passkey-authenticate-verify), [`POST /passkey/sign-up/verify`](/docs/reference/routes/#post-passkey-sign-up-verify). |
+
 <h3 id="username_taken"><code>username_taken</code> 409</h3>
 
 - **Meaning:** Another account holds this username. Two names that differ only in case are the same name.
@@ -164,7 +173,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 <h3 id="email_taken_unverified"><code>email_taken_unverified</code> 409</h3>
 
 - **Meaning:** An unverified account holds the address, and this flow did not prove it.
-- **Do:** Offer a magic link or an email code. Either proves the address and claims the account.
+- **Do:** Offer a magic link, an email code, or a password reset, as the config turns them on. Each proves the address.
 
 | Routes |
 | --- |
@@ -543,7 +552,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="session_not_fresh"><code>session_not_fresh</code> 403</h3>
 
-- **Meaning:** The change needs a session that a sign-in or a re-authentication proved within `session.freshMinutes`.
+- **Meaning:** The change needs a session that a sign-in or a re-authentication proved within `session.freshMinutes`. From `api.continueHandoff` with `handoff.browserSession: "single-use"`, it means that the session signed in before the start of the handoff, with no time window.
 - **Do:** Re-authenticate at `POST /reauth`, then send the change again. The session token stays the same.
 
 | Routes |
@@ -552,7 +561,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="last_credential"><code>last_credential</code> 409</h3>
 
-- **Meaning:** The removal would leave the account with no way to sign in. A password counts only while a sign-in reaches it. That is by an address, by a username while `username` is on, or by a phone that signs in.
+- **Meaning:** The removal would leave the account with no way to sign in. A password counts only while a sign-in reaches it. That is by an address, by a username while `username` is on, or by a phone that signs in. A verified address counts only while the magic link or the email code is on.
 - **Do:** Add another way in first: a passkey, a provider, a verified address, a phone, or a password with one of those identifiers. Then remove this one.
 
 | Routes |
@@ -1093,7 +1102,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 - The router answers 500 `{ "error": "internal" }` for an error that no handler caught. It writes the log line `authtempo: unhandled error <method> <path> <error name>`.
 - The client package adds `network`, `unexpected`, and `cancelled`. [The client package](/docs/reference/client/) tells when each appears.
-- The handoff package adds `redirect_mismatch`. [The handoff package](/docs/reference/handoff/) tells when it appears.
+- The handoff package adds `redirect_mismatch` and `state_mismatch`. [The handoff package](/docs/reference/handoff/) tells when each appears.
 
 ## Next
 

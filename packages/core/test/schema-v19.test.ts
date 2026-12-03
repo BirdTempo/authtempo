@@ -75,8 +75,9 @@ const agentsOf = (extra: Record<string, unknown>) =>
   oauthHandle(extra as Partial<AuthConfig>).config.agents;
 
 describe("schema version 19 (plan 14a)", () => {
-  it("version: is schema version 19", () => {
-    expect(SCHEMA_VERSION).toBe(19);
+  it("version: is schema version 19 or later", () => {
+    // Plan 16a moves the version to 20: test/schema-v20.test.ts pins it.
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(19);
   });
 
   it("model: agentGrant has the 23 fields of the contract, one unique key, and seven indexes", () => {
