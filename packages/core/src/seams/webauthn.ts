@@ -8,6 +8,17 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
+// Read on 2026-12-03 in @simplewebauthn/server 14.0.3: the package export
+// "./helpers" maps to esm/helpers/index.js. It exports these four names and
+// the namespace `cose`, where `COSEKEYS.alg` is 3. The library verify reads
+// the key algorithm with the same helpers (verifyRegistrationResponse.js:131-139).
+import {
+  cose,
+  decodeAttestationObject,
+  decodeCredentialPublicKey,
+  isoBase64URL,
+  parseAuthenticatorData,
+} from "@simplewebauthn/server/helpers";
 
 export type {
   AuthenticationResponseJSON,
@@ -135,6 +146,33 @@ export interface WebAuthnSeam {
   credentialAlgorithm?(publicKey: Uint8Array): number | null;
 }
 
+/**
+ * The COSE algorithm id at key 3 of COSE key bytes, or null when the bytes
+ * do not decode or hold no integer there. It never throws.
+ */
+function keyAlgorithm(publicKey: Uint8Array): number | null {
+  try {
+    const key = decodeCredentialPublicKey(publicKey as Uint8Array<ArrayBuffer>);
+    const alg: unknown = key.get(cose.COSEKEYS.alg);
+    return typeof alg === "number" && Number.isInteger(alg) ? alg : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The key algorithm of a registration response, or null when the seam cannot read one. */
+function responseAlgorithm(response: RegistrationResponseJSON): number | null {
+  try {
+    const attestation = decodeAttestationObject(
+      isoBase64URL.toBuffer(response.response.attestationObject),
+    );
+    const key = parseAuthenticatorData(attestation.get("authData")).credentialPublicKey;
+    return key ? keyAlgorithm(key) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function createSimpleWebAuthnSeam(): WebAuthnSeam {
   return {
     registrationOptions(input) {
@@ -151,15 +189,26 @@ export function createSimpleWebAuthnSeam(): WebAuthnSeam {
           ...(c.transports ? { transports: c.transports } : {}),
         })),
         authenticatorSelection: { residentKey: "required", userVerification: "required" },
+        ...(input.algorithms ? { supportedAlgorithmIDs: [...input.algorithms] } : {}),
       });
     },
     async verifyRegistration(input) {
+      const allowed = input.algorithms;
+      if (allowed) {
+        // The pre-check (plan 16a D1). A key outside the list throws a typed
+        // error before the library verify, which throws only a plain Error.
+        // A key that the seam cannot read goes on to the library verify.
+        const alg = responseAlgorithm(input.response);
+        if (alg !== null && !allowed.includes(alg)) throw new PasskeyAlgorithmError(alg);
+      }
       const result = await verifyRegistrationResponse({
         response: input.response,
         expectedChallenge: input.expectedChallenge,
         expectedOrigin: input.expectedOrigin,
         expectedRPID: input.expectedRPID,
         requireUserVerification: true,
+        // The library refuses a key outside the list too.
+        ...(allowed ? { supportedAlgorithmIDs: [...allowed] } : {}),
       });
       if (!result.verified) throw new Error("registration not verified");
       const info = result.registrationInfo;
@@ -206,5 +255,6 @@ export function createSimpleWebAuthnSeam(): WebAuthnSeam {
         backedUp: info.credentialBackedUp,
       };
     },
+    credentialAlgorithm: keyAlgorithm,
   };
 }
