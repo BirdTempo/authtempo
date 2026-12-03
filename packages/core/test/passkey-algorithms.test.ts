@@ -118,6 +118,7 @@ interface CreationOptions {
   challenge: string;
   user: { id: string };
   pubKeyCredParams: { alg: number }[];
+  excludeCredentials?: { id: string }[];
 }
 
 /** A registration of a new soft key of `algorithm` through the routes of `v`. */
@@ -139,7 +140,25 @@ async function signUp(v: View, algorithm: Algorithm) {
   const options = (await o.json()) as CreationOptions;
   const response = await soft.register(options.challenge, fromBase64Url(options.user.id));
   const res = await v.handle(post("/auth/passkey/sign-up/verify", { response }, ip()));
-  return { res, options };
+  return { soft, res, options };
+}
+
+/** The session token of an answer that set the session cookie of `v`. */
+function setToken(v: View, res: Response): string {
+  const name = `${v.auth.config.cookieName}=`;
+  const line = res.headers.getSetCookie().find((s) => s.startsWith(name));
+  const token = line?.slice(name.length).split(";")[0];
+  if (!token) throw new Error("no session cookie");
+  return recordCredential(token);
+}
+
+/** The passkey row id of the credential of `soft`. */
+async function passkeyIdOf(storage: Storage, soft: SoftAuthenticator): Promise<string> {
+  const row = await storage.findOne("passkey", [
+    { field: "credentialId", op: "eq", value: soft.credentialId },
+  ]);
+  if (!row) throw new Error("no passkey row");
+  return row.id;
 }
 
 /** A sign-in assertion of `soft` through the routes of `v`. `change` edits the assertion. */
@@ -410,5 +429,68 @@ describe("core refuses a passkey outside passkey.algorithms (plan 16a Task 5)", 
       "/passkey/sign-up/verify",
     ])
       expect([path, codesOf(path).includes("passkey_algorithm")]).toEqual([path, true]);
+  });
+});
+
+describe("a passkey outside the list is no way in (plan 16a, rulings F-R1 and F-R2)", () => {
+  it("FA-1 keeps the ES256 passkey when only a refused RS256 passkey stays: 409 last_credential", async () => {
+    const w = world();
+    // A passkey-first user: no address and no password. The RS256 sign-up has no list.
+    const up = await signUp(w.open, "RS256");
+    expect(up.res.status).toBe(200);
+    const cookie = cookieOf(w.listed, setToken(w.open, up.res));
+    const { soft, res } = await register(w.listed, cookie, "ES256");
+    expect(res.status).toBe(200);
+    const id = await passkeyIdOf(w.storage, soft);
+    const refused = await w.listed.handle(post("/auth/passkeys/delete", { id }, cookie));
+    expect(await answer(refused)).toEqual({ status: 409, error: "last_credential" });
+    expect(await w.storage.findMany("passkey", [])).toHaveLength(2);
+    // With no list, the RS256 passkey signs in, so the same delete passes.
+    const passed = await w.open.handle(post("/auth/passkeys/delete", { id }, cookie));
+    expect(passed.status).toBe(200);
+    expect(await w.storage.findMany("passkey", [])).toHaveLength(1);
+  });
+
+  it("FA-2 keeps the ES256 passkey of the passkey method when only a refused RS256 passkey stays", async () => {
+    const w = world();
+    const { s } = await storedRs256(w);
+    const { soft } = await register(w.listed, cookieOf(w.listed, s.token), "ES256");
+    // The method turns on with the list: the ES256 passkey proves the person holds it.
+    const fresh = await verifiedSession(w.listed.auth);
+    const signInOptions = await passkeyAuthenticationOptions(w.listed.auth.config, { ip: null });
+    if (!signInOptions.ok) throw new Error(signInOptions.code);
+    const enabled = await enablePasskeyMethod(w.listed.auth.config, {
+      session: fresh,
+      password: PASSWORD,
+      response: await soft.authenticate(signInOptions.value.challenge),
+    });
+    if (!enabled.ok) throw new Error(enabled.code);
+    for (const code of enabled.value.backupCodes) recordCredential(code);
+    const cookie = cookieOf(w.listed, fresh.token);
+    const id = await passkeyIdOf(w.storage, soft);
+    const refused = await w.listed.handle(post("/auth/passkeys/delete", { id }, cookie));
+    expect(await answer(refused)).toEqual({ status: 409, error: "second_factor_last_method" });
+    expect(await w.storage.findMany("passkey", [])).toHaveLength(2);
+    // With no list, the RS256 passkey serves the method, so the same delete passes.
+    const passed = await w.open.handle(post("/auth/passkeys/delete", { id }, cookie));
+    expect(passed.status).toBe(200);
+    expect(await w.storage.findMany("passkey", [])).toHaveLength(1);
+  });
+
+  it("FA-3 leaves a passkey outside the list out of excludeCredentials", async () => {
+    const w = world();
+    const { s, soft: rs256 } = await storedRs256(w);
+    const cookie = cookieOf(w.listed, s.token);
+    const { soft: es256, res } = await register(w.listed, cookie, "ES256");
+    expect(res.status).toBe(200);
+    const excluded = async (v: View) => {
+      const o = await v.handle(post("/auth/passkey/register/options", {}, cookie));
+      expect(o.status).toBe(200);
+      const options = (await o.json()) as CreationOptions;
+      return (options.excludeCredentials ?? []).map((c) => c.id).sort();
+    };
+    // So the device of the refused key can make a new key in its place.
+    expect(await excluded(w.listed)).toEqual([es256.credentialId]);
+    expect(await excluded(w.open)).toEqual([rs256.credentialId, es256.credentialId].sort());
   });
 });

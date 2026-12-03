@@ -268,6 +268,21 @@ function algorithmRefused(config: ResolvedConfig, publicKey: Uint8Array): boolea
   return algorithm === null || !list.includes(algorithm);
 }
 
+/**
+ * The passkeys of `rows` that can sign in (plan 16a, ruling F-R1): with
+ * `passkey.algorithms` set, only the rows that `algorithmRefused` admits. A
+ * refused passkey is no way in, so the last-credential guard, the rule of the
+ * passkey method, and `excludeCredentials` do not count it. With no list,
+ * all rows, and no key is read.
+ */
+export function admittedPasskeys(
+  config: ResolvedConfig,
+  rows: readonly PasskeyRow[],
+): PasskeyRow[] {
+  if (!config.passkey?.algorithms) return [...rows];
+  return rows.filter((p) => !algorithmRefused(config, fromBase64Url(p.publicKey)));
+}
+
 /** The event and the answer of a key algorithm outside the list (plan 16a D1). */
 function refuseAlgorithm(
   config: ResolvedConfig,
@@ -341,7 +356,9 @@ export async function passkeyRegistrationOptions(
     userName: passkeyUserName(config, user),
     userDisplayName: user.name ?? passkeyUserName(config, user),
     challenge: bytes,
-    excludeCredentials: existing.map((p) => ({
+    // A refused passkey stays out (ruling F-R2), so its device can make a
+    // new key of a listed algorithm in its place.
+    excludeCredentials: admittedPasskeys(config, existing).map((p) => ({
       id: p.credentialId,
       transports: p.transports ? p.transports.split(",") : null,
     })),
@@ -1053,7 +1070,8 @@ export async function deletePasskey(
         const left = await tx.findMany("passkey", [
           { field: "userId", op: "eq", value: input.user.id },
         ]);
-        if (left.length === 0) throw new LastMethodError();
+        // A passkey outside the list cannot pass the second factor (ruling F-R1).
+        if (admittedPasskeys(config, left).length === 0) throw new LastMethodError();
       }
       return deleted;
     });

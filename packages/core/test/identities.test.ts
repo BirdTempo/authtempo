@@ -15,7 +15,10 @@ import { createRouter } from "../src/http/router.js";
 import { coreRoutes } from "../src/http/routes/index.js";
 import type { UserRow } from "../src/schema.js";
 import type { StorageAdapter } from "../src/storage/port.js";
-import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
+import {
+  SoftAuthenticator,
+  type SoftAuthenticatorOptions,
+} from "../src/testing/soft-authenticator.js";
 import { get, post, sessionFor, tokenFromMail } from "./helpers.js";
 import { FAST } from "./password-helpers.js";
 import { type FakeIdToken, fakeJwt, googleSignIn, socialAuth } from "./social-helpers.js";
@@ -46,10 +49,15 @@ function world(extra: NonNullable<Parameters<typeof socialAuth>[0]> = {}) {
 type World = ReturnType<typeof world>;
 
 /** A passkey by the register ceremony, as a settings page adds one. */
-async function addPasskey(auth: World["auth"], user: UserRow) {
+async function addPasskey(
+  auth: World["auth"],
+  user: UserRow,
+  algorithm?: SoftAuthenticatorOptions["algorithm"],
+) {
   const soft = await SoftAuthenticator.create({
     rpID: PASSKEY.rpID,
     origin: PASSKEY.origins[0] ?? "",
+    ...(algorithm ? { algorithm } : {}),
   });
   const options = await passkeyRegistrationOptions(auth.config, {
     session: await sessionFor(auth.config, user),
@@ -739,6 +747,40 @@ describe("the passkey delete through the guard (plan 12a)", () => {
     });
     expect(await userRow(w.auth, me.user.id)).toEqual(before);
     expect(notices(w.auth.mail)).toHaveLength(3);
+  });
+});
+
+describe("a passkey outside passkey.algorithms is no way in (plan 16a, ruling F-R1)", () => {
+  it("FA-4 keeps the last provider when only a refused RS256 passkey stays: 409 last_credential", async () => {
+    // No mailed proof signs in, so the provider and the passkey are the ways in.
+    const off = { magicLink: false, emailOtp: false } as const;
+    const w = world({ ...off, passkey: { ...PASSKEY, algorithms: [-8, -7] } });
+    // The app before the list: the same storage and clock, with no list.
+    const open = world({ ...off, storage: w.auth.storage, clock: w.auth.clock });
+    const me = await googleSignIn(w.auth, w.jwtTokens);
+    await addPasskey(open.auth, me.user, "RS256");
+    const google = await identityOf(w.auth, me.user.id, "google");
+    const canUnlink = async (auth: World["auth"]) => {
+      const r = await listIdentities(auth.config, { session: me });
+      if (!r.ok) throw new Error(r.code);
+      // The answer counts each stored passkey; the guard counts only those that sign in.
+      expect(r.value.passkeys).toBe(1);
+      return r.value.identities.find((i) => i.id === google.id)?.canUnlink;
+    };
+    expect(await canUnlink(w.auth)).toBe(false);
+    const unlink = { session: me, id: google.id, ip: null, userAgent: null };
+    expect(await unlinkIdentity(w.auth.config, unlink)).toEqual({
+      ok: false,
+      code: "last_credential",
+      status: 409,
+    });
+    expect(await identityOf(w.auth, me.user.id, "google")).toEqual(google);
+    // With no list, the RS256 passkey signs in, so the same unlink passes.
+    expect(await canUnlink(open.auth)).toBe(true);
+    expect(await unlinkIdentity(open.auth.config, unlink)).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
   });
 });
 
