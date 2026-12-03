@@ -22,6 +22,7 @@ import { requireMlDsa } from "./support/ml-dsa.js";
  */
 
 const SECRET = "0123456789abcdef0123456789abcdef";
+const NEXT_SECRET = "another secret of 32 characters!";
 
 /** One database, clock, and limiter, with one signed-in user. */
 async function world() {
@@ -39,7 +40,7 @@ async function world() {
   function app(jwtMint: JwtMintConfig, over: Partial<AuthConfig> = {}) {
     const auth = createAuth({
       baseURL: BASE_URL,
-      secret: SECRET,
+      ...(over.secrets ? {} : { secret: SECRET }),
       trustedOrigins: [APP_ORIGIN],
       storage: base.storage,
       mail: { send: async () => {} },
@@ -63,16 +64,19 @@ async function world() {
     };
   }
 
-  /** The same app with a recorder of its `jwt.*` events. */
-  function observed(jwtMint: JwtMintConfig) {
+  /** The same app with a recorder of its events. */
+  function observed(jwtMint: JwtMintConfig, over: Partial<AuthConfig> = {}) {
     const events: AuthEvent[] = [];
-    const a = app(jwtMint, { observe: { sink: { write: (b) => void events.push(...b) } } });
+    const sink = { write: (b: readonly AuthEvent[]) => void events.push(...b) };
+    const a = app(jwtMint, { observe: { sink }, ...over });
+    const all = async () => {
+      await a.auth.observe.flush();
+      return events;
+    };
     return {
       ...a,
-      async events(name: string) {
-        await a.auth.observe.flush();
-        return events.filter((e) => e.name === name);
-      },
+      all,
+      events: async (name: string) => (await all()).filter((e) => e.name === name),
     };
   }
 
@@ -188,11 +192,59 @@ describe("the mint engine with ML-DSA-44 (plan 17a)", () => {
     expect(await verifyLocal(w.config, next)).not.toBeNull();
   });
 
+  it("rotates: a new AKP key signs, and the old one stays in the key set", async () => {
+    const w = await world();
+    const a = w.observed({ alg: "ML-DSA-44" });
+    const old = await a.mint();
+    w.clock.advance(1000);
+    const { kid } = await a.jwt.rotate();
+    expect(kid).not.toBe(kidOf(old));
+    const next = await a.mint();
+    expect(headerOf(next)).toEqual({ alg: "ML-DSA-44", kid, typ: "JWT" });
+    expect((await a.jwt.jwks()).keys.map((k) => [k.kid, k.kty])).toEqual([
+      [kid, "AKP"],
+      [kidOf(old), "AKP"],
+    ]);
+    expect(await a.events("jwt.key_retire")).toMatchObject([{ kid: kidOf(old), why: "rotate" }]);
+    for (const token of [old, next]) expect((await a.jwt.verify(token))?.sub).toBe(w.user.id);
+  });
+
+  it("reseals the 54 bytes after a change of the app secret, and keeps the kid", async () => {
+    const w = await world();
+    const old = await w.app({ alg: "ML-DSA-44" }).mint();
+    const before = await only(w.rows());
+    expect(before.secretVersion).toBe(1);
+    const bytes = await openPrivateKeyBytes(SECRET, before.id, before.privateKey);
+
+    // The old secret stays as version 1, and the new one is version 2.
+    const current = { version: 2, value: NEXT_SECRET };
+    const a = w.observed(
+      { alg: "ML-DSA-44" },
+      { secrets: [current, { version: 1, value: SECRET }] },
+    );
+    const next = await a.mint();
+    expect(kidOf(next)).toBe(kidOf(old));
+    const row = await only(w.rows());
+    expect(row).toMatchObject({ id: before.id, secretVersion: 2, slot: "signing" });
+    const opened = await openPrivateKeyBytes(NEXT_SECRET, row.id, row.privateKey);
+    expect(opened?.length).toBe(54);
+    expect(opened).toEqual(bytes);
+    expect(await a.events("jwt.key_retire")).toEqual([]);
+
+    // The resealed key signs again, with the new secret alone.
+    const alone = w.app({ alg: "ML-DSA-44" }, { secrets: [current] });
+    expect(kidOf(await alone.mint())).toBe(kidOf(old));
+    for (const token of [old, next]) expect((await alone.jwt.verify(token))?.sub).toBe(w.user.id);
+  });
+
   it("refuses large claims: 8192 characters mint, and 8193 answer 500 with no token", async () => {
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const methods = ["error", "warn", "log", "info", "debug"] as const;
+    const spies = methods.map((m) => vi.spyOn(console, m).mockImplementation(() => {}));
+    const lines = () => spies.flatMap((spy) => spy.mock.calls);
     const w = await world();
     let pad = "";
-    const a = w.app({ alg: "ML-DSA-44", claims: () => ({ pad }) });
+    const mint: JwtMintConfig = { alg: "ML-DSA-44", claims: () => ({ pad }) };
+    const a = w.app(mint);
     // The first token tells how many bytes the payload has with an empty claim.
     const [head = "", body = "", sig = ""] = (await a.mint()).split(".");
     const empty = Math.floor((body.length * 3) / 4);
@@ -206,17 +258,29 @@ describe("the mint engine with ML-DSA-44 (plan 17a)", () => {
     const longest = await a.mint();
     expect(longest.length).toBe(8192);
     expect((await a.jwt.verify(longest))?.pad).toBe(pad);
-    expect(log).not.toHaveBeenCalled();
+    expect(lines()).toEqual([]);
 
     pad = padFor(TOKEN_MAX + 1);
+    // The events of the 500, with a sink.
+    const o = w.observed(mint);
+    expect((await o.route()).status).toBe(500);
+    const events = await o.all();
+    expect(events.map((e) => e.name)).toEqual(
+      expect.arrayContaining(["error.internal", "request"]),
+    );
+    expect(JSON.stringify(events)).not.toContain("PRIVATE-CLAIM");
+    expect(JSON.stringify(events)).not.toContain("ada@example.com");
+
+    // The answer and the log line of the 500, with no sink.
+    for (const spy of spies) spy.mockClear();
     const res = await a.route();
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "internal" });
-    const line = JSON.stringify(log.mock.calls);
-    expect(line).toContain("authtempo: unhandled error");
-    expect(line).not.toContain("PRIVATE-CLAIM");
-    expect(line).not.toContain("ada@example.com");
-    expect(log).toHaveBeenCalledTimes(1);
+    const printed = JSON.stringify(lines());
+    expect(printed).toContain("authtempo: unhandled error");
+    expect(printed).not.toContain("PRIVATE-CLAIM");
+    expect(printed).not.toContain("ada@example.com");
+    expect(lines()).toHaveLength(1);
     // The error that the engine throws names the two numbers and no claim.
     await expect(a.jwt.mint({ userId: w.user.id, sessionId: w.session.id })).rejects.toThrow(
       /^authtempo: the token has 8193 characters, and the cap is 8192$/,
@@ -231,6 +295,8 @@ describe("the mint engine with ML-DSA-44 (plan 17a)", () => {
     const bytes = await openPrivateKeyBytes(SECRET, row.id, row.privateKey);
     if (!bytes) throw new Error("the stored key did not open");
     // The damaged row of the case table: the seal is good, and one byte is too many.
+    // Only a writer outside the product makes this row. The generate refuses the
+    // length, and the seal refuses a changed byte. The import check is a second guard.
     await w.storage.update("jwk", [{ field: "id", op: "eq", value: row.id }], {
       privateKey: await sealPrivateKey(SECRET, row.id, new Uint8Array([...bytes, 0])),
     });
