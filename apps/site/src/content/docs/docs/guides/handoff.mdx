@@ -81,6 +81,22 @@ An app with a desktop client and a web client can send the code to a page of its
 Warning: a server-rendered app must not use an https redirect. Its server sees the code, and it can hold a verifier too.
 :::
 
+## A single-use browser session
+
+Set `handoff.browserSession: "single-use"` when the browser must not keep a session after the handoff. The default is `"keep"`.
+
+- Only a sign-in made for this handoff counts. The start, the GET continue, and the POST continue accept a browser session only when its sign-in time is at or after the start. Equal times pass.
+- The sign-in time is `freshAt` of the session, else its `createdAt`. A sign-in on the page, or a re-authentication, sets it to now.
+- An older session gets the sign-in page for that handoff. It never gets the confirm page and never mints a code.
+- `api.continueHandoff` checks again in its transaction. For an older session, it answers [`session_not_fresh`](/docs/reference/errors/#session_not_fresh) and spends nothing.
+- The continue ends the browser session in the transaction of the code write. `session.afterEnd` gets the reason `handoff`, and the 302 clears the session cookie.
+- The redeem reads only the code row and the user row. The new session keeps the sign-in time and the proof of the ended browser session.
+
+What stays:
+
+- A browser session from an abandoned sign-in lives until it expires. It can call the cookie routes of core.
+- An app that uses no cookie session can remove the `Cookie` header before `auth.handle`. Keep it on the sign-in routes of the page and on the handoff routes.
+
 ## If it fails
 
 - [`invalid_body`](/docs/reference/errors/#invalid_body): the challenge or the redirect of the start is malformed, or no scheme of the config admits it.

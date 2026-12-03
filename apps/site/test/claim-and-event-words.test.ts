@@ -607,7 +607,10 @@ describe("the door of a claimed session on the claim-rule, races, and hooks page
     expect(page("concepts/races.md")).toContain(
       "So a lost answer leaves the claimant no credential and no way in.",
     );
-    expect(page("guides/hooks.mdx")).toContain("`anonymous_upgrade`, `claimed`, `capped` |");
+    // Plan 16a Task 8 adds the reason `handoff` after `capped`.
+    expect(page("guides/hooks.mdx")).toContain(
+      "`anonymous_upgrade`, `claimed`, `capped`, `handoff` |",
+    );
   });
 });
 

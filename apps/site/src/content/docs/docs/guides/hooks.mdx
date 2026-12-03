@@ -52,7 +52,7 @@ import test from "../../../../../samples/guides/hooks.test.ts?raw";
 | `via` of a user update | `profile`, `email_change`, `ban`, `unban`, `scim`, `username`, `phone`, `operator` |
 | `via` of a user verify | `password_verify`, `magic_link`, `email_otp`, `social`, `password_reset`, `sso`, `scim`, `invite` |
 | `via` of an identity link | `sign_in` for a social sign-in, `link` for the link of a signed-in user |
-| `reason` of `afterEnd` | `sign_out`, `password_reset`, `password_change`, `claim`, `expired`, `two_factor`, `revoked`, `email_change`, `account_deleted`, `oidc_logout`, `banned`, `operator`, `impersonation_end`, `displaced`, `anonymous_upgrade`, `claimed`, `capped` |
+| `reason` of `afterEnd` | `sign_out`, `password_reset`, `password_change`, `claim`, `expired`, `two_factor`, `revoked`, `email_change`, `account_deleted`, `oidc_logout`, `banned`, `operator`, `impersonation_end`, `displaced`, `anonymous_upgrade`, `claimed`, `capped`, `handoff` |
 
 ## How it behaves
 
@@ -134,6 +134,7 @@ A request hook never widens a rule or a limit of core. Use it to refuse a reques
 - `anonymous_upgrade`: a sign-in replaced the anonymous user of the session. See [The anonymous upgrade](#the-anonymous-upgrade).
 - `claimed`: a session read found a session from before the proof of its user's address, after the proof, and ended it. [The session proof](/docs/concepts/claim-rule/#the-session-proof) tells why. The sweep also ends with it a session that a claim left. With this hook on D1, SQLite, and the memory store, a claim ends at most 100 sessions in its own request, with `claim`. [The sessions of a claimant](/docs/concepts/claim-rule/#the-sessions-of-a-claimant) tells why.
 - `capped`: a session create ended the oldest session of the user past `session.maxPerUser`. It fires after the commit, before `afterCreate` of the new session.
+- `handoff`: with `handoff.browserSession: "single-use"`, the continue of a handoff ended the browser session that minted the code. It fires after the commit of the code.
 
 ## The anonymous upgrade
 

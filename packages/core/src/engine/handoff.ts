@@ -12,7 +12,9 @@ import { fail, ok, type Result } from "../result.js";
 import type { SessionRow, UserRow, VerificationRow } from "../schema.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { hookGuard } from "./hooks.js";
-import { openSession, sessionOpened } from "./sessions.js";
+import { endSessionById } from "./oauth-outbox.js";
+import { impersonationStops } from "./operator/audit.js";
+import { openSession, sessionOpened, sessionsEnded } from "./sessions.js";
 import { ClaimRacedError, undoSessionIfClaimed } from "./users.js";
 
 export const HANDOFF_ID_PREFIX = "hs_";
@@ -98,6 +100,29 @@ export function continuePath(config: ResolvedConfig, handoffId: string): string 
   return `${config.basePath}/handoff/continue?h=${encodeURIComponent(handoffId)}`;
 }
 
+/**
+ * Whether a browser session counts for a handoff that started at
+ * `startedAt` (plan 16a decision D3e, rule 1). Always true with
+ * `browserSession: "keep"`. With `"single-use"`, only a sign-in made for this
+ * handoff counts: the sign-in time (`freshAt`, else `createdAt`) must be at
+ * or after the start. Equal times pass. Both times come from
+ * `config.clock.now()`.
+ */
+export function browserCounts(
+  config: ResolvedConfig,
+  session: Pick<SessionRow, "freshAt" | "createdAt">,
+  startedAt: Date,
+): boolean {
+  if (config.handoff?.browserSession !== "single-use") return true;
+  return (session.freshAt ?? session.createdAt).getTime() >= startedAt.getTime();
+}
+
+/**
+ * Thrown in the transaction of the continue when the browser session does
+ * not count (plan 16a). The throw undoes the consume of the start row.
+ */
+class BrowserNotFreshError extends Error {}
+
 export function redirectAllowed(config: ResolvedConfig, redirect: string): boolean {
   const h = config.handoff;
   if (!h) return false;
@@ -155,7 +180,7 @@ function startLabel(
 export async function startHandoff(
   config: ResolvedConfig,
   input: HandoffStart,
-): Promise<Result<{ handoffId: string }>> {
+): Promise<Result<{ handoffId: string; startedAt: Date }>> {
   if (!config.handoff) return fail("not_found");
   if (!CHALLENGE_RE.test(input.challenge)) return fail("invalid_body");
   if (!redirectAllowed(config, input.redirect)) return fail("invalid_body");
@@ -188,7 +213,8 @@ export async function startHandoff(
     updatedAt: now,
     secretVersion: config.keyring.current,
   });
-  return ok({ handoffId });
+  // The `createdAt` of the start row: the time that `browserCounts` compares.
+  return ok({ handoffId, startedAt: now });
 }
 
 /** The same conditional consume as the magic link. Returns the row when this call consumed it. */
@@ -223,7 +249,7 @@ async function consume(
 export async function peekHandoff(
   config: ResolvedConfig,
   handoffId: string,
-): Promise<Result<{ redirect: string }>> {
+): Promise<Result<{ redirect: string; startedAt: Date }>> {
   if (!config.handoff) return fail("not_found");
   if (!ID_RE.test(handoffId)) return fail("invalid_token");
   const now = config.clock.now();
@@ -236,7 +262,7 @@ export async function peekHandoff(
   if (row.expiresAt.getTime() <= now.getTime()) return fail("token_expired");
   const data = row.data as { redirect?: unknown } | null;
   return typeof data?.redirect === "string"
-    ? ok({ redirect: data.redirect })
+    ? ok({ redirect: data.redirect, startedAt: row.createdAt })
     : fail("invalid_token");
 }
 
@@ -246,19 +272,30 @@ export async function peekHandoff(
  * `sessionId` is the browser session the caller checked. The consume, the
  * user read, the code write, and a re-check of that session run in one
  * transaction.
+ *
+ * With `browserSession: "single-use"` (plan 16a decision D3e), the
+ * transaction checks the sign-in time of the session against the start
+ * again, and answers `session_not_fresh` with nothing spent. It also ends
+ * the session after the claim check, and `ended` is true. The redeem reads
+ * only the code row and the user row, so it needs nothing of the ended row.
  */
 export async function continueHandoff(
   config: ResolvedConfig,
   input: { handoffId: string; userId: string; sessionId: string },
-): Promise<Result<{ location: string }>> {
+): Promise<Result<{ location: string; ended: boolean }>> {
   if (!config.handoff) return fail("not_found");
   if (!ID_RE.test(input.handoffId)) return fail("invalid_token");
   const startHash = await sha256Hex(input.handoffId);
   const now = config.clock.now();
   const code = randomToken(HANDOFF_CODE_PREFIX);
   const codeHash = await sha256Hex(code);
+  const singleUse = config.handoff.browserSession === "single-use";
+  // The end is a sign-out of the browser: an impersonation session that ends here writes its stop row with that cause.
+  const stops = singleUse ? impersonationStops(config, "sign_out") : null;
+  const ended: SessionRow[] = [];
+  let result: Result<{ location: string; ended: boolean }>;
   try {
-    return await config.storage.transaction(async (tx): Promise<Result<{ location: string }>> => {
+    result = await config.storage.transaction(async (tx) => {
       const start = await consume(config, startHash, tx);
       if (!start.ok) return start;
       // Defense in depth: the hs_ and hc_ prefixes already keep a start row and a code row apart, so this branch is unreachable through the public API and has no test.
@@ -278,6 +315,8 @@ export async function continueHandoff(
         { field: "userId", op: "eq", value: input.userId },
       ]);
       if (!browser) throw new ClaimRacedError();
+      // The route checked the time already. An api caller may not have, so check it here too, and throw to undo the consume.
+      if (!browserCounts(config, browser, start.value.createdAt)) throw new BrowserNotFreshError();
       const codeData: CodeData = {
         challenge: data.challenge,
         redirect: data.redirect,
@@ -311,16 +350,28 @@ export async function continueHandoff(
         { updatedAt: now },
       );
       if (n === 0) throw new ClaimRacedError();
+      // The end of the single-use session (plan 16a), after the claim check, in the transaction of the code write. A count other than 1 means a claim deleted the row in between: undo the code.
+      if (singleUse) {
+        if ((await endSessionById(tx, browser, now, stops)) !== 1) throw new ClaimRacedError();
+        ended.push(browser);
+      }
       // The handoff package matches this string byte for byte; URL serialization would rewrite the redirect. The code is base64url with the hc_ prefix, so it needs no escape.
       // The state matched HANDOFF_STATE_RE at the start, so it is base64url and needs no escape either (plan 16a).
       const separator = data.redirect.includes("?") ? "&" : "?";
       const stateParam = typeof data.state === "string" ? `&state=${data.state}` : "";
-      return ok({ location: `${data.redirect}${separator}code=${code}${stateParam}` });
+      return ok({
+        location: `${data.redirect}${separator}code=${code}${stateParam}`,
+        ended: singleUse,
+      });
     });
   } catch (err) {
     if (err instanceof ClaimRacedError) return fail("invalid_token");
+    if (err instanceof BrowserNotFreshError) return fail("session_not_fresh");
     throw err;
   }
+  // After the commit: the hook and the event of the end.
+  if (result.ok && ended.length > 0) await sessionsEnded(config, ended, "handoff", stops, 1);
+  return result;
 }
 
 /**

@@ -113,7 +113,10 @@ export type SessionEndReason =
   // (decision 3).
   | "claimed"
   // plan 12q: a session create ended the oldest session past `session.maxPerUser`.
-  | "capped";
+  | "capped"
+  // plan 16a: with `handoff.browserSession: "single-use"`, the continue of a
+  // handoff ended the browser session that minted the code.
+  | "handoff";
 /**
  * Each value of `SessionEndReason`, for the `reason` field of the event
  * `session.end` (plan 12h Task 5). A Record, so a new reason fails the
@@ -137,6 +140,7 @@ export const SESSION_END_REASONS = {
   anonymous_upgrade: true,
   claimed: true,
   capped: true,
+  handoff: true,
 } as const satisfies Record<SessionEndReason, true>;
 
 /** The member a before hook sees: no row exists yet. */

@@ -942,15 +942,22 @@ export interface AuthApi {
   /**
    * The start of `GET /handoff/start`. With `handoff.clients`, `client` is a
    * label whose list holds `redirect`. `state` matches `HANDOFF_STATE_RE`, and
-   * the continue appends it after the code (plan 16a).
+   * the continue appends it after the code (plan 16a). `startedAt` is the
+   * time of the start row.
    */
-  startHandoff(input: HandoffStart): Promise<Result<{ handoffId: string }>>;
+  startHandoff(input: HandoffStart): Promise<Result<{ handoffId: string; startedAt: Date }>>;
+  /**
+   * The continue of `POST /handoff/continue`. With `handoff.browserSession:
+   * "single-use"`, a session whose sign-in is older than the start answers
+   * `session_not_fresh` and spends nothing. Else the continue ends the
+   * session with the reason `handoff`, and `ended` is true (plan 16a).
+   */
   continueHandoff(input: {
     handoffId: string;
     userId: string;
     /** The browser session the caller checked. A claim that deleted it undoes the code. */
     sessionId: string;
-  }): Promise<Result<{ location: string }>>;
+  }): Promise<Result<{ location: string; ended: boolean }>>;
   redeemHandoff(input: {
     code: string;
     verifier: string;

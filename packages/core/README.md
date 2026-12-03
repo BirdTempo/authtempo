@@ -347,6 +347,20 @@ Each is off by default.
   handoff, and the continue ends the browser session. The default is
   `"keep"`.
 
+With `browserSession: "single-use"`, the start, the GET continue, and the
+POST continue accept a browser session only when its sign-in time
+(`freshAt`, else `createdAt`) is at or after the start. Equal times pass.
+An older session gets the sign-in page for that handoff, never the confirm
+page and never a code. `api.continueHandoff` checks again in its
+transaction and answers `session_not_fresh`. The continue ends the browser
+session in the transaction of the code write, with the reason `handoff`,
+and its 302 clears the session cookie. The redeem reads only the code row
+and the user row, so the end does not change the new session. A browser
+session from an abandoned sign-in lives until it expires, and it can call
+the cookie routes. An app that uses no cookie session can remove the
+`Cookie` header before `auth.handle`, except on the sign-in routes of its
+page and the handoff routes.
+
 The start takes two optional parameters. `client` is a label of
 `clients`: the redirect must be in its list. A redirect that only
 `devRedirectPattern` admits takes any label, and its session has no
@@ -1561,8 +1575,9 @@ const auth = createAuth({
   `anonymous_upgrade`. Since plan 12q it can be `claimed`: a session read
   ended a session from before the proof of its user's address, after the
   proof. The sweep also ends with it a session that a claim left. It can
-  also be `capped`, a session past `session.maxPerUser`. It fires once per
-  ended row.
+  also be `capped`, a session past `session.maxPerUser`. Since plan 16a it
+  can be `handoff`: with `handoff.browserSession: "single-use"`, the
+  continue ended the browser session. It fires once per ended row.
   `sweepExpired` deletes expired rows in bulk and fires no hook for them, so
   `expired` fires only when a request presents the token after its expiry.
   A claim ends a claimant's sessions with `claim` in every flow that
