@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createHandoff } from "../src/handoff.js";
-import { BASE_URL, makeServer, scriptedOpener } from "./harness.js";
+import { BASE_URL, countingFetch, makeServer, scriptedOpener } from "./harness.js";
 
 const REDIRECT = "consumera://auth";
 
@@ -20,7 +20,7 @@ describe("createHandoff", () => {
     const first = opener.opened[0] ?? "";
     expect(first).toMatch(
       new RegExp(
-        `^${BASE_URL}/auth/handoff/start\\?challenge=[A-Za-z0-9_-]{43}&redirect=consumera%3A%2F%2Fauth$`,
+        `^${BASE_URL}/auth/handoff/start\\?challenge=[A-Za-z0-9_-]{43}&redirect=consumera%3A%2F%2Fauth&state=[A-Za-z0-9_-]{43}$`,
       ),
     );
     const r2 = await handoff.signIn();
@@ -141,7 +141,11 @@ describe("createHandoff", () => {
     const tampered = createHandoff({
       baseURL: BASE_URL,
       redirect: REDIRECT,
-      opener: { open: async (url, redirect) => `${await real.open(url, redirect)}x` },
+      // The state is the last pair, so the change goes on the code.
+      opener: {
+        open: async (url, redirect) =>
+          (await real.open(url, redirect))?.replace(/code=([^&]+)/, "code=$1x") ?? null,
+      },
       fetch: server.fetch,
     });
     expect(await tampered.signIn()).toEqual({ ok: false, code: "invalid_token", status: 400 });
@@ -188,5 +192,124 @@ describe("createHandoff", () => {
       }) as typeof fetch,
     });
     expect(await handoff.signIn()).toEqual({ ok: false, code: "network", status: 0 });
+  });
+});
+
+/** The value of each `name` pair in the query of `url`. */
+function values(url: string, name: string): string[] {
+  const query = url.slice(url.indexOf("?") + 1);
+  return query
+    .split("&")
+    .filter((p) => p.startsWith(`${name}=`))
+    .map((p) => p.slice(name.length + 1));
+}
+
+describe("createHandoff: the state and the client label (plan 16a)", () => {
+  it("T9-1 sends one client and one state to core's start route, and the session gets the label", async () => {
+    const server = makeServer({ clients: { electron: [REDIRECT] } });
+    const opener = scriptedOpener(server);
+    const { fetch, redeems } = countingFetch(server);
+    const handoff = createHandoff({
+      baseURL: BASE_URL,
+      redirect: REDIRECT,
+      client: "electron",
+      opener,
+      fetch,
+    });
+    const r = await handoff.signIn();
+    expect(r.ok).toBe(true);
+    const url = opener.opened[0] ?? "";
+    const states = values(url, "state");
+    expect(states).toHaveLength(1);
+    expect(states[0]).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(values(url, "client")).toEqual(["electron"]);
+    expect(redeems).toHaveLength(1);
+    // Task 2 adds the label to the session JSON; until then the stored row holds it.
+    const id = r.ok ? r.value.session.id : "";
+    const rows = await server.storage.findMany("session", []);
+    expect(rows.find((s) => s.id === id)?.client).toBe("electron");
+  });
+
+  it("T9-2 answers state_mismatch for another state, an empty state, or two states, with no redeem call", async () => {
+    const other = "A".repeat(43);
+    const changes: ((location: string, state: string) => string)[] = [
+      (l, s) => l.replace(`state=${s}`, `state=${other}`),
+      (l, s) => l.replace(`state=${s}`, "state="),
+      (l, s) => `${l}&state=${s}`,
+      (l) => `${l}&st%61te=${other}`,
+      (l, s) => l.replace(`state=${s}`, `state=${other}&state=${s}`),
+      (l, s) => l.replace(`state=${s}`, `state=${s.slice(0, -1)}${s.endsWith("A") ? "B" : "A"}`),
+    ];
+    for (const change of changes) {
+      // A server for each row: the magic link limit of one address allows a few sends only.
+      const server = makeServer();
+      const real = scriptedOpener(server);
+      const { fetch, redeems } = countingFetch(server);
+      const handoff = createHandoff({
+        baseURL: BASE_URL,
+        redirect: REDIRECT,
+        opener: {
+          open: async (url, redirect) => {
+            const location = (await real.open(url, redirect)) ?? "";
+            // Core's own answer holds the sent state; only the change below makes it wrong.
+            expect(location).toMatch(/^consumera:\/\/auth\?code=hc_[A-Za-z0-9_-]+&state=/);
+            return change(location, values(url, "state")[0] ?? "");
+          },
+        },
+        fetch,
+      });
+      expect(await handoff.signIn()).toEqual({ ok: false, code: "state_mismatch", status: 0 });
+      expect(redeems).toEqual([]);
+    }
+  });
+
+  it("T9-3 answers state_mismatch for a returned URL with a code and no state, with no redeem call", async () => {
+    const server = makeServer();
+    const real = scriptedOpener(server);
+    const { fetch, redeems } = countingFetch(server);
+    let returned = "";
+    const handoff = createHandoff({
+      baseURL: BASE_URL,
+      redirect: REDIRECT,
+      opener: {
+        open: async (url, redirect) => {
+          const location = (await real.open(url, redirect)) ?? "";
+          returned = location.replace(/&state=[^&]*/, "");
+          return returned;
+        },
+      },
+      fetch,
+    });
+    expect(await handoff.signIn()).toEqual({ ok: false, code: "state_mismatch", status: 0 });
+    expect(returned).toMatch(/^consumera:\/\/auth\?code=hc_[A-Za-z0-9_-]+$/);
+    expect(redeems).toEqual([]);
+  });
+
+  it("T9-4 makes a fresh state for each sign-in", async () => {
+    const server = makeServer();
+    const opener = scriptedOpener(server);
+    const handoff = createHandoff({
+      baseURL: BASE_URL,
+      redirect: REDIRECT,
+      opener,
+      fetch: server.fetch,
+    });
+    expect((await handoff.signIn()).ok).toBe(true);
+    expect((await handoff.signIn()).ok).toBe(true);
+    const [a, b] = opener.opened.map((u) => values(u, "state")[0]);
+    expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(b).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(a).not.toBe(b);
+  });
+
+  it("T9-5 startUrl adds the state only when given", () => {
+    const handoff = createHandoff({
+      baseURL: BASE_URL,
+      redirect: REDIRECT,
+      opener: { open: async () => null },
+    });
+    const bare = `${BASE_URL}/auth/handoff/start?challenge=c&redirect=consumera%3A%2F%2Fauth`;
+    expect(handoff.startUrl("c")).toBe(bare);
+    expect(handoff.startUrl("c", "s")).toBe(`${bare}&state=s`);
   });
 });

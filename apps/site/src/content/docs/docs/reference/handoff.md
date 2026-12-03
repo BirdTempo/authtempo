@@ -30,13 +30,16 @@ sources:
 | `baseURL` | required | The origin of the API. One trailing `/` is removed. |
 | `basePath` | `"/auth"` | The mount path of the routes. |
 | `redirect` | required | `<scheme>auth` for a scheme of the API's `handoff.schemes`, an exact https entry of `handoff.redirects`, or a development URL that `devRedirectPattern` admits. A redirect with `#` is refused. |
+| `client` | no label | The label of the API's `handoff.clients` whose list holds `redirect`. Required when the API sets `handoff.clients`. |
 | `opener` | required | The browser side, a `HandoffOpener`. |
 | `fetch` | `globalThis.fetch` | The fetch of the redeem. |
 | `crypto` | `webCrypto()` | The crypto seam, a `PkceCrypto` of [the OAuth client entry](/docs/reference/client-oauth/). Hermes needs `expoCrypto`. |
 
 - `signIn()` answers a `HandoffResult`: `{ ok: true, value }` with a `HandoffSession` of `{ token, user, session }`, or a `HandoffFailure`.
 - `signIn()` is single flight. A second call while one runs gets the result of the first, and the opener runs once.
-- `startUrl(challenge)` answers the start URL, for an app that opens the browser itself.
+- Each `signIn()` makes a new state of 43 base64url characters. The start URL sends one `state`, and one `client` when `client` is set.
+- The returned URL must hold one `state`, equal to the sent state byte for byte. Otherwise no redeem happens, and the code is `state_mismatch`. Use a core of the same version.
+- `startUrl(challenge, state?)` answers the start URL, for an app that opens the browser itself. It adds `state` only when given, and `client` only when set. Such an app compares the returned state itself.
 
 The other exports of the entry:
 
@@ -141,6 +144,7 @@ A `TokenStore` has `get`, `set`, and `clear`. On Electron, `createTokenStore` an
 | --- | --- |
 | `cancelled` | The person closed the browser, or the wait ended. |
 | `redirect_mismatch` | The returned URL is not on the configured `redirect`. No redeem happened. The Electron opener drops such a URL and waits on. |
+| `state_mismatch` | The returned URL has no `state`, an empty `state`, two `state` values, or a `state` that is not the state of this sign-in. No redeem happened. Start again. |
 | A core code | The codes of the server pass through, such as `invalid_token`, `token_expired`, and `rate_limited`. |
 | `network`, `unexpected` | The same as in [the client package](/docs/reference/client/). |
 

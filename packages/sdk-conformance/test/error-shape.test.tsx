@@ -34,8 +34,10 @@ runErrorShapeSuite("handoff", "core", (fetch) =>
   createHandoff({
     baseURL: BASE,
     redirect: REDIRECT,
-    // The system browser returns a code; the fault is at the redeem.
-    opener: { open: async () => `${REDIRECT}?code=hc_x` },
+    // The system browser returns a code and the state of the start URL; the fault is at the redeem.
+    opener: {
+      open: async (url) => `${REDIRECT}?code=hc_x&state=${new URL(url).searchParams.get("state")}`,
+    },
     fetch,
   }).signIn(),
 );

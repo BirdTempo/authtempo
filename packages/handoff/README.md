@@ -60,14 +60,26 @@ const result = await handoff.signIn();
 | `baseURL` | The API origin. One trailing `/` is removed. |
 | `basePath` | The mount path of the auth routes. Default `/auth`. |
 | `redirect` | `<scheme>auth`, where `<scheme>` is an entry of the API's `handoff.schemes` with its `://`. For `schemes: ["consumera://"]` the redirect is `consumera://auth`. Or a development URL that `devRedirectPattern` admits. A redirect that contains `#` is refused. |
+| `client` | The label of the API's `handoff.clients` whose list holds `redirect`. Required when the API sets `handoff.clients`. Default: no label. |
 | `opener` | The browser side. See the next section. |
 | `fetch` | The fetch to use. Default `globalThis.fetch`. |
 | `crypto` | The crypto seam. Default Web Crypto. Hermes needs `expoCrypto`. |
 
 `signIn()` returns `{ ok: true, value: { token, user, session } }` or a
 failure. `signIn()` is single flight. A second call while one runs gets
-the result of the first call, and the opener runs once. `startUrl(challenge)` returns the start URL for apps that open
-the browser themselves.
+the result of the first call, and the opener runs once.
+
+Each `signIn()` makes a new state of 32 random bytes, 43 base64url
+characters. The start URL sends it with one `state` parameter, and with
+one `client` parameter when `client` is set. The returned URL must hold
+one `state`, equal to the sent state byte for byte. Otherwise no redeem
+happens, and the code is `state_mismatch`. Use a core of the same
+version: an older core sends back no state.
+
+`startUrl(challenge, state?)` returns the start URL for apps that open
+the browser themselves. It adds `&state=<state>` only when `state` is
+given, and `&client=<client>` only when `client` is set. Such an app
+compares the returned state itself.
 
 PKCE and the parser of the returned URL live in `@authtempo/client/oauth`
 (plan 11d). Import `makePkce`, `webCrypto`, `base64Url`, `parseReturnedUrl`,
@@ -264,6 +276,7 @@ Use `127.0.0.1`.
 | --- | --- |
 | `cancelled` | The person closed the browser, or the wait ended. |
 | `redirect_mismatch` | The returned URL is not on the configured `redirect`. No redeem happened. In Electron the opener drops a URL off the redirect, so this code does not appear there and the wait continues. |
+| `state_mismatch` | The returned URL has no `state`, an empty `state`, two `state` values, or a `state` that is not the state of this sign-in. No redeem happened. Start again. |
 | Core codes | The server's codes pass through, for example `invalid_token`, `token_expired`, `rate_limited`. |
 | `network`, `unexpected` | The same as in `@authtempo/client`. |
 

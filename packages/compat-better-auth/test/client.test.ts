@@ -952,6 +952,16 @@ describe("one status per code (plan 9b)", () => {
       statusText: "Forbidden",
     });
   });
+
+  it("answers INVALID_REDIRECT_URL with 403 for a returned URL with another state (plan 16a)", async () => {
+    const { handoffError } = await import("../src/client/create-auth-client.js");
+    expect(handoffError({ code: "state_mismatch", status: 0 })).toEqual({
+      code: "INVALID_REDIRECT_URL",
+      message: "Invalid redirect url",
+      status: 403,
+      statusText: "Forbidden",
+    });
+  });
 });
 
 describe("createAuthClient: the residual throws (plan 9b2)", () => {
@@ -1017,9 +1027,10 @@ describe("createAuthClient: the residual throws (plan 9b2)", () => {
         expoClient({
           scheme: "reception",
           webBrowser: {
-            openAuthSessionAsync: async () => ({
+            // The browser returns the state of the start URL, as core does.
+            openAuthSessionAsync: async (url: string) => ({
               type: "success",
-              url: "reception://auth?code=c1",
+              url: `reception://auth?code=c1&state=${new URL(url).searchParams.get("state")}`,
             }),
           },
           storage: {
