@@ -47,8 +47,13 @@ export function ownedFetch(fetchFn: FetchLike, timeoutMs: number): FetchLike {
 /**
  * The bytes of a body, or null when it is longer than `max` bytes. The one
  * copy of the body cap. It counts each chunk as it reads, and it stops and
- * cancels the stream at the first byte above `max`, so it never holds more
- * than `max` bytes and one chunk. A read error rejects.
+ * cancels the stream at the first byte above `max`. A read error rejects.
+ *
+ * It copies each chunk into one buffer and drops the chunk, because a chunk of
+ * one byte can keep a buffer of some kilobytes. The buffer doubles, up to
+ * `max`, so a body of one-byte chunks costs no quadratic copy. During a
+ * growth, the old and the new buffer exist together. So the read never holds
+ * more than one chunk and two buffers of at most `max` bytes each.
  */
 export async function cappedBytes(
   body: ReadableStream<Uint8Array> | null,
@@ -56,25 +61,26 @@ export async function cappedBytes(
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   const reader = body?.getReader();
   if (!reader) return new Uint8Array(0);
-  const parts: Uint8Array[] = [];
+  let all = new Uint8Array(0);
   let size = 0;
   for (;;) {
     const { done, value } = await reader.read();
     if (done) break;
+    const at = size;
     size += value.byteLength;
     if (size > max) {
       await reader.cancel().catch(() => {});
       return null;
     }
-    parts.push(value);
+    if (size > all.byteLength) {
+      const grown = new Uint8Array(Math.min(max, Math.max(size, all.byteLength * 2)));
+      grown.set(all.subarray(0, at));
+      all = grown;
+    }
+    all.set(value, at);
   }
-  const all = new Uint8Array(size);
-  let at = 0;
-  for (const p of parts) {
-    all.set(p, at);
-    at += p.byteLength;
-  }
-  return all;
+  // The caller gets a buffer of the exact size, with no spare bytes after the body.
+  return size === all.byteLength ? all : all.slice(0, size);
 }
 
 /** The body as text, or null when it is longer than `max` bytes. */
