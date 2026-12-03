@@ -1,5 +1,54 @@
 # @authtempo/compat-better-auth
 
+## 0.4.0
+
+### Minor Changes
+
+- 17d7f4e: Breaking: compat migration 0017 serves core's schema version 20. It adds `taClient` to Better Auth's `session` table, nullable with no default and no fill. The mapping reads it as core's field `client`, so a session of compat 16 reads null. The migration changes no row. The text names the session table, so tables with other names take the text of the new export `compatMigration0017Sql`.
+  
+  Apply 0017 before you deploy core at version 20. The storage refuses a database at compat 16.
+  
+  The CLI knows schema version 20 and compat version 17. `authtempo migrate --target d1 --tables compat` copies 0017, and `authtempo generate` writes the new column.
+- e0d6afe: Breaking: createHandoff sends a state and refuses a returned URL without the same state. Use a core of the same version.
+  
+  Each `signIn()` makes a new state of 43 base64url characters and sends it on the start URL. The returned URL must hold one `state`, equal to the sent state byte for byte. A returned URL with no state, an empty state, two states, or another state answers the new code `state_mismatch`, and no redeem call happens. `HandoffCode` gets `state_mismatch`.
+  
+  `createHandoff` takes `client`, the label of the API's `handoff.clients`. The start URL sends it as one `client` parameter. A label that does not match `^[a-z0-9-]{1,32}$`, an empty one included, throws at construction. `startUrl(challenge, state?)` adds `state` only when given.
+  
+  The compat client answers `state_mismatch` with `INVALID_REDIRECT_URL` and status 403, as it answers `redirect_mismatch`.
+
+### Patch Changes
+
+- cbf24d1: `magicLink: false` now turns the magic link off. A config with no `magicLink` key works as before.
+  
+  - The three link routes do not mount. A request gets the answer of a route that does not exist: 404 `not_found`.
+  - `api.requestMagicLink` and `api.verifyMagicLink` answer `not_found`. They send no mail and write no row.
+  - Core's sign-in page, for the handoff and for the sign-in step of the OAuth provider, shows no link form and has no link script.
+  - The OpenAPI tag `magicLink` names the config key `magicLink`, with the default on.
+  - The link life and the confirm page keep their defaults. The password verify link, the address change, the invitation page, and the handoff start read them.
+  - The last-credential guard counts a verified address only while a mail signs in. With `magicLink: false` and `emailOtp: false`, the delete of the last passkey answers 409 `last_credential`.
+  
+  `@authtempo/compat-better-auth`: no change of behaviour. Two comments now state the rule.
+- 0418a8f: Core refuses a passkey whose key algorithm is outside `passkey.algorithms`. The new error code is `passkey_algorithm` (400), and the new event is `passkey.algorithm_refused` with the field `ceremony`. Core gives the list to the seam at the registration options and at the registration verify. After the seam, core reads the algorithm of the new key itself, so a registration and a passkey sign-up outside the list store nothing. Before each signature check, core reads the algorithm of the stored key. So a passkey stored before the list was set cannot sign in, and its counter does not move. A key whose algorithm the seam cannot read is refused too. The re-authentication answers `passkey_failed` for such a passkey, and the second factor answers its own failure. The client has a text for `passkey_algorithm`. The compat package maps it to `PASSKEY_ALGORITHM`; it sets no list, so no compat route answers it. With no list, nothing changes.
+- Updated dependencies [5ad9350]
+- Updated dependencies [f3cfe30]
+- Updated dependencies [7a064d3]
+- Updated dependencies [7e5dc99]
+- Updated dependencies [4f3e51c]
+- Updated dependencies [cbf24d1]
+- Updated dependencies [0418a8f]
+- Updated dependencies [da3f7ba]
+- Updated dependencies [733c70a]
+- Updated dependencies [4908561]
+- Updated dependencies [6470f5b]
+- Updated dependencies [e0d6afe]
+  - @authtempo/adapter-d1@0.4.0
+  - @authtempo/adapter-postgres@0.4.0
+  - @authtempo/adapter-sqlite@0.4.0
+  - @authtempo/client@0.4.0
+  - @authtempo/core@0.4.0
+  - @authtempo/handoff@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes

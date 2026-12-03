@@ -1,5 +1,48 @@
 # @authtempo/core
 
+## 0.4.0
+
+### Minor Changes
+
+- 7a064d3: Add four config keys and the value `magicLink: false`. Each is off by default, so a config that sets none of them works as before.
+  
+  - `passkey.algorithms` lists the COSE algorithm ids that a passkey may use. `createAuth` refuses an empty list, an id given twice, a value that is not an integer, and an id outside `COSE_ALGORITHMS`. A `webauthn` seam needs the new member `credentialAlgorithm` while the list is set.
+  - `handoff.redirects` lists 1 to 16 exact https redirects. Each is in normal form, with no fragment, no query, and no user name or password, on an origin of `trustedOrigins`.
+  - `handoff.clients` maps 1 to 16 labels to their redirects. Each label matches `HANDOFF_CLIENT_RE`. One redirect is in the list of one label only.
+  - `handoff.browserSession` is `"keep"` or `"single-use"`. The default is `"keep"`.
+  - `magicLink: false` turns the magic link off. `createAuth` refuses it when no sign-in method stays on, and when core's sign-in page has no method on it.
+  
+  The package also exports `COSE_ALGORITHMS`, `HANDOFF_CLIENT_RE`, `PasskeyAlgorithmError`, and the type `MagicLinkConfig`.
+  
+  Breaking: `createAuth` throws for `magicLink: null`. Version 0.3.0 read it as no key. Remove the key, or pass an object or `false`.
+- 7e5dc99: Breaking: `GET /handoff/start` refuses three starts that the old core accepted. Each answers 400 `invalid_body` and writes no start row. They are a `client` with no `handoff.clients`, a `state` outside `^[A-Za-z0-9_-]{16,128}$`, and two values of one parameter.
+  
+  The handoff start takes a `client` label and a `state`, and admits an exact https redirect of `handoff.redirects`. With `handoff.clients`, a start needs one label whose list holds the redirect, and the redeemed session keeps the label. A redirect that only `devRedirectPattern` admits needs one label that is a key of `handoff.clients`, and its session has no label. The continue appends `&state=<state>` after the code.
+- 4f3e51c: Breaking: session.afterEnd and the event session.end have the new reason handoff. A switch over the reasons with no default fails its type check.
+  
+  `handoff.browserSession: "single-use"` makes the browser session of a handoff single-use. The start, the GET continue, and the POST continue accept a browser session only when its sign-in time is at or after the start. An older session gets the sign-in page and mints no code. `api.continueHandoff` checks again in its transaction and answers `session_not_fresh`. The continue ends the browser session in the transaction of the code write, with the reason `handoff`, and its 302 clears the session cookie. The end queues a back-channel sign-out message for at most 20 OAuth client links of the session. The sweep queues the messages of the other links. `api.startHandoff` now answers `startedAt`, and `api.continueHandoff` answers `ended`.
+- cbf24d1: `magicLink: false` now turns the magic link off. A config with no `magicLink` key works as before.
+  
+  - The three link routes do not mount. A request gets the answer of a route that does not exist: 404 `not_found`.
+  - `api.requestMagicLink` and `api.verifyMagicLink` answer `not_found`. They send no mail and write no row.
+  - Core's sign-in page, for the handoff and for the sign-in step of the OAuth provider, shows no link form and has no link script.
+  - The OpenAPI tag `magicLink` names the config key `magicLink`, with the default on.
+  - The link life and the confirm page keep their defaults. The password verify link, the address change, the invitation page, and the handoff start read them.
+  - The last-credential guard counts a verified address only while a mail signs in. With `magicLink: false` and `emailOtp: false`, the delete of the last passkey answers 409 `last_credential`.
+  
+  `@authtempo/compat-better-auth`: no change of behaviour. Two comments now state the rule.
+- 0418a8f: Core refuses a passkey whose key algorithm is outside `passkey.algorithms`. The new error code is `passkey_algorithm` (400), and the new event is `passkey.algorithm_refused` with the field `ceremony`. Core gives the list to the seam at the registration options and at the registration verify. After the seam, core reads the algorithm of the new key itself, so a registration and a passkey sign-up outside the list store nothing. Before each signature check, core reads the algorithm of the stored key. So a passkey stored before the list was set cannot sign in, and its counter does not move. A key whose algorithm the seam cannot read is refused too. The re-authentication answers `passkey_failed` for such a passkey, and the second factor answers its own failure. The client has a text for `passkey_algorithm`. The compat package maps it to `PASSKEY_ALGORITHM`; it sets no list, so no compat route answers it. With no list, nothing changes.
+- da3f7ba: Breaking: move the schema to version 20. The session gets the field `client`, a nullable string with no index. It holds the label of `handoff.clients` whose redirect received the handoff code of the session. It tells which redirect received the code, not which program holds the session. Only the handoff redeem sets it. Every other sign-in writes null, and a row of version 19 reads null after the migration. A storage adapter of your own stores the new field, and the conformance suite holds it.
+  
+  A `session.beforeCreate` hook cannot set `client`. A hook answer that names it stops the sign-in with `hook_failed` and emits `session.patch_refused` with the field `client`.
+  
+  `SessionOpen` and `SessionInput` get the optional `client`. `SCHEMA_VERSION` is 20, and each adapter refuses a database at version 19.
+- 733c70a: The default WebAuthn seam takes `passkey.algorithms`. The registration options offer exactly the list, in its order. Before the library verify, the seam reads the key algorithm of the registration response. A key outside the list throws `PasskeyAlgorithmError`. The library verify gets the list too. The new seam member `credentialAlgorithm` reads the COSE algorithm id of stored key bytes, or gives null. With this member, `passkey.algorithms` and the default seam start without a `ConfigError`.
+- 4908561: Breaking: the session JSON and the session list have the new key client. A test double of PublicSession or SessionSummary adds it.
+  
+  `GET /session`, each answer of `{ user, session }`, `POST /handoff/redeem`, and each row of `GET /sessions` answer `client`. It is the `handoff.clients` label of a session that a handoff redeem opened, else null. The label tells which redirect received the code, not which program holds the session. The Better Auth compat answers keep their key lists.
+- 6470f5b: The soft authenticator of `@authtempo/core/testing` makes RS256 and EdDSA keys. Set the new option `algorithm` to `"RS256"` or `"EdDSA"`. The default stays `"ES256"`. An RS256 key is RSASSA-PKCS1-v1_5 of 2048 bits with SHA-256. An EdDSA key is Ed25519. Each signature of RS256 and EdDSA is raw, as WebAuthn sends it.
+
 ## 0.3.0
 
 ### Minor Changes

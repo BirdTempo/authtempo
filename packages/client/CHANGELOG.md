@@ -1,5 +1,30 @@
 # @authtempo/client
 
+## 0.4.0
+
+### Minor Changes
+
+- f3cfe30: Breaking: `SdkCode` has the new member `state_mismatch`. An app table of the type `Record<SdkCode, string>` adds a text for it.
+  
+  `errorText` and `errorDocsURL` take `state_mismatch`, the handoff code for a returned URL with a wrong state. Its docs link goes to the failure codes of the handoff. The text of `email_taken_unverified` names each proof of the address: an email link, an email code, or a password reset.
+- 0418a8f: Core refuses a passkey whose key algorithm is outside `passkey.algorithms`. The new error code is `passkey_algorithm` (400), and the new event is `passkey.algorithm_refused` with the field `ceremony`. Core gives the list to the seam at the registration options and at the registration verify. After the seam, core reads the algorithm of the new key itself, so a registration and a passkey sign-up outside the list store nothing. Before each signature check, core reads the algorithm of the stored key. So a passkey stored before the list was set cannot sign in, and its counter does not move. A key whose algorithm the seam cannot read is refused too. The re-authentication answers `passkey_failed` for such a passkey, and the second factor answers its own failure. The client has a text for `passkey_algorithm`. The compat package maps it to `PASSKEY_ALGORITHM`; it sets no list, so no compat route answers it. With no list, nothing changes.
+- 4908561: Breaking: the session JSON and the session list have the new key client. A test double of PublicSession or SessionSummary adds it.
+  
+  `GET /session`, each answer of `{ user, session }`, `POST /handoff/redeem`, and each row of `GET /sessions` answer `client`. It is the `handoff.clients` label of a session that a handoff redeem opened, else null. The label tells which redirect received the code, not which program holds the session. The Better Auth compat answers keep their key lists.
+
+### Patch Changes
+
+- Updated dependencies [7a064d3]
+- Updated dependencies [7e5dc99]
+- Updated dependencies [4f3e51c]
+- Updated dependencies [cbf24d1]
+- Updated dependencies [0418a8f]
+- Updated dependencies [da3f7ba]
+- Updated dependencies [733c70a]
+- Updated dependencies [4908561]
+- Updated dependencies [6470f5b]
+  - @authtempo/core@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes
