@@ -47,6 +47,20 @@ function signInPage(input: SignInPageInput): string {
   const passkey = input.methods.passkey
     ? '<button id="passkey" type="button">Sign in with a passkey</button>'
     : "";
+  // The link form only while core serves the link routes, as an app page does. With `magicLink: false` it is absent.
+  const link = input.methods.magicLink
+    ? '<form id="magic-link"><input name="email" type="email" required><button type="submit">Email me a link</button></form>'
+    : "";
+  const linkScript = input.methods.magicLink
+    ? `  var ml = document.getElementById("magic-link");
+  ml.addEventListener("submit", function (e) {
+    e.preventDefault();
+    post("/magic-link/request", { email: ml.elements.email.value, next: cont }).then(function (res) {
+      say(res.ok ? "Check your email for a sign-in link." : "The request was not accepted.");
+    });
+  });
+`
+    : "";
   return `<!doctype html>
 <html lang="en">
 <head><meta charset="utf-8"><title>Sign in to ${attr(input.appName)}</title></head>
@@ -57,6 +71,7 @@ function signInPage(input: SignInPageInput): string {
 <button type="submit">Continue</button>
 </form>
 ${passkey}
+${link}
 <p id="say" role="status"></p>
 <script nonce="${attr(input.nonce)}">
 (function () {
@@ -81,7 +96,7 @@ ${passkey}
       if (res.ok) location.href = cont; else say("The code was not accepted.");
     });
   });
-  var key = document.getElementById("passkey");
+${linkScript}  var key = document.getElementById("passkey");
   if (key) key.addEventListener("click", function () {
     post("/passkey/authenticate/options", {}).then(function (res) { return res.json(); }).then(function (options) {
       return navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
@@ -711,9 +726,9 @@ it("T12-14 ES256 registration: the key registers, then signs in on the page of a
 // the browser session, and `POST /auth/passkey/authenticate/verify`. The redeem takes 12, the
 // email code verify 11. The Worker keeps one auth instance, so no count holds the schema version
 // read of a cold start (the first start of the file took 3, the others 2). Measured on 2026-12-03
-// at 15:43 CST on the owner's Mac, 18 CPUs (`sysctl -n hw.ncpu`). `uptime` at the run: load
-// averages 14.76 25.64 25.26 (1, 5, and 15 minutes). The one-minute load was below the CPU
-// count, so the run counts.
+// at 15:58:59 CST on the owner's Mac, 18 CPUs (`sysctl -n hw.ncpu`). `uptime` in the same shell
+// call as the run: load averages 2.13 5.74 12.49 (1, 5, and 15 minutes). The one-minute load was
+// below the CPU count, so the run counts.
 it("T12-15 the budget: each request above stays at or under the 50 queries of D1 Free", () => {
   const rows = new Set(budget.map((b) => b.row));
   for (let i = 1; i <= 14; i++) expect(rows.has(`T12-${i}`), `T12-${i}`).toBe(true);
