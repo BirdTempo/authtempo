@@ -41,6 +41,12 @@ const DETACHED_PROBE = `export default {
  */
 const LONG_TEST_MS = 20_000;
 
+/**
+ * The tests that need the Workers flag of wrangler.ml-dsa.jsonc (plan 17a Task
+ * 5). The pool gives the flag to workerd: the first test of the file reads it.
+ */
+const ML_DSA_TEST = "test/ml-dsa.e2e.test.ts";
+
 // Option names checked against @cloudflare/vitest-plugin 1.3.7 on 2026-10-09.
 // The auxiliary worker list (`miniflare.workers`) checked against 1.4.0
 // (dist/pool/index.d.mts:35) on 2026-10-25.
@@ -51,45 +57,61 @@ export default defineConfig(async () => {
   const compatMigrations = await readD1Migrations(
     fileURLToPath(new URL("../../packages/compat-better-auth/migrations/d1", import.meta.url)),
   );
-  return {
-    plugins: [
-      cloudflareTest({
-        wrangler: { configPath: "./wrangler.jsonc" },
-        miniflare: {
-          bindings: {
-            TEST_MODE: "1",
-            AUTH_SECRET: "0123456789abcdef0123456789abcdef",
-            TEST_MIGRATIONS: migrations,
-            COMPAT_MIGRATIONS: compatMigrations,
-            GOOGLE_CLIENT_ID: "example-client",
-            GOOGLE_CLIENT_SECRET: "example-secret",
-            // The Expo Go redirect for the dev-redirect test. A RegExp source with no flags.
-            DEV_REDIRECT_PATTERN: "^exp://192\\.168\\.1\\.20:8081/--/auth$",
-            // The SHA-256 hex of "authtempo-example-operator-secret-0123456789" (plan 11c).
-            OPERATOR_SECRET_HASH:
-              "9553f46eb9e964b487a02e36147c562555bf1a684cfa614904bcc0f5ab5f1c57",
-          },
-          serviceBindings: { DETACHED_PROBE: "detached-probe" },
-          workers: [
-            {
-              name: "detached-probe",
-              modules: true,
-              script: DETACHED_PROBE,
-              compatibilityDate: "2026-10-01",
-              kvNamespaces: { PROBE_KV: "detached-probe" },
-            },
-          ],
+  /** The pool on one wrangler config. Both projects get the same bindings. */
+  const pool = (configPath: string) =>
+    cloudflareTest({
+      wrangler: { configPath },
+      miniflare: {
+        bindings: {
+          TEST_MODE: "1",
+          AUTH_SECRET: "0123456789abcdef0123456789abcdef",
+          TEST_MIGRATIONS: migrations,
+          COMPAT_MIGRATIONS: compatMigrations,
+          GOOGLE_CLIENT_ID: "example-client",
+          GOOGLE_CLIENT_SECRET: "example-secret",
+          // The Expo Go redirect for the dev-redirect test. A RegExp source with no flags.
+          DEV_REDIRECT_PATTERN: "^exp://192\\.168\\.1\\.20:8081/--/auth$",
+          // The SHA-256 hex of "authtempo-example-operator-secret-0123456789" (plan 11c).
+          OPERATOR_SECRET_HASH: "9553f46eb9e964b487a02e36147c562555bf1a684cfa614904bcc0f5ab5f1c57",
         },
-      }),
-    ],
+        serviceBindings: { DETACHED_PROBE: "detached-probe" },
+        workers: [
+          {
+            name: "detached-probe",
+            modules: true,
+            script: DETACHED_PROBE,
+            compatibilityDate: "2026-10-01",
+            kvNamespaces: { PROBE_KV: "detached-probe" },
+          },
+        ],
+      },
+    });
+  return {
     test: {
-      include: ["test/**/*.test.ts"],
-      // The RS256 cost measure runs by hand only, through vitest.cost.config.ts (plan 12e Task 2).
-      exclude: [...configDefaults.exclude, "test/rs256-cost.test.ts"],
-      setupFiles: ["./test/setup.ts"],
-      // Each pool test runs a full Worker sandbox; LONG_TEST_MS holds the measures.
-      // The two hooks of the package only restore mocks, so they keep the 10 s default.
-      testTimeout: LONG_TEST_MS,
+      projects: [
+        {
+          plugins: [pool("./wrangler.jsonc")],
+          test: {
+            name: "example",
+            include: ["test/**/*.test.ts"],
+            // The RS256 cost measure runs by hand only, through vitest.cost.config.ts (plan 12e Task 2).
+            exclude: [...configDefaults.exclude, "test/rs256-cost.test.ts", ML_DSA_TEST],
+            setupFiles: ["./test/setup.ts"],
+            // Each pool test runs a full Worker sandbox; LONG_TEST_MS holds the measures.
+            // The hooks of the package are short, so they keep the 10 s default.
+            testTimeout: LONG_TEST_MS,
+          },
+        },
+        {
+          plugins: [pool("./wrangler.ml-dsa.jsonc")],
+          test: {
+            name: "ml-dsa",
+            include: [ML_DSA_TEST],
+            setupFiles: ["./test/setup.ts"],
+            testTimeout: LONG_TEST_MS,
+          },
+        },
+      ],
     },
   };
 });

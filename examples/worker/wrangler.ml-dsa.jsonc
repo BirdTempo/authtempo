@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The ML-DSA-44 proof of plan 17a Task 5: local runs only, never a deploy.
+  // A copy of wrangler.jsonc with two changes: the entry, and the last flag.
+  // proof/ml-dsa-no-flag.mjs fails when another key of the two drifts apart.
+  // It uses the same local database, because the proof starts one database
+  // with the flag and then without it.
+  "name": "authtempo-example",
+  "main": "src/ml-dsa-worker.ts",
+  "compatibility_date": "2026-09-30",
+  // webcrypto_modern_algorithms gives Web Crypto ML-DSA-44 and SubtleCrypto.supports
+  // (measured on workerd 1.20261006.1). Without it, createAuth refuses
+  // jwtMint.alg "ML-DSA-44". Cloudflare can change the API (read 2026-12-03).
+  "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2", "webcrypto_modern_algorithms"],
+  "vars": {
+    "BASE_URL": "https://example.test",
+    "TEST_MODE": "0"
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "authtempo-example",
+      "database_id": "authtempo-example",
+      "migrations_dir": "../../packages/adapter-d1/migrations"
+    },
+    {
+      "binding": "BA_DB",
+      "database_name": "authtempo-example-better-auth",
+      "database_id": "authtempo-example-better-auth",
+      "migrations_dir": "../../packages/compat-better-auth/migrations/d1"
+    }
+  ],
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1
+  },
+  "triggers": { "crons": ["*/15 * * * *"] }
+}
