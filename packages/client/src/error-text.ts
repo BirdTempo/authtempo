@@ -13,8 +13,19 @@ import type { ClientCode, OAuthClientCode } from "./result.js";
 /** The docs origin, the table of a code, and the errors anchor live in core (plan 11g); this package re-exports them. */
 export { DOCS_ORIGIN, type ErrorTable, errorAnchor };
 
-/** The codes that only an SDK answers. `redirect_mismatch` is the handoff's and the OAuth client's. */
-export type SdkCode = "network" | "unexpected" | "cancelled" | "redirect_mismatch";
+/**
+ * The codes that only an SDK answers. `redirect_mismatch` is the handoff's and
+ * the OAuth client's. `state_mismatch` is the handoff's only (plan 16a).
+ */
+export type SdkCode =
+  | "network"
+  | "unexpected"
+  | "cancelled"
+  | "redirect_mismatch"
+  | "state_mismatch";
+
+/** The SDK codes whose docs are the failure codes of the handoff. */
+const HANDOFF_CODES: ReadonlySet<string> = new Set(["redirect_mismatch", "state_mismatch"]);
 
 const CORE_TEXT: Readonly<Record<ErrorCode, string>> = {
   invalid_body: "The request has a field that is missing or wrong.",
@@ -31,7 +42,8 @@ const CORE_TEXT: Readonly<Record<ErrorCode, string>> = {
   not_found: "The server does not have this feature.",
   rate_limited: "There were too many tries. Wait a few minutes, then try again.",
   email_taken_unverified:
-    "An account with this email address waits for its verification. Sign in with an email link or code.",
+    // A password reset proves the address too, so the text holds with `magicLink: false` and `emailOtp: false` (plan 16a).
+    "An account with this email address waits for its verification. Prove the address with an email link, an email code, or a password reset.",
   forbidden_rank: "Your role does not allow this action.",
   slug_reserved: "This name is reserved. Choose another name.",
   slug_taken: "Another organization has this name. Choose another name.",
@@ -155,6 +167,8 @@ const SDK_TEXT: Readonly<Record<SdkCode, string>> = {
   cancelled: "The action was cancelled.",
   redirect_mismatch:
     "The browser came back to an address that this sign-in did not start. Start the sign-in again.",
+  state_mismatch:
+    "The browser came back with a state that this sign-in did not send. Start the sign-in again.",
 };
 
 /** Every English text, by table. The site check reads all three. */
@@ -206,7 +220,7 @@ const isSdk = (code: string): code is SdkCode => Object.hasOwn(SDK_TEXT, code);
 export function errorText(code: ErrorCode | SdkCode, locale?: Locale): string;
 export function errorText(code: OAuthClientCode, table: "oauth", locale?: Locale): string;
 export function errorText(
-  code: ClientCode | OAuthClientCode,
+  code: ClientCode | OAuthClientCode | SdkCode,
   second?: ErrorTable | Locale,
   third?: Locale,
 ): string {
@@ -225,10 +239,10 @@ export function errorText(
 export function errorDocsURL(code: ErrorCode | SdkCode): string;
 export function errorDocsURL(code: OAuthClientCode, table: "oauth"): string;
 export function errorDocsURL(
-  code: ClientCode | OAuthClientCode,
+  code: ClientCode | OAuthClientCode | SdkCode,
   table: ErrorTable = "core",
 ): string {
-  if (code === "redirect_mismatch") return `${DOCS_ORIGIN}/docs/reference/handoff/#failure-codes`;
+  if (HANDOFF_CODES.has(code)) return `${DOCS_ORIGIN}/docs/reference/handoff/#failure-codes`;
   if (isSdk(code)) return `${DOCS_ORIGIN}/docs/reference/client/#results`;
   return `${DOCS_ORIGIN}/docs/reference/errors/#${errorAnchor(code, table)}`;
 }
