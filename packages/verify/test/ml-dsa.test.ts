@@ -13,7 +13,16 @@ import { requireMlDsa } from "../../core/test/support/ml-dsa.js";
 import { createVerifier } from "../src/index.js";
 import { INTROSPECT_MAX_BYTES, introspectActive } from "../src/introspect.js";
 import { createKeyCache } from "../src/jwks.js";
-import { FILES, ISSUER, makeServer, sessionJwt, signedIn, withBearer } from "./harness.js";
+import {
+  claimsOf,
+  FILES,
+  ISSUER,
+  makeServer,
+  ownKey,
+  sessionJwt,
+  signedIn,
+  withBearer,
+} from "./harness.js";
 
 /** ML-DSA-44 in the verifier (plan 17a Task 3, RFC 9964). */
 
@@ -29,8 +38,22 @@ async function mlDsaApp() {
   const jwt = await sessionJwt(server, s.sessionToken);
   const verifier = () =>
     createVerifier({ issuer: ISSUER, audience: FILES, fetch: server.fetch, clock: server.clock });
-  return { server, userId: s.user.id, jwt, verifier };
+  const set = (await (await server.auth.handle(new Request(`${ISSUER}/jwks`))).json()) as {
+    keys: AkpPublicJwk[];
+  };
+  const key = set.keys[0];
+  if (!key) throw new Error("the key set is empty");
+  return { server, userId: s.user.id, jwt, key, verifier };
 }
+
+/** A verifier of `app` that reads the key set `keys`. */
+const verifierOf = (app: Awaited<ReturnType<typeof mlDsaApp>>, keys: unknown[]) =>
+  createVerifier({
+    issuer: ISSUER,
+    audience: FILES,
+    clock: app.server.clock,
+    fetch: async () => Response.json({ keys }),
+  });
 
 const akpKey = async (kid: string): Promise<AkpPublicJwk> => {
   const { publicJwk } = await generateSigningKey("ML-DSA-44", kid);
@@ -114,8 +137,12 @@ describe("ML-DSA-44 in the verifier (plan 17a)", () => {
   it("answers null, with no throw, on a runtime without ML-DSA", async () => {
     const app = await mlDsaApp();
     const request = () => withBearer(`${FILES}/doc`, app.jwt);
+    // The set holds an EdDSA key too, as after a change of `jwtMint.alg`.
+    const ed = await ownKey("ed");
+    const edToken = await ed.sign({ typ: "JWT" }, claimsOf(app.jwt));
+    const verifier = () => verifierOf(app, [app.key, ...ed.keySet.keys]);
     // The same token verifies with ML-DSA: the missing algorithm is the cause of the refusal.
-    const good = await app.verifier().verifyRequest(request());
+    const good = await verifier().verifyRequest(request());
     expect(good.ok && good.value?.kind).toBe("session-jwt");
     const real = crypto.subtle.importKey.bind(crypto.subtle) as (...a: unknown[]) => unknown;
     let refused = 0;
@@ -124,8 +151,27 @@ describe("ML-DSA-44 in the verifier (plan 17a)", () => {
       refused++;
       throw new DOMException("Unrecognized algorithm name", "NotSupportedError");
     }) as never);
-    expect(await app.verifier().verifyRequest(request())).toEqual({ ok: true, value: null });
+    const v = verifier();
+    expect(await v.verifyRequest(request())).toEqual({ ok: true, value: null });
     expect(refused).toBe(1);
+    // The EdDSA key of the same set still works.
+    const other = await v.verifyRequest(withBearer(`${FILES}/doc`, edToken));
+    expect(other.ok && other.value?.kind).toBe("session-jwt");
+  });
+
+  it.each(["AKP", "OKP"])("takes the first of two keys with one kid: %s first", async (first) => {
+    const app = await mlDsaApp();
+    const ed = await ownKey(app.key.kid);
+    const edToken = await ed.sign({ typ: "JWT" }, claimsOf(app.jwt));
+    const keys = [app.key, ...ed.keySet.keys];
+    const v = verifierOf(app, first === "AKP" ? keys : keys.reverse());
+    const [winner, loser] = first === "AKP" ? [app.jwt, edToken] : [edToken, app.jwt];
+    const r = await v.verifyRequest(withBearer(`${FILES}/doc`, winner));
+    expect(r.ok && r.value?.kind).toBe("session-jwt");
+    expect(await v.verifyRequest(withBearer(`${FILES}/doc`, loser))).toEqual({
+      ok: true,
+      value: null,
+    });
   });
 
   it("drops an AKP key of ML-DSA-65, and keeps the other keys", async () => {
