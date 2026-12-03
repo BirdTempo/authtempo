@@ -11,3 +11,5 @@ Add four config keys and the value `magicLink: false`. Each is off by default, s
 - `magicLink: false` turns the magic link off. `createAuth` refuses it when no sign-in method stays on, and when core's sign-in page has no method on it.
 
 The package also exports `COSE_ALGORITHMS`, `HANDOFF_CLIENT_RE`, `PasskeyAlgorithmError`, and the type `MagicLinkConfig`.
+
+Breaking: `createAuth` throws for `magicLink: null`. Version 0.3.0 read it as no key. Remove the key, or pass an object or `false`.

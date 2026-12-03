@@ -209,6 +209,18 @@ describe("magicLink: false (plan 16a)", () => {
     expect(html).toContain("/magic-link/request");
   });
 
+  it("FA-5: magicLink null throws at start (the Breaking line, ruling F-R2)", () => {
+    expect(() => setup({ magicLink: null as unknown as false })).toThrow(
+      "magicLink must be an object or false",
+    );
+    // A class instance and a plain object start, as at 0.3.0.
+    class LinkSettings {
+      ttlMinutes = 10;
+    }
+    expect(() => setup({ magicLink: new LinkSettings() })).not.toThrow();
+    expect(() => setup({ magicLink: { ttlMinutes: 10 } })).not.toThrow();
+  });
+
   it("T6-9: the password verify link keeps the link life of 15 minutes", async () => {
     const { auth, storage, clock } = off({
       password: { hash: FAST, uniformSignUp: false, requireVerified: true },
