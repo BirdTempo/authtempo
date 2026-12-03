@@ -51,7 +51,7 @@ The test below rotates the key and checks the key set.
    - If you skip the CLI, `authtempo check` fails with [`jwks_bad_key`](/docs/reference/cli/check/#jwks_bad_key), or stops with exit 2.
    - Each server that checks the tokens needs ML-DSA-44 in its runtime. Without it, the updated verifier refuses each new token too. [Runtimes](/docs/reference/runtimes/#the-workers-flags) gives the versions and the flag.
    - If a server checks the tokens with another library, test that it accepts ML-DSA-44.
-2. Set `jwtMint.alg` to `"ML-DSA-44"`, and deploy in one of the two ways below.
+2. Set `jwtMint.alg` to `"ML-DSA-44"`, and deploy. Stop the old instances first. [How to deploy the change](#how-to-deploy-the-change) tells how.
    - First check each instance: its runtime has ML-DSA-44, and `oauth` is off. If not, `createAuth` throws, and the API does not start.
    - The first signature or key set read of a new instance retires the old key and makes the new one.
    - Do not rotate a key by hand while old instances run. Each rotation adds one more key that the verifiers do not know yet.
@@ -59,22 +59,26 @@ The test below rotates the key and checks the key set.
    - Until then, an old classical key still verifies. So a token that someone forged with it still passes.
    - After the wait, core refuses the old keys. A verifier can keep one for 5 minutes more, or 10 behind a shared cache.
 
-### The two ways to deploy
+### How to deploy the change
 
-**Stop the old instances first. This is the safer way.** Stop each old instance, and then start the new ones.
+**The rule: stop the old instances first.** Stop each old instance, and then start the new ones.
 
 - The API is down between the two, so nobody gets a new token. A verifier that must read the key set in this time answers a failure.
 - A token from before the switch stays valid until its `exp`.
 - A verifier can refuse a new token for up to 30 seconds. It reads the key set for an unknown key at most once in that time.
 - Behind a shared cache, it can refuse a new token for up to 5 minutes and 30 seconds.
 
-**Let old and new instances run together.** Use this way only if your host cannot stop the old instances first. Some valid tokens then fail. Each signature and each key set read of one kind retires the key of the other kind. This has three results:
+**The last resort: let old and new instances run together.** Use this way only if your host cannot stop the old instances first. Keep this time as short as you can. The old and the new instances retire the keys of each other, so this can happen:
 
+- Every live token can fail in this time, also a token from before the change. A verifier can then refuse such a token until its `exp`.
+- A verifier of 0.4.0 or older can also refuse good `EdDSA` tokens, for up to 24 hours.
 - A verifier refuses a token of a key that it does not know yet. The times are the ones above, and they start again with each new key.
-- The key set lists at most 100 retired keys. After more retires, it no longer lists the keys of some live tokens. A verifier that reads this set refuses those tokens until their `exp`, at most 60 minutes.
 - `GET /token` and `GET /jwks` can answer 500.
 
-The refused tokens end at most 60 minutes after the last old instance stops.
+Two times tell when this ends. Both start when the last old instance stops:
+
+- With an updated verifier, the refused tokens end after at most 60 minutes. No token lives longer than that.
+- With a verifier of 0.4.0 or older, good `EdDSA` tokens can fail for up to 24 hours.
 
 ### When the wait starts
 
@@ -88,10 +92,10 @@ If the app has an event sink, check this with the [`jwt.key_retire`](/docs/refer
 
 ### Go back to EdDSA
 
-1. Set `jwtMint.alg` to `"EdDSA"`, and deploy in one of the two ways above.
+1. Set `jwtMint.alg` to `"EdDSA"`, and deploy. The rule is the same: stop the ML-DSA-44 instances first. [How to deploy the change](#how-to-deploy-the-change) tells how.
 2. For 60 minutes after the last ML-DSA-44 instance stops, change no version, runtime, or Workers flag.
 
-If you skip step 2, the ML-DSA-44 tokens that still live fail only when your change removes ML-DSA-44 support. Examples are a return to 0.4.0 and a removed Workers flag. Core makes a new EdDSA key, and it never signs with the old one again. The same tokens can fail as in the switch, for the same times. New tokens then have a classical signature again.
+If you skip step 2, the ML-DSA-44 tokens that still live fail only when your change removes ML-DSA-44 support. Examples are a return to 0.4.0 and a removed Workers flag. Core makes a new EdDSA key, and it never signs with the old one again. Tokens can fail as in the switch, for the same times. New tokens then have a classical signature again.
 
 ### Older verifiers and many keys
 

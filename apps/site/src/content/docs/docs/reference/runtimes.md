@@ -38,8 +38,8 @@ Workers turn Node.js compatibility on by default from compatibility date 2026-08
 | `@authtempo/adapter-postgres` | `nodejs_compat` | postgres.js needs the Node modules of sockets. |
 | `@authtempo/adapter-sqlite` with libSQL | `no_nodejs_compat`, `no_nodejs_compat_v2` | The `libsql` entry and `@libsql/client/web` use `fetch`. A proof Worker bundles them with both flags. |
 | `@authtempo/adapter-mysql` | `nodejs_compat` | mysql2 needs the Node modules of sockets. The package needs mysql2 3.24.5 or later. Hyperdrive needs 3.13.0 or later and `disableEval: true`. |
-| `@authtempo/core` with `jwtMint.alg: "ML-DSA-44"` | `webcrypto_modern_algorithms`. On Node, no flag: Node 24.7 or newer. | Core signs with the Web Crypto of the runtime. Without ML-DSA-44 there, `createAuth` throws. Cloudflare can change the API of this flag. |
-| `@authtempo/verify` for ML-DSA-44 tokens | `webcrypto_modern_algorithms`. On Node, no flag: Node 24.7 or newer. | The verifier checks with the Web Crypto of the runtime. Without ML-DSA-44 there, it starts, and it answers `null` for each ML-DSA-44 token. |
+| `@authtempo/core` with `jwtMint.alg: "ML-DSA-44"` | `webcrypto_modern_algorithms`. On Node, no flag: Node 24.7 or newer. | Core signs with the Web Crypto of the runtime. Without ML-DSA-44 there, `createAuth` throws. Cloudflare can change the API of this flag. Node marks the API as experimental, prints a warning, and can change it. |
+| `@authtempo/verify` for ML-DSA-44 tokens | `webcrypto_modern_algorithms`. On Node, no flag: Node 24.7 or newer. | The verifier checks with the Web Crypto of the runtime. Without ML-DSA-44 there, it starts, and it answers `null` for each ML-DSA-44 token. Node marks the API as experimental, prints a warning, and can change it. |
 
 - The example Worker bundles itself in its test, and fails on any `node:` import.
 - The vitest pool of Workers turns Node.js modules on for its own runner. A test in the pool cannot show a `node:` import. Only the bundle check shows it.

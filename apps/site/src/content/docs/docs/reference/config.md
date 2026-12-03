@@ -329,7 +329,7 @@ On Workers, every RS256 key generation runs inside a Worker invocation, a reques
 - `"ML-DSA-44"` is set, and `oauth` is on: `jwtMint.alg ML-DSA-44 does not work with oauth in this version`.
 - `"ML-DSA-44"` is set, and the runtime does not have it: `jwtMint.alg ML-DSA-44 needs ML-DSA-44 in the Web Crypto of the runtime: Node 24.7 or newer, or the Workers flag webcrypto_modern_algorithms`.
 
-Core and `@authtempo/verify` read a token of at most 8,192 characters. The header and the signature of an ML-DSA-44 token take about 3,300 of them. So keep `jwtMint.claims` small. Core makes no ML-DSA-44 token above the limit: `GET /token` then answers 500 `internal`. Core does not check the length of a token of the other three algs.
+Core and `@authtempo/verify` read a token of at most 8,192 characters. The header and the signature of an ML-DSA-44 token take about 3,300 of them. So keep `jwtMint.claims` and `jwtMint.audience` small. Core makes no ML-DSA-44 token above the limit: `GET /token` then answers 500 `internal`. Core does not check the length of a token of the other three algs.
 
 Before you change to `"ML-DSA-44"`, read [Switch to ML-DSA-44](/docs/operations/key-rotation/#switch-to-ml-dsa-44). In the wrong order, your other servers refuse each new token.
 

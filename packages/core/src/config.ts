@@ -1088,7 +1088,7 @@ export interface JwtMintConfig {
    * `ML-DSA-44` needs Node 24.7 or newer, or the Workers flag
    * `webcrypto_modern_algorithms`. It does not work with `oauth` in this version.
    * `createAuth` refuses `ML-DSA-44` on another runtime, and with `oauth`.
-   * A change retires the signing key at the next signature.
+   * A change retires the signing key at the next signature or key set read.
    */
   alg?: JwsAlg;
   /** The `aud` of a session JWT: 1 to 10 strings, each 1 to 2048 characters. Default `[baseURL]`. */
