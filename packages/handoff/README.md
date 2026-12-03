@@ -10,9 +10,11 @@ on Expo or Electron. Its only dependencies are `@authtempo/client` and
 
 1. The app makes a PKCE verifier and its S256 challenge.
 2. The app opens the system browser at the start URL, with the challenge
-   and the redirect.
+   and the redirect. With `handoff.clients` on the API, the start also
+   has the `client` label whose list holds the redirect. The start can
+   also have a `state`.
 3. The person signs in. The API redirects to the redirect with a one-time
-   code.
+   code, and then the state when the start had one.
 4. The app redeems the code with the verifier and receives a bearer
    token.
 

@@ -328,6 +328,23 @@ Each is off by default.
   handoff, and the continue ends the browser session. The default is
   `"keep"`.
 
+The start takes two optional parameters. `client` is a label of
+`clients`: the redirect must be in its list. A redirect that only
+`devRedirectPattern` admits passes for each label. Without `clients`, a
+start with a `client` is refused. `state` matches
+`^[A-Za-z0-9_-]{16,128}$`. The continue redirects to
+`<redirect>?code=<code>&state=<state>`, byte for byte, when the start had
+a state. Two values of `client` or of `state` are refused. Each refusal
+answers `invalid_body` and writes no start row. The redeem gives the label
+to the new session.
+
+An entry of `redirects` matches as an exact string. The confirm page
+already lists each `trustedOrigins` origin in `form-action`, and the
+router gives a trusted origin CORS on `POST /auth/handoff/redeem`. So a
+web page of the app redeems its own code. Send the callback page with
+`Referrer-Policy: no-referrer`, remove its query with
+`history.replaceState` before any other load, and do not log that query.
+
 `signInPage` replaces the page. The function gets the base path, the continue
 path, the enabled methods, and the script nonce. It must put the nonce on its
 script tag. The `methods` input has the flags `magicLink`, `google`, `apple`,

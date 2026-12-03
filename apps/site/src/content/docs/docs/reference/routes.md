@@ -780,7 +780,7 @@ These routes exist when the config sets `handoff`.
 | Field | Value |
 | --- | --- |
 | Needs | Nothing; or a session cookie, or a `ts_` bearer token |
-| Input | Query `{ challenge, redirect }` |
+| Input | Query `{ challenge, redirect, client?, state? }`. `redirect` is `<scheme>auth` of `handoff.schemes`, an exact entry of `handoff.redirects`, or a URL that `devRedirectPattern` admits. With `handoff.clients`, `client` is a label whose list holds `redirect`. Without it, `client` is refused. `state` matches `^[A-Za-z0-9_-]{16,128}$`. Two values of `client` or `state` are refused |
 | Answer | 200, the sign-in page, or 302 to the confirm page when the browser has a session |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`rate_limited`](/docs/reference/errors/#rate_limited), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
@@ -799,7 +799,7 @@ These routes exist when the config sets `handoff`.
 | --- | --- |
 | Needs | Nothing; or a session cookie, or a `ts_` bearer token. The confirm needs the session, and `Origin` equal to `baseURL` |
 | Input | JSON or form `{ h }` |
-| Answer | 302 to `<redirect>?code=` |
+| Answer | 302 to `<redirect>?code=<code>`, then `&state=<state>` when the start had a state |
 | Errors | [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
 <h3 id="post-handoff-redeem"><code>POST /handoff/redeem</code></h3>
@@ -808,7 +808,7 @@ These routes exist when the config sets `handoff`.
 | --- | --- |
 | Needs | Nothing |
 | Input | JSON `{ code, verifier }` |
-| Answer | `{ token, user, session }` as a bearer answer, with no cookie |
+| Answer | `{ token, user, session }` as a bearer answer, with no cookie. The new session row keeps the `client` label of the start. A trusted origin gets CORS, so a web client on that origin can redeem |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`rate_limited`](/docs/reference/errors/#rate_limited), [`hook_refused`](/docs/reference/errors/#hook_refused), [`hook_failed`](/docs/reference/errors/#hook_failed), [`conflict`](/docs/reference/errors/#conflict), [`account_banned`](/docs/reference/errors/#account_banned) |
 
 ## Organizations

@@ -7,6 +7,7 @@ import {
   startHandoff,
 } from "../../engine/handoff.js";
 import { publicSession, sessionFromRequest } from "../../engine/sessions.js";
+import { fail } from "../../result.js";
 import { readBody } from "../body.js";
 import { continueBody, redeemBody } from "../contract/handoff.js";
 import { confirmPagePolicy, pageHeaders } from "../csp.js";
@@ -39,9 +40,15 @@ export function handoffRoutes(config: ResolvedConfig): Route[] {
       path: "/handoff/start",
       key: "GET /handoff/start",
       async handler(ctx) {
+        // Two values of a label or a state are refused, not read as the first (plan 16a): a proxy and core could read different ones.
+        const client = ctx.url.searchParams.getAll("client");
+        const state = ctx.url.searchParams.getAll("state");
+        if (client.length > 1 || state.length > 1) return respond(fail("invalid_body"));
         const r = await startHandoff(ctx.config, {
           challenge: ctx.url.searchParams.get("challenge") ?? "",
           redirect: ctx.url.searchParams.get("redirect") ?? "",
+          client: client[0] ?? null,
+          state: state[0] ?? null,
           ip: ctx.ip,
         });
         if (!r.ok) return respond(r);

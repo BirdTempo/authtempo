@@ -22,6 +22,11 @@ const CODE_RE = /^hc_[A-Za-z0-9_-]{43}$/;
 // RFC 7636 verifier: 43 to 128 characters of the unreserved set (letters, digits, "-", ".", "_", "~").
 const VERIFIER_RE = /^[A-Za-z0-9._~-]{43,128}$/;
 export const CHALLENGE_RE = /^[A-Za-z0-9_-]{43}$/;
+/**
+ * The app's `state` of a start (plan 16a decision D3c). Base64url only, so
+ * the location holds it with no escape, and the app compares it byte for byte.
+ */
+export const HANDOFF_STATE_RE = /^[A-Za-z0-9_-]{16,128}$/;
 // A start row lives at least 10 minutes, and at least as long as a magic link, so a person who signs in by the link at its last minute can still continue.
 const START_MIN_TTL_MINUTES = 10;
 const CODE_TTL_MS = 2 * 60_000;
@@ -32,19 +37,40 @@ const REDEEM_LIMIT = { seconds: 15 * 60, max: 20 };
 export interface HandoffStart {
   /** PKCE S256 challenge, base64url of SHA-256 of the app's verifier. */
   challenge: string;
-  /** `<scheme>auth` for a configured scheme, or a URL the dev pattern admits. */
+  /**
+   * `<scheme>auth` for a configured scheme, an entry of `handoff.redirects`,
+   * or a URL the dev pattern admits.
+   */
   redirect: string;
+  /**
+   * A label of `handoff.clients` (plan 16a). With the map, a start needs one,
+   * and the redirect must be in its list. Without the map, a start must not
+   * have one. Null and absent are the same.
+   */
+  client?: string | null;
+  /**
+   * The app's state, `HANDOFF_STATE_RE` (plan 16a). The continue appends it
+   * after the code. Null and absent are the same.
+   */
+  state?: string | null;
   ip: string | null;
 }
 
 interface StartData {
   challenge: string;
   redirect: string;
+  client: string | null;
+  state: string | null;
 }
 
 interface CodeData {
   challenge: string;
   redirect: string;
+  /**
+   * The label of the start (plan 16a). The redeem gives it to the session.
+   * A code without it, or with null, makes a session with no label.
+   */
+  client: string | null;
   /**
    * The user's flag when the code was minted, with the `proved` flag of the
    * browser session (plan 12p). A code minted for an unverified user runs
@@ -78,6 +104,8 @@ export function redirectAllowed(config: ResolvedConfig, redirect: string): boole
   // The client refuses every URL with a fragment, so the API must not admit a redirect that has one.
   if (redirect.includes("#")) return false;
   if (h.schemes.some((s) => redirect === `${s}auth`)) return true;
+  // An exact entry only (plan 16a decision D3d): a page that the app owns on a trusted origin. A prefix or a parse would admit a longer path or a query.
+  if (h.redirects.includes(redirect)) return true;
   if (!h.devRedirectPattern?.test(redirect)) return false;
   // A dev pattern may admit a loopback web URL (RFC 8252 section 7.3) or a non-web scheme; never a remote web origin, which would carry the code to a server that also holds the verifier.
   let url: URL;
@@ -93,6 +121,30 @@ export function redirectAllowed(config: ResolvedConfig, redirect: string): boole
 }
 
 /**
+ * The label rule of a start (plan 16a decision D3a). The caller already
+ * checked the redirect with `redirectAllowed`. With the map, the label is a
+ * key, and its list holds the redirect. A redirect that is neither
+ * `<scheme>auth` nor an entry of `handoff.redirects` came through the dev
+ * pattern, and it passes for each label (development only). Without the map,
+ * a start has no label. So a code that goes to one redirect never makes a
+ * session with the label of another.
+ */
+function clientAllowed(
+  h: NonNullable<ResolvedConfig["handoff"]>,
+  redirect: string,
+  client: string | null,
+): boolean {
+  if (h.clients === null) return client === null;
+  if (client === null) return false;
+  const list = h.clients.get(client);
+  if (list === undefined) return false;
+  if (list.includes(redirect)) return true;
+  const devOnly =
+    !h.schemes.some((s) => redirect === `${s}auth`) && !h.redirects.includes(redirect);
+  return devOnly;
+}
+
+/**
  * Writes the start row. The app's challenge and redirect live there, so
  * no cookie carries them, and the sign-in page only needs the handoff id.
  */
@@ -103,6 +155,10 @@ export async function startHandoff(
   if (!config.handoff) return fail("not_found");
   if (!CHALLENGE_RE.test(input.challenge)) return fail("invalid_body");
   if (!redirectAllowed(config, input.redirect)) return fail("invalid_body");
+  const client = input.client ?? null;
+  if (!clientAllowed(config.handoff, input.redirect, client)) return fail("invalid_body");
+  const state = input.state ?? null;
+  if (state !== null && !HANDOFF_STATE_RE.test(state)) return fail("invalid_body");
   if (!(await limit(config, "handoff-start:ip", ipKey(input.ip), START_LIMIT))) {
     return fail("rate_limited");
   }
@@ -111,6 +167,8 @@ export async function startHandoff(
   const data: StartData = {
     challenge: input.challenge,
     redirect: input.redirect,
+    client,
+    state,
   };
   await config.storage.create("verification", {
     id: newId(now),
@@ -219,6 +277,8 @@ export async function continueHandoff(
       const codeData: CodeData = {
         challenge: data.challenge,
         redirect: data.redirect,
+        // A start row of a core before plan 16a has no label.
+        client: typeof data.client === "string" ? data.client : null,
         emailVerified: user?.emailVerified === true && browser.proved,
         proved: browser.proved,
         signedInAt: (browser.freshAt ?? browser.createdAt).getTime(),
@@ -248,8 +308,10 @@ export async function continueHandoff(
       );
       if (n === 0) throw new ClaimRacedError();
       // The handoff package matches this string byte for byte; URL serialization would rewrite the redirect. The code is base64url with the hc_ prefix, so it needs no escape.
+      // The state matched HANDOFF_STATE_RE at the start, so it is base64url and needs no escape either (plan 16a).
       const separator = data.redirect.includes("?") ? "&" : "?";
-      return ok({ location: `${data.redirect}${separator}code=${code}` });
+      const stateParam = typeof data.state === "string" ? `&state=${data.state}` : "";
+      return ok({ location: `${data.redirect}${separator}code=${code}${stateParam}` });
     });
   } catch (err) {
     if (err instanceof ClaimRacedError) return fail("invalid_token");
@@ -302,6 +364,8 @@ export async function redeemHandoff(
               signedInAt: new Date(data.signedInAt),
               // The browser session's flag, not the user's state now (plan 12p).
               carriedProved: data.proved === true,
+              // The label of the start (plan 16a): the label whose list held the redirect that got this code.
+              client: typeof data.client === "string" ? data.client : null,
             },
             tx,
           );

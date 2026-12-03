@@ -18,6 +18,7 @@ sources:
 ## Before you start
 
 - Set `handoff.schemes` on the API. [Configuration](/docs/reference/config/) lists the handoff keys.
+- With `handoff.clients` on the API, each start needs the `client` label whose list holds the redirect. [`GET /handoff/start`](/docs/reference/routes/#get-handoff-start) lists the start parameters.
 
 ## createHandoff
 
@@ -27,7 +28,7 @@ sources:
 | --- | --- | --- |
 | `baseURL` | required | The origin of the API. One trailing `/` is removed. |
 | `basePath` | `"/auth"` | The mount path of the routes. |
-| `redirect` | required | `<scheme>auth` for a scheme of the API's `handoff.schemes`, or a development URL that `devRedirectPattern` admits. A redirect with `#` is refused. |
+| `redirect` | required | `<scheme>auth` for a scheme of the API's `handoff.schemes`, an exact https entry of `handoff.redirects`, or a development URL that `devRedirectPattern` admits. A redirect with `#` is refused. |
 | `opener` | required | The browser side, a `HandoffOpener`. |
 | `fetch` | `globalThis.fetch` | The fetch of the redeem. |
 | `crypto` | `webCrypto()` | The crypto seam, a `PkceCrypto` of [the OAuth client entry](/docs/reference/client-oauth/). Hermes needs `expoCrypto`. |

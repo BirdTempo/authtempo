@@ -939,6 +939,11 @@ export interface AuthApi {
     id: string;
     name: string;
   }): Promise<Result<{ passkey: PasskeySummary }>>;
+  /**
+   * The start of `GET /handoff/start`. With `handoff.clients`, `client` is a
+   * label whose list holds `redirect`. `state` matches `HANDOFF_STATE_RE`, and
+   * the continue appends it after the code (plan 16a).
+   */
   startHandoff(input: HandoffStart): Promise<Result<{ handoffId: string }>>;
   continueHandoff(input: {
     handoffId: string;

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { CHALLENGE_RE, ID_RE } from "../../engine/handoff.js";
+import { HANDOFF_CLIENT_RE } from "../../config.js";
+import { CHALLENGE_RE, HANDOFF_STATE_RE, ID_RE } from "../../engine/handoff.js";
 import type { RouteKey } from "../route-list.js";
 import { SignedInAnswer } from "./shapes.js";
 import type { RouteContract } from "./types.js";
@@ -10,10 +11,16 @@ export const redeemBody = z.object({
   verifier: z.string().min(43).max(128),
 });
 
-/** The query of the start: the app's PKCE challenge and its redirect. The engine holds both to its rules. */
+/**
+ * The query of the start: the app's PKCE challenge and its redirect, and the
+ * optional client label and state (plan 16a). The engine holds each to its
+ * rules. Two values of `client` or `state` answer `invalid_body`.
+ */
 export const startQuery = z.object({
   challenge: z.string().regex(CHALLENGE_RE),
   redirect: z.string().min(1),
+  client: z.string().regex(HANDOFF_CLIENT_RE).optional(),
+  state: z.string().regex(HANDOFF_STATE_RE).optional(),
 });
 
 /** The query of the continue page: the handoff id that the start answered. The engine holds it to its form. */

@@ -46,6 +46,16 @@ describe("parseReturnedUrl", () => {
       expect(parseReturnedUrl("consumera://auth", url)).toEqual({ ok: false });
     }
   });
+  it("T7-18 reads an https handoff redirect with the code and the state, and refuses a longer path or a fragment (plan 16a)", () => {
+    const redirect = "https://web.example.com/callback";
+    const s = "s".repeat(43);
+    expect(parseReturnedUrl(redirect, `${redirect}?code=hc_x&state=${s}`)).toEqual({
+      ok: true,
+      params: { code: "hc_x", state: s },
+    });
+    expect(parseReturnedUrl(redirect, `${redirect}/x?code=`)).toEqual({ ok: false });
+    expect(parseReturnedUrl(redirect, `${redirect}?code=x#y`)).toEqual({ ok: false });
+  });
   it("refuses a bad escape, and a URL that only extends the redirect query or path", () => {
     expect(parseReturnedUrl("a://auth", "a://auth?code=%E0%A4%A")).toEqual({ ok: false });
     expect(
