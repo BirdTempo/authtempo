@@ -1,4 +1,10 @@
 import { getDefaultSupportedAlgorithmIDs } from "@simplewebauthn/server";
+import {
+  isoBase64URL,
+  isoCBOR,
+  isoUint8Array,
+  parseAuthenticatorData,
+} from "@simplewebauthn/server/helpers";
 import { describe, expect, it, vi } from "vitest";
 import { createAuth } from "../src/create-auth.js";
 import { fromBase64Url, toBase64Url } from "../src/primitives/crypto.js";
@@ -6,21 +12,26 @@ import { createSimpleWebAuthnSeam, PasskeyAlgorithmError } from "../src/seams/we
 import { createMemoryAdapter } from "../src/storage/memory.js";
 import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
 
-// T4-4 blinds the pre-check of the seam: with `blind.on`, the key decode
-// that the seam imports throws, so the pre-check reads no algorithm. The
-// library verify imports its own decode by a relative path, so it still
-// reads the key. This isolates the library guard without a code change.
-const blind = vi.hoisted(() => ({ on: false }));
+// T4-4 blinds the pre-check of the seam: with `blind.alg` set, the key decode
+// that the seam imports answers that id at key 3. With an id in the list, the
+// pre-check passes. The library verify imports its own decode by a relative
+// path (verifyRegistrationResponse.js:6 of 14.0.3, read 2026-12-03), so it
+// still reads the real key. Only the list of the library can then refuse.
+const blind = vi.hoisted(() => ({ alg: null as number | null }));
 vi.mock("@simplewebauthn/server/helpers", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@simplewebauthn/server/helpers")>();
   return {
     ...actual,
     decodeCredentialPublicKey: (...args: Parameters<typeof actual.decodeCredentialPublicKey>) => {
-      if (blind.on) throw new Error("blinded decode");
-      return actual.decodeCredentialPublicKey(...args);
+      const key = actual.decodeCredentialPublicKey(...args);
+      if (blind.alg !== null) key.set(actual.cose.COSEKEYS.alg, blind.alg);
+      return key;
     },
   };
 });
+
+/** A value that the CBOR helper of the library encodes. */
+type CBORType = Parameters<typeof isoCBOR.encode>[0];
 
 const RP = { rpID: "example.com", rpName: "Example", origin: "https://app.example.com" };
 const seam = createSimpleWebAuthnSeam();
@@ -264,6 +275,36 @@ describe("simplewebauthn seam with passkey.algorithms (plan 16a Task 4)", () => 
     };
   }
 
+  /**
+   * A real ES256 registration response with its COSE key changed by `change`.
+   * The rest of the authenticator data stays as the soft authenticator made it.
+   */
+  async function changedKey(change: (key: Map<number, CBORType>) => void) {
+    const input = await registration("ES256");
+    const attestation = isoCBOR.decodeFirst<Map<string, CBORType>>(
+      isoBase64URL.toBuffer(input.response.response.attestationObject),
+    );
+    const authData = attestation.get("authData") as Uint8Array<ArrayBuffer>;
+    const keyBytes = parseAuthenticatorData(authData).credentialPublicKey;
+    if (!keyBytes) throw new Error("the soft authenticator gave no key");
+    // rpIdHash 32, flags 1, counter 4, AAGUID 16, then a 2-byte id length and the id.
+    const keyStart = 55 + new DataView(authData.buffer, authData.byteOffset).getUint16(53);
+    const key = isoCBOR.decodeFirst<Map<number, CBORType>>(keyBytes);
+    change(key);
+    attestation.set(
+      "authData",
+      isoUint8Array.concat([
+        authData.slice(0, keyStart),
+        isoCBOR.encode(key),
+        authData.slice(keyStart + keyBytes.length),
+      ]),
+    );
+    input.response.response.attestationObject = isoBase64URL.fromBuffer(
+      isoCBOR.encode(attestation),
+    );
+    return input;
+  }
+
   /** The error of a rejected promise, or null when it resolves. */
   async function refusal(p: Promise<unknown>): Promise<unknown> {
     try {
@@ -298,15 +339,26 @@ describe("simplewebauthn seam with passkey.algorithms (plan 16a Task 4)", () => 
     expect((error as PasskeyAlgorithmError).algorithm).toBe(-257);
   });
 
-  it("T4-4 gives the list to the library, which refuses alone when the pre-check reads nothing", async () => {
+  it("T4-4 gives the list to the library, which refuses alone when the pre-check passes", async () => {
     const input = await registration("RS256");
-    blind.on = true;
+    blind.alg = -7;
     try {
       const error = await refusal(seam.verifyRegistration({ ...input, algorithms: [-8, -7] }));
       expect(error).toBeInstanceOf(Error);
       expect(error).not.toBeInstanceOf(PasskeyAlgorithmError);
+      expect((error as Error).message).toMatch(/Unexpected public key alg "-257"/);
     } finally {
-      blind.on = false;
+      blind.alg = null;
+    }
+  });
+
+  it("T4-8 fails closed when the list is set and the key names no integer algorithm", async () => {
+    const absent = await changedKey((key) => key.delete(3));
+    const fraction = await changedKey((key) => key.set(3, -7.5));
+    for (const input of [absent, fraction]) {
+      const error = await refusal(seam.verifyRegistration({ ...input, algorithms: [-8, -7] }));
+      expect(error).not.toBeInstanceOf(PasskeyAlgorithmError);
+      expect((error as Error).message).toBe("the seam cannot read the passkey key algorithm");
     }
   });
 

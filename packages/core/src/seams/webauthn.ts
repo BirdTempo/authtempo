@@ -71,7 +71,9 @@ export interface VerifyRegistrationInput {
 /**
  * A registration or an assertion with a key algorithm outside
  * `passkey.algorithms` (plan 16a). `algorithm` is null when the key bytes
- * name no algorithm that the seam can read.
+ * name no algorithm that the seam can read. At registration, `algorithm` is
+ * a value of the response that no library check has verified yet: the
+ * default seam throws before the challenge, origin, and signature checks.
  */
 export class PasskeyAlgorithmError extends Error {
   readonly algorithm: number | null;
@@ -197,9 +199,11 @@ export function createSimpleWebAuthnSeam(): WebAuthnSeam {
       if (allowed) {
         // The pre-check (plan 16a D1). A key outside the list throws a typed
         // error before the library verify, which throws only a plain Error.
-        // A key that the seam cannot read goes on to the library verify.
+        // It fails closed: a key that the seam cannot read throws a plain
+        // Error (passkey_failed), so the library is never the only guard.
         const alg = responseAlgorithm(input.response);
-        if (alg !== null && !allowed.includes(alg)) throw new PasskeyAlgorithmError(alg);
+        if (alg === null) throw new Error("the seam cannot read the passkey key algorithm");
+        if (!allowed.includes(alg)) throw new PasskeyAlgorithmError(alg);
       }
       const result = await verifyRegistrationResponse({
         response: input.response,
