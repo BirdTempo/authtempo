@@ -93,7 +93,8 @@ describe("SoftAuthenticator", () => {
 });
 
 // Plan 16a T3: the library verifies each key. No supportedAlgorithmIDs list
-// goes to the library, so its default list (EdDSA, ES256, RS256) applies.
+// goes to the library, so its default list applies: EdDSA, ES256, RS256, and
+// ML-DSA-44 first when the runtime has it (14.0.3, read 2026-12-03).
 describe("SoftAuthenticator algorithms", () => {
   async function registerAndSign(
     algorithm?: SoftAuthenticatorOptions["algorithm"],
