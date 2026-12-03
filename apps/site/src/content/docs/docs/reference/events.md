@@ -134,6 +134,7 @@ Each event has these fields too:
 | `passkey.already_registered` | error | none | `authtempo: passkey credential already registered` |
 | `passkey.authentication_rejected` | error | `errorClass: errorClass` | `authtempo: passkey authentication rejected` |
 | `passkey.counter_moved` | error | none | `authtempo: passkey counter moved` |
+| `passkey.algorithm_refused` | error | `ceremony: enum` | `authtempo: passkey algorithm refused` |
 | `passkey.credential_id_too_long` | error | none | `authtempo: passkey credential id over 1023 bytes` |
 | `social.client_secret_failed` | error | `provider: name`, `errorClass: errorClass` | `authtempo: social client secret failed` |
 | `social.token_request_failed` | error | `provider: name`, `errorClass: errorClass` | `authtempo: social token request failed` |
@@ -189,6 +190,8 @@ Each event has these fields too:
 | `sso.domain_unverified` | error | `port: name`, `domainId: id` | `authtempo: sso domain unverified` |
 | `sso.domain_lost` | error | `rowId: id` | `authtempo: sso domain lost` |
 
+`passkey.algorithm_refused` fires when a key algorithm is outside `passkey.algorithms`. At registration, the algorithm is the value that the response claims. No library check has verified it yet, so the event can come from a forged response. Each such response spends one challenge. At an assertion, the algorithm is the one of the stored key.
+
 ## The closed lists
 
 An enum field takes only the values of its list. A long list names its count and its source.
@@ -227,6 +230,7 @@ An enum field takes only the values of its list. A long list names its count and
 | `hook.after_failed.hook` | 52 values: each hook name, `<group>.<point>`, from the nine hook point constants. [Run your code at a hook point](/docs/guides/hooks/) lists the points. |
 | `user.patch_refused.what` | `a value that is not an object`, `a value that cannot be read`, `a value that is not a plain object`, `a field other than name and image`, `a name that breaks the name rule`, `an image that breaks the image rule` |
 | `session.patch_refused.what` | `a value that is not an object`, `a value that cannot be read`, `a value that is not a plain object`, `an ip that is not a string or null`, `a userAgent that is not a string or null`, `an activeOrganizationId that is not a string or null`, `field` |
+| `passkey.algorithm_refused.ceremony` | `registration`, `authentication` |
 | `oauth.client_metadata_refused.why` | 28 values: the fetch guards, `status`, the type and size rules, and each rule of a member. |
 | `oauth.client_key_set_refused.why` | `no fetch`, `the fetch failed or timed out`, `not JSON`, `not a JSON object`, `status`, `not application/json or application/jwk-set+json`, `larger than 65536 bytes, not UTF-8, or not in time`, `no keys array`, `no public signing key` |
 | `operator.guard_refused.route` | 226 values: each route key of [Routes](/docs/reference/routes/), and `api` for a call of `auth.api`. |

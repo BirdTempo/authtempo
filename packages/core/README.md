@@ -564,6 +564,15 @@ Core reads the key algorithm itself through the seam member
 needs that member with the list, else `createAuth` throws. With no list, the
 library default applies.
 
+With a list, core refuses three things with 400 `passkey_algorithm` and the
+event `passkey.algorithm_refused`. These are a registration and a passkey
+sign-up whose key is outside the list, and a sign-in by a stored passkey
+outside it. The sign-in check runs before the signature check, so the counter
+does not move, and a passkey stored before the list was set is refused too.
+A key whose algorithm the seam cannot read is refused the same way. The
+re-authentication answers `passkey_failed`, and the second factor answers its
+own failure. The event fires on each path.
+
 ## Passwords
 
 Set `password: {}` to turn on password sign-in. The fields are all

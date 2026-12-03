@@ -98,6 +98,15 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 | --- |
 | [`POST /passkey/authenticate/verify`](/docs/reference/routes/#post-passkey-authenticate-verify). |
 
+<h3 id="passkey_algorithm"><code>passkey_algorithm</code> 400</h3>
+
+- **Meaning:** The key algorithm of the passkey is outside `passkey.algorithms`. At a registration or a passkey sign-up, the new key has another algorithm, and core stores nothing. At a sign-in, the stored passkey has another algorithm, also when it registered before the list was set. Core checks the list before the signature.
+- **Do:** Offer another passkey or another method. At a sign-in, ask the person to add a new passkey after another sign-in. The re-authentication answers `passkey_failed` for such a passkey, and the second factor answers its own failure.
+
+| Routes |
+| --- |
+| [`POST /passkey/register/verify`](/docs/reference/routes/#post-passkey-register-verify), [`POST /passkey/authenticate/verify`](/docs/reference/routes/#post-passkey-authenticate-verify), [`POST /passkey/sign-up/verify`](/docs/reference/routes/#post-passkey-sign-up-verify). |
+
 <h3 id="username_taken"><code>username_taken</code> 409</h3>
 
 - **Meaning:** Another account holds this username. Two names that differ only in case are the same name.

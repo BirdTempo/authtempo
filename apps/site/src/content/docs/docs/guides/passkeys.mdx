@@ -42,6 +42,7 @@ import test from "../../../../../samples/guides/passkeys.test.ts?raw";
 
 - A challenge is 32 random bytes, valid for five minutes and for one use. A replayed answer fails on the spent challenge.
 - Both ceremonies require user verification. Registration asks for a discoverable passkey, so the sign-in options list no passkey.
+- With `passkey.algorithms`, the registration offers only the listed key algorithms. Core refuses a new key outside the list, and each assertion of a stored key outside it, before the signature check. So a list that gets shorter leaves no older passkey of a removed algorithm usable.
 - The client converts the options itself when the browser has no `parseCreationOptionsFromJSON`.
 - `@authtempo/core/testing` exports `SoftAuthenticator`, a software authenticator, so a test runs both ceremonies with no browser.
 - An Electron or Expo app runs the ceremonies in the system browser through the [handoff](/docs/guides/handoff/).
@@ -79,6 +80,7 @@ WebAuthn Level 3 lets a passkey of one RP ID work on other sites, such as `examp
 - [`email_unverified`](/docs/reference/errors/#email_unverified): a registration needs a verified address.
 - [`passkey_failed`](/docs/reference/errors/#passkey_failed): a bad signature, an origin outside `passkey.origins`, or a passkey that is already registered.
 - [`passkey_unknown`](/docs/reference/errors/#passkey_unknown): the site stores no passkey with this credential id.
+- [`passkey_algorithm`](/docs/reference/errors/#passkey_algorithm): the key algorithm of the passkey is outside `passkey.algorithms`. The re-authentication answers `passkey_failed` for such a passkey.
 - [`invalid_token`](/docs/reference/errors/#invalid_token) and [`token_expired`](/docs/reference/errors/#token_expired): the challenge is spent or older than five minutes. Start again.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): too many ceremonies from the IP.
 - [`invalid_body`](/docs/reference/errors/#invalid_body): at the rename, a passkey name that breaks the name rule. At an options request, a hint that is not known, or a hint twice.
