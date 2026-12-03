@@ -563,13 +563,9 @@ describe.each(["core", "verifier"] as const)(
       expect(enc.encode(atCap).byteLength).toBe(AGENT_BODY_MAX_BYTES);
       expect((await route(post(t, atCap))).status).toBe(200);
       expect(r.seen[0]?.bytes).toEqual(enc.encode(atCap));
-      // The limit of 30 s. The test reads four bodies of 1 MiB and more, and
-      // its time follows the CPU that the runner gives it. On the CI runner
-      // (4 cores, TURBO_CONCURRENCY 2) it took 2761 to 3913 ms in four green
-      // runs of 2026-12-02 and 2026-12-03, and 6190 ms and 10458 ms in two
-      // runs of 2026-12-03 that the default limit of 5000 ms failed. The
-      // second of those runs was 1.6 times slower in each package. A run
-      // that a time limit cancels says nothing about the body cap.
+      // 30 s, not the 5 s default: the test moves about 20 MB. Alone it takes
+      // 0.75 s, but in the full check it passed 5 s on CI (run 47121136283)
+      // and in 3 of 4 local release checks on 2026-12-03.
     }, 30_000);
 
     it("other method: tools/list runs the handler with the same body bytes and 0 use checks", async () => {

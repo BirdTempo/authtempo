@@ -1,5 +1,40 @@
 # @authtempo/cli
 
+## 0.4.0
+
+### Minor Changes
+
+- 17d7f4e: Breaking: compat migration 0017 serves core's schema version 20. It adds `taClient` to Better Auth's `session` table, nullable with no default and no fill. The mapping reads it as core's field `client`, so a session of compat 16 reads null. The migration changes no row. The text names the session table, so tables with other names take the text of the new export `compatMigration0017Sql`.
+  
+  Apply 0017 before you deploy core at version 20. The storage refuses a database at compat 16.
+  
+  The CLI knows schema version 20 and compat version 17. `authtempo migrate --target d1 --tables compat` copies 0017, and `authtempo generate` writes the new column.
+
+### Patch Changes
+
+- c3cc101: The last line of `create-admin` no longer says "mailed link or code". It now says "prove the mailbox", because an app can turn the mailed proofs off.
+- 55b0a04: The `workers-d1` template has a test of an app with a desktop client and a web client. The test signs in through the handoff with an own sign-in page, the email code, and the passkey. The template now lists `@authtempo/handoff` in its dev dependencies.
+- Updated dependencies [5ad9350]
+- Updated dependencies [17d7f4e]
+- Updated dependencies [7a064d3]
+- Updated dependencies [7e5dc99]
+- Updated dependencies [4f3e51c]
+- Updated dependencies [cbf24d1]
+- Updated dependencies [0418a8f]
+- Updated dependencies [da3f7ba]
+- Updated dependencies [733c70a]
+- Updated dependencies [4908561]
+- Updated dependencies [6470f5b]
+- Updated dependencies [e0d6afe]
+  - @authtempo/adapter-d1@0.4.0
+  - @authtempo/adapter-postgres@0.4.0
+  - @authtempo/adapter-mysql@0.4.0
+  - @authtempo/adapter-sqlite@0.4.0
+  - @authtempo/compat-better-auth@0.4.0
+  - @authtempo/core@0.4.0
+  - @authtempo/import@0.4.0
+  - @authtempo/legacy-hashes@0.4.0
+
 ## 0.3.0
 
 ### Minor Changes

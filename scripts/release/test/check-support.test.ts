@@ -161,18 +161,32 @@ describe("check-support", () => {
     expect(check(rows).failures).toContain("the minor 0.1 has 2 rows; each minor has one row");
   });
 
-  it("fails a minor that is not released after the older minor (review L1)", () => {
+  it("fails a minor that is released before the older minor (review L1)", () => {
     const rows = (released: string): SupportRow[] => [
       { minor: "0.1", status: "unsupported", released: "2027-03-01", schemaFrom: [] },
       current("0.2", released),
     ];
     expect(check(rows("2027-01-01"), "2027-06-01").failures).toEqual([
-      "0.2 released 2027-01-01, not after 0.1 released 2027-03-01; a newer minor is released later",
+      "0.2 released 2027-01-01, before 0.1 released 2027-03-01; a newer minor is not released before an older minor",
     ]);
-    expect(check(rows("2027-03-01"), "2027-06-01").failures).toEqual([
-      "0.2 released 2027-03-01, not after 0.1 released 2027-03-01; a newer minor is released later",
+    expect(check(rows("2027-02-28"), "2027-06-01").failures).toEqual([
+      "0.2 released 2027-02-28, before 0.1 released 2027-03-01; a newer minor is not released before an older minor",
     ]);
     expect(check(rows("2027-03-02"), "2027-06-01").failures).toEqual([]);
+  });
+
+  it("passes two minors released on the same day, as 0.3 and 0.4 on 2026-12-03", () => {
+    const rows: SupportRow[] = [
+      {
+        minor: "0.3",
+        status: "security",
+        released: "2026-12-03",
+        securityUntil: "2027-03-03",
+        schemaFrom: [10],
+      },
+      current("0.4", "2026-12-03"),
+    ];
+    expect(check(rows, "2026-12-03").failures).toEqual([]);
   });
 
   it("fails a security date that is not 3 months after the next minor's release", () => {

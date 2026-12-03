@@ -1,5 +1,20 @@
 # @authtempo/astro
 
+## 0.4.0
+
+### Patch Changes
+
+- Updated dependencies [7a064d3]
+- Updated dependencies [7e5dc99]
+- Updated dependencies [4f3e51c]
+- Updated dependencies [cbf24d1]
+- Updated dependencies [0418a8f]
+- Updated dependencies [da3f7ba]
+- Updated dependencies [733c70a]
+- Updated dependencies [4908561]
+- Updated dependencies [6470f5b]
+  - @authtempo/core@0.4.0
+
 ## 0.3.0
 
 ### Patch Changes

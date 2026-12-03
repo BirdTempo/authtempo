@@ -15,8 +15,15 @@
   },
   {
     "minor": "0.3",
+    "status": "security",
+    "released": "2026-12-03",
+    "securityUntil": "2027-03-03",
+    "schemaFrom": [19]
+  },
+  {
+    "minor": "0.4",
     "status": "current",
     "released": "2026-12-03",
-    "schemaFrom": [19]
+    "schemaFrom": [20]
   }
 ]
