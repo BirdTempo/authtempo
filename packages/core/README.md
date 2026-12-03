@@ -363,9 +363,10 @@ page and the handoff routes.
 
 The start takes two optional parameters. `client` is a label of
 `clients`: the redirect must be in its list. A redirect that only
-`devRedirectPattern` admits takes any label, and its session has no
-label: core does not know the environment, so it keeps a label only when
-a listed redirect receives the code. Without `clients`, a start with a
+`devRedirectPattern` admits needs one label that is a key of
+`handoff.clients`, and its session has no label: core does not know the
+environment, so it keeps a label only when a listed redirect receives the
+code. Without `clients`, a start with a
 `client` is refused. `state` matches `^[A-Za-z0-9_-]{16,128}$`. The
 continue redirects to `<redirect>?code=<code>&state=<state>`, byte for
 byte, when the start had a state. Two values of one start parameter are
