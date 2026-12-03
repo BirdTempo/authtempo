@@ -133,18 +133,25 @@ class BrowserNotFreshError extends Error {}
  * The cost on D1: the continue with no link takes 15 statements, the read
  * of the links included. Each link adds 1 statement (its outbox row), and
  * the links add 1 delete together. So K links up to 20 take 15 + K + 1,
- * and any count takes 36 at most of the 50 of D1 Free, measured in
- * adapter-d1/test/handoff-end-budget.test.ts. The delete binds at most 20
- * ids, under the 100 bound parameters of a D1 query.
+ * and any count takes 36 at most of the 50 of D1 Free when nothing throws.
+ * The delete binds at most 20 ids, under the 100 bound parameters of a D1
+ * query.
+ *
+ * The undo path (final review of plan 16a, M1): the session delete and its
+ * count check come before the link writes, so no throw follows a link
+ * write. When another request deletes the session first, the undo has no
+ * outbox row to remove: 18 statements with 20 links. All counts are measured
+ * in adapter-d1/test/handoff-end-budget.test.ts.
  */
 export const HANDOFF_END_LINKS = 20;
 
 /**
  * Ends the browser session of a single-use continue in the caller's
- * transaction (plan 16a decision D3e). The outbox rows of at most
- * `HANDOFF_END_LINKS` client links come first, by link id, as in each end
- * of a session. Then the session goes by id, with its stop row when it is
- * an impersonation session. Answers the delete count.
+ * transaction (plan 16a decision D3e). The session goes by id first. Then
+ * come the outbox rows of at most `HANDOFF_END_LINKS` client links, by link
+ * id, and the stop row when it is an impersonation session. Answers the
+ * delete count. A count other than 1 writes nothing more, so the caller's
+ * throw has no link write to undo (final review of plan 16a, M1).
  */
 async function endBrowserSession(
   tx: StorageAdapter,
@@ -158,12 +165,15 @@ async function endBrowserSession(
     [{ field: "sessionId", op: "eq", value: session.id }],
     { sort: { field: "id", dir: "asc" }, limit: HANDOFF_END_LINKS },
   );
-  await writeLogoutPage(tx, links, now);
+  // The delete before the link writes keeps the lock order: the update of the claim check in the caller already holds the session row.
   const n = await tx.delete("session", [
     { field: "id", op: "eq", value: session.id },
     { field: "userId", op: "eq", value: session.userId },
   ]);
-  if (n === 1 && stops) await writeStopRow(tx, stops, session, now);
+  if (n !== 1) return n;
+  // No foreign key ties a link to its session, so the links stay readable after the delete.
+  await writeLogoutPage(tx, links, now);
+  if (stops) await writeStopRow(tx, stops, session, now);
   return n;
 }
 

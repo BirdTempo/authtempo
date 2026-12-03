@@ -50,7 +50,7 @@ import test from "../../../../../samples/guides/handoff.test.ts?raw";
 - The URL that the app receives must start with exactly the configured redirect, or no redeem happens.
 - The start can send a `state` of 16 to 128 base64url characters. The continue appends `&state=<state>` after the code, byte for byte.
 - With `handoff.clients`, each start sends one `client` label, and the redirect must be in the list of that label. The new session keeps the label.
-- A redirect that only `devRedirectPattern` admits takes any label, and its session has no label.
+- A redirect that only `devRedirectPattern` admits needs one label that is a key of `handoff.clients`, and its session has no label.
 - The label tells which redirect received the code, not which program holds the session.
 - Show `user.email` after each sign-in, so that the person sees a sign-in to another account.
 - The start has the [limit](/docs/reference/limits/) `handoff-start:ip:<ip>` 30 per 15 minutes. The redeem has `handoff-redeem:ip:<ip>` 20 per 15 minutes.
@@ -92,6 +92,7 @@ Set `handoff.browserSession: "single-use"` when the browser must not keep a sess
 - The continue ends the browser session in the transaction of the code write. `session.afterEnd` gets the reason `handoff`, and the 302 clears the session cookie.
 - With the OAuth provider on, the end queues a back-channel sign-out message for each OAuth client link of the session, at most 20. The sweep queues the messages of the other links, and it sends each message.
 - On D1 the continue takes 15 queries with no client link. Each link adds 1 query, and the links add 1 more together. So the continue takes 36 queries at most, of the 50 of D1 Free.
+- The end deletes the browser session before it queues a message. When another request ended the session first, the continue answers the [`invalid_token`](/docs/reference/errors/#invalid_token) redirect, and its undo takes 18 queries with 20 links.
 - The redeem reads only the code row and the user row. The new session keeps the sign-in time and the proof of the ended browser session.
 
 What stays:

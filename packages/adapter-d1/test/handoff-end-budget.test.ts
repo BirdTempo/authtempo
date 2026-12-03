@@ -25,6 +25,14 @@ import { countingD1 } from "./d1-counter.js";
 // 18 CPUs, `uptime` load averages 13.73 28.09 26.70: one link 17, 25 links 36. The one-minute
 // load was below the CPU count, so the run counts. Before the bound (15:22 CST, load 17.38),
 // one link took 17, and 25 links met query 51: the continue answered 500.
+//
+// The undo path (final review of plan 16a, M1). A sign-out deletes the browser session after
+// the link read of the continue, so the session delete of the end counts 0 and the continue
+// throws. The end now deletes the session and checks the count before any link write, so the
+// undo has no outbox row to remove. Measured on 2026-12-03 at 16:18 CST, 18 CPUs, `uptime` load
+// averages 16.28 23.44 20.17: 20 links take 18 queries, and the answer is the `invalid_token`
+// redirect. Before the fix (16:17 CST, load 15.92 25.05 20.41), the continue wrote 20 outbox
+// rows before the delete, met query 51 in its undo, and answered 500.
 
 const BASE = "https://api.example.com";
 const APP_ORIGIN = "https://app.example.com";
@@ -42,6 +50,11 @@ const PINS = {
   oneLink: 17,
   /** The end with `BOUND + 5` client links: 15 + 20 outbox rows + 1 delete of the links. */
   overBound: 36,
+  /**
+   * The end with `BOUND` client links, when a sign-out deletes the session after the link read:
+   * the delete count stops the end before any link write, and the undo has no outbox row.
+   */
+  race: 18,
 };
 
 /** `HANDOFF_END_LINKS` of core: the most links whose logouts the continue writes. */
@@ -200,33 +213,96 @@ const rows = async (table: string) =>
   Number(await env.DB.prepare(`SELECT count(*) AS n FROM ${table}`).first("n"));
 
 /**
+ * A view of `db` that runs `between` one time: after the first read of the client links of a
+ * session gets its rows, and before the caller sees them. So another request lands in the gap
+ * between the link read of the continue and its next statement.
+ */
+function afterLinkRead(db: D1Database, between: () => Promise<void>): D1Database {
+  let fired = false;
+  const read = (sql: string) =>
+    /^\s*select\b/i.test(sql) && sql.includes("ta_oauth_session_client");
+  const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement =>
+    new Proxy(s, {
+      get(target, key) {
+        if (key === "bind") return (...values: unknown[]) => wrap(target.bind(...values), sql);
+        if (key === "all" && read(sql) && !fired)
+          return async () => {
+            const out = await target.all();
+            fired = true;
+            await between();
+            return out;
+          };
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  return new Proxy(db, {
+    get(target, key) {
+      if (key === "prepare") return (sql: string) => wrap(target.prepare(sql), sql);
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
  * The queries of one continue on an engine built for the request. With `links` > 0, the
  * engines have the OAuth provider, and the browser session gets that many client links
- * before the continue.
+ * before the continue. With `race`, a sign-out of the browser session runs on another engine
+ * after the link read of the continue (final review of plan 16a, M1).
  */
-async function continueCount(browserSession: "keep" | "single-use", links = 0) {
+async function continueCount(browserSession: "keep" | "single-use", links = 0, race = false) {
   const oauth = links > 0;
   const { h, cookie } = await scene(engine(env.DB, browserSession, { oauth }));
   const setup = engine(env.DB, browserSession, { oauth, open: true });
   for (let i = 0; i < links; i++) await link(setup, cookie, i);
   expect(await rows("ta_oauth_session_client")).toBe(links);
   const counter = countingD1(env.DB);
-  const res = await engine(counter.db, browserSession, { oauth }).handle(
+  let signedOut = 0;
+  const db = race
+    ? afterLinkRead(counter.db, async () => {
+        const out = await setup.handle(
+          new Request(`${BASE}/auth/sign-out`, {
+            method: "POST",
+            headers: { origin: BASE, cookie },
+          }),
+        );
+        signedOut = out.status;
+      })
+    : counter.db;
+  const res = await engine(db, browserSession, { oauth }).handle(
     new Request(`${BASE}/auth/handoff/continue`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded", origin: BASE, cookie },
       body: new URLSearchParams({ h }).toString(),
     }),
   );
-  expect(res.status).toBe(302);
-  expect(res.headers.get("location")).toMatch(/^consumera:\/\/auth\?code=hc_/);
   return {
+    status: res.status,
+    location: res.headers.get("location"),
+    signedOut,
     queries: counter.count.queries,
     sessions: await rows("ta_session"),
     outbox: await rows("ta_oauth_logout"),
     linksLeft: await rows("ta_oauth_session_client"),
+    codes: Number(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM ta_verification WHERE purpose = 'handoff-code' AND identifier != 'start'",
+      ).first("n"),
+    ),
+    startsSpent: Number(
+      await env.DB.prepare(
+        "SELECT count(*) AS n FROM ta_verification WHERE identifier = 'start' AND consumed_at IS NOT NULL",
+      ).first("n"),
+    ),
   };
 }
+
+/** The 302 of a continue that minted a code. */
+const minted = (r: { status: number; location: string | null }) => {
+  expect(r.status).toBe(302);
+  expect(r.location).toMatch(/^consumera:\/\/auth\?code=hc_/);
+};
 
 beforeEach(async () => {
   await env.DB.batch(Object.values(TABLES).map((t) => env.DB.prepare(`DELETE FROM ${t}`)));
@@ -237,6 +313,7 @@ beforeEach(async () => {
 describe("the D1 queries of the handoff continue (plan 16a Task 8, T8-12)", () => {
   it("T8-12 keep: the continue fits 50 queries, and the browser session stays", async () => {
     const r = await continueCount("keep");
+    minted(r);
     expect(r.sessions).toBe(1);
     expect(r.queries).toBe(PINS.keep);
     expect(r.queries).toBeLessThanOrEqual(50);
@@ -244,6 +321,7 @@ describe("the D1 queries of the handoff continue (plan 16a Task 8, T8-12)", () =
 
   it("T8-12 single-use: the continue with the end fits 50 queries, and the browser session goes", async () => {
     const r = await continueCount("single-use");
+    minted(r);
     expect(r.sessions).toBe(0);
     expect(r.queries).toBe(PINS.singleUse);
     expect(r.queries).toBeLessThanOrEqual(50);
@@ -251,6 +329,7 @@ describe("the D1 queries of the handoff continue (plan 16a Task 8, T8-12)", () =
 
   it("T8-12 single-use, one client link: the end writes its logout", async () => {
     const r = await continueCount("single-use", 1);
+    minted(r);
     expect([r.sessions, r.outbox, r.linksLeft]).toEqual([0, 1, 0]);
     expect(r.queries).toBe(PINS.oneLink);
     expect(r.queries).toBeLessThanOrEqual(50);
@@ -258,8 +337,24 @@ describe("the D1 queries of the handoff continue (plan 16a Task 8, T8-12)", () =
 
   it("T8-12 single-use, more links than the bound: the end writes 20 logouts and leaves the rest to the sweep", async () => {
     const r = await continueCount("single-use", BOUND + 5);
+    minted(r);
     expect([r.sessions, r.outbox, r.linksLeft]).toEqual([0, BOUND, 5]);
     expect(r.queries).toBe(PINS.overBound);
+    expect(r.queries).toBeLessThanOrEqual(50);
+  }, 120_000);
+
+  it("M1 single-use race, 20 client links: a sign-out after the link read gives the refusal, not a 500", async () => {
+    const r = await continueCount("single-use", BOUND, true);
+    // The sign-out ended the session and wrote the logouts of its links.
+    expect(r.signedOut).toBe(200);
+    // The claim-race refusal of plan 16a: the error redirect of `invalid_token`.
+    expect(r.status).toBe(302);
+    expect(r.location).toBe(`${BASE}/?auth_error=invalid_token`);
+    // The undo removed the code and gave the start row back. The outbox holds only the rows of
+    // the sign-out: the continue wrote none.
+    expect([r.codes, r.startsSpent, r.sessions, r.linksLeft]).toEqual([0, 0, 0, 0]);
+    expect(r.outbox).toBeLessThanOrEqual(BOUND);
+    expect(r.queries).toBe(PINS.race);
     expect(r.queries).toBeLessThanOrEqual(50);
   }, 120_000);
 });
