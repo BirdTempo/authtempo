@@ -1,5 +1,25 @@
 # @authtempo/adapter-postgres
 
+## 0.3.0
+
+### Minor Changes
+
+- 7f8b440: Breaking: schema version 19 adds the agent grants. The new model `agentGrant` holds the agent grants of one consent as a tree, with a unique `path`. `oauthToken` gets `grantId`. A storage adapter of your own stores these fields, and the conformance suite holds them.
+  
+  Apply `0019_schema_v19` on D1, SQLite, and Postgres, or `0007_schema_v19` on MySQL, before you deploy core at version 19. Each adapter refuses a database at version 18.
+  
+  The migration adds the table `ta_agent_grant` with its unique key on `path` and seven indexes. It adds the nullable column `grant_id` with no default, and its index. It adds the nullable column `delegate_at` to `ta_oauth_consent`, with no default and no index. No column of the new table has a default. It changes no row. A refresh row of version 18 reads null in `grantId`.
+
+### Patch Changes
+
+- Updated dependencies [fd2cb6f]
+- Updated dependencies [7198cae]
+- Updated dependencies [655f2fc]
+- Updated dependencies [a9d839c]
+- Updated dependencies [412799f]
+- Updated dependencies [0098c6f]
+  - @authtempo/core@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes
