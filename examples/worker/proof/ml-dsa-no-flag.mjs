@@ -35,6 +35,10 @@ const REFUSAL =
   "jwtMint.alg ML-DSA-44 needs ML-DSA-44 in the Web Crypto of the runtime: Node 24.7 or newer, or the Workers flag webcrypto_modern_algorithms";
 // The BASE_URL of both configs. Core checks the origin of a POST against it.
 const BASE = "https://example.test";
+// What a full run does. A deleted step or check fails the run. Change a number only
+// together with the step or the check that it counts.
+const REQUIRED_STARTS = 4;
+const REQUIRED_CHECKS = 27;
 // Fresh for each run, so this file holds no secret. All four starts share it.
 const SECRET = randomBytes(32).toString("hex");
 // Wide limits for a loaded machine: a start takes about 3 s on a free one.
@@ -55,6 +59,7 @@ const ENV = {
 const persist = mkdtempSync(join(tmpdir(), "authtempo-ml-dsa-"));
 const failures = [];
 let checks = 0;
+let starts = 0;
 
 /** Counts one check. A failed check does not stop the run, so one run shows each fault. */
 function check(what, actual, expected) {
@@ -136,6 +141,7 @@ async function withWorker(config, use) {
   });
   try {
     const url = await ready;
+    starts += 1;
     await use((path, init = {}) =>
       fetch(`${url}${path}`, {
         redirect: "manual",
@@ -224,16 +230,19 @@ async function mint(ask, cookie) {
 async function main() {
   // Node verifies the tokens of workerd below.
   if (!runtimeHasJwsAlg("ML-DSA-44")) throw new Error("this proof needs Node 24.7 or newer");
-  // The second config is a copy of the first one, apart from its entry and the flag.
-  const comparable = (config) => {
-    const c = unstable_readConfig({ config: join(WORKER_DIR, config) });
-    const { name, compatibility_date, vars, d1_databases, observability, triggers } = c;
-    return { name, compatibility_date, vars, d1_databases, observability, triggers };
-  };
-  const flagsOf = (config) =>
-    unstable_readConfig({ config: join(WORKER_DIR, config) }).compatibility_flags;
-  check(`${WITH_FLAG} against ${NO_FLAG}`, comparable(WITH_FLAG), comparable(NO_FLAG));
-  check(`the flags of ${WITH_FLAG}`, flagsOf(WITH_FLAG), [...flagsOf(NO_FLAG), FLAG]);
+  // The second config is a copy of the first one, apart from its entry and the flag. The
+  // two path keys name the config file itself, so they always differ.
+  const noFlag = unstable_readConfig({ config: join(WORKER_DIR, NO_FLAG) });
+  const withFlag = unstable_readConfig({ config: join(WORKER_DIR, WITH_FLAG) });
+  const own = new Set(["main", "compatibility_flags", "configPath", "userConfigPath"]);
+  const drifted = [...new Set([...Object.keys(noFlag), ...Object.keys(withFlag)])].filter(
+    (key) => !own.has(key) && !isDeepStrictEqual(noFlag[key], withFlag[key]),
+  );
+  check(`the keys that differ in ${NO_FLAG} and ${WITH_FLAG}`, drifted, []);
+  check(`the flags of ${WITH_FLAG}`, withFlag.compatibility_flags, [
+    ...noFlag.compatibility_flags,
+    FLAG,
+  ]);
 
   wrangler("d1", "migrations", "apply", "DB", "--config", NO_FLAG);
 
@@ -310,6 +319,10 @@ try {
 } catch (e) {
   failures.push(`the run stopped: ${e instanceof Error ? e.message : String(e)}`);
 }
+if (starts !== REQUIRED_STARTS || checks !== REQUIRED_CHECKS)
+  failures.push(
+    `the run made ${starts} starts and ${checks} checks, not ${REQUIRED_STARTS} and ${REQUIRED_CHECKS}`,
+  );
 if (failures.length > 0) {
   console.error(`ml-dsa-no-flag: FAIL, ${failures.length} faults:\n${failures.join("\n")}`);
   process.exit(1);
@@ -323,5 +336,5 @@ const workerd = JSON.parse(
   ),
 ).version;
 console.log(
-  `ml-dsa-no-flag: PASS, ${checks} checks in 4 starts of wrangler dev (workerd ${workerd}, Node ${process.version})`,
+  `ml-dsa-no-flag: PASS, ${checks} checks in ${starts} starts of wrangler dev (workerd ${workerd}, Node ${process.version})`,
 );
