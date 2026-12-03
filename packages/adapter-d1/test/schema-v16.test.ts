@@ -227,7 +227,8 @@ describe("schema version 16 on D1 (plan 12p)", () => {
       ),
     ).toBe(true);
     expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM ta_session").first("n")).toBe(0);
-    expect((await columns(env.DB, "ta_session")).at(-1)).toMatchObject({
+    // Plan 16a adds client after proved.
+    expect((await columns(env.DB, "ta_session")).at(-2)).toMatchObject({
       name: "proved",
       notnull: 1,
     });

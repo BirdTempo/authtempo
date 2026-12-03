@@ -108,6 +108,7 @@ describe("the D1 undo of a user that a child row names (plan 8b)", () => {
         actorId: null,
         activeTeamId: null,
         proved: false,
+        client: null,
         createdAt: t0,
         updatedAt: t0,
       }),

@@ -69,6 +69,13 @@ describe("the SQLite migrations (plan 12g)", () => {
     expect(SQLITE_MIGRATIONS.map((m) => m.name)).toEqual(d1Files.map((f) => f.slice(0, -4)));
   });
 
+  it("holds 0020_schema_v20 as the twentieth file (plan 16a)", () => {
+    expect(SQLITE_MIGRATIONS.findIndex((m) => m.name === "0020_schema_v20")).toBe(19);
+    expect(SQLITE_MIGRATIONS.find((m) => m.name === "0020_schema_v20")?.sql).toContain(
+      "ALTER TABLE ta_session ADD COLUMN client TEXT;",
+    );
+  });
+
   // The typecheck runs the script after the build. A write of the same bytes
   // made src newer than dist, so the build-age rule of release-check failed
   // on a fresh build (ruling 57 of plan 12j).

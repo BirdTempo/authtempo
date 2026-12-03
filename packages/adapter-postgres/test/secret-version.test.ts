@@ -96,8 +96,8 @@ it("a row written before the migration reads secretVersion 1 after 0009 (plan 12
       await sql.unsafe("INSERT INTO ta_migrations (name) VALUES ($1)", [m.name]);
     }
     for (const { model, row } of ROWS) await insertOld(sql, model, row);
-    // The runner applies 0009 and each later migration. 0010 to 0019 come from plans 12a, 12e,
-    // 12f, 12k, 12d, 12i, 12p, 13a, 13b, and 14a.
+    // The runner applies 0009 and each later migration. 0010 to 0020 come from plans 12a, 12e,
+    // 12f, 12k, 12d, 12i, 12p, 13a, 13b, 14a, and 16a.
     expect(await applyPostgresMigrations(sql)).toEqual([
       "0009_schema_v9",
       "0010_schema_v10",
@@ -110,6 +110,7 @@ it("a row written before the migration reads secretVersion 1 after 0009 (plan 12
       "0017_schema_v17",
       "0018_schema_v18",
       "0019_schema_v19",
+      "0020_schema_v20",
     ]);
     const db = createPostgresAdapter(sql);
     for (const { model, row } of ROWS) {
