@@ -129,7 +129,7 @@ const SEAL_INFO = "tempo-auth jwk";
 /**
  * The most characters of a token that core and `@authtempo/verify` read. The
  * cap bounds the parse of a stranger's bearer. `signJws` makes no ML-DSA-44
- * token above it (plan 17a, decision D7): such a token has about 3340
+ * token above it (plan 17a, decision D7): such a token has about 3300
  * characters before its payload.
  */
 export const TOKEN_MAX = 8192;

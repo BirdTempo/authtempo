@@ -158,6 +158,8 @@ The check finds these standard names only. A host that puts a secret under anoth
 
 The detail is `a key is not a public signing key of EdDSA, ES256, RS256, or ML-DSA-44`. The key has no `kid`, or a `use` other than `sig`. Or its members do not fit its `alg`, its RSA modulus is under 2048 bits, or its ML-DSA-44 `pub` is not 1312 bytes. Another handler answers this path.
 
+The CLI of 0.4.0 or older gives this code for each good ML-DSA-44 key. Its detail names three algorithms only. Update the CLI.
+
 <h3 id="jwks_no_cache_control"><code>jwks_no_cache_control</code></h3>
 
 The key set has no `cache-control` header. Core sends `public, max-age=300`, so a proxy drops the header.

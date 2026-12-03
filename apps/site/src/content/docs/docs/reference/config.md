@@ -313,7 +313,7 @@ Another key of `jwtMint` is refused.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
-| `jwtMint.alg` | `"EdDSA"`, `"ES256"`, `"RS256"`, or `"ML-DSA-44"` | `"EdDSA"` | Every JWT of the deployment signs with this alg. A change retires the signing key at the next signature or key set read. `"ML-DSA-44"` needs Node 24.7 or newer, or Workers with the flag `webcrypto_modern_algorithms`. It does not work with `oauth`. Its token has about 3,400 characters before the payload. |
+| `jwtMint.alg` | `"EdDSA"`, `"ES256"`, `"RS256"`, or `"ML-DSA-44"` | `"EdDSA"` | Every JWT of the deployment signs with this alg. A change retires the signing key at the next signature or key set read. `"ML-DSA-44"` needs Node 24.7 or newer, or Workers with the flag `webcrypto_modern_algorithms`. It does not work with `oauth`. Its token has about 3,300 characters before the payload. |
 | `jwtMint.audience` | string or string list | `[baseURL]`, the picked entry | 1 to 10 strings of 1 to 2048 characters with no control character, and none an `oauth.resources` entry. |
 | `jwtMint.ttlMinutes` | number | 15 | An integer from 1 to 60. |
 | `jwtMint.claims` | function of the user and the session | none | Answers an object of claims. Core sets the reserved claims itself. |
@@ -329,7 +329,7 @@ On Workers, every RS256 key generation runs inside a Worker invocation, a reques
 - `"ML-DSA-44"` is set, and `oauth` is on: `jwtMint.alg ML-DSA-44 does not work with oauth in this version`.
 - `"ML-DSA-44"` is set, and the runtime does not have it: `jwtMint.alg ML-DSA-44 needs ML-DSA-44 in the Web Crypto of the runtime: Node 24.7 or newer, or the Workers flag webcrypto_modern_algorithms`.
 
-Core and `@authtempo/verify` read a token of at most 8,192 characters. The header and the signature of an ML-DSA-44 token take about 3,400 of them. So keep `jwtMint.claims` small. Core makes no ML-DSA-44 token above the limit: `GET /token` then answers 500 `internal`. Core does not check the length of a token of the other three algs.
+Core and `@authtempo/verify` read a token of at most 8,192 characters. The header and the signature of an ML-DSA-44 token take about 3,300 of them. So keep `jwtMint.claims` small. Core makes no ML-DSA-44 token above the limit: `GET /token` then answers 500 `internal`. Core does not check the length of a token of the other three algs.
 
 Before you change to `"ML-DSA-44"`, read [Switch to ML-DSA-44](/docs/operations/key-rotation/#switch-to-ml-dsa-44). In the wrong order, your other servers refuse each new token.
 

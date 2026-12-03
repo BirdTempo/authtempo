@@ -43,19 +43,55 @@ The test below rotates the key and checks the key set.
 
 ## Switch to ML-DSA-44
 
-`ML-DSA-44` is the post-quantum value of `jwtMint.alg`. [JWT minting](/docs/reference/config/#jwt-minting) gives its rules. Do these three steps in this order.
+`ML-DSA-44` is the post-quantum value of `jwtMint.alg`. [JWT minting](/docs/reference/config/#jwt-minting) gives its rules. Do these three steps in this order. An "old instance" below is one that still runs with the old `jwtMint.alg`.
 
-1. Update `@authtempo/verify` on each server that checks the tokens.
-   - If you skip this step, an older verifier drops the new key and refuses each new token. This is true for 0.4.0 and older.
-   - Each of these servers needs ML-DSA-44 in its runtime too. Without it, the updated verifier also refuses each new token. [Runtimes](/docs/reference/runtimes/#the-workers-flags) gives the versions and the flag.
-   - Does a server check the tokens with another library? Test that it accepts ML-DSA-44 before you go on.
-2. Update core on each instance of the API. Then set `jwtMint.alg` to `"ML-DSA-44"`, and deploy.
-   - Core of 0.4.0 or older does not start with this value.
-   - The first signature or key set read after the deploy retires the old key and makes the new one.
-   - Finish the deploy fast. While instances with the old and the new value run together, they retire each other's key at each mint.
-3. Wait 24 hours from that first signature or key set read. This is `RETIRED_KEY_MS` in core.
-   - Until then, the old classical key still verifies. So a token that someone forged with it still passes.
-   - After the wait, core no longer lists or accepts the old key. A verifier can keep it until it reads the key set again: 5 minutes with the `max-age` of core.
+1. Update `@authtempo/verify`, `@authtempo/core`, and `@authtempo/cli` everywhere. Keep `jwtMint.alg` as it is.
+   - If you skip a verifier, it drops the new key and refuses each new token. This is true for 0.4.0 and older.
+   - If you skip an instance of the API, it does not start with the new value. It also refuses the new tokens.
+   - If you skip the CLI, `authtempo check` fails with [`jwks_bad_key`](/docs/reference/cli/check/#jwks_bad_key).
+   - Each server that checks the tokens needs ML-DSA-44 in its runtime. Without it, the updated verifier refuses each new token too. [Runtimes](/docs/reference/runtimes/#the-workers-flags) gives the versions and the flag.
+   - If a server checks the tokens with another library, test that it accepts ML-DSA-44.
+2. Set `jwtMint.alg` to `"ML-DSA-44"`, and deploy in one of the two ways below.
+   - First check each instance: its runtime has ML-DSA-44, and `oauth` is off. If not, `createAuth` throws, and the API does not start.
+   - The first signature or key set read of a new instance retires the old key and makes the new one.
+   - Do not rotate a key by hand while old instances run. Each rotation adds one more key that the verifiers do not know yet.
+3. Wait 24 hours, which is `RETIRED_KEY_MS` in core. [When the wait starts](#when-the-wait-starts) tells when to start the clock.
+   - Until then, an old classical key still verifies. So a token that someone forged with it still passes.
+   - After the wait, core refuses the old keys. A verifier can keep one for 5 minutes more, or 10 behind a shared cache.
+
+### The two ways to deploy
+
+**Stop the old instances first. This is the safer way.** Stop each old instance, and then start the new ones.
+
+- The API is down between the two, so nobody gets a new token. A verifier that must read the key set in this time answers a failure.
+- A token from before the switch stays valid until its `exp`.
+- A verifier can refuse a new token for up to 30 seconds. It reads the key set for an unknown key at most once in that time.
+- Behind a shared cache, it can refuse a new token for up to 5 minutes and 30 seconds.
+
+**Let old and new instances run together.** Use this way only if your host cannot stop the old instances first. Some valid tokens then fail. Each signature and each key set read of one kind retires the key of the other kind. This has three results:
+
+- A verifier refuses a token of a key that it does not know yet. The times are the ones above, and they start again with each new key.
+- The key set lists at most 100 retired keys. After more retires, it no longer lists the keys of some live tokens. A verifier that reads this set refuses those tokens until their `exp`, at most 60 minutes.
+- `GET /token` and `GET /jwks` can answer 500.
+
+The refused tokens end at most 60 minutes after the last old instance stops.
+
+### When the wait starts
+
+1. Wait until the last old instance has stopped.
+2. Read `GET /auth/jwks` from the API itself, not from a cache. The first key must have the `alg` `ML-DSA-44`.
+3. Start the 24 hours at this read.
+
+If an old instance left a classical key, this read retires it. So no classical key retires after this read.
+
+If the app has an event sink, check this with the [`jwt.key_retire`](/docs/reference/events/) events. The last one with `why: "alg"` marks the end of the overlap. If a new one comes after this read, an old instance still runs. Stop it, and do these three steps again.
+
+### Go back to EdDSA
+
+1. Set `jwtMint.alg` to `"EdDSA"`, and deploy in one of the two ways above.
+2. For 60 minutes after the last ML-DSA-44 instance stops, change no version, runtime, or Workers flag.
+
+If you skip step 2, the ML-DSA-44 tokens that still live fail. Core makes a new EdDSA key, and it never signs with the old one again. The same tokens can fail as in the switch, for the same times. New tokens then have a classical signature again.
 
 ### Older verifiers and many keys
 
