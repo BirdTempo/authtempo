@@ -16,6 +16,9 @@ import { authErrorRedirect, redirect } from "../redirect.js";
 import type { Route } from "../router.js";
 import { signInPageResponse } from "../sign-in-response.js";
 
+/** The parameters of `GET /handoff/start`. Each may come once only (plan 16a). */
+const START_PARAMS = ["challenge", "redirect", "client", "state"] as const;
+
 export function handoffRoutes(config: ResolvedConfig): Route[] {
   const handoff = config.handoff;
   if (!handoff) return [];
@@ -40,15 +43,15 @@ export function handoffRoutes(config: ResolvedConfig): Route[] {
       path: "/handoff/start",
       key: "GET /handoff/start",
       async handler(ctx) {
-        // Two values of a label or a state are refused, not read as the first (plan 16a): a proxy and core could read different ones.
-        const client = ctx.url.searchParams.getAll("client");
-        const state = ctx.url.searchParams.getAll("state");
-        if (client.length > 1 || state.length > 1) return respond(fail("invalid_body"));
+        // Two values of one parameter are refused, not read as the first (plan 16a): a proxy and core could read different ones, and the redirect binds the label.
+        const params = ctx.url.searchParams;
+        if (START_PARAMS.some((name) => params.getAll(name).length > 1))
+          return respond(fail("invalid_body"));
         const r = await startHandoff(ctx.config, {
-          challenge: ctx.url.searchParams.get("challenge") ?? "",
-          redirect: ctx.url.searchParams.get("redirect") ?? "",
-          client: client[0] ?? null,
-          state: state[0] ?? null,
+          challenge: params.get("challenge") ?? "",
+          redirect: params.get("redirect") ?? "",
+          client: params.get("client"),
+          state: params.get("state"),
           ip: ctx.ip,
         });
         if (!r.ok) return respond(r);

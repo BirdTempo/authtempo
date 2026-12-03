@@ -780,7 +780,7 @@ These routes exist when the config sets `handoff`.
 | Field | Value |
 | --- | --- |
 | Needs | Nothing; or a session cookie, or a `ts_` bearer token |
-| Input | Query `{ challenge, redirect, client?, state? }`. `redirect` is `<scheme>auth` of `handoff.schemes`, an exact entry of `handoff.redirects`, or a URL that `devRedirectPattern` admits. With `handoff.clients`, `client` is a label whose list holds `redirect`. Without it, `client` is refused. `state` matches `^[A-Za-z0-9_-]{16,128}$`. Two values of `client` or `state` are refused |
+| Input | Query `{ challenge, redirect, client?, state? }`. `redirect` is `<scheme>auth` of `handoff.schemes`, an exact entry of `handoff.redirects`, or a URL that `devRedirectPattern` admits. With `handoff.clients`, `client` is a label whose list holds `redirect`. A redirect that only `devRedirectPattern` admits takes any label and gives a session with no label. Without the map, `client` is refused. `state` matches `^[A-Za-z0-9_-]{16,128}$`. Two values of one parameter are refused |
 | Answer | 200, the sign-in page, or 302 to the confirm page when the browser has a session |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`rate_limited`](/docs/reference/errors/#rate_limited), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 

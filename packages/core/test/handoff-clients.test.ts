@@ -133,9 +133,10 @@ describe("the handoff start with a client label (plan 16a decision D3a)", () => 
     expect(await startRows(auth)).toHaveLength(0);
   });
 
-  it("T7-3 unknown client: refuses a label that is not a key of the map", async () => {
+  it("T7-3 unknown client: refuses a label that is not a key of the map, and an empty label", async () => {
     const auth = clientsAuth();
     await refused(auth, [["client", "desktop"]]);
+    await refused(auth, [["client", ""]]);
     expect(await startRows(auth)).toHaveLength(0);
   });
 
@@ -170,24 +171,42 @@ describe("the handoff start with a client label (plan 16a decision D3a)", () => 
     expect(await startRows(auth)).toHaveLength(0);
   });
 
-  it("T7-3e dev redirect: a redirect that only the dev pattern admits passes for a label", async () => {
+  it("T7-3e dev redirect: needs one valid label, and keeps no label in the rows or the session (ruling T7-R1)", async () => {
     const auth = clientsAuth({ ...C, devRedirectPattern: DEV });
-    const { res } = await start(auth, [
-      ["client", "electron"],
-      ["redirect", "exp://10.0.0.2:8081/--/auth"],
+    const dev = "exp://10.0.0.2:8081/--/auth";
+    await refused(auth, [["redirect", dev]]);
+    await refused(auth, [
+      ["client", "desktop"],
+      ["redirect", dev],
     ]);
-    expect(res.status).toBe(200);
-    const rows = await startRows(auth);
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.data).toMatchObject({
-      client: "electron",
-      redirect: "exp://10.0.0.2:8081/--/auth",
-    });
+    expect(await startRows(auth)).toHaveLength(0);
+    const user = await auth.seedUser("ada@example.com");
+    const flow = await handOff(auth, user, [
+      ["client", "electron"],
+      ["redirect", dev],
+    ]);
+    expect(flow.location).toBe(`${dev}?code=${flow.code}`);
+    const rows = await auth.storage.findMany("verification", [
+      { field: "purpose", op: "eq", value: "handoff-code" },
+    ]);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) expect(row.data).toMatchObject({ client: null, redirect: dev });
+    const devRedeem = await auth.handle(redeem(flow.code, flow.verifier, {}));
+    expect(devRedeem.status).toBe(200);
+    const devId = ((await devRedeem.json()) as { session: { id: string } }).session.id;
+    expect(await sessionClient(auth, devId)).toBeNull();
+    // The same start with a listed redirect keeps the label.
+    const listed = await handOff(auth, user, [["client", "electron"]]);
+    const listedRedeem = await auth.handle(redeem(listed.code, listed.verifier, {}));
+    expect(listedRedeem.status).toBe(200);
+    const listedId = ((await listedRedeem.json()) as { session: { id: string } }).session.id;
+    expect(await sessionClient(auth, listedId)).toBe("electron");
   });
 
-  it("T7-4 client, no map: refuses a label when the map is not set", async () => {
+  it("T7-4 client, no map: refuses a label, and an empty label, when the map is not set", async () => {
     const auth = clientsAuth({ schemes: ["consumera://"] });
     await refused(auth, [["client", "electron"]]);
+    await refused(auth, [["client", ""]]);
     expect(await startRows(auth)).toHaveLength(0);
   });
 
@@ -196,6 +215,26 @@ describe("the handoff start with a client label (plan 16a decision D3a)", () => 
     await refused(auth, [
       ["client", "electron"],
       ["client", "web"],
+    ]);
+    expect(await startRows(auth)).toHaveLength(0);
+  });
+
+  it("T7-5b two redirects: refuses two redirect parameters (ruling T7-R4)", async () => {
+    const auth = clientsAuth();
+    await refused(auth, [
+      ["client", "electron"],
+      ["redirect", "consumera://auth"],
+      ["redirect", CALLBACK],
+    ]);
+    expect(await startRows(auth)).toHaveLength(0);
+  });
+
+  it("T7-5c two challenges: refuses two challenge parameters (ruling T7-R4)", async () => {
+    const auth = clientsAuth();
+    const other = await pkce();
+    await refused(auth, [
+      ["client", "electron"],
+      ["challenge", other.challenge],
     ]);
     expect(await startRows(auth)).toHaveLength(0);
   });
@@ -220,9 +259,9 @@ describe("the handoff state (plan 16a decision D3c)", () => {
     expect(location).toBe(`consumera://auth?code=${code}`);
   });
 
-  it("T7-8 bad state: refuses 15 characters, 129 characters, and a dot", async () => {
+  it("T7-8 bad state: refuses 15 characters, 129 characters, a dot, and an empty state", async () => {
     const auth = clientsAuth();
-    for (const bad of ["a".repeat(15), "a".repeat(129), `${"a".repeat(20)}.`])
+    for (const bad of ["a".repeat(15), "a".repeat(129), `${"a".repeat(20)}.`, ""])
       await refused(auth, [
         ["client", "electron"],
         ["state", bad],
@@ -276,25 +315,31 @@ describe("an exact https redirect (plan 16a decision D3d)", () => {
     expect(await startRows(auth)).toHaveLength(0);
   });
 
-  it("T7-12 confirm policy: form-action names the web origin once", async () => {
+  it("T7-12 confirm policy: form-action names the web origin once, also for a redirect that is not an entry (ruling T7-R2)", async () => {
     const auth = clientsAuth();
     const user = await auth.seedUser("ada@example.com");
-    const { res } = await start(auth, [
+    const cookie = await signedIn(auth, user);
+    /** The `form-action` sources of the confirm page of a start. */
+    async function formAction(pairs: [string, string][]): Promise<string[]> {
+      const { res } = await start(auth, pairs);
+      expect(res.status).toBe(200);
+      const h = /data-continue="\/auth\/handoff\/continue\?h=(hs_[A-Za-z0-9_-]+)"/.exec(
+        await res.text(),
+      )?.[1];
+      const confirm = await auth.handle(get(`/auth/handoff/continue?h=${h}`, { cookie }));
+      expect(confirm.status).toBe(200);
+      const csp = confirm.headers.get("content-security-policy") ?? "";
+      return /form-action ([^;]+);/.exec(csp)?.[1]?.split(" ") ?? [];
+    }
+    const web = await formAction([
       ["redirect", CALLBACK],
       ["client", "web"],
       ["state", state()],
     ]);
-    expect(res.status).toBe(200);
-    const h = /data-continue="\/auth\/handoff\/continue\?h=(hs_[A-Za-z0-9_-]+)"/.exec(
-      await res.text(),
-    )?.[1];
-    const confirm = await auth.handle(
-      get(`/auth/handoff/continue?h=${h}`, { cookie: await signedIn(auth, user) }),
-    );
-    expect(confirm.status).toBe(200);
-    const csp = confirm.headers.get("content-security-policy") ?? "";
-    const formAction = /form-action ([^;]+);/.exec(csp)?.[1]?.split(" ") ?? [];
-    expect(formAction.filter((s) => s === WEB)).toHaveLength(1);
+    expect(web.filter((s) => s === WEB)).toHaveLength(1);
+    // The scheme redirect adds no web origin, so only `trustedOrigins` can put WEB in this list.
+    const desktop = await formAction([["client", "electron"]]);
+    expect(desktop.filter((s) => s === WEB)).toHaveLength(1);
   });
 
   it("T7-13 web redeem: a trusted cross-site JSON post gets CORS, no cookie, and a 204 preflight", async () => {

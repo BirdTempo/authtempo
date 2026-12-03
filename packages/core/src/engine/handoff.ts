@@ -121,27 +121,31 @@ export function redirectAllowed(config: ResolvedConfig, redirect: string): boole
 }
 
 /**
- * The label rule of a start (plan 16a decision D3a). The caller already
- * checked the redirect with `redirectAllowed`. With the map, the label is a
- * key, and its list holds the redirect. A redirect that is neither
+ * The label rule of a start (plan 16a decision D3a, ruling T7-R1). The
+ * caller already checked the redirect with `redirectAllowed`. Answers the
+ * label that the rows keep, or `false` for a refusal.
+ *
+ * With the map, the start needs one label that is a key. Its list must hold
+ * the redirect, and the rows keep the label. A redirect that is neither
  * `<scheme>auth` nor an entry of `handoff.redirects` came through the dev
- * pattern, and it passes for each label (development only). Without the map,
- * a start has no label. So a code that goes to one redirect never makes a
- * session with the label of another.
+ * pattern. It passes with any key, but the rows keep null: core does not know
+ * the environment, so a label is kept only when a listed redirect gets the
+ * code. Without the map, a start has no label. So a session never has the
+ * label of a redirect that did not receive its code.
  */
-function clientAllowed(
+function startLabel(
   h: NonNullable<ResolvedConfig["handoff"]>,
   redirect: string,
   client: string | null,
-): boolean {
-  if (h.clients === null) return client === null;
+): string | null | false {
+  if (h.clients === null) return client === null ? null : false;
   if (client === null) return false;
   const list = h.clients.get(client);
   if (list === undefined) return false;
-  if (list.includes(redirect)) return true;
+  if (list.includes(redirect)) return client;
   const devOnly =
     !h.schemes.some((s) => redirect === `${s}auth`) && !h.redirects.includes(redirect);
-  return devOnly;
+  return devOnly ? null : false;
 }
 
 /**
@@ -155,8 +159,8 @@ export async function startHandoff(
   if (!config.handoff) return fail("not_found");
   if (!CHALLENGE_RE.test(input.challenge)) return fail("invalid_body");
   if (!redirectAllowed(config, input.redirect)) return fail("invalid_body");
-  const client = input.client ?? null;
-  if (!clientAllowed(config.handoff, input.redirect, client)) return fail("invalid_body");
+  const client = startLabel(config.handoff, input.redirect, input.client ?? null);
+  if (client === false) return fail("invalid_body");
   const state = input.state ?? null;
   if (state !== null && !HANDOFF_STATE_RE.test(state)) return fail("invalid_body");
   if (!(await limit(config, "handoff-start:ip", ipKey(input.ip), START_LIMIT))) {

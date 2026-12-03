@@ -59,7 +59,9 @@ function devRedirectSource(redirect: string): string | null {
  * The policy of the handoff confirm page. It is the no-script policy plus
  * the source of the handoff redirect. A redirect that `devRedirectPattern`
  * admitted is in no other list, and without its source Chromium refuses the
- * 302 that answers the Continue post. The match is the one the handoff
+ * 302 that answers the Continue post. A scheme redirect and an entry of
+ * `handoff.redirects` add a source that the list already holds: the scheme,
+ * or a `trustedOrigins` origin (plan 16a). The match is the one the handoff
  * start uses, so the page never lists a source the start refused.
  */
 export function confirmPagePolicy(config: ResolvedConfig, redirect: string): string {

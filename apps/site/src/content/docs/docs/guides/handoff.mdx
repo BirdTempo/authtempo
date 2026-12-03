@@ -50,6 +50,7 @@ import test from "../../../../../samples/guides/handoff.test.ts?raw";
 - The URL that the app receives must start with exactly the configured redirect, or no redeem happens.
 - The start can send a `state` of 16 to 128 base64url characters. The continue appends `&state=<state>` after the code, byte for byte.
 - With `handoff.clients`, each start sends one `client` label, and the redirect must be in the list of that label. The new session keeps the label.
+- A redirect that only `devRedirectPattern` admits takes any label, and its session has no label.
 - The label tells which redirect received the code, not which program holds the session.
 - Show `user.email` after each sign-in, so that the person sees a sign-in to another account.
 - The start has the [limit](/docs/reference/limits/) `handoff-start:ip:<ip>` 30 per 15 minutes. The redeem has `handoff-redeem:ip:<ip>` 20 per 15 minutes.
@@ -74,7 +75,7 @@ An app with a desktop client and a web client can send the code to a page of its
 - The verifier stays in the browser. The web server of the callback page sees the code and the state in the request line, but not the verifier.
 - A code lives two minutes, works once, and needs the verifier.
 - The redeem from the web page gets CORS, because its origin is in `trustedOrigins`.
-- The start answers [`invalid_body`](/docs/reference/errors/#invalid_body) and writes no start row for a wrong label or a malformed state. Two values of `client` or `state` get the same answer.
+- The start answers [`invalid_body`](/docs/reference/errors/#invalid_body) and writes no start row for a wrong label or a malformed state. Two values of one start parameter get the same answer.
 
 :::caution
 Warning: a server-rendered app must not use an https redirect. Its server sees the code, and it can hold a verifier too.
