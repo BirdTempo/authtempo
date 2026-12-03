@@ -209,6 +209,11 @@ refresh lets an active session end at its old expiry. The client calls
 `client.session.refresh()`. In process, `auth.api.session.refresh(token)`
 does the same write.
 
+Each session answer and each row of `GET /sessions` has `client`. It is
+the `handoff.clients` label of a session that a handoff redeem opened, else
+null. Only the redeem sets it, and a hook cannot set it. The label tells
+which redirect received the code, not which program holds the session.
+
 ### Ids
 
 The id of a user, a session, and most other rows is a ULID from `newId`. It

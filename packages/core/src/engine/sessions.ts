@@ -1189,6 +1189,9 @@ export type PublicUser = ReturnType<typeof publicUser>;
  * The public shape of a session. Never the hash, never internal ids a client
  * does not need. `actorId` is the operator's user id for an impersonation
  * session, else null (plan 12f): the page of the app shows the mark.
+ * `client` is the `handoff.clients` label of a session that a handoff redeem
+ * opened, else null (plan 16a D3b). It tells which redirect received the
+ * code, not which program holds the session.
  */
 export function publicSession(resolved: ResolvedSession): {
   user: ReturnType<typeof publicUser>;
@@ -1198,6 +1201,7 @@ export function publicSession(resolved: ResolvedSession): {
     activeOrganizationId: string | null;
     actorId: string | null;
     activeTeamId: string | null;
+    client: string | null;
   };
 } {
   const { user, session } = resolved;
@@ -1210,6 +1214,7 @@ export function publicSession(resolved: ResolvedSession): {
       actorId: session.actorId,
       // A team of the active organization (plan 12k). Null with teams off.
       activeTeamId: session.activeTeamId,
+      client: session.client,
     },
   };
 }

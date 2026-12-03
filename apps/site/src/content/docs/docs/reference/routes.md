@@ -46,7 +46,7 @@ These routes exist in every deployment.
 | --- | --- |
 | Needs | A session cookie, or a `ts_` bearer token |
 | Input | None |
-| Answer | `{ user, session }`; a sliding refresh renews the cookie. With `session.deferRefresh` on, the answer adds `needsRefresh`, and the route writes nothing and renews no cookie. `session.actorId` is the user id of the operator for an [impersonation](#impersonation) session, else null |
+| Answer | `{ user, session }`; a sliding refresh renews the cookie. With `session.deferRefresh` on, the answer adds `needsRefresh`, and the route writes nothing and renews no cookie. `session.actorId` is the user id of the operator for an [impersonation](#impersonation) session, else null. `session.client` is the `handoff.clients` label of a session that a handoff redeem opened, else null. The label tells which redirect received the code, not which program holds the session |
 | Errors | [`unauthorized`](/docs/reference/errors/#unauthorized) |
 
 <h3 id="post-session-refresh"><code>POST /session/refresh</code></h3>
@@ -104,7 +104,7 @@ These routes serve a settings page (plan 12a). They exist in every deployment un
 | --- | --- |
 | Needs | A session cookie, or a `ts_` bearer token |
 | Input | None |
-| Answer | `{ sessions }`: the live sessions of the user, newest first, at most 100. Each has `id`, `createdAt`, `lastSeenAt`, `expiresAt`, `freshAt`, `ip`, `userAgent`, `activeOrganizationId`, `activeTeamId`, `current`, and `impersonation`. `impersonation` is true for a session that a platform operator opened, and the list names no operator. `lastSeenAt` moves only at the sliding refresh. `expiresAt` is the earlier of the row's expiry and the absolute cap |
+| Answer | `{ sessions }`: the live sessions of the user, newest first, at most 100. Each has `id`, `createdAt`, `lastSeenAt`, `expiresAt`, `freshAt`, `ip`, `userAgent`, `activeOrganizationId`, `activeTeamId`, `client`, `current`, and `impersonation`. `client` is the `handoff.clients` label of a session that a handoff redeem opened, else null. `impersonation` is true for a session that a platform operator opened, and the list names no operator. `lastSeenAt` moves only at the sliding refresh. `expiresAt` is the earlier of the row's expiry and the absolute cap |
 | Errors | [`unauthorized`](/docs/reference/errors/#unauthorized) |
 
 <h3 id="post-sessions-revoke"><code>POST /sessions/revoke</code></h3>
@@ -808,7 +808,7 @@ These routes exist when the config sets `handoff`.
 | --- | --- |
 | Needs | Nothing |
 | Input | JSON `{ code, verifier }` |
-| Answer | `{ token, user, session }` as a bearer answer, with no cookie. The new session row keeps the `client` label of the start. A trusted origin gets CORS, so a web client on that origin can redeem |
+| Answer | `{ token, user, session }` as a bearer answer, with no cookie. The new session row keeps the `client` label of the start, and `session.client` answers it (null for a start with no label). A trusted origin gets CORS, so a web client on that origin can redeem |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`invalid_token`](/docs/reference/errors/#invalid_token), [`token_expired`](/docs/reference/errors/#token_expired), [`rate_limited`](/docs/reference/errors/#rate_limited), [`hook_refused`](/docs/reference/errors/#hook_refused), [`hook_failed`](/docs/reference/errors/#hook_failed), [`conflict`](/docs/reference/errors/#conflict), [`account_banned`](/docs/reference/errors/#account_banned) |
 
 ## Organizations
