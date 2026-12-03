@@ -139,13 +139,13 @@ describe("schemaDdl (plan 12g)", () => {
 
   it("ends with the version row", () => {
     expect(schemaDdl(SQLITE).at(-1)).toBe(
-      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '19')",
+      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '20')",
     );
     expect(schemaDdl(POSTGRES).at(-1)).toBe(
-      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '19')",
+      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '20')",
     );
     expect(schemaDdl(MYSQL).at(-1)).toBe(
-      "INSERT INTO `ta_meta` (`key`, `value`) VALUES ('schema_version', '19')",
+      "INSERT INTO `ta_meta` (`key`, `value`) VALUES ('schema_version', '20')",
     );
   });
 

@@ -153,6 +153,11 @@ export interface SessionInput {
   impersonation?: SessionImpersonation;
   /** The latest expiry that the sign-in allows: a SAML `SessionNotOnOrAfter` (plan 12d). */
   notAfter?: Date;
+  /**
+   * The client label of the row (plan 16a decision D3b). Only the handoff
+   * redeem sets it, through `SessionOpen.client`. No hook can set it. Default null.
+   */
+  client?: string | null;
 }
 
 /**
@@ -193,6 +198,12 @@ export interface SessionOpen {
    * so a handoff never gains what its browser session did not have.
    */
   carriedProved?: boolean;
+  /**
+   * The client label of the new session (plan 16a decision D3b): the label
+   * whose redirect received a handoff code. Only the handoff redeem passes it.
+   * It goes past the hook: `PATCH_KEYS` does not hold it. Default null.
+   */
+  client?: string | null;
 }
 
 /**
@@ -297,6 +308,8 @@ export async function createSession(
     activeTeamId: null,
     // Once, at the insert: only the confirm of a change of address sets it later (plan 12p).
     proved: input.proved,
+    // Once, at the insert: only the handoff redeem gives a label (plan 16a).
+    client: input.client ?? null,
     createdAt: now,
     updatedAt: now,
   });
@@ -338,7 +351,8 @@ async function patchedInput(
   patch: unknown,
   proved: boolean,
 ): Promise<SessionInput> {
-  // `proved` is not a patch key, so a hook that names it is refused below (plan 12p).
+  // `proved` (plan 12p) and `client` (plan 16a) are not patch keys, so a hook
+  // that names one is refused below.
   const input: SessionInput = {
     userId: draft.userId,
     ip: draft.ip,
@@ -420,8 +434,10 @@ export async function prepareSession(
   const patched = await patchedInput(config, storage, draft, patch, provedAtOpen(input));
   const signedIn = input.signedInAt ? { ...patched, freshAt: input.signedInAt } : patched;
   const capped = input.notAfter ? { ...signedIn, notAfter: input.notAfter } : signedIn;
+  // After the patch check: the label comes from the flow, never from the hook (plan 16a).
+  const labeled = input.client !== undefined ? { ...capped, client: input.client } : capped;
   const prepared = {
-    input: input.impersonation ? { ...capped, impersonation: input.impersonation } : capped,
+    input: input.impersonation ? { ...labeled, impersonation: input.impersonation } : labeled,
     ...(input.sameAddress ? { address: input.user.email } : {}),
   };
   // After the hook: the hold is a write, and a before hook runs before the
