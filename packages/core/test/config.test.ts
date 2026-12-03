@@ -1,10 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { getDefaultSupportedAlgorithmIDs, SettingsService } from "@simplewebauthn/server";
+import { describe, expect, it, vi } from "vitest";
+import type { CaptchaPort } from "../src/captcha.js";
 import {
   type AuthConfig,
+  ConfigError,
   DEFAULT_RESERVED_SLUGS,
+  HANDOFF_CLIENT_RE,
   isAppScheme,
   resolveConfig,
 } from "../src/config.js";
+import { createAuth } from "../src/create-auth.js";
 import {
   defaultEmailOtpMail,
   defaultResetOtpMail,
@@ -16,6 +21,8 @@ import { defaultResetPage } from "../src/http/password-pages.js";
 import { defaultTotpPage } from "../src/http/totp-page.js";
 import { createMemoryLimiter, systemClock } from "../src/index.js";
 import type { LimiterPort } from "../src/limiter/port.js";
+import { COSE_ALGORITHMS, KNOWN_COSE_ALGORITHMS } from "../src/primitives/cose-algorithms.js";
+import { PasskeyAlgorithmError, type WebAuthnSeam } from "../src/seams/webauthn.js";
 import type { OAuth2Entry } from "../src/social/oauth2.js";
 import type { OidcEntry } from "../src/social/oidc.js";
 import { COMING_PRESET_NAMES, PRESET_PROVIDER_NAMES } from "../src/social/provider.js";
@@ -397,6 +404,8 @@ describe("passkey config", () => {
       extensions: { prf: false, largeBlob: false, credProps: false },
       // Plan 12i Task 8: the passkey-first sign-up is off by default.
       signUp: null,
+      // Plan 16a Task 0: with no list, the library default applies.
+      algorithms: null,
     });
   });
   it("refuses a passkey.signUp that is not a boolean or an object (plan 12i Task 8)", () => {
@@ -1211,5 +1220,347 @@ describe("oauth (plan 9g)", () => {
         oauth: { resources: [R], fetch },
       }).oauth?.resources,
     ).toEqual([R]);
+  });
+});
+
+/** Runs `build` and expects a ConfigError with exactly `message`. */
+function refuses(build: () => unknown, message: string): void {
+  let caught: unknown;
+  try {
+    build();
+  } catch (error) {
+    caught = error;
+  }
+  expect(caught).toBeInstanceOf(ConfigError);
+  expect((caught as Error).message).toBe(message);
+}
+
+const PK = { rpID: "api.example.com", rpName: "Example", origins: ["https://api.example.com"] };
+
+describe("passkey.algorithms (plan 16a Task 0)", () => {
+  const notCalled = async (): Promise<never> => {
+    throw new Error("not called");
+  };
+  // A custom seam with the four calls only.
+  const fourCalls: WebAuthnSeam = {
+    registrationOptions: notCalled,
+    verifyRegistration: notCalled,
+    authenticationOptions: notCalled,
+    verifyAuthentication: notCalled,
+  };
+  const withMember: WebAuthnSeam = { ...fourCalls, credentialAlgorithm: () => null };
+  const build = (algorithms: unknown, webauthn: WebAuthnSeam = withMember) =>
+    createAuth({ ...base, webauthn, passkey: { ...PK, algorithms: algorithms as number[] } });
+
+  it("T0-1 refuses an empty list", () => {
+    refuses(() => build([]), "passkey.algorithms must not be empty");
+  });
+
+  it("T0-2 refuses an id given twice", () => {
+    refuses(() => build([-7, -7]), "passkey.algorithms has -7 twice");
+  });
+
+  it("T0-3 refuses an id that core does not know", () => {
+    refuses(() => build([-7, -999]), "passkey.algorithms has -999; core knows -8, -7, -257, -48");
+  });
+
+  it("T0-4 refuses a value that is not an integer", () => {
+    for (const algorithms of [[-7, 1.5], ["ES256"], -7])
+      refuses(() => build(algorithms), "passkey.algorithms must be a list of COSE algorithm ids");
+  });
+
+  it("T0-5 refuses a seam with no credentialAlgorithm while the list is set", () => {
+    refuses(
+      () => build([-7], fourCalls),
+      "webauthn.credentialAlgorithm is required with passkey.algorithms",
+    );
+    // With no list, the four calls are enough.
+    expect(() => createAuth({ ...base, webauthn: fourCalls, passkey: PK })).not.toThrow();
+  });
+
+  it("T0-6 keeps the list in its order, and is null with no key", () => {
+    const set = resolveConfig({
+      ...base,
+      webauthn: withMember,
+      passkey: { ...PK, algorithms: [-8, -7] },
+    });
+    expect(set.passkey?.algorithms).toEqual([-8, -7]);
+    expect(resolveConfig({ ...base, passkey: PK }).passkey?.algorithms).toBeNull();
+  });
+
+  it("T0-7 knows each id of the two default lists of the installed library", () => {
+    expect(COSE_ALGORITHMS).toEqual({ EdDSA: -8, ES256: -7, RS256: -257, ML_DSA_44: -48 });
+    expect([...KNOWN_COSE_ALGORITHMS]).toEqual([-8, -7, -257, -48]);
+    // The library adds ML-DSA-44 when the runtime supports PQC: read both answers.
+    const pqc = vi.spyOn(SettingsService, "runtimeSupportsPQC");
+    try {
+      for (const supports of [true, false]) {
+        pqc.mockReturnValue(supports);
+        const ids = getDefaultSupportedAlgorithmIDs();
+        expect(ids).toHaveLength(supports ? 4 : 3);
+        for (const id of ids) expect(KNOWN_COSE_ALGORITHMS.has(id)).toBe(true);
+      }
+    } finally {
+      pqc.mockRestore();
+    }
+  });
+
+  it("names the refused algorithm on PasskeyAlgorithmError", () => {
+    const error = new PasskeyAlgorithmError(-257);
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe("PasskeyAlgorithmError");
+    expect(error.algorithm).toBe(-257);
+    expect(new PasskeyAlgorithmError(null).algorithm).toBeNull();
+  });
+});
+
+describe("magicLink: false (plan 16a Task 0)", () => {
+  const port: CaptchaPort = { verify: async () => "pass" };
+  const oauth = {
+    resources: ["https://api.example.com/mcp"],
+    fetch: (async () => new Response()) as typeof fetch,
+  };
+  const NO_METHOD = "magicLink: false leaves no sign-in method";
+  const EMPTY_PAGE =
+    "core's sign-in page has no method with magicLink: false; set handoff.signInPage or turn on passkey";
+
+  it("T0-8 refuses a value that is not an object or false", () => {
+    for (const magicLink of [null, true, []])
+      refuses(
+        () => createAuth({ ...base, magicLink: magicLink as never }),
+        "magicLink must be an object or false",
+      );
+  });
+
+  it("T0-9 turns the link off and keeps the defaults that other flows read", () => {
+    const link = resolveConfig({ ...base, magicLink: false, passkey: PK }).magicLink;
+    expect(link.enabled).toBe(false);
+    expect(link.ttlMinutes).toBe(15);
+    expect(link.confirmPage).toBe(defaultConfirmPage);
+    expect(link.linkBuilder("tok", "/x")).toBe(
+      "https://api.example.com/auth/magic-link/verify?token=tok",
+    );
+  });
+
+  it("T0-10 keeps the link on with an object or with no key", () => {
+    const set = resolveConfig({ ...base, magicLink: { ttlMinutes: 20 } }).magicLink;
+    expect(set.enabled).toBe(true);
+    expect(set.ttlMinutes).toBe(20);
+    const none = resolveConfig(base).magicLink;
+    expect(none.enabled).toBe(true);
+    expect(none.ttlMinutes).toBe(15);
+  });
+
+  it("T0-11 refuses a config with no sign-in method, and takes each method alone", () => {
+    const off = { ...base, magicLink: false as const, emailOtp: false as const };
+    refuses(() => createAuth(off), NO_METHOD);
+    const methods: Partial<AuthConfig>[] = [
+      { emailOtp: {} },
+      { password: {} },
+      { passkey: PK },
+      { social: { github: { clientId: "h", clientSecret: "s" } } },
+      { organizations: {}, sso: { dns: [{ name: "none", txt: async () => [] }] } },
+      { phone: { sms: { send: async () => "sent" }, regions: ["+1"], isolateLimiter: "allow" } },
+      { anonymous: { isolateLimiter: "allow" } },
+    ];
+    for (const method of methods) expect(() => createAuth({ ...off, ...method })).not.toThrow();
+  });
+
+  it("T0-12 refuses core's sign-in page with no method on it", () => {
+    refuses(
+      () => createAuth({ ...base, magicLink: false, handoff: { schemes: ["app://"] } }),
+      EMPTY_PAGE,
+    );
+    // The OAuth login step serves the same page.
+    refuses(() => createAuth({ ...base, magicLink: false, oauth }), EMPTY_PAGE);
+  });
+
+  it("T0-13 takes core's page with a method on it", () => {
+    const page = { ...base, magicLink: false as const, handoff: { schemes: ["app://"] } };
+    const methods: Partial<AuthConfig>[] = [
+      { passkey: PK },
+      { password: {} },
+      { social: { github: { clientId: "h", clientSecret: "s" } } },
+      { organizations: {}, sso: { dns: [{ name: "none", txt: async () => [] }] } },
+    ];
+    for (const method of methods) expect(() => createAuth({ ...page, ...method })).not.toThrow();
+  });
+
+  it("T0-13b takes the app's own page: the rule reads the condition of resolveCaptcha", () => {
+    expect(() =>
+      createAuth({
+        ...base,
+        magicLink: false,
+        handoff: { schemes: ["app://"], signInPage: () => "<p>own</p>" },
+      }),
+    ).not.toThrow();
+  });
+
+  it("T0-14 does not count the link flow on the page while the link is off", () => {
+    const config = (magicLink: false | undefined) => ({
+      ...base,
+      ...(magicLink === false ? { magicLink } : {}),
+      handoff: { schemes: ["app://"] },
+      passkey: PK,
+      captcha: { port, flows: ["magic-link-request" as const] },
+    });
+    expect(() => createAuth(config(false))).not.toThrow();
+    refuses(
+      () => createAuth(config(undefined)),
+      "captcha.port.page is required while core serves its sign-in page (handoff or oauth) with a gated flow on it. Without the widget, the page sends no token, so each gated flow on it answers captcha_required. Give the port a page, or set handoff.signInPage",
+    );
+  });
+});
+
+describe("handoff.clients, redirects, and browserSession (plan 16a Task 0)", () => {
+  const WEB = "https://web.example.com";
+  const web = { ...base, trustedOrigins: [...base.trustedOrigins, WEB] };
+  const MAP = "handoff.clients must map 1 to 16 labels to their redirects";
+  const withClients = (clients: unknown, schemes = ["app://"]) =>
+    createAuth({
+      ...base,
+      handoff: { schemes, clients: clients as Record<string, string[]> },
+    });
+  const withRedirects = (redirects: unknown, config: AuthConfig = web) =>
+    createAuth({
+      ...config,
+      handoff: { schemes: ["app://"], redirects: redirects as string[] },
+    });
+
+  it("exports the label rule", () => {
+    expect(HANDOFF_CLIENT_RE.source).toBe("^[a-z0-9-]{1,32}$");
+  });
+
+  it("T0-15 refuses an empty map, a list, and null", () => {
+    for (const clients of [{}, [], null]) refuses(() => withClients(clients), MAP);
+  });
+
+  it("T0-16 refuses 17 labels and takes 16", () => {
+    const labels = (n: number) => Array.from({ length: n }, (_, i) => `c${i}`);
+    refuses(() => withClients(Object.fromEntries(labels(17).map((l) => [l, ["app://auth"]]))), MAP);
+    const schemes = labels(16).map((l) => `${l}://`);
+    const sixteen = Object.fromEntries(labels(16).map((l) => [l, [`${l}://auth`]]));
+    expect(() => withClients(sixteen, schemes)).not.toThrow();
+  });
+
+  it("T0-17 refuses a label outside the rule", () => {
+    for (const label of ["Electron", "a_b", "a".repeat(33)])
+      refuses(
+        () => withClients({ [label]: ["app://auth"] }),
+        `handoff.clients label must match ^[a-z0-9-]{1,32}$: ${label}`,
+      );
+    expect(() => withClients({ ["a".repeat(32)]: ["app://auth"] })).not.toThrow();
+  });
+
+  it("T0-18 refuses an empty list", () => {
+    refuses(
+      () => withClients({ electron: [] }),
+      "handoff.clients.electron must list at least one redirect",
+    );
+  });
+
+  it("T0-18b refuses an entry that is no scheme redirect and no handoff.redirects entry", () => {
+    refuses(
+      () => withClients({ electron: ["other://auth"] }),
+      "handoff.clients.electron has other://auth, which is neither <scheme>auth of handoff.schemes nor an entry of handoff.redirects",
+    );
+  });
+
+  it("T0-18c refuses a redirect in the lists of two labels", () => {
+    refuses(
+      () => withClients({ electron: ["app://auth"], cli: ["app://auth"] }),
+      "handoff.clients: app://auth is in the lists of electron and cli",
+    );
+  });
+
+  it("T0-18d refuses an entry given twice in one list", () => {
+    refuses(
+      () => withClients({ electron: ["app://auth", "app://auth"] }),
+      "handoff.clients.electron has app://auth twice",
+    );
+  });
+
+  it("T0-19 refuses a redirect that is not https", () => {
+    refuses(
+      () => withRedirects(["http://web.example.com/cb"]),
+      "handoff.redirects entry must be https: http://web.example.com/cb",
+    );
+  });
+
+  it("T0-20 refuses a redirect that is not in normal form, and names the normal form", () => {
+    refuses(
+      () => withRedirects(["https://Web.Example.com/cb"]),
+      "handoff.redirects entry must be in normal form: https://web.example.com/cb",
+    );
+    refuses(
+      () => withRedirects([WEB]),
+      "handoff.redirects entry must be in normal form: https://web.example.com/",
+    );
+  });
+
+  it("T0-21 refuses a fragment, a query, and a user name or password", () => {
+    const cases: [string, string][] = [
+      [`${WEB}/cb#x`, "no fragment"],
+      [`${WEB}/cb?a=1`, "no query"],
+      ["https://u:p@web.example.com/cb", "no user name or password"],
+    ];
+    for (const [entry, rule] of cases)
+      refuses(() => withRedirects([entry]), `handoff.redirects entry must have ${rule}: ${entry}`);
+  });
+
+  it("T0-22 refuses a redirect whose origin is not in trustedOrigins", () => {
+    refuses(
+      () => withRedirects([`${WEB}/cb`], base),
+      "handoff.redirects origin https://web.example.com must be in trustedOrigins",
+    );
+  });
+
+  it("T0-23 refuses an entry given twice and more than 16 entries", () => {
+    refuses(
+      () => withRedirects([`${WEB}/cb`, `${WEB}/cb`]),
+      `handoff.redirects has ${WEB}/cb twice`,
+    );
+    const entries = (n: number) => Array.from({ length: n }, (_, i) => `${WEB}/cb${i}`);
+    refuses(() => withRedirects(entries(17)), "handoff.redirects must hold at most 16 entries");
+    expect(() => withRedirects(entries(16))).not.toThrow();
+    refuses(() => withRedirects([]), "handoff.redirects must not be empty");
+  });
+
+  it("T0-24 refuses a browserSession that is not keep or single-use", () => {
+    for (const browserSession of [true, "once", null])
+      refuses(
+        () =>
+          createAuth({
+            ...base,
+            handoff: { schemes: ["app://"], browserSession: browserSession as "keep" },
+          }),
+        'handoff.browserSession must be "keep" or "single-use"',
+      );
+  });
+
+  it("T0-25 resolves the handoff of today with no map, no redirect, and keep", () => {
+    const h = resolveConfig({ ...base, handoff: { schemes: ["app://"] } }).handoff;
+    expect(h?.clients).toBeNull();
+    expect(h?.redirects).toEqual([]);
+    expect(h?.browserSession).toBe("keep");
+    const once = resolveConfig({
+      ...base,
+      handoff: { schemes: ["app://"], browserSession: "single-use" },
+    }).handoff;
+    expect(once?.browserSession).toBe("single-use");
+  });
+
+  it("T0-25b resolves a good map with a scheme redirect and an https redirect", () => {
+    const h = resolveConfig({
+      ...web,
+      handoff: {
+        schemes: ["app://"],
+        redirects: [`${WEB}/cb`],
+        clients: { electron: ["app://auth"], web: [`${WEB}/cb`] },
+      },
+    }).handoff;
+    expect(h?.redirects).toEqual([`${WEB}/cb`]);
+    expect(h?.clients?.get("web")).toEqual([`${WEB}/cb`]);
+    expect(h?.clients?.get("electron")).toEqual(["app://auth"]);
   });
 });

@@ -36,6 +36,11 @@ export interface RegistrationOptionsInput {
   /** 32 random bytes from the engine. The options carry its base64url form. */
   challenge: Uint8Array;
   excludeCredentials: { id: string; transports: string[] | null }[];
+  /**
+   * The COSE algorithm ids of `passkey.algorithms` (plan 16a). The options
+   * offer exactly this list, in its order. Absent: the library default.
+   */
+  algorithms?: readonly number[];
 }
 
 export interface VerifyRegistrationInput {
@@ -44,6 +49,30 @@ export interface VerifyRegistrationInput {
   expectedChallenge: string;
   expectedOrigin: string[];
   expectedRPID: string;
+  /**
+   * The COSE algorithm ids of `passkey.algorithms` (plan 16a). A key of
+   * another algorithm throws `PasskeyAlgorithmError`. Absent: the library
+   * default.
+   */
+  algorithms?: readonly number[];
+}
+
+/**
+ * A registration or an assertion with a key algorithm outside
+ * `passkey.algorithms` (plan 16a). `algorithm` is null when the key bytes
+ * name no algorithm that the seam can read.
+ */
+export class PasskeyAlgorithmError extends Error {
+  readonly algorithm: number | null;
+  constructor(algorithm: number | null) {
+    super(
+      algorithm === null
+        ? "the passkey key names no algorithm that the seam can read"
+        : `the passkey key algorithm ${algorithm} is not in passkey.algorithms`,
+    );
+    this.name = "PasskeyAlgorithmError";
+    this.algorithm = algorithm;
+  }
 }
 
 export interface RegisteredPasskey {
@@ -97,6 +126,13 @@ export interface WebAuthnSeam {
   ): Promise<PublicKeyCredentialRequestOptionsJSON>;
   /** Throws on any failure, including a signature counter that does not advance. */
   verifyAuthentication(input: VerifyAuthenticationInput): Promise<AuthenticatedPasskey>;
+  /**
+   * The COSE algorithm id of stored COSE key bytes, or null when the bytes
+   * name none (plan 16a). Core reads it after a registration and before each
+   * assertion check, so core keeps `passkey.algorithms` and not only the
+   * library. Required while `passkey.algorithms` is set.
+   */
+  credentialAlgorithm?(publicKey: Uint8Array): number | null;
 }
 
 export function createSimpleWebAuthnSeam(): WebAuthnSeam {

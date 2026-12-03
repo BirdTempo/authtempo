@@ -23,6 +23,7 @@ export type {
   JwtMintConfig,
   LastMethodConfig,
   LegacyVerifyConfig,
+  MagicLinkConfig,
   MailMessage,
   MailPort,
   MultiSessionConfig,
@@ -56,6 +57,7 @@ export {
   DEFAULT_RESERVED_SLUGS,
   DELETE_CONFIRM_TTL_MINUTES,
   defaultPhoneMessage,
+  HANDOFF_CLIENT_RE,
   isAppScheme,
 } from "./config.js";
 export {
@@ -365,6 +367,7 @@ export type {
   ObserveStats,
 } from "./observe/port.js";
 export { type Clock, systemClock } from "./primitives/clock.js";
+export { COSE_ALGORITHMS } from "./primitives/cose-algorithms.js";
 export {
   createDeriveGate,
   DERIVE_GATE_MAX,
@@ -436,6 +439,7 @@ export type {
 export {
   type AuthenticatedPasskey,
   createSimpleWebAuthnSeam,
+  PasskeyAlgorithmError,
   type RegisteredPasskey,
   type WebAuthnSeam,
 } from "./seams/webauthn.js";

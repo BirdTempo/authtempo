@@ -310,6 +310,23 @@ The handoff confirm page adds the source of the matched dev redirect to
 (`http://127.0.0.1:8081`). A dev redirect on `[::1]` cannot be listed.
 Use `127.0.0.1`.
 
+Three keys serve an app with a desktop client and a web client (plan 16a).
+Each is off by default.
+
+- `redirects` lists 1 to 16 exact `https:` redirects. Each is in the normal
+  form of the URL parser, has no fragment, no query, and no user name or
+  password, and has its origin in `trustedOrigins`. Use a page that the app
+  owns, and keep the verifier in the browser. A server-rendered app must not
+  use it: its server sees the code.
+- `clients` maps 1 to 16 labels (`HANDOFF_CLIENT_RE`) to their redirects.
+  Each entry is `<scheme>auth` of `schemes` or an entry of `redirects`, and
+  one redirect is in one list only. With the map, a start needs a `client`
+  label, and the session keeps it. The label tells which redirect received
+  the code, not which program holds the session.
+- `browserSession: "single-use"` counts only a sign-in made for this
+  handoff, and the continue ends the browser session. The default is
+  `"keep"`.
+
 `signInPage` replaces the page. The function gets the base path, the continue
 path, the enabled methods, and the script nonce. It must put the nonce on its
 script tag. The `methods` input has the flags `magicLink`, `google`, `apple`,
@@ -515,6 +532,15 @@ blob never reach a read, a store, or a log of core.
 `webauthn` in the config replaces the seam. The default is
 @simplewebauthn/server 14.0.3, which runs on Workers without
 `nodejs_compat` (proved by the example Worker's spike test).
+
+`passkey.algorithms` (plan 16a) lists the COSE algorithm ids that a passkey
+may use, in order of preference. `COSE_ALGORITHMS` names the ids that core
+knows: EdDSA -8, ES256 -7, RS256 -257, and ML-DSA-44 -48. The list is not
+empty, and holds each id once. The registration offers exactly the list.
+Core reads the key algorithm itself through the seam member
+`credentialAlgorithm`, so the library is not the only guard. A custom seam
+needs that member with the list, else `createAuth` throws. With no list, the
+library default applies.
 
 ## Passwords
 
@@ -749,7 +775,7 @@ send mail or write rows. Core names no supplier, and
 - When the port gives no answer or throws, `onUnavailable: "allow"` (the default) writes one log line and goes on, and `"refuse"` answers 503 `captcha_unavailable`.
 - An in-process `api` call with no `captchaToken` skips the check. An app that proxies a browser request through `api` must pass the browser's token as `captchaToken`; without it, the check does not run.
 - While core serves its own sign-in page (`handoff` or `oauth`, with no `handoff.signInPage`), `captcha.port.page` is required when a gated flow is on that page.
-- The page has the magic link form, and the password forms only with `password`. Without the widget, each gated flow on it answers `captcha_required`.
+- The page has the magic link form only while the link is on, and the password forms only with `password`. Without the widget, each gated flow on it answers `captcha_required`.
 - With `port.page`, core's sign-in page loads the widget's script under its nonce, adds the widget to the magic link and password forms, and adds `cspSources` to `script-src` and `frame-src`.
 
 ## Email codes

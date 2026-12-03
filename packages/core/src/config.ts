@@ -97,6 +97,7 @@ import { writeConstructionLine } from "./observe/default-output.js";
 import { createDefaultObserver, createObserver, type Observer } from "./observe/observer.js";
 import type { ObserveConfig } from "./observe/port.js";
 import { type Clock, systemClock } from "./primitives/clock.js";
+import { KNOWN_COSE_ALGORITHMS } from "./primitives/cose-algorithms.js";
 import { movedPrefixFault, sessionCookieNames } from "./primitives/credentials.js";
 import { DPOP_WINDOW_SECONDS } from "./primitives/dpop.js";
 import { FOREIGN_ALGS, type ForeignAlg } from "./primitives/foreign-jwk.js";
@@ -326,16 +327,14 @@ export interface AuthConfig {
      */
     maxPerUser?: number;
   };
-  magicLink?: {
-    ttlMinutes?: number;
-    linkBuilder?: (token: string, next: string) => string;
-    /**
-     * The HTML of the page a magic link opens. The page must contain a form
-     * that posts `token` to `action` by `method="post"`. The default is
-     * `defaultConfirmPage`. Core sets the headers, so return markup only.
-     */
-    confirmPage?: (input: ConfirmPageInput) => string;
-  };
+  /**
+   * The magic link. Absent or an object: on. `false` (plan 16a): the three
+   * link routes do not mount, `api.requestMagicLink` and
+   * `api.verifyMagicLink` answer `not_found`, and core's sign-in page shows
+   * no link form. The other keys keep their defaults with `false`, because
+   * other flows read them.
+   */
+  magicLink?: MagicLinkConfig | false;
   social?: {
     google?: GoogleConfig;
     apple?: AppleConfig;
@@ -440,6 +439,29 @@ export interface AuthConfig {
     devRedirectPattern?: RegExp;
     signInPage?: (input: SignInPageInput) => string;
     confirmPage?: (input: HandoffConfirmPageInput) => string;
+    /**
+     * A map from a client label to the redirects that the label may use
+     * (plan 16a): 1 to 16 labels, each `HANDOFF_CLIENT_RE`. Each entry is
+     * `<scheme>auth` of `schemes` or an entry of `redirects`, and one
+     * redirect is in one list only. With the map, a start needs a `client`
+     * label, and the session keeps it. The label tells which redirect
+     * received the code, not which program holds the session.
+     */
+    clients?: Readonly<Record<string, readonly string[]>>;
+    /**
+     * Exact https redirects (plan 16a): 1 to 16, each in the normal form of
+     * the URL parser, with no fragment, no query, and no user name or
+     * password, on an origin of `trustedOrigins`. Use a page that the app
+     * owns, and keep the verifier in the browser. A server-rendered app
+     * must not use it: its server sees the code.
+     */
+    redirects?: string[];
+    /**
+     * `"keep"` (default) or `"single-use"` (plan 16a). With `"single-use"`,
+     * only a sign-in made for this handoff counts, and the continue ends the
+     * browser session.
+     */
+    browserSession?: "keep" | "single-use";
   };
   /** Off when absent or `false`. `{}` turns it on with the defaults. */
   organizations?: OrganizationsConfig | false;
@@ -646,6 +668,18 @@ export interface UsernameConfig {
   reserved?: string[];
 }
 
+/** The object form of `magicLink` (plan 16a names the type). */
+export interface MagicLinkConfig {
+  ttlMinutes?: number;
+  linkBuilder?: (token: string, next: string) => string;
+  /**
+   * The HTML of the page a magic link opens. The page must contain a form
+   * that posts `token` to `action` by `method="post"`. The default is
+   * `defaultConfirmPage`. Core sets the headers, so return markup only.
+   */
+  confirmPage?: (input: ConfirmPageInput) => string;
+}
+
 /**
  * The passkey config (plans 4 and 12i). WebAuthn Level 3 (read 2026-10-14)
  * adds related origins and hints.
@@ -691,6 +725,15 @@ export interface PasskeyConfig {
    * address. `true` is `{}`: the daily cap of 1000 on a shared limiter.
    */
   signUp?: boolean | PasskeySignUpConfig;
+  /**
+   * The COSE algorithm ids that a passkey may use, in order of preference
+   * (plan 16a): ids of `COSE_ALGORITHMS`, each once. The registration
+   * offers exactly this list. Core refuses a registration or an assertion
+   * with a key outside it, also a stored key from before the list. Absent:
+   * the library default of `webauthn`. A custom `webauthn` seam needs
+   * `credentialAlgorithm` with the list.
+   */
+  algorithms?: readonly number[];
 }
 
 /** The passkey-first sign-up (plan 12i Task 8, ruling 38 M3). */
@@ -724,6 +767,8 @@ export interface ResolvedPasskey {
   extensions: Required<PasskeyExtensions>;
   /** The passkey-first sign-up, or null while it is off. */
   signUp: ResolvedPasskeySignUp | null;
+  /** `passkey.algorithms`, or null: the library default (plan 16a). */
+  algorithms: readonly number[] | null;
 }
 
 /** The resolved `passkey.signUp` (plan 12i Task 8). */
@@ -798,6 +843,24 @@ function passkeyExtensions(input: PasskeyExtensions | undefined): Required<Passk
   if (largeBlob !== false && largeBlob !== "preferred" && largeBlob !== "required")
     throw new ConfigError('passkey.extensions.largeBlob must be "preferred", "required", or false');
   return { prf: flag("prf"), largeBlob, credProps: flag("credProps") };
+}
+
+/** `passkey.algorithms` (plan 16a): ids of `COSE_ALGORITHMS`, each once. Null: the library default. */
+function passkeyAlgorithms(input: unknown): readonly number[] | null {
+  if (input === undefined) return null;
+  if (!Array.isArray(input) || !input.every((id) => Number.isSafeInteger(id)))
+    throw new ConfigError("passkey.algorithms must be a list of COSE algorithm ids");
+  if (input.length === 0) throw new ConfigError("passkey.algorithms must not be empty");
+  const seen = new Set<number>();
+  for (const id of input as number[]) {
+    if (!KNOWN_COSE_ALGORITHMS.has(id))
+      throw new ConfigError(
+        `passkey.algorithms has ${id}; core knows ${[...KNOWN_COSE_ALGORITHMS].join(", ")}`,
+      );
+    if (seen.has(id)) throw new ConfigError(`passkey.algorithms has ${id} twice`);
+    seen.add(id);
+  }
+  return Object.freeze([...seen]);
 }
 
 export interface PasswordConfig {
@@ -1506,6 +1569,8 @@ export interface ResolvedConfig {
     maxPerUser: number;
   };
   magicLink: {
+    /** False with `magicLink: false` (plan 16a). The other fields keep their defaults. */
+    enabled: boolean;
     ttlMinutes: number;
     linkBuilder: (token: string, next: string) => string;
     confirmPage: (input: ConfirmPageInput) => string;
@@ -1526,6 +1591,10 @@ export interface ResolvedConfig {
     devRedirectPattern: RegExp | null;
     signInPage: (input: SignInPageInput) => string;
     confirmPage: (input: HandoffConfirmPageInput) => string;
+    /** Null: no map, so a start with a `client` answers `invalid_body` (plan 16a). */
+    clients: ReadonlyMap<string, readonly string[]> | null;
+    redirects: readonly string[];
+    browserSession: "keep" | "single-use";
   } | null;
   organizations: {
     /** From `ranks`, or the rank of each role of `roles`. */
@@ -1711,6 +1780,11 @@ export function isAppScheme(s: string): boolean {
   return SCHEME_RE.test(s) && s !== "http://" && s !== "https://";
 }
 
+/** A label of `handoff.clients` (plan 16a). The start parameter `client` takes the same rule. */
+export const HANDOFF_CLIENT_RE = /^[a-z0-9-]{1,32}$/;
+/** The most labels of `handoff.clients`, and the most entries of `handoff.redirects`. */
+const HANDOFF_LIST_MAX = 16;
+
 export class ConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -1791,6 +1865,131 @@ function resolveBaseURLs(input: unknown): readonly [string, ...string[]] {
 /** The default magic link: the verify route on `base`. */
 function defaultMagicLink(base: string, basePath: string): (token: string) => string {
   return (token) => `${base}${basePath}/magic-link/verify?token=${encodeURIComponent(token)}`;
+}
+
+/**
+ * `magicLink` (plan 16a). With `false` the other fields keep their defaults:
+ * the password verify link, the address change, the invitation page, and
+ * the handoff start life read them.
+ */
+function resolveMagicLink(
+  input: MagicLinkConfig | false | undefined,
+  baseURL: string,
+  basePath: string,
+): ResolvedConfig["magicLink"] {
+  if (input !== undefined && input !== false && !isPlainObject(input as unknown))
+    throw new ConfigError("magicLink must be an object or false");
+  const set = input === false ? undefined : input;
+  return {
+    enabled: input !== false,
+    ttlMinutes: set?.ttlMinutes ?? 15,
+    linkBuilder: set?.linkBuilder ?? defaultMagicLink(baseURL, basePath),
+    confirmPage: set?.confirmPage ?? defaultConfirmPage,
+  };
+}
+
+type HandoffInput = NonNullable<AuthConfig["handoff"]>;
+type ResolvedHandoff = NonNullable<ResolvedConfig["handoff"]>;
+
+/**
+ * `handoff.redirects`, `handoff.clients`, and `handoff.browserSession` (plan
+ * 16a). The redirects resolve first: a client list may name them.
+ */
+function resolveHandoffClients(
+  h: HandoffInput,
+  trustedOrigins: readonly string[],
+): Pick<ResolvedHandoff, "clients" | "redirects" | "browserSession"> {
+  const redirects = handoffRedirects(h.redirects as unknown, trustedOrigins);
+  const clients = handoffClients(h.clients as unknown, h.schemes, redirects);
+  const browserSession: unknown = h.browserSession === undefined ? "keep" : h.browserSession;
+  if (browserSession !== "keep" && browserSession !== "single-use")
+    throw new ConfigError('handoff.browserSession must be "keep" or "single-use"');
+  return { clients, redirects, browserSession };
+}
+
+/**
+ * Exact https redirects on a trusted origin. An exact entry of the app's own
+ * origin sends the code only to a page that the app owns, so it needs no
+ * loopback rule as `devRedirectPattern` does.
+ */
+function handoffRedirects(input: unknown, trustedOrigins: readonly string[]): readonly string[] {
+  if (input === undefined) return [];
+  if (!Array.isArray(input))
+    throw new ConfigError("handoff.redirects must be a list of https URLs");
+  if (input.length === 0) throw new ConfigError("handoff.redirects must not be empty");
+  if (input.length > HANDOFF_LIST_MAX)
+    throw new ConfigError(`handoff.redirects must hold at most ${HANDOFF_LIST_MAX} entries`);
+  const seen = new Set<string>();
+  for (const entry of input) {
+    let url: URL | null = null;
+    try {
+      url = typeof entry === "string" ? new URL(entry) : null;
+    } catch {
+      url = null;
+    }
+    if (url === null || url.protocol !== "https:")
+      throw new ConfigError(`handoff.redirects entry must be https: ${String(entry)}`);
+    const e = entry as string;
+    // The client refuses a returned URL with a fragment, and core appends the code as the query.
+    if (e.includes("#"))
+      throw new ConfigError(`handoff.redirects entry must have no fragment: ${e}`);
+    if (e.includes("?")) throw new ConfigError(`handoff.redirects entry must have no query: ${e}`);
+    if (url.username !== "" || url.password !== "")
+      throw new ConfigError(`handoff.redirects entry must have no user name or password: ${e}`);
+    // The start compares the redirect as a string, so only the parser's form can match.
+    if (url.href !== e)
+      throw new ConfigError(`handoff.redirects entry must be in normal form: ${url.href}`);
+    // The redeem answers CORS to a trusted origin only (router.ts), so another origin cannot redeem.
+    if (!trustedOrigins.includes(url.origin))
+      throw new ConfigError(`handoff.redirects origin ${url.origin} must be in trustedOrigins`);
+    if (seen.has(e)) throw new ConfigError(`handoff.redirects has ${e} twice`);
+    seen.add(e);
+  }
+  return Object.freeze([...seen]);
+}
+
+/**
+ * The client labels and their redirects. One redirect is in one list only,
+ * so a redirect names one label: a code that goes to the web redirect never
+ * makes a session with the desktop label.
+ */
+function handoffClients(
+  input: unknown,
+  schemes: readonly string[],
+  redirects: readonly string[],
+): ReadonlyMap<string, readonly string[]> | null {
+  if (input === undefined) return null;
+  const entries = isPlainObject(input) ? Object.entries(input) : [];
+  if (entries.length < 1 || entries.length > HANDOFF_LIST_MAX)
+    throw new ConfigError(
+      `handoff.clients must map 1 to ${HANDOFF_LIST_MAX} labels to their redirects`,
+    );
+  const known = new Set([...schemes.map((s) => `${s}auth`), ...redirects]);
+  const owner = new Map<string, string>();
+  const clients = new Map<string, readonly string[]>();
+  for (const [label, list] of entries) {
+    if (!HANDOFF_CLIENT_RE.test(label))
+      throw new ConfigError(
+        `handoff.clients label must match ${HANDOFF_CLIENT_RE.source}: ${label}`,
+      );
+    if (!Array.isArray(list) || list.length === 0)
+      throw new ConfigError(`handoff.clients.${label} must list at least one redirect`);
+    const own = new Set<string>();
+    for (const entry of list) {
+      if (typeof entry !== "string" || !known.has(entry))
+        throw new ConfigError(
+          `handoff.clients.${label} has ${String(entry)}, which is neither <scheme>auth of handoff.schemes nor an entry of handoff.redirects`,
+        );
+      if (own.has(entry)) throw new ConfigError(`handoff.clients.${label} has ${entry} twice`);
+      const other = owner.get(entry);
+      if (other !== undefined)
+        throw new ConfigError(`handoff.clients: ${entry} is in the lists of ${other} and ${label}`);
+      own.add(entry);
+      owner.set(entry, label);
+    }
+    clients.set(label, Object.freeze([...own]));
+  }
+  return clients;
 }
 
 /** The default invitation link: the app's root on `appURL`. */
@@ -1903,6 +2102,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       devRedirectPattern: input.handoff.devRedirectPattern ?? null,
       signInPage: input.handoff.signInPage ?? defaultSignInPage,
       confirmPage: input.handoff.confirmPage ?? defaultHandoffConfirmPage,
+      ...resolveHandoffClients(input.handoff, input.trustedOrigins),
     };
   }
   let organizations: ResolvedConfig["organizations"] = null;
@@ -2017,8 +2217,13 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       },
       extensions: passkeyExtensions(input.passkey.extensions),
       signUp: resolvePasskeySignUp(input.passkey.signUp, input.limiter),
+      algorithms: passkeyAlgorithms(input.passkey.algorithms),
     };
   }
+  const webauthn = input.webauthn ?? createSimpleWebAuthnSeam();
+  // Core reads the key algorithm itself, so the library is never the only guard of the list.
+  if (passkey?.algorithms && typeof webauthn.credentialAlgorithm !== "function")
+    throw new ConfigError("webauthn.credentialAlgorithm is required with passkey.algorithms");
   let password: ResolvedConfig["password"] = null;
   if (input.password) {
     const p = input.password;
@@ -2085,10 +2290,12 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
   const jwtMint = resolveJwtMint(input.jwtMint, baseURL);
   // Before `totp`: with no password, the TOTP setup needs the email code as its proof.
   const emailOtp = resolveEmailOtp(input.emailOtp);
+  const magicLink = resolveMagicLink(input.magicLink, baseURL, basePath);
   // A default audience follows the picked entry, so a session JWT of each entry has its own (plan 12i Task 18).
   const baseDefaults: BaseDefaults = {
     appURL: input.appURL === undefined,
-    linkBuilder: input.magicLink?.linkBuilder === undefined,
+    // With the link off, other flows still build the default link (plan 16a), so it follows the entry.
+    linkBuilder: input.magicLink === false || input.magicLink?.linkBuilder === undefined,
     invitationLink:
       input.appURL === undefined &&
       (input.organizations === false || input.organizations?.invitationLinkBuilder === undefined),
@@ -2098,6 +2305,25 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
     throw new ConfigError("openapi must be true or false");
   const openapi = input.openapi ?? false;
   const observeConfig = resolveObserve(input.observe);
+  const phone = resolvePhone(input.phone, input.limiter);
+  const sso = resolveSso(input.sso, organizations !== null, input.account?.notices === false);
+  const anonymous = resolveAnonymous(input.anonymous, input.limiter);
+  // Core's own sign-in page serves the handoff and the OAuth login step,
+  // unless the app gives handoff.signInPage.
+  const corePageServed =
+    (handoff !== null || (input.oauth !== undefined && input.oauth !== false)) &&
+    input.handoff?.signInPage === undefined;
+  // Until plan 16a the link was always on, so no rule asked for another way in.
+  if (!magicLink.enabled) {
+    // The methods of core's sign-in page other than the link (http/sign-in-page.ts).
+    const onPage = passkey !== null || password !== null || providers.length > 0 || sso !== null;
+    if (!onPage && emailOtp === null && phone === null && anonymous === null)
+      throw new ConfigError("magicLink: false leaves no sign-in method");
+    if (!onPage && corePageServed)
+      throw new ConfigError(
+        "core's sign-in page has no method with magicLink: false; set handoff.signInPage or turn on passkey",
+      );
+  }
   return {
     basePath,
     baseURL,
@@ -2117,11 +2343,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
     clock,
     cookieName,
     session: resolveSessionConfig(input.session),
-    magicLink: {
-      ttlMinutes: input.magicLink?.ttlMinutes ?? 15,
-      linkBuilder: input.magicLink?.linkBuilder ?? defaultMagicLink(baseURL, basePath),
-      confirmPage: input.magicLink?.confirmPage ?? defaultConfirmPage,
-    },
+    magicLink,
     social: {
       providers,
       fetch: fetchFn,
@@ -2130,14 +2352,14 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
     },
     jwt: input.jwt ?? createJoseJwtSeam(fetchFn),
     passkey,
-    webauthn: input.webauthn ?? createSimpleWebAuthnSeam(),
+    webauthn,
     handoff,
     organizations,
     tokens: resolveTokens(input.tokens),
     signUp,
     password,
     emailOtp,
-    phone: resolvePhone(input.phone, input.limiter),
+    phone,
     totp: resolveTotp(
       input.totp,
       { password: password !== null, emailOtp: emailOtp !== null },
@@ -2158,7 +2380,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
     ),
     agents: resolveAgents(input.agents, input.oauth !== undefined && input.oauth !== false),
     operator: resolveOperator(input.operator, organizations?.platformRole ?? null),
-    sso: resolveSso(input.sso, organizations !== null, input.account?.notices === false),
+    sso,
     scim: resolveScim(input.scim, organizations),
     openapi,
     // The operator key resolved above, so `users` is true or absent here.
@@ -2173,19 +2395,12 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
     account: resolveAccount(input.account),
     username: resolveUsername(input.username, organizations?.reservedSlugs ?? null),
     lastMethod: resolveLastMethod(input.lastMethod, cookieName, totpTrustName(input.totp)),
-    anonymous: resolveAnonymous(input.anonymous, input.limiter),
+    anonymous,
     multiSession: resolveMultiSession(input.multiSession, cookieName, [
       totpTrustName(input.totp) ?? "tempo_totp_trust",
       lastMethodName(input.lastMethod),
     ]),
-    captcha: resolveCaptcha(
-      input.captcha,
-      // Core's own sign-in page serves the handoff and the OAuth login step,
-      // unless the app gives handoff.signInPage.
-      (handoff !== null || (input.oauth !== undefined && input.oauth !== false)) &&
-        input.handoff?.signInPage === undefined,
-      password !== null,
-    ),
+    captcha: resolveCaptcha(input.captcha, corePageServed, password !== null, magicLink.enabled),
     observe: observeConfig
       ? createObserver(observeConfig, {
           clock,
@@ -4051,6 +4266,7 @@ function resolveCaptcha(
   input: CaptchaConfig | undefined,
   defaultPageServed: boolean,
   passwordOn: boolean,
+  magicLinkOn: boolean,
 ): ResolvedCaptcha | null {
   if (input === undefined) return null;
   if (!isPlainObject(input as unknown)) throw new ConfigError("captcha must be an object");
@@ -4098,11 +4314,13 @@ function resolveCaptcha(
     );
   // Core's page sends a token only from the widget that `page` describes.
   // With no page, every gated flow on that page answers captcha_required.
-  // The page always has the magic link form, and the password form (sign-in,
-  // sign-up, reset request) only with `password`. It has no email code form.
+  // The page has the magic link form only while the link is on (plan 16a),
+  // and the password form (sign-in, sign-up, reset request) only with
+  // `password`. It has no email code form. A gated link flow with the link
+  // off is accepted: no route serves it, so it has no effect.
   const gated = new Set(flows as CaptchaFlow[]);
   const gatedOnPage =
-    gated.has("magic-link-request") ||
+    (magicLinkOn && gated.has("magic-link-request")) ||
     (passwordOn &&
       (gated.has("password-sign-in") ||
         gated.has("password-sign-up") ||
