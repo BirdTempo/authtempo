@@ -75,7 +75,7 @@ Local workerd is not a deployed Worker. A deployed Worker runs at the edge, near
 
 ## The D1 queries of one session read
 
-A plain `auth.session(request)` on a live session with no sliding refresh due sends these D1 queries. A test pins them (`packages/adapter-d1/test/session-read-budget.test.ts`, measured 2026-12-03 on 18 CPUs at a one-minute load of 13.40).
+A plain `auth.session(request)` on a live session with no sliding refresh due sends these D1 queries. A test pins them (`packages/adapter-d1/test/session-read-budget.test.ts`, measured 2026-12-03 at 12:29 CST on 18 CPUs at a one-minute load of 13.40).
 
 | Case | Queries |
 | --- | --- |

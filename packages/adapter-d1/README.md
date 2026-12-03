@@ -38,7 +38,8 @@ sends 2 D1 queries: the session row and the user row. It sends 1 more when the
 user row changed at or after the session start. It sends 1 more when the
 adapter is built for each request, because the schema version read runs once
 for each new adapter. A test pins these counts
-(`test/session-read-budget.test.ts`, measured 2026-12-03).
+(`test/session-read-budget.test.ts`, measured 2026-12-03 at 12:29 CST on 18
+CPUs, one-minute load 13.40).
 
 Version 2 (plan 6, 2026-10-09) adds `ta_organization`, `ta_member`, and `ta_invitation`. Apply `0002_schema_v2` before you deploy a core at version 2; the adapter refuses a database at version 1.
 
