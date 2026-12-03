@@ -13,6 +13,9 @@ export {
   type CheckReport,
   type CheckResult,
   type CheckStatus,
+  type KeyAgreement,
+  POST_QUANTUM_GROUP,
+  POST_QUANTUM_PROTOCOL,
   runChecks,
 } from "./checks.js";
 export { EDITORS, type EditorId, type EditorSpec, REMOTE_MCP_URL } from "./editors.js";

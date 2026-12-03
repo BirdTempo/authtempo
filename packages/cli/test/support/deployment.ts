@@ -1,7 +1,19 @@
 // A deployment that answers as core does, as a fetch for runChecks (plan 11c).
 // check.test.ts and check-schema.test.ts share it (plan 11c2 Task 7).
 
+import type { KeyAgreement } from "../../src/checks.js";
+
 export const BASE = "https://api.example.com";
+/**
+ * The answer of the TLS probe for a host with the hybrid group. A test with
+ * the real io and a fake fetch gives it, because BASE names no real host.
+ * The real probe gives the same answer for authtempo.com (seen 2026-12-03).
+ */
+export const HYBRID: KeyAgreement = {
+  kind: "negotiated",
+  protocol: "TLSv1.3",
+  group: "X25519MLKEM768",
+};
 export const COOKIE = "__Host-tempo_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=Lax";
 export type Route = (init: RequestInit) => Response;
 

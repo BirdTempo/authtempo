@@ -11,6 +11,7 @@ import type { Command } from "../command.js";
 import { Stop, UsageError } from "../errors.js";
 import { CHECK_HELP } from "../help/check.js";
 import type { CheckJson } from "../json.js";
+import { probeTargetOf } from "../key-agreement.js";
 import { baseOf, basePathOf, timeoutOf } from "../net.js";
 import { describeUrl, printJson } from "../output.js";
 import { readableVersion, readD1Version } from "../schema-version.js";
@@ -227,6 +228,9 @@ export const checkCommand: Command = {
       timeoutMs,
       schemaVersion: SCHEMA_VERSION,
       strict: v.strict === true,
+      // runChecks calls the probe for an https base only. Without the probe,
+      // the key agreement check skips with no_tls_probe and proves nothing.
+      keyAgreement: () => ctx.keyAgreement(probeTargetOf(base, timeoutMs)),
       ...(readSchema ? { readSchema } : {}),
       ...(shape ? { shape } : {}),
     });

@@ -65,7 +65,7 @@ export const CHECK_HELP: HelpText = {
   examples: [
     {
       line: "authtempo check https://api.example.com",
-      says: "Check the routes, the origin rule, the cookie, the key set, the well-known documents, and the health and readiness routes.",
+      says: "Check the key agreement of TLS, the routes, the origin rule, the cookie, the key set, the well-known documents, and the health and readiness routes.",
     },
     {
       line: "authtempo check https://api.example.com --target postgres --url-env DATABASE_URL",
@@ -82,7 +82,10 @@ export const CHECK_HELP: HelpText = {
       flag: "--timeout <seconds>",
       says: "The time limit of each request, from 1 to 120 seconds. The default is 10.",
     },
-    { flag: "--strict", says: "Count each skipped check as a failure, except compat_database." },
+    {
+      flag: "--strict",
+      says: "Count each skipped check as a failure, except compat_database and no_tls.",
+    },
     {
       flag: "--target <d1|postgres|sqlite|mysql>",
       says: "Read the schema version and the table shape from this kind of database. Without it, the two schema checks skip.",

@@ -15,6 +15,8 @@ export {
 export { printPrisma } from "./generate/prisma.js";
 export { printSql } from "./generate/sql.js";
 export type { Io } from "./io.js";
+// The TLS probe of `check`: the MCP server gives it to its own io, behind its network gate.
+export { type ProbeTarget, probeKeyAgreement } from "./key-agreement.js";
 export { COMMANDS, main } from "./main.js";
 export { type Ctx, guarded } from "./output.js";
 export { NAME_ONLY_FLAGS, SECRETISH_FLAG } from "./secrets.js";

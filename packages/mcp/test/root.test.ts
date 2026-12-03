@@ -189,7 +189,7 @@ describe("the root rule", () => {
     expect(() => io.listDir(dist)).toThrow(RootError);
   });
 
-  it("runs no child process and makes no fetch", async () => {
+  it("runs no child process, makes no fetch, and makes no TLS handshake", async () => {
     const f = fixtureRoot();
     fx = f;
     const { io, lines } = confinedIo({ root: f.root, env, allowFetch: false });
@@ -197,6 +197,10 @@ describe("the root rule", () => {
       "this tool runs no child process",
     );
     await expect(io.fetch("https://example.com/", {})).rejects.toThrow(
+      "this tool makes no network call",
+    );
+    // A port that nothing serves: a probe that passed the gate fails with "no answer", not this text.
+    await expect(io.keyAgreement({ host: "127.0.0.1", port: 9, timeoutMs: 1000 })).rejects.toThrow(
       "this tool makes no network call",
     );
     expect(() => io.readStdin()).toThrow("no stdin in the MCP server");

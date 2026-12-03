@@ -501,7 +501,7 @@ export const TOOLS: readonly ToolRow[] = [
       strict: z
         .boolean()
         .default(false)
-        .describe("true: each skip counts as a failure, except compat_database."),
+        .describe("true: each skip counts as a failure, except compat_database and no_tls."),
     }),
     outputKeys: CHECK_KEYS,
   },

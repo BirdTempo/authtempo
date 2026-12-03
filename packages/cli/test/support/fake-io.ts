@@ -1,4 +1,7 @@
+import type { KeyAgreement } from "../../src/checks.js";
 import type { Io, RunResult } from "../../src/io.js";
+import type { ProbeTarget } from "../../src/key-agreement.js";
+import { HYBRID } from "./deployment.js";
 
 export interface FakeIo extends Io {
   readonly stdout: string[];
@@ -7,6 +10,8 @@ export interface FakeIo extends Io {
   /** Each path that readFile read, in order. */
   readonly reads: string[];
   readonly requests: { url: string; method: string; headers: Headers }[];
+  /** Each target of a TLS probe, in order. */
+  readonly probes: ProbeTarget[];
 }
 
 /**
@@ -27,6 +32,11 @@ export function fakeIo(
     /** The line that `prompt` answers. The default is the empty line. */
     typed?: string;
     fetch?: (url: string, init: RequestInit) => Promise<Response>;
+    /**
+     * The answer of the TLS probe. The default is HYBRID of deployment.ts:
+     * the hybrid group with TLS 1.3.
+     */
+    keyAgreement?: (target: ProbeTarget) => Promise<KeyAgreement>;
     run?: (command: string, args: readonly string[], cwd: string) => Promise<RunResult>;
     /** The random bytes of `randomBytes`. The default fills each byte from a counter, so a test can predict it. */
     random?: (n: number) => Uint8Array;
@@ -36,6 +46,7 @@ export function fakeIo(
   const stderr: string[] = [];
   const reads: string[] = [];
   const requests: FakeIo["requests"] = [];
+  const probes: ProbeTarget[] = [];
   const files = new Map(Object.entries(o.files ?? {}));
   return {
     stdout,
@@ -43,6 +54,7 @@ export function fakeIo(
     files,
     reads,
     requests,
+    probes,
     out: (line) => {
       stdout.push(line);
     },
@@ -91,6 +103,11 @@ export function fakeIo(
       requests.push({ url, method: init.method ?? "GET", headers: new Headers(init.headers) });
       if (!o.fetch) throw new TypeError("fetch failed");
       return o.fetch(url, init);
+    },
+    async keyAgreement(target) {
+      probes.push(target);
+      if (o.keyAgreement) return o.keyAgreement(target);
+      return HYBRID;
     },
     async run(command, args, options) {
       if (!o.run) throw new Error(`no child process in this test: ${command}`);

@@ -31,7 +31,7 @@ describe("the live runs (spec 19)", () => {
   it("passes each check against wrangler dev of the example Worker, and skips the schema checks and ready", () => {
     const r = runBin(["check", base()]);
     expect(r.status, `${r.stdout}${r.stderr}`).toBe(0);
-    expect(linesOf(r.stdout).at(-1)).toBe("checks: 9 run, 6 pass, 0 fail, 3 skip");
+    expect(linesOf(r.stdout).at(-1)).toBe("checks: 10 run, 6 pass, 0 fail, 4 skip");
   });
 
   it("exits 1 with --strict, because the schema checks and ready skip", () => {

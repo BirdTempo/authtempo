@@ -4,6 +4,7 @@ description: Check that a deployment answers as core promises, with one anchor a
 type: reference
 sources:
   - packages/cli/README.md "check"
+  - packages/cli/src/key-agreement.ts
   - packages/core/src/http/routes/sessions.ts
   - packages/core/src/http/cookies.ts
 sidebar:
@@ -34,7 +35,7 @@ authtempo check https://api.example.com --target sqlite --file ./auth.db
 | `<base url>` | The origin of the API, with no path. |
 | `--base-path <path>` | The `basePath` of the deployment. The default is `/auth`. |
 | `--timeout <seconds>` | The time limit of each request, from 1 to 120. The default is 10. |
-| `--strict` | Counts each skipped check as a failure, except `compat_database`. |
+| `--strict` | Counts each skipped check as a failure, except `compat_database` and `no_tls`. |
 | `--target postgres`, `--target d1`, `--target sqlite`, `--target mysql` | Read the schema version and the table shape from this kind of database. Without it, the two schema checks skip. |
 | `--url-env <NAME>`, `--url-file <path>` | Postgres and MySQL: the connection string. The default variable is `DATABASE_URL`. SQLite: a libSQL URL. [Secrets](/docs/reference/cli/#secrets) gives the rule. |
 | `--file <path>` | SQLite: the database file. The command opens it read-only and makes no file. |
@@ -49,7 +50,7 @@ authtempo check https://api.example.com --target sqlite --file ./auth.db
 | 1 | A check failed. A person must look. |
 | 2 | A usage error, a host or a database that gives no answer, or a schema version that this CLI cannot read. |
 
-The command runs nine checks. Each check reports `pass`, `fail` with a code, or `skip` with a reason. A skip never counts as a pass. The last line counts the checks, such as `checks: 9 run, 6 pass, 0 fail, 3 skip`.
+The command runs ten checks. Each check reports `pass`, `fail` with a code, or `skip` with a reason. A skip never counts as a pass. The last line counts the checks, such as `checks: 10 run, 7 pass, 0 fail, 3 skip`.
 
 The first read of the key set on a new database writes its first signing key. That is the first-use rule of core.
 
@@ -60,6 +61,30 @@ With `--file`, the command opens a SQLite file read-only. On a file in WAL mode,
 <h3 id="base_not_https"><code>base_not_https</code></h3>
 
 The base URL uses `http` on a host that is not this machine. A browser drops the `Secure` session cookie there. Serve the API on `https`.
+
+## key_agreement
+
+The check makes one TLS handshake with the host of the base URL, with certificate checks. It sends no request. It offers the post-quantum group `X25519MLKEM768` first, and then `X25519`, `prime256v1`, and `secp384r1`, as a browser does. It passes when the host chooses `X25519MLKEM768` with TLS 1.3. [Post-quantum cryptography](/docs/concepts/post-quantum/) tells why the group counts. A host that completes no handshake stops the command with exit 2.
+
+<h3 id="post_quantum_off"><code>post_quantum_off</code></h3>
+
+A skip: the host chooses a classical group, or TLS 1.2. A later quantum computer can open a recorded session of that connection. Turn the group on at the server or the proxy that ends TLS. With `--strict`, this skip is a failure.
+
+<h3 id="no_tls"><code>no_tls</code></h3>
+
+A skip: the base URL uses `http`, so no TLS handshake runs. `--strict` keeps this skip. A host of this machine has no TLS, and another `http` host fails `base_not_https`.
+
+<h3 id="runtime_no_ml_kem"><code>runtime_no_ml_kem</code></h3>
+
+A skip: the Node of the CLI cannot offer `X25519MLKEM768`, so no handshake runs. Its OpenSSL is older than 3.5. Run the command on Node 24 or newer. With `--strict`, this skip is a failure.
+
+<h3 id="group_not_named"><code>group_not_named</code></h3>
+
+A skip: the handshake uses TLS 1.3, but the Node of the CLI does not name its group. The check never guesses a group. Run the command on Node 24 or newer. With `--strict`, this skip is a failure.
+
+<h3 id="no_tls_probe"><code>no_tls_probe</code></h3>
+
+A skip: a program called `runChecks` with no TLS probe, such as a test in workerd. The command `authtempo check` always gives the probe. With `--strict`, this skip is a failure.
 
 ## mount
 
