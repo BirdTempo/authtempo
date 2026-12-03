@@ -147,7 +147,8 @@ describe("jwtMint.alg RS256 (plan 12e, owner decision 1)", () => {
   });
 
   it("refuses an alg outside the four", () => {
-    for (const alg of ["RS512", "PS256", "HS256", "none"]) {
+    const texts = ["RS512", "PS256", "HS256", "none", "constructor", ""];
+    for (const alg of [...texts, 5, {}, ["ML-DSA-44"]]) {
       // `as never`: the type refuses each value; the run-time check is the subject.
       const run = () => makeAuth({ jwtMint: { alg: alg as never } });
       expect(run).toThrow(ConfigError);

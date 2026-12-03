@@ -971,9 +971,28 @@ describe("jwtMint.alg ML-DSA-44 (plan 17a)", () => {
       expect(() => createAuth({ ...base, jwtMint: { alg }, oauth })).not.toThrow();
   });
 
+  it("names oauth first on a runtime without it: the flag alone does not help", async () => {
+    const oauth = { resources: [RESOURCE], registration: { cimd: false } };
+    await withNoSupports(() => refuses({ ...base, jwtMint: ML_DSA, oauth }, NO_OAUTH));
+  });
+
+  it("refuses an oauth that is not an object with the text of oauth, as each other alg does", () => {
+    for (const alg of ["ML-DSA-44", "EdDSA", "ES256", "RS256"] as const)
+      for (const oauth of [null, 0, "", true, []])
+        refuses(
+          { ...base, jwtMint: { alg }, oauth: oauth as never },
+          "oauth must be an object or false",
+        );
+  });
+
   it("ignores the alg with the mint off", async () => {
-    expect(() => createAuth({ ...base, jwtMint: false })).not.toThrow();
-    await withNoSupports(() => expect(() => createAuth({ ...base, jwtMint: false })).not.toThrow());
+    // `false` has no alg: the mint resolves to null, so there is nothing to check.
+    const off = () => {
+      expect(() => createAuth({ ...base, jwtMint: false })).not.toThrow();
+      expect(resolveConfig({ ...base, jwtMint: false }).jwtMint).toBeNull();
+    };
+    off();
+    await withNoSupports(off);
   });
 
   it("refuses oauth at the start, so no code is spent", async () => {

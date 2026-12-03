@@ -2292,7 +2292,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       `cookieName must not be ${SIGN_UP_PROOF_COOKIE}: it is the sign-up proof cookie of core`,
     );
   const oauthOn = input.oauth !== undefined && input.oauth !== false;
-  const jwtMint = resolveJwtMint(input.jwtMint, baseURL, oauthOn);
+  const jwtMint = resolveJwtMint(input.jwtMint, baseURL, input.oauth);
   // Before `totp`: with no password, the TOTP setup needs the email code as its proof.
   const emailOtp = resolveEmailOtp(input.emailOtp);
   const magicLink = resolveMagicLink(input.magicLink, baseURL, basePath);
@@ -3340,11 +3340,14 @@ const JWT_MINT_KEYS: Readonly<Record<keyof JwtMintConfig, true>> = {
   rotateEvery: true,
 };
 
+/** One text for `resolveOAuth` and for the ML-DSA-44 check, which reads `oauth` first. */
+const OAUTH_NOT_OBJECT = "oauth must be an object or false";
+
 /** `jwtMint` (plan 9g). Absent: on, with the defaults. `false`: off. */
 function resolveJwtMint(
   input: JwtMintConfig | false | undefined,
   baseURL: string,
-  oauthOn: boolean,
+  oauth: unknown,
 ): ResolvedJwtMint | null {
   if (input === false) return null;
   const o: JwtMintConfig = input === undefined ? {} : input;
@@ -3358,15 +3361,21 @@ function resolveJwtMint(
   const alg = o.alg ?? "EdDSA";
   if (!JWS_ALGS.includes(alg))
     throw new ConfigError("jwtMint.alg must be EdDSA, ES256, RS256, or ML-DSA-44");
+  // One alg signs the ID token too, and OIDC gives no at_hash rule for ML-DSA. Without this
+  // check, the token route spends the code and then throws (plan 17a, D2). It comes before the
+  // runtime check: no Workers flag helps an app with oauth. Each value that is not off throws
+  // here, so a wrong type of `oauth` cannot pass.
+  if (alg === "ML-DSA-44" && oauth !== undefined && oauth !== false)
+    throw new ConfigError(
+      isPlainObject(oauth)
+        ? "jwtMint.alg ML-DSA-44 does not work with oauth in this version"
+        : OAUTH_NOT_OBJECT,
+    );
   // Without this check, each mint fails, and the first one retires the stored key (plan 17a, D4).
   if (!runtimeHasJwsAlg(alg))
     throw new ConfigError(
       `jwtMint.alg ${alg} needs ${alg} in the Web Crypto of the runtime: Node 24.7 or newer, or the Workers flag webcrypto_modern_algorithms`,
     );
-  // One alg signs the ID token too, and OIDC gives no at_hash rule for ML-DSA. Without this
-  // check, the token route spends the code and then throws (plan 17a, D2).
-  if (alg === "ML-DSA-44" && oauthOn)
-    throw new ConfigError("jwtMint.alg ML-DSA-44 does not work with oauth in this version");
   const audience: unknown =
     o.audience === undefined
       ? [baseURL]
@@ -4009,7 +4018,7 @@ function resolveOAuth(
   agentsOn: boolean,
 ): ResolvedOAuth | null {
   if (input === undefined || input === false) return null;
-  if (!isPlainObject(input as unknown)) throw new ConfigError("oauth must be an object or false");
+  if (!isPlainObject(input as unknown)) throw new ConfigError(OAUTH_NOT_OBJECT);
   for (const [key, value] of Object.entries(input))
     if (value !== undefined && !Object.hasOwn(OAUTH_KEYS, key))
       throw new ConfigError(
