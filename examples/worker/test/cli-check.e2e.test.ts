@@ -40,7 +40,10 @@ it("passes each check against the example Worker on D1, and skips the schema che
         ? `${id} skip no_database`
         : id === "ready"
           ? "ready skip readiness_off"
-          : `${id} pass`,
+          : // workerd has no node:tls probe, so this caller gives none.
+            id === "key_agreement"
+            ? "key_agreement skip no_tls_probe"
+            : `${id} pass`,
     ),
   );
 });

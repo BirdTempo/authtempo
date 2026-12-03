@@ -46,7 +46,7 @@ describe("the check ready (plan 12h Task 9)", () => {
     const r = checkJson(workers.on);
     expect(r.status, r.stderr).toBe(0);
     expect(r.report.checks.at(-1)).toMatchObject({ id: "ready", status: "pass", code: null });
-    expect(r.report.summary).toEqual({ run: 9, pass: 7, fail: 0, skip: 2 });
+    expect(r.report.summary).toEqual({ run: 10, pass: 7, fail: 0, skip: 3 });
   });
 
   it("skips ready with readiness_off", () => {

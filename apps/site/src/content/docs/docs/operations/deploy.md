@@ -78,6 +78,7 @@ Use `GET`: a `HEAD` request to these routes answers 404.
 - The default `clientIp` reads `cf-connecting-ip`. Only Cloudflare sets it, so off Workers a caller can set it.
 - A request with no client IP counts against one shared IP budget.
 - A host with no `clientIp` makes every caller with no client IP one client of 4 MiB in the budget of the large body reads. On Node or Bun, one caller that stalls large posts can hold that share. Then the SAML ACS, the Apple callback, and SCIM answer 503 to every caller with no client IP. The 503 continues while that caller sends 4 MiB each 10 s. The callers with an IP key still read.
+- `authtempo check` reads the key agreement of TLS. A host with a classical group gives the skip `post_quantum_off`. [Post-quantum cryptography](/docs/concepts/post-quantum/) tells why it counts.
 - Keep the API on its own registrable domain. A sibling subdomain cannot set the `__Host-` session cookie, but it can set the trust cookie for the parent domain.
 
 :::caution

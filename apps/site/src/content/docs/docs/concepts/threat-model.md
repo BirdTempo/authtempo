@@ -32,6 +32,7 @@ sources:
 | A hostile page | A page in the person's browser | A request that the person did not mean, or a code sent to another origin. |
 | A reader of a database copy | A copy of the tables | The tokens, the codes, or the secrets in the rows. |
 | A thief of an operator secret | One named operator secret | The users that the scopes of the secret reach. |
+| A recorder of traffic | A copy of the TLS traffic of today, and a quantum computer of a later year | The passwords, the codes, and the tokens of the recorded sessions. |
 | A thief of an operator session | A session of a platform operator | An impersonation, or an act on many users. |
 
 ## The controls
@@ -70,6 +71,8 @@ sources:
 - **A ban at every door.** A ban ends the sessions, challenges, handoff codes, and OAuth refresh tokens and codes in its transaction. A session that the call leaves gets refused at each door until the sweep ends it.
 - **A bounded impersonation.** An impersonation session can never reach a route of `IMPERSONATION_REFUSED`. That list holds each operator route but the stop, the sign-out, and the re-authentication. It holds each change of a way in, each second-factor route, and the handoff start and continue. It also holds the OAuth authorize, sign-in, device approval, grant revoke, and end-session routes. The organization delete and each member write are in it too: the add, the role change, the removal, and the invitation. [The impersonation](/docs/guides/operator-tools/#the-impersonation) lists each part.
 - **An impersonation that the user sees.** The session ends at a fixed time of 5 to 240 minutes, and no refresh moves it. Its session JWT holds `act` with the operator's id. The user's session list marks it, and the user gets a notice mail at each start.
+
+- **A check of the key agreement.** Core does not end TLS, so the host sets the key agreement. `authtempo check` reads the group of the handshake, and `--strict` fails on a classical group. [Post-quantum cryptography](/docs/concepts/post-quantum/) tells the rule.
 
 ## The odds
 
@@ -116,6 +119,7 @@ An email code of 8 digits divides each figure of its row by 100.
 - There is no lockout per account. The limits bound the guesses instead.
 - The sink of an app is app code. It can write what it wants, and core cannot see it. A sink that copies events with `include.ip: "raw"` to a third party sends the addresses there. The app owns its sink and its log inventory (ASVS 5.0.0 16.2.3).
 - An event can drop. A full buffer and a slow sink lose events, and `observe.dropped` counts them. An isolate that stops before a flush loses its buffer with no count. The audit table, not an event, is the record of an operator act.
+- The signatures of the JWTs that core mints are classical. A quantum computer can forge one from the day that it exists. [Post-quantum cryptography](/docs/concepts/post-quantum/) tells the risk.
 
 ## A browser client on another origin
 

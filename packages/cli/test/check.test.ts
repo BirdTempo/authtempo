@@ -8,10 +8,12 @@ import {
   CHECK_IDS,
   type CheckId,
   type CheckReport,
+  type KeyAgreement,
   runChecks,
 } from "../src/checks.js";
 import { CHECK_JSON_KEYS } from "../src/json.js";
 import { main } from "../src/main.js";
+import { HostError } from "../src/net.js";
 import { describeUrl } from "../src/output.js";
 import { adapterD1Dir } from "../src/seams/d1.js";
 import { SCHEMA_VERSION } from "../src/version.js";
@@ -20,6 +22,7 @@ import {
   COOKIE,
   deployment,
   doc,
+  HYBRID,
   healthy,
   KEY,
   keySet,
@@ -95,6 +98,7 @@ describe("authtempo check (spec 19)", () => {
     expect(await main(["check", BASE], io)).toBe(0);
     expect(io.stdout.map((l) => l.split(":")[0])).toEqual([
       "pass  https",
+      "pass  key_agreement",
       "pass  mount",
       "pass  origin_rule",
       "pass  cookie",
@@ -105,7 +109,7 @@ describe("authtempo check (spec 19)", () => {
       "skip  ready readiness_off",
       "checks",
     ]);
-    expect(io.stdout.at(-1)).toBe("checks: 9 run, 6 pass, 0 fail, 3 skip");
+    expect(io.stdout.at(-1)).toBe("checks: 10 run, 7 pass, 0 fail, 3 skip");
     expect(io.stderr[0]).toBe(`reading ${BASE}/auth and ${BASE}/.well-known/`);
   });
 
@@ -120,7 +124,7 @@ describe("authtempo check (spec 19)", () => {
     expect(io.stdout).toHaveLength(1);
     expect(Object.keys(report ?? {}).sort()).toEqual(Object.keys(CHECK_JSON_KEYS).sort());
     expect(report?.checks.map((c) => c.id)).toEqual([...CHECK_IDS]);
-    expect(report?.summary).toEqual({ run: 9, pass: 6, fail: 0, skip: 3 });
+    expect(report?.summary).toEqual({ run: 10, pass: 7, fail: 0, skip: 3 });
   });
 
   it("fails with the named code of each fault, and exits 1", async () => {
@@ -397,7 +401,7 @@ describe("authtempo check (spec 19)", () => {
     ).toBe("pass");
   });
 
-  it("turns each skip into a failure with --strict, except compat_database", async () => {
+  it("turns each skip into a failure with --strict, except compat_database and no_tls", async () => {
     const r = await check(["--strict"]);
     expect(r.code).toBe(1);
     for (const id of ["schema_version", "schema_shape"] as const)
@@ -411,6 +415,8 @@ describe("authtempo check (spec 19)", () => {
         timeoutMs: 1000,
         schemaVersion: 7,
         strict: true,
+        // Without the probe, key_agreement skips with no_tls_probe, and --strict fails it.
+        keyAgreement: async () => HYBRID,
         readSchema: async () => version,
         shape: {
           expected: [],
@@ -428,7 +434,7 @@ describe("authtempo check (spec 19)", () => {
       status: "skip",
       code: "compat_database",
     });
-    expect(compat.summary).toEqual({ run: 9, pass: 8, fail: 0, skip: 1 });
+    expect(compat.summary).toEqual({ run: 10, pass: 9, fail: 0, skip: 1 });
   });
 
   it("stops with exit 2 when the host gives no answer, and reports no check", async () => {
@@ -565,7 +571,7 @@ describe("authtempo check (spec 19)", () => {
       expect((await run(["migrate", "--target", "postgres"])).code).toBe(0);
       const current = await run(["check", BASE, "--target", "postgres"]);
       expect(current.code).toBe(0);
-      expect(current.io.stdout.at(-1)).toBe("checks: 9 run, 8 pass, 0 fail, 1 skip");
+      expect(current.io.stdout.at(-1)).toBe("checks: 10 run, 9 pass, 0 fail, 1 skip");
 
       // Applied migrations with no version row: migrate stops on it, so check stops the same way.
       await db.sql`DELETE FROM ta_meta WHERE key = 'schema_version'`;
@@ -765,7 +771,7 @@ describe("authtempo check (spec 19)", () => {
     };
     const current = d1(String(SCHEMA_VERSION));
     expect(await main(["check", BASE, "--target", "d1"], current)).toBe(0);
-    expect(current.stdout.at(-1)).toBe("checks: 9 run, 8 pass, 0 fail, 1 skip");
+    expect(current.stdout.at(-1)).toBe("checks: 10 run, 9 pass, 0 fail, 1 skip");
     expect(current.stderr).toContain("reading the local D1 database cli-d1");
     expectNoCredential(current);
 
@@ -774,6 +780,121 @@ describe("authtempo check (spec 19)", () => {
     expect(lost.stderr.at(-1)).toBe(
       `stopped: ta_meta has no schema_version, but d1_migrations holds ${own.length} applied migration(s); nothing was written`,
     );
+  });
+
+  describe("key_agreement", () => {
+    /** `authtempo check --json` on a healthy deployment whose TLS probe gives `answer`. */
+    async function probed(answer: KeyAgreement | Error, args: string[] = [], base = BASE) {
+      const io = fakeIo({
+        fetch: deployment(healthy()),
+        keyAgreement: async () => {
+          if (answer instanceof Error) throw answer;
+          return answer;
+        },
+      });
+      const code = await main(["check", base, "--json", ...args], io);
+      const report =
+        io.stdout.length === 1 ? observe(JSON.parse(io.stdout[0] ?? "") as CheckReport) : null;
+      return { code, io, report };
+    }
+    const negotiated = (protocol: string | null, group: string | null): KeyAgreement => ({
+      kind: "negotiated",
+      protocol,
+      group,
+    });
+    /** Each answer of the probe that is no pass, with the skip that it gives. */
+    const NOT_HYBRID: [string, KeyAgreement, string][] = [
+      ["a classical group", negotiated("TLSv1.3", "X25519"), "post_quantum_off"],
+      ["TLS 1.2", negotiated("TLSv1.2", "prime256v1"), "post_quantum_off"],
+      // The hybrid name with TLS 1.2 cannot occur, and the check does not trust the name alone.
+      ["the hybrid name with TLS 1.2", negotiated("TLSv1.2", "X25519MLKEM768"), "post_quantum_off"],
+      ["no protocol name", negotiated(null, "X25519MLKEM768"), "post_quantum_off"],
+      // The draft group of 2023 (0x6399), which Cloudflare lists as obsolete.
+      [
+        "the obsolete draft group",
+        negotiated("TLSv1.3", "X25519Kyber768Draft00"),
+        "post_quantum_off",
+      ],
+      ["a group with no name", negotiated("TLSv1.3", null), "group_not_named"],
+      ["a Node with no ML-KEM", { kind: "no_ml_kem" }, "runtime_no_ml_kem"],
+    ];
+
+    it("passes on the hybrid group with TLS 1.3, after one probe of the host and the port of the base URL", async () => {
+      const r = await probed(HYBRID, ["--timeout", "3"]);
+      expect(r.code).toBe(0);
+      expect(result(r.report, "key_agreement")).toEqual({
+        id: "key_agreement",
+        status: "pass",
+        code: null,
+        detail: "api.example.com negotiates X25519MLKEM768 with TLSv1.3",
+      });
+      expect(r.io.probes).toEqual([{ host: "api.example.com", port: 443, timeoutMs: 3000 }]);
+    });
+
+    it("skips on each answer that is not the hybrid group with TLS 1.3, and exits 0", async () => {
+      for (const [what, answer, code] of NOT_HYBRID) {
+        const r = await probed(answer);
+        expect(r.code, what).toBe(0);
+        expect(result(r.report, "key_agreement"), what).toMatchObject({ status: "skip", code });
+        expect(r.report?.summary, what).toEqual({ run: 10, pass: 6, fail: 0, skip: 4 });
+      }
+    });
+
+    it("names the group of the host in the skip post_quantum_off", async () => {
+      const r = await probed(negotiated("TLSv1.3", "X25519"));
+      expect(result(r.report, "key_agreement")?.detail).toBe(
+        "api.example.com negotiates X25519, not X25519MLKEM768: a later quantum computer opens a recorded session",
+      );
+    });
+
+    it("fails each of these answers with --strict, with the same code", async () => {
+      for (const [what, answer, code] of NOT_HYBRID) {
+        const r = await probed(answer, ["--strict"]);
+        expect(r.code, what).toBe(1);
+        expect(result(r.report, "key_agreement"), what).toMatchObject({ status: "fail", code });
+      }
+    });
+
+    it("skips with no_tls on an http base of this machine, runs no probe, and keeps the skip with --strict", async () => {
+      for (const args of [[], ["--strict"]]) {
+        const r = await probed(new Error("no probe runs for http"), args, "http://127.0.0.1:8787");
+        expect(result(r.report, "key_agreement")).toMatchObject({ status: "skip", code: "no_tls" });
+        expect(r.io.probes).toEqual([]);
+      }
+    });
+
+    it("skips with no_tls_probe when the caller of runChecks gives no probe, and --strict fails it", async () => {
+      const run = (strict: boolean) =>
+        runChecks({
+          base: BASE,
+          basePath: "/auth",
+          fetch: deployment(healthy()),
+          timeoutMs: 1000,
+          schemaVersion: SCHEMA_VERSION,
+          strict,
+        });
+      expect(result(observe(await run(false)), "key_agreement")).toMatchObject({
+        status: "skip",
+        code: "no_tls_probe",
+      });
+      expect(result(await run(true), "key_agreement")).toMatchObject({
+        status: "fail",
+        code: "no_tls_probe",
+      });
+    });
+
+    it("stops with exit 2 before any request when the TLS handshake gets no answer", async () => {
+      const io = fakeIo({
+        fetch: deployment(healthy()),
+        keyAgreement: async () => {
+          throw new HostError("TLS handshake with api.example.com:443: no answer");
+        },
+      });
+      expect(await main(["check", BASE], io)).toBe(2);
+      expect(io.stdout).toEqual([]);
+      expect(io.stderr.at(-1)).toBe("stopped: TLS handshake with api.example.com:443: no answer");
+      expect(io.requests).toEqual([]);
+    });
   });
 
   afterAll(() => {

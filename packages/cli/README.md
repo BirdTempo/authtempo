@@ -150,8 +150,10 @@ else null.
 authtempo check https://api.example.com
 ```
 
-Nine checks, each `pass`, `fail` with a code, or `skip` with a reason:
-`https`, `mount` (`GET <basePath>/session` answers 401 JSON),
+Ten checks, each `pass`, `fail` with a code, or `skip` with a reason:
+`https`, `key_agreement` (one TLS handshake negotiates the post-quantum
+group X25519MLKEM768 with TLS 1.3), `mount` (`GET <basePath>/session`
+answers 401 JSON),
 `origin_rule` (a POST from `https://check.invalid` answers 403), `cookie`
 (the clear cookie of a sign-out is HttpOnly, Secure, and `Path=/`), `jwks`
 (public keys only, EdDSA, ES256, or RS256, `use: "sig"`, a cache header),
@@ -168,11 +170,19 @@ unique index fails, and so does a column of another type or NOT NULL rule.
 A missing plain index, an extra column, and an extra table warn. On a
 database with the Better Auth compatibility tables, it skips with
 `compat_database`. A skip never counts as a pass. `--strict` counts it as
-a failure, except the skip `compat_database`, which no fix clears. The
-command reads public documents only. The first JWKS read of a new database
+a failure, except the skips `compat_database` and `no_tls`, which no fix
+clears. The check `key_agreement` offers X25519MLKEM768 first and three
+classical groups after it, as a browser does, and reads the group of the
+handshake. A host with a classical group skips with `post_quantum_off`,
+so `--strict` is the gate for an operator who promises the group. An
+`http` base skips with `no_tls`. The probe is `src/key-agreement.ts`, on
+`node:tls`: it needs Node 24 or newer, and an older Node skips with
+`runtime_no_ml_kem`. The command reads public documents only. The first
+JWKS read of a new database
 writes its first signing key, which is core's own rule.
 `runChecks` is exported and imports no Node.js module, so a Worker test can
-run it. `src/checks.ts` lists every code in `CHECK_CODES`.
+run it. Such a caller gives no TLS probe, and `key_agreement` skips with
+`no_tls_probe`. `src/checks.ts` lists every code in `CHECK_CODES`.
 
 ## keys rotate
 

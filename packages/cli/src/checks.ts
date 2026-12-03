@@ -10,6 +10,7 @@ import { compareShape, findingText } from "./schema-shape.js";
 
 export const CHECK_IDS = [
   "https",
+  "key_agreement",
   "mount",
   "origin_rule",
   "cookie",
@@ -38,9 +39,41 @@ export interface CheckReport {
   summary: { run: number; pass: number; fail: number; skip: number };
 }
 
+/**
+ * The one post-quantum key agreement that the `key_agreement` check accepts:
+ * the hybrid of X25519 and ML-KEM-768, TLS group 0x11EC. Chrome 131, Firefox
+ * 132, and Safari 26 offer it first, and Cloudflare negotiates it by default
+ * (developers.cloudflare.com/ssl/post-quantum-cryptography, read 2026-12-03).
+ * The obsolete draft group X25519Kyber768Draft00 (0x6399) is no pass. The
+ * probe of src/key-agreement.ts reads this name, so the group that the CLI
+ * offers and the group that the check accepts cannot differ.
+ */
+export const POST_QUANTUM_GROUP = "X25519MLKEM768";
+
+/** The one protocol version that has the group: TLS 1.2 has no hybrid key agreement. */
+export const POST_QUANTUM_PROTOCOL = "TLSv1.3";
+
+/**
+ * The answer of one TLS handshake with the host of the base URL. `group` is
+ * the name of the negotiated key agreement, or null when the runtime does not
+ * name it. `no_ml_kem` means that the runtime of the caller cannot offer
+ * `POST_QUANTUM_GROUP`, so no handshake ran.
+ */
+export type KeyAgreement =
+  | { kind: "negotiated"; protocol: string | null; group: string | null }
+  | { kind: "no_ml_kem" };
+
 /** The codes of each check: a failure, a warning, or a skip reason. The check page has one anchor for each. */
 export const CHECK_CODES = {
   https: { fail: ["base_not_https"], warn: [], skip: [] },
+  // No failure code: a host with a classical key agreement serves core as
+  // before, so the result is the skip post_quantum_off, as readiness_off is.
+  // --strict makes it a failure for an operator who promises the group.
+  key_agreement: {
+    fail: [],
+    warn: [],
+    skip: ["no_tls", "no_tls_probe", "runtime_no_ml_kem", "group_not_named", "post_quantum_off"],
+  },
   mount: { fail: ["mount_missing", "mount_wrong_answer"], warn: [], skip: [] },
   origin_rule: { fail: ["origin_not_enforced"], warn: [], skip: ["no_mount"] },
   cookie: {
@@ -129,9 +162,24 @@ export interface CheckInput {
     /** True when the database holds the compat tables, which have another shape (ruling 11). */
     compat: () => Promise<boolean>;
   };
-  /** Each skip counts as a failure, except compat_database (ruling 12). */
+  /**
+   * One TLS handshake with the host of `base`, as src/key-agreement.ts makes
+   * it. This file imports no Node.js module, so the caller gives the probe.
+   * Absent: the key agreement check skips with `no_tls_probe`. A host that
+   * gives no answer throws a HostError.
+   */
+  keyAgreement?: () => Promise<KeyAgreement>;
+  /** Each skip counts as a failure, except compat_database (ruling 12) and no_tls. */
   strict?: boolean;
 }
+
+/**
+ * The skips that --strict keeps. No operator action clears either one.
+ * compat_database: ruling 12 of plan 11c2. no_tls: a base URL with http is a
+ * host of this machine, which has no TLS, or it already fails base_not_https.
+ * Without no_tls here, --strict fails each run against a local server.
+ */
+const STRICT_KEEPS: ReadonlySet<string> = new Set(["compat_database", "no_tls"]);
 
 /**
  * The cap of one body read. Core answers each check with a few hundred
@@ -216,7 +264,7 @@ function sharedCache(value: string): boolean {
 }
 
 /**
- * Runs the nine checks in the order of CHECK_IDS. A host that gives no HTTP
+ * Runs the ten checks in the order of CHECK_IDS. A host that gives no HTTP
  * answer throws a HostError (exit 2); every answer is a result. The function
  * fails itself when it reports another list than CHECK_IDS, so a check that
  * does not run cannot pass in silence.
@@ -250,6 +298,53 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
       "base_not_https",
       `${base} uses http; the session cookie is Secure, so a browser drops it`,
     );
+
+  // The key agreement of the TLS handshake. A recorded session with a
+  // classical key agreement opens to a later quantum computer, and a sign-in
+  // request holds a password or a code. The probe offers what a browser
+  // offers, so the result is the group that a browser gets.
+  if (host.protocol !== "https:")
+    add("key_agreement", "skip", "no_tls", `${base} uses http, so no TLS handshake runs`);
+  else if (!input.keyAgreement)
+    add("key_agreement", "skip", "no_tls_probe", "the caller of runChecks gave no TLS probe");
+  else {
+    const ka = await input.keyAgreement();
+    if (ka.kind === "no_ml_kem")
+      add(
+        "key_agreement",
+        "skip",
+        "runtime_no_ml_kem",
+        `this Node cannot offer ${POST_QUANTUM_GROUP}: use Node 24 or newer`,
+      );
+    else if (ka.protocol !== POST_QUANTUM_PROTOCOL)
+      add(
+        "key_agreement",
+        "skip",
+        "post_quantum_off",
+        `${host.host} negotiates ${ka.protocol ?? "an unknown protocol"}; ${POST_QUANTUM_GROUP} needs ${POST_QUANTUM_PROTOCOL}`,
+      );
+    else if (ka.group === null)
+      add(
+        "key_agreement",
+        "skip",
+        "group_not_named",
+        "this Node does not name the group of the handshake: use Node 24 or newer",
+      );
+    else if (ka.group !== POST_QUANTUM_GROUP)
+      add(
+        "key_agreement",
+        "skip",
+        "post_quantum_off",
+        `${host.host} negotiates ${ka.group}, not ${POST_QUANTUM_GROUP}: a later quantum computer opens a recorded session`,
+      );
+    else
+      add(
+        "key_agreement",
+        "pass",
+        null,
+        `${host.host} negotiates ${POST_QUANTUM_GROUP} with ${POST_QUANTUM_PROTOCOL}`,
+      );
+  }
 
   const session = await get(`${auth}/session`);
   const sessionType = session.headers.get("content-type") ?? "";
@@ -554,10 +649,11 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
   // Ruling 12 of plan 11c2: --strict keeps the skip compat_database. A compat
   // database is a supported state that the shape compare does not cover, and
   // no operator action clears the skip. A pass would claim a compare that did not run.
+  // STRICT_KEEPS holds the list and the reason of each entry.
   const checks =
     input.strict === true
       ? results.map((r) =>
-          r.status === "skip" && r.code !== "compat_database"
+          r.status === "skip" && !STRICT_KEEPS.has(r.code ?? "")
             ? { ...r, status: "fail" as const }
             : r,
         )

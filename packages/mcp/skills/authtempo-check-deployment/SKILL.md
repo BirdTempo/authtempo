@@ -31,6 +31,7 @@ metadata:
 
 - The answer has `stopped`: the host did not answer, or an input is wrong. [The exit codes](/docs/reference/cli/#the-exit-codes) give each code.
 - The `https` check: [`base_not_https`](/docs/reference/cli/check/#base_not_https).
+- The `key_agreement` check: [`no_tls`](/docs/reference/cli/check/#no_tls), [`no_tls_probe`](/docs/reference/cli/check/#no_tls_probe), [`runtime_no_ml_kem`](/docs/reference/cli/check/#runtime_no_ml_kem), [`group_not_named`](/docs/reference/cli/check/#group_not_named), [`post_quantum_off`](/docs/reference/cli/check/#post_quantum_off).
 - The `mount` check: [`mount_missing`](/docs/reference/cli/check/#mount_missing), [`mount_wrong_answer`](/docs/reference/cli/check/#mount_wrong_answer), [`no_mount`](/docs/reference/cli/check/#no_mount).
 - The `origin_rule` check: [`origin_not_enforced`](/docs/reference/cli/check/#origin_not_enforced).
 - The `cookie` check: [`cookie_missing`](/docs/reference/cli/check/#cookie_missing), [`cookie_not_httponly`](/docs/reference/cli/check/#cookie_not_httponly), [`cookie_not_secure`](/docs/reference/cli/check/#cookie_not_secure), [`cookie_path_not_root`](/docs/reference/cli/check/#cookie_path_not_root), [`cookie_no_samesite`](/docs/reference/cli/check/#cookie_no_samesite), [`cookie_samesite_none`](/docs/reference/cli/check/#cookie_samesite_none).

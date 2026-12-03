@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import type { Io } from "@authtempo/cli/program";
+import { type Io, probeKeyAgreement } from "@authtempo/cli/program";
 
 /** A path that resolves outside the server root. The tool answers it as a tool fault. */
 export class RootError extends Error {
@@ -150,6 +150,13 @@ export function confinedIo(opts: {
     fetch: (url, init) => {
       if (!opts.allowFetch) return Promise.reject(new Error("this tool makes no network call"));
       return fetch(url, init);
+    },
+    // The TLS handshake of `check` is a network call, so it has the gate of
+    // fetch. Without the gate, a tool that makes no network call could open
+    // a connection. The CLI names the host of the base URL only.
+    keyAgreement: (target) => {
+      if (!opts.allowFetch) return Promise.reject(new Error("this tool makes no network call"));
+      return probeKeyAgreement(target);
     },
     run: () => Promise.reject(new Error("this tool runs no child process")),
     confirm: async () => false,

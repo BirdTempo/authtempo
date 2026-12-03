@@ -14,6 +14,8 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { createInterface } from "node:readline/promises";
+import type { KeyAgreement } from "./checks.js";
+import { type ProbeTarget, probeKeyAgreement } from "./key-agreement.js";
 
 /** The answer of a child process. */
 export interface RunResult {
@@ -58,6 +60,8 @@ export interface Io {
   /** The Node version, the platform, and the architecture of the process (plan 11c2): the runtime part of `authtempo info`. */
   readonly runtime: { readonly node: string; readonly platform: string; readonly arch: string };
   fetch(url: string, init: RequestInit): Promise<Response>;
+  /** One TLS handshake with a host, for the `key_agreement` check of `authtempo check`. */
+  keyAgreement(target: ProbeTarget): Promise<KeyAgreement>;
   run(
     command: string,
     args: readonly string[],
@@ -146,6 +150,7 @@ export function nodeIo(): Io {
     randomBytes: (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)),
     runtime: { node: process.version, platform: process.platform, arch: process.arch },
     fetch: (url, init) => fetch(url, init),
+    keyAgreement: (target) => probeKeyAgreement(target),
     run: (command, args, options) =>
       new Promise((done, fail) => {
         // stdin is closed: a child that asks a question reads the end of input.

@@ -126,6 +126,8 @@ const hostileAnswer = (base: string) => ({
   base,
   checks: [
     { id: "https", status: "pass", code: null, docs: null },
+    // The served deployment is an http host of this machine, so no TLS handshake runs.
+    { id: "key_agreement", status: "skip", code: "no_tls", docs: `${PAGE}#no_tls` },
     { id: "mount", status: "pass", code: null, docs: null },
     { id: "origin_rule", status: "pass", code: null, docs: null },
     { id: "cookie", status: "pass", code: null, docs: null },
@@ -146,7 +148,7 @@ const hostileAnswer = (base: string) => ({
     { id: "ready", status: "fail", code: "not_ready", docs: `${PAGE}#not_ready` },
   ],
   warnings: ["cookie_samesite_none"],
-  summary: { run: 9, pass: 4, fail: 3, skip: 2 },
+  summary: { run: 10, pass: 4, fail: 3, skip: 3 },
   exit: 1,
   stopped: null,
 });
@@ -230,8 +232,10 @@ describe("check against the example Worker", () => {
     for (const c of checks) if (c.code !== null) expect(ALL_CHECK_CODES).toContain(c.code);
     // The live run of the CLI: six passes, the two schema checks skip with no database,
     // and ready skips, because the example has no readiness route (plan 12h).
+    // key_agreement skips: wrangler dev serves http on this machine, so no TLS handshake runs.
     expect(checks.map((c) => [c.status, c.code])).toEqual([
       ["pass", null],
+      ["skip", "no_tls"],
       ["pass", null],
       ["pass", null],
       ["pass", null],
@@ -244,7 +248,7 @@ describe("check against the example Worker", () => {
     expect(doc).toMatchObject({
       base,
       warnings: [],
-      summary: { run: 9, pass: 6, fail: 0, skip: 3 },
+      summary: { run: 10, pass: 6, fail: 0, skip: 4 },
       exit: 0,
       stopped: null,
     });
@@ -266,10 +270,13 @@ describe("check against the example Worker", () => {
 });
 
 describe("check", () => {
-  it("names the compat_database exception of --strict in the CLI help and in the tool input", async () => {
+  it("names the two exceptions of --strict in the CLI help and in the tool input", async () => {
     // Ruling 12 of plan 11c2: --strict keeps the skip compat_database, so both texts say so.
+    // It keeps no_tls too: a base on this machine has no TLS, and no fix clears the skip.
     const help = HELP.find((h) => h.command === "check")?.flags.find((f) => f.flag === "--strict");
-    expect(help?.says).toBe("Count each skipped check as a failure, except compat_database.");
+    expect(help?.says).toBe(
+      "Count each skipped check as a failure, except compat_database and no_tls.",
+    );
     const s = await start();
     const tool = (await s.client.listTools()).tools.find((t) => t.name === "check");
     const properties = (tool?.inputSchema.properties ?? {}) as Record<
@@ -278,7 +285,7 @@ describe("check", () => {
     >;
     const strict = properties.strict;
     expect(strict?.description).toBe(
-      "true: each skip counts as a failure, except compat_database.",
+      "true: each skip counts as a failure, except compat_database and no_tls.",
     );
   });
 
@@ -349,6 +356,8 @@ describe("check", () => {
     }[];
     expect(checks.map((c) => [c.id, c.status, c.code])).toEqual([
       ["https", "pass", null],
+      // --strict keeps no_tls: an http host of this machine has no TLS.
+      ["key_agreement", "skip", "no_tls"],
       ["mount", "fail", "mount_missing"],
       ["origin_rule", "fail", "no_mount"],
       ["cookie", "fail", "no_mount"],
@@ -358,10 +367,10 @@ describe("check", () => {
       ["schema_shape", "fail", "no_database"],
       ["ready", "fail", "no_mount"],
     ]);
-    expect(doc).toMatchObject({ summary: { run: 9, pass: 1, fail: 8, skip: 0 }, exit: 1 });
+    expect(doc).toMatchObject({ summary: { run: 10, pass: 1, fail: 8, skip: 1 }, exit: 1 });
 
     const hostileChecks = (hostile.structured?.checks ?? []) as typeof checks;
-    expect(hostileChecks).toHaveLength(9);
+    expect(hostileChecks).toHaveLength(10);
     for (const c of [...checks, ...hostileChecks]) {
       if (c.status === "pass") {
         expect(c.docs, c.id).toBeNull();
