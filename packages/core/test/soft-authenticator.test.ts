@@ -1,6 +1,11 @@
+import { verifyAuthenticationResponse, verifyRegistrationResponse } from "@simplewebauthn/server";
+import { cose, decodeCredentialPublicKey } from "@simplewebauthn/server/helpers";
 import { describe, expect, it } from "vitest";
 import { fromBase64Url, toBase64Url } from "../src/primitives/crypto.js";
-import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
+import {
+  SoftAuthenticator,
+  type SoftAuthenticatorOptions,
+} from "../src/testing/soft-authenticator.js";
 
 const RP = { rpID: "example.com", origin: "https://app.example.com" };
 
@@ -84,6 +89,65 @@ describe("SoftAuthenticator", () => {
     const auth = await SoftAuthenticator.create({ ...RP, backedUp: true });
     const a = await auth.authenticate("Y2hhbGxlbmdl");
     expect(fromBase64Url(a.response.authenticatorData)[32]).toBe(0x1d); // UP UV BE BS
+  });
+});
+
+// Plan 16a T3: the library verifies each key. No supportedAlgorithmIDs list
+// goes to the library, so its default list (EdDSA, ES256, RS256) applies.
+describe("SoftAuthenticator algorithms", () => {
+  async function registerAndSign(
+    algorithm?: SoftAuthenticatorOptions["algorithm"],
+  ): Promise<{ alg: unknown; regVerified: boolean; authVerified: boolean; newCounter: number }> {
+    const auth = await SoftAuthenticator.create(
+      algorithm === undefined ? RP : { ...RP, algorithm },
+    );
+    const regChallenge = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const reg = await verifyRegistrationResponse({
+      response: await auth.register(regChallenge),
+      expectedChallenge: regChallenge,
+      expectedOrigin: RP.origin,
+      expectedRPID: RP.rpID,
+    });
+    const credential = reg.registrationInfo?.credential;
+    if (!credential) throw new Error("no registration info");
+    const alg = decodeCredentialPublicKey(credential.publicKey).get(cose.COSEKEYS.alg);
+    const authChallenge = toBase64Url(crypto.getRandomValues(new Uint8Array(32)));
+    const assertion = await verifyAuthenticationResponse({
+      response: await auth.authenticate(authChallenge),
+      expectedChallenge: authChallenge,
+      expectedOrigin: RP.origin,
+      expectedRPID: RP.rpID,
+      credential,
+    });
+    return {
+      alg,
+      regVerified: reg.verified,
+      authVerified: assertion.verified,
+      newCounter: assertion.authenticationInfo.newCounter,
+    };
+  }
+
+  it("T3-1 and T3-2: an RS256 key registers with alg -257 and signs with counter 1", async () => {
+    const out = await registerAndSign("RS256");
+    expect(out.regVerified).toBe(true);
+    expect(out.alg).toBe(-257);
+    expect(out.authVerified).toBe(true);
+    expect(out.newCounter).toBe(1);
+  });
+
+  it("T3-3: an EdDSA key registers with alg -8 and signs with counter 1", async () => {
+    const out = await registerAndSign("EdDSA");
+    expect(out.regVerified).toBe(true);
+    expect(out.alg).toBe(-8);
+    expect(out.authVerified).toBe(true);
+    expect(out.newCounter).toBe(1);
+  });
+
+  it("T3-4: with no option, the key is ES256 with alg -7", async () => {
+    const out = await registerAndSign();
+    expect(out.regVerified).toBe(true);
+    expect(out.alg).toBe(-7);
+    expect(out.authVerified).toBe(true);
   });
 });
 
