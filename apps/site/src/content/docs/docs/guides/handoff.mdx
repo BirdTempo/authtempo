@@ -90,6 +90,8 @@ Set `handoff.browserSession: "single-use"` when the browser must not keep a sess
 - An older session gets the sign-in page for that handoff. It never gets the confirm page and never mints a code.
 - `api.continueHandoff` checks again in its transaction. For an older session, it answers [`session_not_fresh`](/docs/reference/errors/#session_not_fresh) and spends nothing.
 - The continue ends the browser session in the transaction of the code write. `session.afterEnd` gets the reason `handoff`, and the 302 clears the session cookie.
+- With the OAuth provider on, the end queues a back-channel sign-out message for each OAuth client link of the session, at most 20. The sweep queues the messages of the other links, and it sends each message.
+- On D1 the continue takes 15 queries with no client link. Each link adds 1 query, and the links add 1 more together. So the continue takes 36 queries at most, of the 50 of D1 Free.
 - The redeem reads only the code row and the user row. The new session keeps the sign-in time and the proof of the ended browser session.
 
 What stays:

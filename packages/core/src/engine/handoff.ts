@@ -12,8 +12,8 @@ import { fail, ok, type Result } from "../result.js";
 import type { SessionRow, UserRow, VerificationRow } from "../schema.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { hookGuard } from "./hooks.js";
-import { endSessionById } from "./oauth-outbox.js";
-import { impersonationStops } from "./operator/audit.js";
+import { writeLogoutPage } from "./oauth-outbox.js";
+import { type ImpersonationStops, impersonationStops, writeStopRow } from "./operator/audit.js";
 import { openSession, sessionOpened, sessionsEnded } from "./sessions.js";
 import { ClaimRacedError, undoSessionIfClaimed } from "./users.js";
 
@@ -122,6 +122,50 @@ export function browserCounts(
  * not count (plan 16a). The throw undoes the consume of the start row.
  */
 class BrowserNotFreshError extends Error {}
+
+/**
+ * The most OAuth client links of the browser session whose logouts the
+ * continue writes (plan 16a, ruling T8-R2). It follows `endSessionPage` of
+ * the operator end (ruling 49 of plan 12e): the session ends in its call,
+ * whatever its count of links. The links that do not fit stay with no
+ * session, and the sweep step `sweepLinks` makes their logouts.
+ *
+ * The cost on D1: the continue with no link takes 15 statements, the read
+ * of the links included. Each link adds 1 statement (its outbox row), and
+ * the links add 1 delete together. So K links up to 20 take 15 + K + 1,
+ * and any count takes 36 at most of the 50 of D1 Free, measured in
+ * adapter-d1/test/handoff-end-budget.test.ts. The delete binds at most 20
+ * ids, under the 100 bound parameters of a D1 query.
+ */
+export const HANDOFF_END_LINKS = 20;
+
+/**
+ * Ends the browser session of a single-use continue in the caller's
+ * transaction (plan 16a decision D3e). The outbox rows of at most
+ * `HANDOFF_END_LINKS` client links come first, by link id, as in each end
+ * of a session. Then the session goes by id, with its stop row when it is
+ * an impersonation session. Answers the delete count.
+ */
+async function endBrowserSession(
+  tx: StorageAdapter,
+  session: Pick<SessionRow, "id" | "userId" | "actorId">,
+  now: Date,
+  stops: ImpersonationStops | null,
+): Promise<number> {
+  // The unique index (sessionId, clientId) leads with sessionId, so the read is by index.
+  const links = await tx.findMany(
+    "oauthSessionClient",
+    [{ field: "sessionId", op: "eq", value: session.id }],
+    { sort: { field: "id", dir: "asc" }, limit: HANDOFF_END_LINKS },
+  );
+  await writeLogoutPage(tx, links, now);
+  const n = await tx.delete("session", [
+    { field: "id", op: "eq", value: session.id },
+    { field: "userId", op: "eq", value: session.userId },
+  ]);
+  if (n === 1 && stops) await writeStopRow(tx, stops, session, now);
+  return n;
+}
 
 export function redirectAllowed(config: ResolvedConfig, redirect: string): boolean {
   const h = config.handoff;
@@ -352,7 +396,7 @@ export async function continueHandoff(
       if (n === 0) throw new ClaimRacedError();
       // The end of the single-use session (plan 16a), after the claim check, in the transaction of the code write. A count other than 1 means a claim deleted the row in between: undo the code.
       if (singleUse) {
-        if ((await endSessionById(tx, browser, now, stops)) !== 1) throw new ClaimRacedError();
+        if ((await endBrowserSession(tx, browser, now, stops)) !== 1) throw new ClaimRacedError();
         ended.push(browser);
       }
       // The handoff package matches this string byte for byte; URL serialization would rewrite the redirect. The code is base64url with the hc_ prefix, so it needs no escape.

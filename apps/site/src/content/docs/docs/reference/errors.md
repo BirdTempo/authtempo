@@ -552,7 +552,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="session_not_fresh"><code>session_not_fresh</code> 403</h3>
 
-- **Meaning:** The change needs a session that a sign-in or a re-authentication proved within `session.freshMinutes`.
+- **Meaning:** The change needs a session that a sign-in or a re-authentication proved within `session.freshMinutes`. From `api.continueHandoff` with `handoff.browserSession: "single-use"`, it means that the session signed in before the start of the handoff, with no time window.
 - **Do:** Re-authenticate at `POST /reauth`, then send the change again. The session token stays the same.
 
 | Routes |

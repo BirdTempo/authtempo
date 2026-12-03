@@ -1,12 +1,23 @@
 import { describe, expect, it } from "vitest";
 import type { AuthConfig, MailMessage } from "../src/config.js";
 import { createAuth } from "../src/create-auth.js";
+import { HANDOFF_END_LINKS } from "../src/engine/handoff.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { randomBase64Url, sha256Base64Url } from "../src/primitives/crypto.js";
 import type { SessionRow } from "../src/schema.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import { APP_ORIGIN, BASE_URL, get, post, recordCredential } from "./helpers.js";
+import {
+  authorizeGet,
+  consentPost,
+  pkce,
+  REDIRECT,
+  RESOURCE,
+  requestIdOf,
+  SCOPES,
+  tokenPost,
+} from "./oauth-helpers.js";
 
 // Plan 16a Task 8, decision D3e: `handoff.browserSession: "single-use"`. Only a
 // sign-in made for this handoff counts, and the continue ends the browser session.
@@ -30,7 +41,11 @@ const U: Handoff = { ...C, browserSession: "single-use" };
  * The engine with a clock that moves by hand, the email code, the end hook,
  * and the events. `wrap` gives a view of the store, for the race rows.
  */
-function world(handoff: Handoff = U, wrap?: (s: StorageAdapter) => StorageAdapter) {
+function world(
+  handoff: Handoff = U,
+  wrap?: (s: StorageAdapter) => StorageAdapter,
+  extra: Partial<AuthConfig> = {},
+) {
   let current = new Date("2026-12-03T00:00:00.000Z");
   const clock = {
     now: () => current,
@@ -53,6 +68,7 @@ function world(handoff: Handoff = U, wrap?: (s: StorageAdapter) => StorageAdapte
     handoff,
     observe: { sink: { write: (batch) => void events.push(...batch) } },
     hooks: { session: { afterEnd: ({ session, reason }) => void ends.push({ session, reason }) } },
+    ...extra,
   });
   return { auth, storage, clock, mail, events, ends };
 }
@@ -264,7 +280,8 @@ describe("handoff.browserSession single-use: the continue ends the browser sessi
     const first = await handOff(w, 1000);
     expect(first.cont.status).toBe(302);
     expect(await codeRows(w)).toHaveLength(1);
-    w.clock.advance(1000);
+    // No clock move (ruling T8-R1): the second start has the time of the sign-in, so the time
+    // check passes, and only the deleted session row stops the replay.
     const second = await start(w);
     await expectSignInPage(await continuePost(w, second.h, first.cookie), second.h);
     expect(await codeRows(w)).toHaveLength(1);
@@ -351,4 +368,101 @@ describe("handoff.browserSession single-use: a claim race", () => {
       expect(w.ends).toEqual([]);
       expect(await sessionEnds(w)).toEqual([]);
     });
+});
+
+const HOUR_MS = 60 * 60 * 1000;
+
+const linksOf = (w: World, sessionId: string) =>
+  w.storage.findMany("oauthSessionClient", [{ field: "sessionId", op: "eq", value: sessionId }]);
+
+/**
+ * A client of the register route with a back-channel URI, and an ID token of it in the session
+ * of `cookie`: the token step links the session to the client. Answers the client id.
+ */
+async function linkClient(w: World, cookie: string, i: number): Promise<string> {
+  const reg = await w.auth.handle(
+    post("/auth/oauth/register", {
+      redirect_uris: [REDIRECT],
+      backchannel_logout_uri: `https://client.example.com/bc/${i}`,
+    }),
+  );
+  expect(reg.status).toBe(201);
+  const clientId = ((await reg.json()) as { client_id: string }).client_id;
+  const p = await pkce();
+  const ask = { clientId, challenge: p.challenge, scope: "openid mcp:read", nonce: "n-1" };
+  const page = await w.auth.handle(authorizeGet(ask, cookie));
+  const done =
+    page.status === 200
+      ? await w.auth.handle(
+          consentPost(
+            { request_id: requestIdOf(await page.text()), decision: "allow" },
+            { cookie },
+          ),
+        )
+      : page;
+  const code = new URL(done.headers.get("location") ?? "").searchParams.get("code") ?? "";
+  const token = await w.auth.handle(
+    tokenPost({
+      grant_type: "authorization_code",
+      code: recordCredential(code),
+      code_verifier: p.verifier,
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      resource: RESOURCE,
+    }),
+  );
+  expect(token.status).toBe(200);
+  return clientId;
+}
+
+describe("handoff.browserSession single-use: the client links of the ended session (ruling T8-R2)", () => {
+  it("T8-13 links: the continue writes the logouts of at most 20 links, and the sweep makes the rest", async () => {
+    const posts: string[] = [];
+    const w = world(U, undefined, {
+      // The register route has a limit: the links, not the limit, are under test.
+      limiter: { allow: async () => true },
+      oauth: {
+        resources: [RESOURCE],
+        scopes: SCOPES,
+        registration: { cimd: false, dynamic: true },
+        fetch: (async (url: string | URL | Request) => {
+          posts.push(String(url));
+          return new Response(null, { status: 200 });
+        }) as typeof fetch,
+      },
+    });
+    expect(HANDOFF_END_LINKS).toBe(20);
+    const s = await start(w);
+    const cookie = await signIn(w);
+    const browser = await browserRow(w);
+    const clients: string[] = [];
+    for (let i = 0; i <= HANDOFF_END_LINKS; i++) clients.push(await linkClient(w, cookie, i));
+    expect(await linksOf(w, browser.id)).toHaveLength(HANDOFF_END_LINKS + 1);
+
+    const cont = await continuePost(w, s.h, cookie);
+    expect(cont.status).toBe(302);
+    expect(codeOf(cont.headers.get("location") ?? "")).not.toBe("");
+    expect(await sessionById(w, browser.id)).toBeNull();
+    // The bound: 20 outbox rows, by link id. The last link stays with no session.
+    const outbox = await w.storage.findMany("oauthLogout", []);
+    expect(outbox).toHaveLength(HANDOFF_END_LINKS);
+    const left = await linksOf(w, browser.id);
+    expect(left).toHaveLength(1);
+    expect(new Set([...outbox.map((r) => r.clientId), ...left.map((l) => l.clientId)])).toEqual(
+      new Set(clients),
+    );
+    expect(posts).toEqual([]);
+
+    // The sweep makes the logout of the link that stays (`sweepLinks`) and delivers each row.
+    for (let i = 0; i < 10; i++) {
+      w.clock.advance(HOUR_MS);
+      await w.auth.api.sweepExpired();
+      const links = await w.storage.findMany("oauthSessionClient", []);
+      if (links.length + (await w.storage.findMany("oauthLogout", [])).length === 0) break;
+    }
+    expect(await linksOf(w, browser.id)).toHaveLength(0);
+    expect(posts.sort()).toEqual(
+      clients.map((_, i) => `https://client.example.com/bc/${i}`).sort(),
+    );
+  });
 });
