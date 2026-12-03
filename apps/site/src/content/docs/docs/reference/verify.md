@@ -121,8 +121,11 @@ An `oauth` caller has `agent`: `{ grantId, purpose }` for a token of an agent gr
 - The key set lives for the `max-age` of its answer: at least `KEY_SET_MIN_SECONDS` (60), at most `KEY_SET_MAX_SECONDS` (3600). With no `max-age`, it lives `KEY_SET_DEFAULT_SECONDS` (300).
 - An unknown `kid` reads the key set again at most once per `UNKNOWN_KID_EVERY_MS` (30 seconds).
 - After a failed read, the verifier answers the same failure for `FAILED_READ_PAUSE_MS` (5 seconds) with no read.
-- A body over `KEY_SET_MAX_BYTES` (64 KiB) gives `unexpected`. A set of more than `KEY_SET_MAX_KEYS` keys gives `unexpected` too.
+- A body over `KEY_SET_MAX_BYTES` (262,144 bytes) gives `unexpected`. A set of more than `KEY_SET_MAX_KEYS` keys gives `unexpected` too.
 - `KEY_SET_MAX_KEYS` is `JWKS_RETIRED_MAX` plus 1: the signing key and the retired keys that core can list.
+- The largest set of core has 101 keys. With ML-DSA-44 keys, it has 185,648 bytes. With the others: EdDSA 14,251, ES256 18,998, and RS256 43,945 bytes. All were measured on 2026-12-04 with Node 26.10.0.
+- A verifier of 0.4.0 or older reads at most 65,536 bytes. [Older verifiers and many keys](/docs/operations/key-rotation/#older-verifiers-and-many-keys) tells what then fails.
+- The verifier checks EdDSA, ES256, RS256, and ML-DSA-44 tokens. On a runtime with no ML-DSA-44, an ML-DSA-44 token answers `null`. Tokens of the other algs still verify.
 - Core keeps a retired key in its set for 24 hours. A token of a rotated key verifies until its `exp`.
 - The check runs on Web Crypto with the code of `@authtempo/core/credentials`, the same code as core.
 

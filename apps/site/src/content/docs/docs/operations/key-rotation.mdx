@@ -41,6 +41,29 @@ The test below rotates the key and checks the key set.
 
 <Code code={test} lang="ts" title="The test of this guide" />
 
+## Switch to ML-DSA-44
+
+`ML-DSA-44` is the post-quantum value of `jwtMint.alg`. [JWT minting](/docs/reference/config/#jwt-minting) gives its rules. Do these three steps in this order.
+
+1. Update `@authtempo/verify` on each server that checks the tokens.
+   - If you skip this step, an older verifier drops the new key and refuses each new token. This is true for 0.4.0 and older.
+   - Each of these servers needs ML-DSA-44 in its runtime too. Without it, the updated verifier also refuses each new token. [Runtimes](/docs/reference/runtimes/#the-workers-flags) gives the versions and the flag.
+   - Does a server check the tokens with another library? Test that it accepts ML-DSA-44 before you go on.
+2. Update core on each instance of the API. Then set `jwtMint.alg` to `"ML-DSA-44"`, and deploy.
+   - Core of 0.4.0 or older does not start with this value.
+   - The first signature or key set read after the deploy retires the old key and makes the new one.
+   - Finish the deploy fast. While instances with the old and the new value run together, they retire each other's key at each mint.
+3. Wait 24 hours from that first signature or key set read. This is `RETIRED_KEY_MS` in core.
+   - Until then, the old classical key still verifies. So a token that someone forged with it still passes.
+   - After the wait, core no longer lists or accepts the old key. A verifier can keep it until it reads the key set again: 5 minutes with the `max-age` of core.
+
+### Older verifiers and many keys
+
+- One ML-DSA-44 key has 1,837 bytes in the key set, and 101 keys have 185,648 bytes. Both were measured on 2026-12-04 with Node 26.10.0.
+- A verifier of 0.4.0 or older reads at most 65,536 bytes of a key set. That is 35 ML-DSA-44 keys (64,340 bytes). With 36 keys, the set has 66,178 bytes.
+- Above that limit, the older verifier cannot read the key set. Each JWT check then answers the failure `unexpected`, for `EdDSA` tokens too. A key set that it read before still works until its `max-age` ends.
+- The set shrinks when retired keys are 24 hours old. An updated verifier reads the largest set of core.
+
 ## How it behaves
 
 - A rotation retires the signing key and writes a new one. The retired key verifies for 24 hours and signs nothing.

@@ -60,13 +60,14 @@ With `--strict`, that skip is a failure, and the command exits 1. Run it after e
 
 ## The signatures
 
-- **The JWTs of core.** `jwtMint.alg` takes `EdDSA`, `ES256`, or `RS256`. Each one is classical, and this version of core has no post-quantum signature for a JWT.
+- **The JWTs of core.** `jwtMint.alg` takes `EdDSA`, `ES256`, `RS256`, or `ML-DSA-44`. The default stays `EdDSA`. The first three are classical, and `ML-DSA-44` is post-quantum. `ML-DSA-44` does not work with `oauth`: `createAuth` throws. [Switch to ML-DSA-44](/docs/operations/key-rotation/#switch-to-ml-dsa-44) gives the steps.
 - **The passkeys.** `passkey.algorithms` takes `-48`, the id of ML-DSA-44, when the Web Crypto of the runtime has that algorithm. [Configuration](/docs/reference/config/) gives the rule.
 - **The certificate of the host.** It has a classical signature. The check does not read it.
 
 ## What stays open
 
-- A forged JWT is possible from the day that a quantum computer exists. A recorded JWT gives the attacker no key before that day.
+- With a classical `jwtMint.alg`, a forged JWT is possible from the day that a quantum computer exists. A recorded JWT gives the attacker no key before that day. An app with `oauth` cannot set `ML-DSA-44`, so this point stays open for it.
+- With `ML-DSA-44`, a JWT has one signature and no classical one beside it. A defect in ML-DSA has no second signature behind it.
 - No check of authtempo reads the connection to a provider or to the database.
 - The check reads one handshake from one machine. A host that serves another group to another region passes the check.
 

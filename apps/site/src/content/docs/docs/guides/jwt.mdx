@@ -39,7 +39,8 @@ import test from "../../../../../samples/guides/jwt.test.ts?raw";
 ## How it behaves
 
 - The claims are `iss` (`baseURL` plus `basePath`), `sub`, `aud`, `iat`, `exp`, `sid`, `email`, `email_verified`, `name`, and `org`.
-- The key is EdDSA (Ed25519) by default, ES256, or RS256 (`jwtMint.alg`). Core writes the first key at the first use and seals its private half under `secret`.
+- The key is EdDSA (Ed25519) by default, ES256, RS256, or ML-DSA-44 (`jwtMint.alg`). Core writes the first key at the first use and seals its private half under `secret`.
+- ML-DSA-44 is a post-quantum signature. It does not work with `oauth`, and the other server must accept it. Read [Switch to ML-DSA-44](/docs/operations/key-rotation/#switch-to-ml-dsa-44) before you set it.
 - `api.jwt.rotate()` makes a new signing key. The old key verifies for 24 hours and signs nothing.
 - `GET /auth/jwks` answers the public keys with `cache-control: public, max-age=300`.
 - The same key signs OAuth access tokens, with `typ: "at+jwt"`. A server that skips the `typ` check can take one kind for the other.

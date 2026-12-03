@@ -98,18 +98,24 @@ reads the key set and sends each bearer over plain HTTP. Core accepts an
 - After a failed read of the key set, the verifier answers the same failure
   for 5 s with no read. An outage then costs one read per 5 s, not one read
   per request.
-- A key set body over 64 KiB gives `unexpected`. A set of more keys than
-  core can list gives `unexpected` too. Core lists the signing key and at
-  most `JWKS_RETIRED_MAX` retired keys: 101 keys today. Under RS256 that set
-  is 43,945 bytes (measured 2026-10-19), and the cap is about 1.49 times it.
+- A key set body over 262,144 bytes gives `unexpected`. A set of more keys
+  than core can list gives `unexpected` too. Core lists the signing key and
+  at most `JWKS_RETIRED_MAX` retired keys: 101 keys today. With ML-DSA-44
+  that set is 185,648 bytes (measured 2026-12-04, Node 26.10.0), and the cap
+  is about 1.41 times it. Version 0.4.0 and older read 65,536 bytes: 35
+  ML-DSA-44 keys.
 - The verifier checks each key of the set when it reads the set, with
   `isPublicJwk` of `@authtempo/core/credentials`. `kty`, `crv`, and `alg`
   must be OKP, Ed25519, and EdDSA; EC, P-256, and ES256; or RSA and RS256.
+  Or `kty` and `alg` must be AKP and ML-DSA-44, with a `pub` of 1312 bytes.
   An RSA modulus must hold at least 2048 bits. A key with a private member
-  (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, or `k`) fails. A key may leave
+  (`d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`, or `priv`) fails. A key may leave
   out `use`; when it has one, the value must be `sig`. A key may leave out
   `key_ops`; when it has one, the list must hold `verify`. The verifier drops
   a key that fails, so a token that the key signed answers null.
+- An ML-DSA-44 token needs ML-DSA-44 in the Web Crypto of the runtime: Node
+  24.7 or newer, or the Workers flag `webcrypto_modern_algorithms`. Without
+  it, such a token answers null, and tokens of the other algs still verify.
 - Core keeps a retired key in the set for 24 hours, so a token that core
   signed before a rotation verifies until its `exp`.
 - A session JWT stays a bearer after a sign-out. With `checkSessionEnd: true`
