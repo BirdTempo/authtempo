@@ -563,7 +563,7 @@ describe("appURL, cookie, handoff config", () => {
     expect(() => resolveConfig({ ...base, handoff: { schemes: ["consumera"] } })).toThrow(
       /handoff.schemes/,
     );
-    expect(() => resolveConfig({ ...base, handoff: { schemes: ["Notes Mine://"] } })).toThrow(
+    expect(() => resolveConfig({ ...base, handoff: { schemes: ["Example App://"] } })).toThrow(
       /handoff.schemes/,
     );
   });

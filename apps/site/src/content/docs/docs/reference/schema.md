@@ -321,8 +321,8 @@ Code of core reads the time of an id, or relies on the order of ids. A different
 
 - `familyStart` reads the time of a family id to find the start of an OAuth grant.
 - A grant id of an agent is `ag_` and a ULID. Its time reads as the time of the grant.
-- The list of sessions of a user is newest first by id.
-- The operator list of users is in order of id, which is about the order of creation.
+- The list of sessions of a user is sorted by `id` descending, so a core id gives the newest session first. `listSessions` in `engine/session-list.ts` sets the sort.
+- The operator list of users is sorted by `id` ascending, which is about the order of creation. `listUsers` in `engine/operator/users.ts` sets the sort. The prefix search of that list sorts by `email`, then by `id`.
 - The audit rows use `newMonotonicId`, which keeps each id after the one before it in one isolate.
 
 ## Next

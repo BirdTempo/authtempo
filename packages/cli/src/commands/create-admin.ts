@@ -16,7 +16,7 @@ const OPTIONS = {
 
 /** The last stderr line of a run: the new operator has no power yet (spec 26 item 11). */
 export const CREATE_ADMIN_NEXT =
-  "Next: sign in with a mailed link or code at this address, then turn a second factor on. Until then the account has no operator power.";
+  "Next: prove the mailbox at this address, then turn a second factor on. Until then the account has no operator power.";
 
 /** The answer of the create-admin route, or null when the body is not one. */
 function createAnswer(body: unknown): { userId: string; created: boolean; auditId: string } | null {

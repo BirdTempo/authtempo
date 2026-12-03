@@ -224,8 +224,10 @@ id.
 
 Core has no option for an id generator. Code of core reads the time of an id
 (`familyStart` of the OAuth family, and the ids of agent grants). Code also
-relies on the order of ids: the session list is newest first by id, and the
-operator user list is in order of id. Audit rows use `newMonotonicId`. An id
+relies on the order of ids. `listSessions` sorts the session list by `id`
+descending (`engine/session-list.ts`). `listUsers` sorts the operator user list
+by `id` ascending (`engine/operator/users.ts`). The prefix search of that list
+sorts by `email`, then by `id`. Audit rows use `newMonotonicId`. An id
 that the app or an import sets keeps its own form.
 
 ## Entries for SDKs

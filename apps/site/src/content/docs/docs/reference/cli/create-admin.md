@@ -54,10 +54,10 @@ In one transaction, the route makes the platform organization when it is absent,
 On a success, stdout holds the user id. stderr then prints:
 
 ```text
-Next: sign in with a mailed link or code at this address, then turn a second factor on. Until then the account has no operator power.
+Next: prove the mailbox at this address, then turn a second factor on. Until then the account has no operator power.
 ```
 
-The operator user guard needs a verified address, a second factor, and a fresh session. So the new operator has no power before the first sign-in by a mailed link or code, and a second factor.
+The operator user guard needs a verified address, a second factor, and a fresh session. So the new operator has no power before the first sign-in by a proof of the mailbox, and a second factor. The proof is a magic link, an email code, or a password reset, the one that the config serves. With `magicLink: false`, no email code, and no `password`, no proof is left.
 
 ## The JSON
 

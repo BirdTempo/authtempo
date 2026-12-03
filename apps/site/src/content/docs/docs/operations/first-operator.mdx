@@ -40,7 +40,9 @@ Do the steps in this order. Each step names what breaks when you skip it.
    - In a new deployment it makes the platform organization with this person as `owner` and the platform role.
    - It makes the user when no user has the address, with no password and an unverified address.
    - Without `--yes`, a run with no terminal stops and changes nothing.
-7. Ask the person to sign in with a magic link to the address. An email code works too, when it is on.
+7. Ask the person to prove the mailbox, with the proof that your config serves. Use a magic link, an email code, or a password reset.
+   - A magic link needs `magicLink` on, and an email code needs `emailOtp`. A password reset needs `password`. A sign-in by a social provider that gives a verified address works too.
+   - With `magicLink: false`, with `emailOtp` off, and with no `password` and no provider, no proof is left. The address stays unverified, and the guard answers `operator_required`. Turn one of them on before this step.
    - The proof of the mailbox verifies the address. Without it, the guard answers `operator_required`.
    - The proof claims the address. A stranger who signed up at it first loses each credential.
    - Sign in after `create-admin`. A session from before the grant holds no operator power.
