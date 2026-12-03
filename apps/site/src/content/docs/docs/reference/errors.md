@@ -173,7 +173,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 <h3 id="email_taken_unverified"><code>email_taken_unverified</code> 409</h3>
 
 - **Meaning:** An unverified account holds the address, and this flow did not prove it.
-- **Do:** Offer a magic link or an email code. Either proves the address and claims the account.
+- **Do:** Offer a magic link, an email code, or a password reset, as the config turns them on. Each proves the address.
 
 | Routes |
 | --- |
