@@ -15,6 +15,7 @@
   },
   "devDependencies": {
     "@authtempo/client": "workspace:*",
+    "@authtempo/handoff": "workspace:*",
     "@cloudflare/vitest-plugin": "1.4.0",
     "@cloudflare/workers-types": "5.20261007.1",
     "typescript": "7.0.2",
