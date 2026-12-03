@@ -87,7 +87,7 @@ Warning: a server-rendered app must not use an https redirect. Its server sees t
 - [`invalid_token`](/docs/reference/errors/#invalid_token): the code is spent or unknown, or the verifier does not match.
 - [`token_expired`](/docs/reference/errors/#token_expired): the code is older than two minutes.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): too many starts or redeems from the IP.
-- `redirect_mismatch` and `cancelled` come from the handoff package, not from the server. The [handoff reference](/docs/reference/handoff/) lists them.
+- `redirect_mismatch`, `state_mismatch`, and `cancelled` come from the handoff package, not from the server. The [handoff reference](/docs/reference/handoff/) lists them.
 
 ## Next
 

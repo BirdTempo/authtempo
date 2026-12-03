@@ -49,6 +49,14 @@ export interface Handoff {
   startUrl(challenge: string, state?: string): string;
 }
 
+/**
+ * The label pattern of core's `HANDOFF_CLIENT_RE`. A copy, so that a native
+ * bundle does not load core at run time. A test of this package compares it
+ * with core's pattern, so the two cannot drift in silence. Not an export of
+ * the package entry.
+ */
+export const HANDOFF_CLIENT_PATTERN = /^[a-z0-9-]{1,32}$/;
+
 function encode(s: string): string {
   return encodeURIComponent(s);
 }
@@ -78,6 +86,12 @@ function returnedStates(redirect: string, url: string): string[] {
  * on the configured redirect, or no redeem happens.
  */
 export function createHandoff(options: HandoffOptions): Handoff {
+  // Core refuses such a start with invalid_body on the browser page, and the app would see only cancelled.
+  if (options.client !== undefined && !HANDOFF_CLIENT_PATTERN.test(options.client)) {
+    throw new Error(
+      `authtempo handoff: the option client must match ${HANDOFF_CLIENT_PATTERN.source}, the label pattern of handoff.clients; got ${JSON.stringify(options.client)}`,
+    );
+  }
   const basePath = options.basePath ?? "/auth";
   const c = options.crypto ?? webCrypto();
   // A trailing slash on baseURL would build `//auth/handoff/start`, which the router answers with 404.

@@ -60,7 +60,7 @@ const result = await handoff.signIn();
 | `baseURL` | The API origin. One trailing `/` is removed. |
 | `basePath` | The mount path of the auth routes. Default `/auth`. |
 | `redirect` | `<scheme>auth`, where `<scheme>` is an entry of the API's `handoff.schemes` with its `://`. For `schemes: ["consumera://"]` the redirect is `consumera://auth`. Or a development URL that `devRedirectPattern` admits. A redirect that contains `#` is refused. |
-| `client` | The label of the API's `handoff.clients` whose list holds `redirect`. Required when the API sets `handoff.clients`. Default: no label. |
+| `client` | The label of the API's `handoff.clients` whose list holds `redirect`. Required when the API sets `handoff.clients`. Default: no label. A label that does not match `^[a-z0-9-]{1,32}$`, an empty one included, throws at construction. |
 | `opener` | The browser side. See the next section. |
 | `fetch` | The fetch to use. Default `globalThis.fetch`. |
 | `crypto` | The crypto seam. Default Web Crypto. Hermes needs `expoCrypto`. |

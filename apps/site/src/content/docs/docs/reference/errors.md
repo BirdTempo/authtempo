@@ -1102,7 +1102,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 - The router answers 500 `{ "error": "internal" }` for an error that no handler caught. It writes the log line `authtempo: unhandled error <method> <path> <error name>`.
 - The client package adds `network`, `unexpected`, and `cancelled`. [The client package](/docs/reference/client/) tells when each appears.
-- The handoff package adds `redirect_mismatch`. [The handoff package](/docs/reference/handoff/) tells when it appears.
+- The handoff package adds `redirect_mismatch` and `state_mismatch`. [The handoff package](/docs/reference/handoff/) tells when each appears.
 
 ## Next
 

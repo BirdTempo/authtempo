@@ -1,5 +1,6 @@
+import { HANDOFF_CLIENT_RE } from "@authtempo/core";
 import { describe, expect, it } from "vitest";
-import { createHandoff } from "../src/handoff.js";
+import { createHandoff, HANDOFF_CLIENT_PATTERN } from "../src/handoff.js";
 import { BASE_URL, countingFetch, makeServer, scriptedOpener } from "./harness.js";
 
 const REDIRECT = "consumera://auth";
@@ -204,6 +205,15 @@ function values(url: string, name: string): string[] {
     .map((p) => p.slice(name.length + 1));
 }
 
+/** `s` with its first letter in the other case. It throws when `s` has no letter, so a row cannot pass `s` unchanged. */
+function flipFirstLetter(s: string): string {
+  const i = s.search(/[A-Za-z]/);
+  if (i < 0) throw new Error(`no letter in the state ${s}`);
+  const c = s.charAt(i);
+  const flipped = c === c.toUpperCase() ? c.toLowerCase() : c.toUpperCase();
+  return `${s.slice(0, i)}${flipped}${s.slice(i + 1)}`;
+}
+
 describe("createHandoff: the state and the client label (plan 16a)", () => {
   it("T9-1 sends one client and one state to core's start route, and the session gets the label", async () => {
     const server = makeServer({ clients: { electron: [REDIRECT] } });
@@ -239,6 +249,10 @@ describe("createHandoff: the state and the client label (plan 16a)", () => {
       (l) => `${l}&st%61te=${other}`,
       (l, s) => l.replace(`state=${s}`, `state=${other}&state=${s}`),
       (l, s) => l.replace(`state=${s}`, `state=${s.slice(0, -1)}${s.endsWith("A") ? "B" : "A"}`),
+      // A suffix: a prefix compare would pass it.
+      (l, s) => l.replace(`state=${s}`, `state=${s}x`),
+      // The first letter in the other case: a compare that ignores case would pass it.
+      (l, s) => l.replace(`state=${s}`, `state=${flipFirstLetter(s)}`),
     ];
     for (const change of changes) {
       // A server for each row: the magic link limit of one address allows a few sends only.
@@ -261,6 +275,31 @@ describe("createHandoff: the state and the client label (plan 16a)", () => {
       expect(await handoff.signIn()).toEqual({ ok: false, code: "state_mismatch", status: 0 });
       expect(redeems).toEqual([]);
     }
+  });
+
+  it("T9-2 answers state_mismatch for the full returned URL of an earlier signIn(), with no redeem call", async () => {
+    const server = makeServer();
+    const real = scriptedOpener(server);
+    const { fetch, redeems } = countingFetch(server);
+    let earlier: string | null = null;
+    const handoff = createHandoff({
+      baseURL: BASE_URL,
+      redirect: REDIRECT,
+      opener: {
+        open: async (url, redirect) => {
+          const location = await real.open(url, redirect);
+          // The second sign-in gets the URL of the first back, as a replay does.
+          if (earlier !== null) return earlier;
+          earlier = location;
+          return location;
+        },
+      },
+      fetch,
+    });
+    expect((await handoff.signIn()).ok).toBe(true);
+    expect(redeems).toHaveLength(1);
+    expect(await handoff.signIn()).toEqual({ ok: false, code: "state_mismatch", status: 0 });
+    expect(redeems).toHaveLength(1);
   });
 
   it("T9-3 answers state_mismatch for a returned URL with a code and no state, with no redeem call", async () => {
@@ -300,6 +339,22 @@ describe("createHandoff: the state and the client label (plan 16a)", () => {
     expect(a).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(b).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(a).not.toBe(b);
+  });
+
+  it("T9-R4 refuses at construction a client that core's label pattern refuses, an empty one included", () => {
+    expect(HANDOFF_CLIENT_PATTERN.source).toBe(HANDOFF_CLIENT_RE.source);
+    expect(HANDOFF_CLIENT_PATTERN.flags).toBe(HANDOFF_CLIENT_RE.flags);
+    const make = (client: string) => () =>
+      createHandoff({
+        baseURL: BASE_URL,
+        redirect: REDIRECT,
+        client,
+        opener: { open: async () => null },
+      });
+    for (const bad of ["", "Electron", "a b", "a_b", "a".repeat(33)]) {
+      expect(make(bad)).toThrow(/^authtempo handoff: the option client must match/);
+    }
+    for (const good of ["electron", "web-1", "a".repeat(32)]) expect(make(good)).not.toThrow();
   });
 
   it("T9-5 startUrl adds the state only when given", () => {

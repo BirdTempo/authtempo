@@ -30,7 +30,7 @@ sources:
 | `baseURL` | required | The origin of the API. One trailing `/` is removed. |
 | `basePath` | `"/auth"` | The mount path of the routes. |
 | `redirect` | required | `<scheme>auth` for a scheme of the API's `handoff.schemes`, an exact https entry of `handoff.redirects`, or a development URL that `devRedirectPattern` admits. A redirect with `#` is refused. |
-| `client` | no label | The label of the API's `handoff.clients` whose list holds `redirect`. Required when the API sets `handoff.clients`. |
+| `client` | no label | The label of the API's `handoff.clients` whose list holds `redirect`. Required when the API sets `handoff.clients`. A label that does not match `^[a-z0-9-]{1,32}$`, an empty one included, throws at construction. |
 | `opener` | required | The browser side, a `HandoffOpener`. |
 | `fetch` | `globalThis.fetch` | The fetch of the redeem. |
 | `crypto` | `webCrypto()` | The crypto seam, a `PkceCrypto` of [the OAuth client entry](/docs/reference/client-oauth/). Hermes needs `expoCrypto`. |
