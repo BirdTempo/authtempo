@@ -48,7 +48,7 @@ The test below rotates the key and checks the key set.
 1. Update `@authtempo/verify`, `@authtempo/core`, and `@authtempo/cli` everywhere. Keep `jwtMint.alg` as it is.
    - If you skip a verifier, it drops the new key and refuses each new token. This is true for 0.4.0 and older.
    - If you skip an instance of the API, it does not start with the new value. It also refuses the new tokens.
-   - If you skip the CLI, `authtempo check` fails with [`jwks_bad_key`](/docs/reference/cli/check/#jwks_bad_key).
+   - If you skip the CLI, `authtempo check` fails with [`jwks_bad_key`](/docs/reference/cli/check/#jwks_bad_key), or stops with exit 2.
    - Each server that checks the tokens needs ML-DSA-44 in its runtime. Without it, the updated verifier refuses each new token too. [Runtimes](/docs/reference/runtimes/#the-workers-flags) gives the versions and the flag.
    - If a server checks the tokens with another library, test that it accepts ML-DSA-44.
 2. Set `jwtMint.alg` to `"ML-DSA-44"`, and deploy in one of the two ways below.
