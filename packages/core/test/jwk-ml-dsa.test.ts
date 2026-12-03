@@ -1,4 +1,4 @@
-import { exportJWK, generateKeyPair, jwtVerify, SignJWT } from "jose";
+import { exportJWK, generateKeyPair, importJWK, jwtVerify, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import * as credentials from "../src/credentials.js";
 import { fromBase64Url, toBase64Url } from "../src/primitives/crypto.js";
@@ -9,13 +9,13 @@ import {
   importPrivateKey,
   isPublicJwk,
   JWK_PRIVATE_MEMBERS,
-  JWKS_MAX_BYTES,
   JWS_ALGS,
   ML_DSA_44_PKCS8_BYTES,
   ML_DSA_44_PUBLIC_BYTES,
   ML_DSA_44_SIGNATURE_BYTES,
   type PublicJwk,
   runtimeHasJwsAlg,
+  SIGNING_KEY_SET_MAX_BYTES,
   signJws,
   TOKEN_MAX,
   type tokenHashClaim,
@@ -89,6 +89,7 @@ const subtle = SubtleCrypto as unknown as {
 beforeAll(requireMlDsa);
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("ML-DSA-44 keys (plan 17a)", () => {
@@ -99,14 +100,14 @@ describe("ML-DSA-44 keys (plan 17a)", () => {
       ML_DSA_44_PUBLIC_BYTES: 1312,
       ML_DSA_44_SIGNATURE_BYTES: 2420,
       ML_DSA_44_PKCS8_BYTES: 54,
-      JWKS_MAX_BYTES: 262_144,
+      SIGNING_KEY_SET_MAX_BYTES: 262_144,
       TOKEN_MAX: 8192,
     };
     expect({
       ML_DSA_44_PUBLIC_BYTES,
       ML_DSA_44_SIGNATURE_BYTES,
       ML_DSA_44_PKCS8_BYTES,
-      JWKS_MAX_BYTES,
+      SIGNING_KEY_SET_MAX_BYTES,
       TOKEN_MAX,
     }).toEqual(values);
     expect(credentials).toMatchObject({ ...values, JWS_ALGS, JWK_PRIVATE_MEMBERS });
@@ -219,6 +220,18 @@ describe("ML-DSA-44 keys (plan 17a)", () => {
       expect({ pub, ok: isPublicJwk({ ...jwk, pub }) }).toEqual({ pub, ok: false });
   });
 
+  it("refuses a second spelling of the same pub", async () => {
+    const { publicJwk } = await generateSigningKey("ML-DSA-44", "K1");
+    if (publicJwk.kty !== "AKP") throw new Error("not an AKP key");
+    expect(isPublicJwk(publicJwk)).toBe(true);
+    // 1312 bytes leave 4 unused bits in the last character: A, Q, g, or w. The next letter sets the lowest bit.
+    const { pub } = publicJwk;
+    const last = String.fromCharCode(pub.charCodeAt(pub.length - 1) + 1);
+    const changed = `${pub.slice(0, -1)}${last}`;
+    expect(fromBase64Url(changed)).toEqual(fromBase64Url(pub));
+    expect(isPublicJwk({ ...publicJwk, pub: changed })).toBe(false);
+  });
+
   it("refuses a private member", async () => {
     const { publicJwk } = await keyOf();
     // RFC 9964 section 4 (read 2026-12-04): `priv` is the seed of 32 bytes.
@@ -276,6 +289,12 @@ describe("ML-DSA-44 keys (plan 17a)", () => {
     } finally {
       Object.defineProperty(SubtleCrypto, "supports", own);
     }
+    // A runtime with no such global at all.
+    vi.stubGlobal("SubtleCrypto", undefined);
+    expect(all()).toEqual([...others, { alg: "ML-DSA-44", has: false }]);
+    // With no property, a bare `SubtleCrypto` throws a ReferenceError. The unstub puts the global back.
+    Reflect.deleteProperty(globalThis, "SubtleCrypto");
+    expect(all()).toEqual([...others, { alg: "ML-DSA-44", has: false }]);
   });
 
   it("reports no ML-DSA when the runtime lacks one of the four operations", () => {
@@ -308,6 +327,18 @@ describe("ML-DSA-44 keys (plan 17a)", () => {
     await expect(sign(k, payloadFor(8193))).rejects.toThrow(
       /^authtempo: the token has 8193 characters, and the cap is 8192$/,
     );
+  });
+
+  it("signs an EdDSA token above the cap, as before ML-DSA-44", async () => {
+    const g = await generateSigningKey("EdDSA", "K1");
+    const key = await importPrivateKey(g.pkcs8, "EdDSA");
+    if (!key) throw new Error("the private key did not import");
+    const payload = { p: "x".repeat(6500) };
+    const token = await signJws({ alg: "EdDSA", kid: "K1", typ: "JWT", key, payload });
+    expect(token.length).toBeGreaterThan(8192);
+    // A verifier with no cap takes it: an app can have such a relying party.
+    const answer = await jwtVerify(token, await importJWK(g.publicJwk, "EdDSA"));
+    expect(answer.payload).toEqual(payload);
   });
 });
 

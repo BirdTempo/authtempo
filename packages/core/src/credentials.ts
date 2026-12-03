@@ -34,7 +34,6 @@ export {
   decodeJws,
   isPublicJwk,
   JWK_PRIVATE_MEMBERS,
-  JWKS_MAX_BYTES,
   JWKS_RETIRED_MAX,
   JWS_ALGS,
   JWS_RE,
@@ -44,6 +43,7 @@ export {
   ML_DSA_44_SIGNATURE_BYTES,
   type PublicJwk,
   runtimeHasJwsAlg,
+  SIGNING_KEY_SET_MAX_BYTES,
   TOKEN_MAX,
   verifyJws,
 } from "./primitives/jwk.js";

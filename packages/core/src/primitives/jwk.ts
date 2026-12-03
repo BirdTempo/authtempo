@@ -37,11 +37,12 @@ export const ML_DSA_44_SIGNATURE_BYTES = 2420;
 export const ML_DSA_44_PKCS8_BYTES = 54;
 
 /**
- * The most bytes of a key set that a reader takes (plan 17a, decision D5).
+ * The most bytes that a reader takes of core's own key set (plan 17a, decision D5).
  * A set holds `JWKS_RETIRED_MAX + 1` keys at most. An ML-DSA-44 JWK is about
- * 1.8 KB, so the largest set is about 185 KB.
+ * 1.8 KB, so the largest set is about 185 KB. The key set of an OAuth client
+ * has its own, smaller limit: `JWKS_MAX_BYTES` of `engine/oauth-refusals.ts`.
  */
-export const JWKS_MAX_BYTES = 262_144;
+export const SIGNING_KEY_SET_MAX_BYTES = 262_144;
 
 /** A retired key verifies this long after its retirement and then goes (the sweep). */
 export const RETIRED_KEY_MS = 86_400_000;
@@ -126,9 +127,10 @@ export interface DecodedJws {
 
 const SEAL_INFO = "tempo-auth jwk";
 /**
- * The most characters of a token. The cap bounds the parse of a stranger's
- * bearer, and `signJws` makes no token above it (plan 17a, decision D7). An
- * ML-DSA-44 token has about 3340 characters before its payload.
+ * The most characters of a token that core and `@authtempo/verify` read. The
+ * cap bounds the parse of a stranger's bearer. `signJws` makes no ML-DSA-44
+ * token above it (plan 17a, decision D7): such a token has about 3340
+ * characters before its payload.
  */
 export const TOKEN_MAX = 8192;
 const PART_RE = /^[A-Za-z0-9_-]+$/;
@@ -280,7 +282,7 @@ export function rsaPublicOk(n: unknown, e: unknown): boolean {
  * True for a public signing key of one of the four algs. It has a string
  * `kid`, `use` `sig`, and the members of its `kty` with its `alg`. It holds no
  * private member. An RSA key passes `rsaPublicOk`. The `pub` of an AKP key
- * has the length of its `alg`.
+ * has the length of its `alg` and the one base64url text of its bytes.
  * A JWK type is a compile-time type only, so a key from outside core comes through here.
  */
 export function isPublicJwk(value: unknown): value is PublicJwk {
@@ -294,12 +296,12 @@ export function isPublicJwk(value: unknown): value is PublicJwk {
   if (value.kty === "EC")
     return value.crv === "P-256" && value.alg === "ES256" && b64(value.x) && b64(value.y);
   if (value.kty === "RSA") return value.alg === "RS256" && rsaPublicOk(value.n, value.e);
-  if (value.kty === "AKP")
-    return (
-      value.alg === "ML-DSA-44" &&
-      b64(value.pub) &&
-      fromBase64Url(value.pub).length === ML_DSA_44_PUBLIC_BYTES
-    );
+  if (value.kty === "AKP") {
+    if (value.alg !== "ML-DSA-44" || !b64(value.pub)) return false;
+    const pub = fromBase64Url(value.pub);
+    // The decode ignores the 4 unused bits of the last character, so one key has 16 texts. One passes.
+    return pub.length === ML_DSA_44_PUBLIC_BYTES && toBase64Url(pub) === value.pub;
+  }
   return false;
 }
 
@@ -369,7 +371,9 @@ export async function openPrivateKey(
 
 /**
  * A compact JWS with the header `{ alg, kid, typ }`. The payload goes in as given.
- * It throws for a token above `TOKEN_MAX`: each verifier refuses such a token.
+ * It throws for an ML-DSA-44 token above `TOKEN_MAX`: core and `@authtempo/verify`
+ * refuse such a token. The other algs have no cap here, as before plan 17a. An
+ * app can have a verifier of another supplier that takes a longer token.
  */
 export async function signJws(input: {
   alg: JwsAlg;
@@ -389,7 +393,7 @@ export async function signJws(input: {
     enc.encode(signingInput),
   );
   const token = `${signingInput}.${toBase64Url(new Uint8Array(sig))}`;
-  if (token.length > TOKEN_MAX)
+  if (input.alg === "ML-DSA-44" && token.length > TOKEN_MAX)
     throw new Error(
       `authtempo: the token has ${token.length} characters, and the cap is ${TOKEN_MAX}`,
     );
