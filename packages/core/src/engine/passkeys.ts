@@ -253,12 +253,18 @@ function algorithmsOf(config: ResolvedConfig): { algorithms?: readonly number[] 
  * 16a D1). Core reads the key itself, so the library is not the only guard.
  * A key whose algorithm the seam cannot read is refused too. `createAuth`
  * requires `credentialAlgorithm` with a list, so a missing member also reads
- * as null.
+ * as null. A throw of a custom member reads as null too, so the refusal
+ * fires its event and answers `passkey_algorithm`, not an internal error.
  */
 function algorithmRefused(config: ResolvedConfig, publicKey: Uint8Array): boolean {
   const list = config.passkey?.algorithms;
   if (!list) return false;
-  const algorithm = config.webauthn.credentialAlgorithm?.(publicKey) ?? null;
+  let algorithm: number | null;
+  try {
+    algorithm = config.webauthn.credentialAlgorithm?.(publicKey) ?? null;
+  } catch {
+    algorithm = null;
+  }
   return algorithm === null || !list.includes(algorithm);
 }
 

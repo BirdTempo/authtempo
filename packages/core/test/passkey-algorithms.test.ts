@@ -380,6 +380,27 @@ describe("core refuses a passkey outside passkey.algorithms (plan 16a Task 5)", 
     expect(await w.listed.refused()).toEqual(["authentication", "registration"]);
   });
 
+  it("T5-12 reads a throw of credentialAlgorithm as null, at the sign-in and at the registration", async () => {
+    const seam = createSimpleWebAuthnSeam();
+    const throwing: WebAuthnSeam = {
+      ...seam,
+      credentialAlgorithm: () => {
+        throw new Error("the custom seam cannot decode the key");
+      },
+    };
+    const w = world({ webauthn: throwing });
+    const s = await verifiedSession(w.open.auth);
+    const { soft, res } = await register(w.open, cookieOf(w.open, s.token), "ES256");
+    expect(res.status).toBe(200);
+    const signedIn = await signIn(w.listed, soft);
+    expect(await answer(signedIn)).toEqual({ status: 400, error: "passkey_algorithm" });
+    expect(await counterOf(w.storage, soft.credentialId)).toBe(0);
+    const again = await register(w.listed, cookieOf(w.listed, s.token), "ES256");
+    expect(await answer(again.res)).toEqual({ status: 400, error: "passkey_algorithm" });
+    expect(await w.storage.findMany("passkey", [])).toHaveLength(1);
+    expect(await w.listed.refused()).toEqual(["authentication", "registration"]);
+  });
+
   it("T5-11 lists passkey_algorithm on the three verify routes", () => {
     const codesOf = (path: string): readonly string[] =>
       ROUTES.find((r) => r.method === "POST" && r.path === path)?.codes ?? [];

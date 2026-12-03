@@ -143,7 +143,8 @@ export interface WebAuthnSeam {
    * The COSE algorithm id of stored COSE key bytes, or null when the bytes
    * name none (plan 16a). Core reads it after a registration and before each
    * assertion check, so core keeps `passkey.algorithms` and not only the
-   * library. Required while `passkey.algorithms` is set.
+   * library. Required while `passkey.algorithms` is set. Core reads a throw
+   * as null, so a key that the member cannot decode is refused.
    */
   credentialAlgorithm?(publicKey: Uint8Array): number | null;
 }

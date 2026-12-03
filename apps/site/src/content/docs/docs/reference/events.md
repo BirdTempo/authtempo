@@ -190,7 +190,7 @@ Each event has these fields too:
 | `sso.domain_unverified` | error | `port: name`, `domainId: id` | `authtempo: sso domain unverified` |
 | `sso.domain_lost` | error | `rowId: id` | `authtempo: sso domain lost` |
 
-`passkey.algorithm_refused` fires when a key algorithm is outside `passkey.algorithms`. At registration, the algorithm is the value that the response claims. No library check has verified it yet, so the event can come from a forged response. Each such response spends one challenge. At an assertion, the algorithm is the one of the stored key.
+`passkey.algorithm_refused` fires when a key algorithm is outside `passkey.algorithms`. At registration, two checks can refuse. When the seam's pre-check refuses, the algorithm is the value that the response claims. No library check has verified it yet, so the event can come from a forged response. Each such response spends one challenge. When core's check after the seam refuses, the library has verified the response. At an assertion, the algorithm is the one of the stored key.
 
 ## The closed lists
 
