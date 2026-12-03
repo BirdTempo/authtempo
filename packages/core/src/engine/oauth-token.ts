@@ -508,6 +508,8 @@ async function issueTokens(config: ResolvedConfig, g: Grant): Promise<OAuthResul
   // OIDC Core 1.0 section 3.1.3.3: an ID token at the code exchange and the device poll.
   // A refresh answers none, and a delegation answers none (plan 14a).
   if (g.agent === null && g.spentId === null && g.scopes.includes("openid")) {
+    // The config refuses ML-DSA-44 with `oauth` (plan 17a, decision D2): no rule gives its at_hash.
+    if (alg === "ML-DSA-44") throw new Error("authtempo: ML-DSA-44 signs no ID token");
     // Before the ID token: once the client holds its sid, a logout of the session reaches it (Task 16).
     // The link stores the sid, and a second ID token of the pair carries the stored one (ruling 57).
     let sid = g.sessionId === null ? null : await sidFor(config, g.sessionId, g.client);
