@@ -62,7 +62,7 @@ The document has one tag for each feature. Each tag and each operation carry `x-
 | `session` | always on | on |
 | `account` | always on | on |
 | `accountDelete` | `account.delete` | on |
-| `magicLink` | always on | on |
+| `magicLink` | `magicLink` | on |
 | `social` | `social` | off |
 | `passkey` | `passkey` | off |
 | `passkeyRelatedOrigins` | `passkey.relatedOrigins` | off |

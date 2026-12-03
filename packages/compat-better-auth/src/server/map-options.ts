@@ -525,8 +525,10 @@ function pluginConfig(options: BetterAuthOptions): PluginConfig {
   if (pluginOf(options, "expo")) {
     out.handoff = {
       schemes: appSchemes(options),
-      // Core serves the magic link always. Without the plugin this handler
-      // answers 404 on those paths, so the system-browser page must not offer it.
+      // Core serves the magic link unless `magicLink: false`. This package keeps
+      // the object, because its verify mails use `magicLink.ttlMinutes`. Without
+      // the plugin this handler answers 404 on those paths, so the
+      // system-browser page must not offer it.
       ...(pluginOf(options, "magic-link")
         ? {}
         : {

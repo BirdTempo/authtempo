@@ -10,7 +10,8 @@ export const FEATURE_INFO: Record<RouteFeature, { configKey: string; default: "o
   session: { configKey: "always on", default: "on" },
   account: { configKey: "always on", default: "on" },
   accountDelete: { configKey: "account.delete", default: "on" },
-  magicLink: { configKey: "always on", default: "on" },
+  // Plan 16a: on unless the config sets `magicLink: false`.
+  magicLink: { configKey: "magicLink", default: "on" },
   social: { configKey: "social", default: "off" },
   passkey: { configKey: "passkey", default: "off" },
   passkeyRelatedOrigins: { configKey: "passkey.relatedOrigins", default: "off" },

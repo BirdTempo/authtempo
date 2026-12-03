@@ -25,6 +25,8 @@ import {
 } from "../session-answer.js";
 
 export function magicLinkRoutes(config: ResolvedConfig): Route[] {
+  // `magicLink: false` (plan 16a): no route mounts, so a request gets the unknown-route answer.
+  if (!config.magicLink.enabled) return [];
   const verifyPath = `${config.basePath}/magic-link/verify`;
   // The appURL of the request's entry of baseURL (plan 12i Task 18).
   const failed = (ctx: RouteContext, code: string) => authErrorRedirect(ctx.config, code);

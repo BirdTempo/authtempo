@@ -226,7 +226,7 @@ These routes serve a settings page (plan 12a). They exist in every deployment un
 
 ## Magic link
 
-These routes exist in every deployment.
+These routes exist unless the config sets `magicLink: false`. With `false`, each of the three answers 404 `not_found`, as a route that does not exist.
 
 <h3 id="post-magic-link-request"><code>POST /magic-link/request</code></h3>
 

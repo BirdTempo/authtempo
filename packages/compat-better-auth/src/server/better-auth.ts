@@ -129,7 +129,9 @@ export function createHandler(
     const mapped = options?.waitUntil ? { ...entry, handleOptions: options } : entry;
     const { pathname } = new URL(request.url);
     // Core answers 404 outside basePath: one source for that rule (Task 7 ruling).
-    // Core always mounts the magic link routes. Better Auth serves them only with the plugin.
+    // Core mounts the magic link routes unless `magicLink: false`. This package
+    // keeps the object, because its verify mails use `magicLink.ttlMinutes`.
+    // Better Auth serves the routes only with the plugin.
     if (!plugins.has("magic-link") && pathname.startsWith(magicLinkPath)) {
       return Response.json({ error: "not_found" }, { status: 404 });
     }

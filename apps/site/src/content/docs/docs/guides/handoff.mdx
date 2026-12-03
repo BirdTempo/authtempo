@@ -45,7 +45,7 @@ import test from "../../../../../samples/guides/handoff.test.ts?raw";
 ## How it behaves
 
 - The app makes a PKCE verifier. The verifier leaves the app once, in the redeem body.
-- The sign-in page shows every method of the config. Each method ends on a confirm page that names the account.
+- The sign-in page shows every method of the config. Each method ends on a confirm page that names the account. With `magicLink: false`, the page shows no link form.
 - The code is minted only when the person presses the button of the confirm page. It lives two minutes and redeems once.
 - The URL that the app receives must start with exactly the configured redirect, or no redeem happens.
 - Show `user.email` after each sign-in, so that the person sees a sign-in to another account.

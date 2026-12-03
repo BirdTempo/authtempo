@@ -24,7 +24,7 @@ The estimate of a secret is its length times log2 of its distinct characters. `c
 
 | Method | Path | Body or query | Answer |
 | --- | --- | --- | --- |
-| POST | `/magic-link/request` | `{ email, next? }` | `{ sent: true }` always; 429 when rate limited; 400 on a bad body |
+| POST | `/magic-link/request` | `{ email, next? }` | `{ sent: true }` always; 429 when rate limited; 400 on a bad body. With `magicLink: false`, the three link routes do not mount, and each answers 404 `not_found` |
 | GET | `/magic-link/verify` | `?token=` | 200 HTML confirm page with a form that posts the token; 302 to `/?auth_error=invalid_token` on a malformed token. No side effect, so a mail scanner burns nothing |
 | POST | `/magic-link/verify` | form or JSON `token`, `trustDevice?` | form body: 302 to `appURL` plus `next` with the session cookie, or, for a user with the second factor on, 302 to the challenge page with no cookie, or 302 to `/?auth_error=<code>`; JSON body: 200 `{ user, session }` with the cookie, or 200 `{ twoFactor: { challenge, expiresAt, methods } }` with no cookie (plan 12c), or the error as JSON |
 | GET | `/social/google/start`, `/social/apple/start` | `?next=` | 302 to the provider with a binding cookie; 302 to `/?auth_error=rate_limited` when limited. A route exists only for a configured provider |
@@ -284,7 +284,8 @@ as before.
 Set `handoff: { schemes: ["consumera://"] }`. The app makes a PKCE
 verifier and its S256 challenge, then opens the system browser at
 `GET /auth/handoff/start?challenge=<c>&redirect=consumera://auth`. Core
-shows the sign-in page: a magic link form, the configured social
+shows the sign-in page: a magic link form (none with
+`magicLink: false`), the configured social
 buttons, a passkey button, and, with a `password` config, an email and
 password form with a Forgot password button.
 With a `password` config the form also has a Create account button. It
