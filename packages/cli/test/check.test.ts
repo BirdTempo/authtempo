@@ -1,6 +1,7 @@
 import { readdirSync } from "node:fs";
 import { expectedD1Shape } from "@authtempo/adapter-d1";
 import { expectedPostgresShape } from "@authtempo/adapter-postgres";
+import { JWS_ALGS } from "@authtempo/core/credentials";
 import type { LiveShape, LiveTable } from "@authtempo/core/sql";
 import { afterAll, describe, expect, it } from "vitest";
 import {
@@ -58,6 +59,32 @@ function expectNoCredential(io: FakeIo): void {
   }
 }
 const result = (r: CheckReport | null, id: CheckId) => r?.checks.find((c) => c.id === id);
+
+/**
+ * A real ML-DSA-44 key as core writes it to the key set (plan 17a), and the
+ * seed that must never be there. A runtime without ML-DSA-44 fails the test
+ * with the cause. The test never skips: a skipped test looks like a pass.
+ */
+async function akpKey(kid: string) {
+  let pair: CryptoKeyPair;
+  try {
+    pair = (await crypto.subtle.generateKey({ name: "ML-DSA-44" }, true, [
+      "sign",
+      "verify",
+    ])) as CryptoKeyPair;
+  } catch (cause) {
+    throw new Error("this test needs ML-DSA-44 in Web Crypto: run it on Node 24.7 or newer", {
+      cause,
+    });
+  }
+  // The TypeScript types do not name the members of an AKP key.
+  const { pub, priv } = (await crypto.subtle.exportKey("jwk", pair.privateKey)) as {
+    pub?: string;
+    priv?: string;
+  };
+  if (pub === undefined || priv === undefined) throw new Error("the AKP key has no pub or priv");
+  return { key: { kty: "AKP", alg: "ML-DSA-44", pub, kid, use: "sig" }, priv };
+}
 
 /**
  * The rows that `wrangler d1 execute --json` gives for the two reads of
@@ -335,7 +362,8 @@ describe("authtempo check (spec 19)", () => {
 
   it("gives jwks_private_part for each private member of each key type", async () => {
     // RFC 7518 sections 6.2.2, 6.3.2, and 6.4: d of EC and OKP; d, p, q, dp, dq, qi, and oth of RSA; k of oct.
-    for (const member of ["d", "p", "q", "dp", "dq", "qi", "oth", "k"]) {
+    // RFC 9964 section 3: priv of AKP. JWK_PRIVATE_MEMBERS of core holds the date of the read.
+    for (const member of ["d", "p", "q", "dp", "dq", "qi", "oth", "k", "priv"]) {
       const routes = healthy();
       routes.set("GET /auth/jwks", () => keySet([{ ...KEY, [member]: "AQAB" }]));
       const r = await check([], routes);
@@ -354,6 +382,158 @@ describe("authtempo check (spec 19)", () => {
     const r = await check([], routes);
     expect(r.code).toBe(1);
     expect(result(r.report, "jwks")).toMatchObject({ status: "fail", code: "jwks_bad_key" });
+  });
+
+  it("passes an AKP key in the JWKS check", async () => {
+    const { key } = await akpKey("A1");
+    const routes = healthy();
+    routes.set("GET /auth/jwks", () => keySet([key]));
+    const r = await check([], routes);
+    expect(result(r.report, "jwks")).toEqual({
+      id: "jwks",
+      status: "pass",
+      code: null,
+      detail: "the key set holds 1 public key(s); cache-control: public, max-age=300",
+    });
+    expect(r.code).toBe(0);
+  });
+
+  it("finds the seed of an AKP key, names priv, and never prints the seed", async () => {
+    const { key, priv } = await akpKey("A1");
+    expect(priv).toHaveLength(43);
+    const routes = healthy();
+    routes.set("GET /auth/jwks", () => keySet([{ ...key, priv }]));
+    const r = await check([], routes);
+    expect(r.code).toBe(1);
+    expect(result(r.report, "jwks")).toEqual({
+      id: "jwks",
+      status: "fail",
+      code: "jwks_private_part",
+      detail: "a key of the key set holds a private member (d, p, q, dp, dq, qi, oth, k, priv)",
+    });
+    for (const l of [...r.io.stdout, ...r.io.stderr]) expect(l).not.toContain(priv);
+  });
+
+  it("finds an AKP key whose pub has 1311 bytes, and names each algorithm of core", async () => {
+    const { key } = await akpKey("A1");
+    const bytes = Buffer.from(key.pub, "base64url");
+    expect(bytes).toHaveLength(1312);
+    const pub = bytes.subarray(0, 1311).toString("base64url");
+    const routes = healthy();
+    routes.set("GET /auth/jwks", () => keySet([{ ...key, pub }]));
+    const r = await check([], routes);
+    expect(r.code).toBe(1);
+    // The text is a second list of the algorithms. This line ties it to the list of core.
+    for (const alg of JWS_ALGS) expect(result(r.report, "jwks")?.detail).toContain(alg);
+    expect(result(r.report, "jwks")).toEqual({
+      id: "jwks",
+      status: "fail",
+      code: "jwks_bad_key",
+      detail: "a key is not a public signing key of EdDSA, ES256, RS256, or ML-DSA-44",
+    });
+  });
+
+  it("reads a key set of 185,000 bytes and of 256 KiB, and stops on one byte more with the cap of the key set", async () => {
+    const keys = await Promise.all(
+      Array.from({ length: 100 }, async (_, i) => (await akpKey(`A${i}`)).key),
+    );
+    const json = JSON.stringify({ keys });
+    /** The key set as a body of `bytes` bytes. Spaces after the JSON fill it. */
+    const serve = (bytes: number) => {
+      const body = json + " ".repeat(bytes - json.length);
+      const routes = healthy();
+      routes.set(
+        "GET /auth/jwks",
+        () =>
+          new Response(body, {
+            headers: {
+              "content-type": "application/json",
+              "cache-control": "public, max-age=300",
+            },
+          }),
+      );
+      return routes;
+    };
+    for (const bytes of [185_000, 262_144]) {
+      const r = await check([], serve(bytes));
+      expect({ bytes, code: r.code, jwks: result(r.report, "jwks") }).toEqual({
+        bytes,
+        code: 0,
+        jwks: {
+          id: "jwks",
+          status: "pass",
+          code: null,
+          detail: "the key set holds 100 public key(s); cache-control: public, max-age=300",
+        },
+      });
+    }
+    const io = fakeIo({ fetch: deployment(serve(262_145)) });
+    expect(await main(["check", BASE], io)).toBe(2);
+    expect(io.stdout).toEqual([]);
+    expect(io.stderr.at(-1)).toBe(
+      `stopped: GET ${BASE}/auth/jwks: the answer body is over 256 KiB, the cap of one read`,
+    );
+  });
+
+  it("keeps the cap of 64 KiB of each other read", async () => {
+    const big = (status: number, headers: Record<string, string> = {}) =>
+      new Response(" ".repeat(65_537), {
+        status,
+        headers: { "content-type": "application/json", ...headers },
+      });
+    const docs = [
+      "GET /.well-known/openid-configuration",
+      "GET /.well-known/oauth-authorization-server",
+    ];
+    const reads: [string, string, Route, string[]][] = [
+      ["the session", "GET /auth/session", () => big(401), []],
+      [
+        "the sign-out of a foreign origin",
+        "POST /auth/sign-out",
+        (init) => (new Headers(init.headers).has("origin") ? big(403) : signedOut(COOKIE)),
+        [],
+      ],
+      [
+        "the sign-out with no origin",
+        "POST /auth/sign-out",
+        (init) =>
+          new Headers(init.headers).has("origin")
+            ? Response.json({ error: "origin_not_trusted" }, { status: 403 })
+            : big(200, { "set-cookie": COOKIE }),
+        [],
+      ],
+      // A 404 is no key set, so it has the small cap.
+      ["the 404 of the key set", "GET /auth/jwks", () => big(404), []],
+      ["the OpenID document", "GET /.well-known/openid-configuration", () => big(200), []],
+      ["the OAuth document", "GET /.well-known/oauth-authorization-server", () => big(200), []],
+      [
+        "the OpenID document under basePath",
+        "GET /auth/.well-known/openid-configuration",
+        () => big(200),
+        docs,
+      ],
+      ["the health", "GET /auth/health", () => big(200), []],
+      ["the readiness", "GET /auth/ready", () => big(200), []],
+    ];
+    // One compare of all the reads, so a failure names each read that lost its cap.
+    const got: unknown[] = [];
+    const want: unknown[] = [];
+    for (const [name, route, answer, off] of reads) {
+      const routes = healthy();
+      for (const k of off) routes.delete(k);
+      routes.set(route, answer);
+      const io = fakeIo({ fetch: deployment(routes) });
+      const code = await main(["check", BASE], io);
+      got.push({ name, code, stdout: io.stdout.length, stop: io.stderr.at(-1) });
+      const request = route.replace(" ", ` ${BASE}`);
+      want.push({
+        name,
+        code: 2,
+        stdout: 0,
+        stop: `stopped: ${request}: the answer body is over 64 KiB, the cap of one read`,
+      });
+    }
+    expect(got).toEqual(want);
   });
 
   it("skips the checks that need the mount when the mount is missing", async () => {
