@@ -4,7 +4,7 @@ This file tells you how to build and test authtempo, and the rules that each cha
 
 ## Build
 
-You need Node 22.18.0 or newer, pnpm 12.8.1, and Docker. The scripts of the repository are `.ts` files, and Node strips their types from 22.18.0.
+You need Node 24.7.0 or newer, pnpm 12.8.1, and Docker. The tests need that Node, because an older Node has no ML-DSA-44 in Web Crypto. The published packages promise Node 22 in `engines`, and the job `node-versions` of CI tests that promise.
 
 ```sh
 pnpm install --frozen-lockfile

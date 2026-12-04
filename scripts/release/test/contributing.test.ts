@@ -146,8 +146,12 @@ describe("CONTRIBUTING.md", () => {
     const node = ROOT_PACKAGE.engines.node.replace(/^>=/, "");
     expect(section("Build")).toContain(`pnpm ${pnpm}`);
     expect(section("Build")).toContain(`Node ${node} or newer`);
-    // The scripts are .ts files that Node runs by type stripping, so the
-    // floor of the root and of the release package is NODE_FLOOR (ruling 64 of plan 12j, Low 8).
+    // A contributor and the workflows run the same tests, so the floor of the
+    // root and of the release package is NODE_FLOOR (ruling 64 of plan 12j, Low 8).
+    // The guide gives the reason, and says that users have a lower floor (2026-12-04).
+    expect(section("Build")).toContain("ML-DSA-44");
+    expect(section("Build")).toContain("promise Node 22");
+    expect(section("Build")).toContain("the job `node-versions`");
     expect(ROOT_PACKAGE.engines.node).toBe(`>=${NODE_FLOOR}`);
     expect(RELEASE_PACKAGE.engines.node).toBe(`>=${NODE_FLOOR}`);
   });

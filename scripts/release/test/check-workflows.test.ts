@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CI_BASE, checkWorkflows, entry, readYaml } from "../src/check-workflows.ts";
-import { NODE_FLOOR, NPM_FLOOR } from "../src/lib/release-facts.ts";
+import { NODE_FLOOR, NPM_FLOOR, PACKAGE_NODES } from "../src/lib/release-facts.ts";
 import { summaryLine } from "../src/lib/report.ts";
 
 // Each case reads the real workflow files and changes one part, so a copy of
@@ -46,11 +46,28 @@ const LEAKS_JOB = "\n  leaks:\n";
 function swapLeaks(text: string, from: string, to: string): string {
   const cut = text.indexOf(LEAKS_JOB);
   if (cut === -1) throw new Error("the text holds no job leaks");
-  const tail = text.slice(cut);
-  const at = tail.indexOf(from);
-  if (at === -1 || tail.indexOf(from, at + 1) !== -1)
+  // The job node-versions follows, and shares lines with leaks.
+  const end = text.indexOf(NODES_JOB);
+  if (end < cut) throw new Error("the job node-versions is not after the job leaks");
+  const job = text.slice(cut, end);
+  const at = job.indexOf(from);
+  if (at === -1 || job.indexOf(from, at + 1) !== -1)
     throw new Error(`the job leaks holds ${from} not exactly once`);
-  return text.slice(0, cut) + tail.slice(0, at) + to + tail.slice(at + from.length);
+  return text.slice(0, cut) + job.slice(0, at) + to + job.slice(at + from.length) + text.slice(end);
+}
+
+/** The start of the job node-versions in ci.yml, the last job. */
+const NODES_JOB = "\n  node-versions:\n";
+
+/** Replaces the one place of `from` in the job node-versions of ci.yml. */
+function swapNodes(text: string, from: string, to: string): string {
+  const cut = text.indexOf(NODES_JOB);
+  if (cut === -1) throw new Error("the text holds no job node-versions");
+  const job = text.slice(cut);
+  const at = job.indexOf(from);
+  if (at === -1 || job.indexOf(from, at + 1) !== -1)
+    throw new Error(`the job node-versions holds ${from} not exactly once`);
+  return text.slice(0, cut) + job.slice(0, at) + to + job.slice(at + from.length);
 }
 
 /** The files and the root scripts of the tree, as the entry reads them. */
@@ -88,7 +105,7 @@ describe("check-workflows", () => {
   it("passes the real files", () => {
     const r = check(CI, RELEASE);
     expect(r.failures).toEqual([]);
-    expect(summaryLine(r)).toBe("check-workflows: PASS files=2 uses=12 pinned=12 failures=0");
+    expect(summaryLine(r)).toBe("check-workflows: PASS files=2 uses=18 pinned=18 failures=0");
   });
 
   it("holds each pin to the read of 2026-10-20", () => {
@@ -105,10 +122,10 @@ describe("check-workflows", () => {
   });
 
   it("holds the floors of npm and Node", () => {
-    // npm trusted publishing needs npm 11.5.1. Node strips types by default
-    // from 22.18.0, and the release scripts and the pack proofs are .ts files.
+    // npm trusted publishing needs npm 11.5.1. The release check of both
+    // workflows runs the ML-DSA-44 tests, which need Node 24.7.0 (2026-12-04).
     expect(NPM_FLOOR).toBe("11.5.1");
-    expect(NODE_FLOOR).toBe("22.18.0");
+    expect(NODE_FLOOR).toBe("24.7.0");
   });
 
   it("names the Allowed actions rule of npm beside the publish step (ruling 19)", () => {
@@ -141,8 +158,8 @@ describe("check-workflows", () => {
       check(CI, swap(RELEASE, CHECKOUT + HISTORY, `actions/checkout@v5${HISTORY}`)).counts,
     ).toEqual({
       files: 2,
-      uses: 12,
-      pinned: 11,
+      uses: 18,
+      pinned: 17,
     });
   });
 
@@ -381,6 +398,58 @@ describe("check-workflows", () => {
     expect(existsSync(`${root}.gitleaks.toml`)).toBe(true);
   });
 
+  it("holds each step of the job node-versions to its exact Node", () => {
+    const setup = (v: string) =>
+      `          node-version: "${v}"\n          package-manager-cache: false\n`;
+    const run = (v: string) => `      - run: node scripts/node-versions.mjs ${v}\n`;
+    // The step and its Node come as a pair, in the order of PACKAGE_NODES.
+    const job = CI.slice(CI.indexOf(NODES_JOB));
+    expect(
+      [...job.matchAll(/node-version: "([\d.]+)"|node-versions\.mjs ([\d.]+)/g)].map(
+        (m) => m[1] ?? m[2],
+      ),
+    ).toEqual(["26.10.0", ...PACKAGE_NODES.flatMap((v) => [v, v])]);
+    PACKAGE_NODES.forEach((v, k) => {
+      const step = 6 + 2 * k;
+      // Another Node, also a newer one above NODE_FLOOR, is not the proof of this step.
+      expect(ciFailures(swapNodes(CI, setup(v), setup("26.10.0")))).toEqual([
+        `ci.yml: jobs.node-versions step ${step}: node-version 26.10.0 is not ${v}, the version of the step`,
+      ]);
+      expect(ciFailures(swapNodes(CI, run(v), run("26.10.0")))).toEqual([
+        `ci.yml: jobs.node-versions: step ${step + 1} is not node scripts/node-versions.mjs ${v}`,
+      ]);
+      // The steps after it move up, so a setup can also fail at its new place.
+      expect(ciFailures(swapNodes(CI, run(v), ""))).toContain(
+        "ci.yml: jobs.node-versions: 10 steps, not the 11 steps of the rule",
+      );
+      // A step that fails and does not fail the job proves nothing.
+      expect(
+        ciFailures(swapNodes(CI, run(v), `${run(v)}        continue-on-error: true\n`)),
+      ).toEqual([
+        `ci.yml: jobs.node-versions step ${step + 1}: the key continue-on-error is not in the rule of the step`,
+      ]);
+      // The cache rule holds for these steps too.
+      expect(
+        ciFailures(swapNodes(CI, setup(v), setup(v).replace("cache: false", "cache: true"))),
+      ).toEqual([
+        `ci.yml: jobs.node-versions step ${step}: the setup-node cache is on; a cache is never evidence`,
+      ]);
+    });
+    // The build runs on the pinned Node, and that step keeps the floor of the workflows.
+    expect(ciFailures(swapNodes(CI, setup("26.10.0"), setup("22.0.0")))).toEqual([
+      `ci.yml: jobs.node-versions step 3: node-version 22.0.0 is not a full version at or above ${NODE_FLOOR}`,
+    ]);
+    // The build with no --force can take a dist of another run from a cache.
+    const build = 'pnpm turbo run build --force --filter="./packages/*"';
+    expect(ciFailures(swapNodes(CI, ` ${build}`, ` ${build.replace(" --force", "")}`))).toEqual([
+      `ci.yml: jobs.node-versions: step 5 is not ${build}`,
+    ]);
+    expect(ciFailures(swapNodes(CI, "    timeout-minutes: 15\n", ""))).toEqual([
+      "ci.yml: jobs.node-versions: timeout-minutes is not a whole number of minutes above 0",
+    ]);
+    expect(existsSync(`${root}scripts/node-versions.mjs`)).toBe(true);
+  });
+
   it("fails a removed, an added, or a moved step", () => {
     const tag =
       '      - name: Check the tag\n        run: node scripts/release/src/check-tag.ts "$GITHUB_REF_NAME"\n';
@@ -388,7 +457,7 @@ describe("check-workflows", () => {
       "release.yml: jobs.check: 15 steps, not the 16 steps of the rule",
     );
     expect(ciFailures(swap(CI, "\n  check:\n", "\n  test:\n"))).toContain(
-      "ci.yml: the jobs are not check, leaks",
+      "ci.yml: the jobs are not check, leaks, node-versions",
     );
     const install = "      - run: pnpm install --frozen-lockfile\n";
     const gate = `      - run: pnpm release:check --no-osv --no-dry-run --base ${CI_BASE}\n`;
@@ -446,11 +515,11 @@ describe("check-workflows", () => {
   });
 
   it("fails a setup that changes", () => {
-    expect(ciFailures(swap(CI, 'node-version: "26.10.0"', 'node-version: "22.17.0"'))).toEqual([
-      "ci.yml: jobs.check step 3: node-version 22.17.0 is not a full version at or above 22.18.0",
+    expect(ciFailures(swap(CI, 'node-version: "26.10.0"', 'node-version: "24.6.0"'))).toEqual([
+      "ci.yml: jobs.check step 3: node-version 24.6.0 is not a full version at or above 24.7.0",
     ]);
     expect(ciFailures(swap(CI, 'node-version: "26.10.0"', 'node-version: "26"'))).toEqual([
-      "ci.yml: jobs.check step 3: node-version 26 is not a full version at or above 22.18.0",
+      "ci.yml: jobs.check step 3: node-version 26 is not a full version at or above 24.7.0",
     ]);
     expect(
       ciFailures(swap(CI, "package-manager-cache: false", "package-manager-cache: true")),
@@ -807,7 +876,7 @@ describe("check-workflows", () => {
 
   it("reads the two files of the tree", () => {
     expect(entry(root)).toEqual({
-      lines: ["check-workflows: PASS files=2 uses=12 pinned=12 failures=0"],
+      lines: ["check-workflows: PASS files=2 uses=18 pinned=18 failures=0"],
       code: 0,
     });
   });

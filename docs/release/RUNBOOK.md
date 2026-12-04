@@ -18,7 +18,7 @@ Each step states what breaks without it. The test `scripts/release/test/runbook.
 | The first release | `0.1.0` | `FIRST_RELEASE` |
 | The key of a release date | `<name>@<version>` | `entryKey` in `apps/site/scripts/lib/feed.ts` |
 | The lowest npm of the job `publish` | `11.5.1` | `NPM_FLOOR` |
-| The lowest Node of the workflows | `22.18.0` | `NODE_FLOOR` |
+| The lowest Node that builds and tests in the workflows | `24.7.0` | `NODE_FLOOR` |
 | The security mailbox | `security@authtempo.com` | `SECURITY.md` |
 
 The released packages are the fixed group of `.changeset/config.json`. Every released package has the same version.
@@ -224,8 +224,9 @@ This branch is a stop: it needs a reviewed change before any publish. `check-wor
 
 ## What the checks do not prove
 
-- No CI job runs the floor of Node. `ci.yml` and `release.yml` run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.
-- So a package can use a Node API that is newer than its floor, and every check still passes. An app on the floor then fails at load or at run time. A CI job on the floor is a follow-up of plan 12j.
+- The job `node-versions` of `ci.yml` runs the built packages on Node 22.0.0, 22.13.0, and 24.7.0. All other jobs run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.
+- That job loads each entry, signs in, mints and verifies JWTs, and runs `authtempo check`. A newer Node API in other code can still pass every check. An app on the floor then fails at run time.
+- `release.yml` does not run the job `node-versions`. If the branch rule of `main` does not require that job, a pull request can merge while it fails. A release of that commit then breaks a Node version that `engines` promises.
 - Two paths stay outside the code: an edited tagged commit, and the publish by hand of "The token fallback". Steps 3, 4, and 5 of "Once, before the first release", step 8 of "At each release", and `verify-published` are the guards.
 
 ## Owner-run items of the enterprise setup

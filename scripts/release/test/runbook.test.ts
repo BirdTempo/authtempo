@@ -12,6 +12,7 @@ import {
   FIRST_RELEASE,
   NODE_FLOOR,
   NPM_FLOOR,
+  PACKAGE_NODES,
   SCOPE,
   TAG_PREFIX,
   WORKFLOW_FILE,
@@ -640,6 +641,9 @@ describe("docs/release/RUNBOOK.md", () => {
     const named = [...(line ?? "").matchAll(/`(@authtempo\/[^`]+)`/g)].map((m) => m[1]).sort();
     expect(named).toEqual(floor);
     expect(line).toContain("It is 22 for the other packages.");
+    // The job that runs these floors, and each version that it runs.
+    expect(part).toContain(`The job \`node-versions\` of \`${CI_FILE}\``);
+    for (const v of PACKAGE_NODES) expect(part, v).toContain(v);
   });
 
   // Plan 13a Task 15. The owner-run items of the enterprise setup. Each item

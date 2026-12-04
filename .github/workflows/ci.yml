@@ -103,3 +103,54 @@ jobs:
           node-version: "26.10.0"
           package-manager-cache: false
       - run: node scripts/secret-scan.mjs
+
+  # The built packages on each Node that their engines promise (2026-12-04). The
+  # job check runs one Node only. A built file with a newer Node API passed it
+  # and failed in the app of a user on an older Node. The job builds one time on
+  # the pinned Node, because pnpm and the release scripts need a newer Node than
+  # the packages do. Then it runs scripts/node-versions.mjs on each version of
+  # PACKAGE_NODES (scripts/release/src/lib/release-facts.ts). The script fails
+  # when another Node runs it, and when its count of checks is not the required
+  # number. A step that fails hides the steps after it. So the order is: the two
+  # versions with no known fault, then 22.13.0, where SQLite fails (2026-12-04).
+  node-versions:
+    runs-on: ubuntu-24.04
+    # On 2026-12-04, the build took 5 seconds and each script run 1 to 2 seconds on
+    # a host with 18 cores. The install and the Node downloads are the main part
+    # on a runner. The limit is the guard of a hung step.
+    timeout-minutes: 15
+    steps:
+      # The last commit only: no step reads the history.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # pnpm at the packageManager version of the root package.json. Without
+      # it, no pnpm step runs.
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      # Node of the tech stack, for the install and the build.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.10.0"
+          package-manager-cache: false
+      - run: pnpm install --frozen-lockfile
+      # The dist of each package, with the cache off. Without it, the script
+      # finds no built file and fails.
+      - run: pnpm turbo run build --force --filter="./packages/*"
+      # 22.0.0: the floor of each package with engines ">=22".
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.0.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 22.0.0
+      # 24.7.0: the first Node with ML-DSA-44 (NODE_FLOOR).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.7.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 24.7.0
+      # 22.13.0: the floor of each package with engines ">=22.13".
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22.13.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 22.13.0
