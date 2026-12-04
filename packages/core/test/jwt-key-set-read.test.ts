@@ -4,7 +4,14 @@ import { createAuth } from "../src/create-auth.js";
 import { verifyLocal } from "../src/engine/jwt.js";
 import { createSession } from "../src/engine/sessions.js";
 import type { AuthEvent } from "../src/observe/port.js";
-import { decodeJws, type JwsAlg, RETIRED_KEY_MS } from "../src/primitives/jwk.js";
+import {
+  decodeJws,
+  JWK_PRIVATE_MEMBERS,
+  type JwsAlg,
+  RETIRED_KEY_MS,
+} from "../src/primitives/jwk.js";
+import type { JwkRow } from "../src/schema.js";
+import type { StorageAdapter } from "../src/storage/port.js";
 import { APP_ORIGIN, BASE_URL, get, makeAuth, recordCredential } from "./helpers.js";
 import { requireMlDsa } from "./support/ml-dsa.js";
 
@@ -12,9 +19,40 @@ import { requireMlDsa } from "./support/ml-dsa.js";
 
 const SECRET = "0123456789abcdef0123456789abcdef";
 
+/** Steps that a test puts between two storage calls on the `jwk` model. Each one runs when it is set. */
+interface Between {
+  afterFindOne?: (() => Promise<unknown>) | undefined;
+  /** After a key left the slot: the gap before the new key. */
+  afterRetire?: () => Promise<unknown>;
+  beforeCreate?: () => Promise<unknown>;
+}
+
+function withSteps(storage: StorageAdapter, between: Between): StorageAdapter {
+  return new Proxy(storage, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (key !== "create" && key !== "findOne" && key !== "update") return value;
+      return async (model: string, ...args: unknown[]) => {
+        if (model === "jwk" && key === "create") await between.beforeCreate?.();
+        const answer = await (value as (...a: unknown[]) => Promise<unknown>).call(
+          target,
+          model,
+          ...args,
+        );
+        if (model === "jwk" && key === "findOne") await between.afterFindOne?.();
+        if (model === "jwk" && key === "update" && (args[1] as Partial<JwkRow>).slot === null)
+          await between.afterRetire?.();
+        return answer;
+      };
+    },
+  });
+}
+
 /** One database and clock, with one signed-in user. Each `app` is one version of the app on it. */
 async function world() {
+  const between: Between = {};
   const base = makeAuth();
+  const storage = withSteps(base.storage, between);
   const user = await base.seedUser("ada@example.com");
   const { token, session } = await createSession(base.config, {
     userId: user.id,
@@ -30,7 +68,7 @@ async function world() {
       baseURL: BASE_URL,
       secret: SECRET,
       trustedOrigins: [APP_ORIGIN],
-      storage: base.storage,
+      storage,
       mail: { send: async () => {} },
       clock: base.clock,
       limiter: base.config.limiter,
@@ -64,16 +102,24 @@ async function world() {
       },
     };
   }
-  return { ...base, user, session, app, rows: () => base.storage.findMany("jwk", []) };
+  const rows = () => base.storage.findMany("jwk", []);
+  return { ...base, between, user, session, app, rows };
 }
 
 const kidOf = (token: string) => decodeJws(token)?.header.kid ?? "";
 
+/** The public half of a key of an alg that this core does not know. */
+const NEWER_JWK = { kty: "AKP", alg: "ML-DSA-65", pub: "AAAA", kid: "newer", use: "sig" };
+
 /**
  * The two writes of a newer core that signs with an alg this core does not
- * know: the old key retires, and the new key takes the slot.
+ * know: the old key retires, and the new key takes the slot. `more` adds
+ * members to its public half.
  */
-async function newerCoreSigns(w: Awaited<ReturnType<typeof world>>) {
+async function newerCoreSigns(
+  w: Awaited<ReturnType<typeof world>>,
+  more: Record<string, unknown> = {},
+) {
   const now = w.clock.now();
   await w.storage.update("jwk", [{ field: "slot", op: "eq", value: "signing" }], {
     slot: null,
@@ -82,7 +128,7 @@ async function newerCoreSigns(w: Awaited<ReturnType<typeof world>>) {
   });
   await w.storage.create("jwk", {
     id: "newer",
-    publicJwk: { kty: "AKP", alg: "ML-DSA-65", pub: "AAAA", kid: "newer", use: "sig" },
+    publicJwk: { ...NEWER_JWK, ...more },
     privateKey: "sealed",
     slot: "signing",
     retiredAt: null,
@@ -212,19 +258,144 @@ describe("a read of the key set", () => {
     ]);
   });
 
-  it("lists the retired keys alone, and changes nothing, for a signing key of an unknown alg", async () => {
+  it("makes no key in the gap of a change of key: 110 signatures and 10 rotations, with a read in each gap", async () => {
+    const w = await world();
+    const a = w.app("EdDSA");
+    const b = w.app("ES256");
+    const first = kidOf(await b.mint());
+    const inGap: unknown[] = [];
+    w.between.afterRetire = async () => inGap.push(await b.read());
+
+    const kids = new Set<string>();
+    for (let i = 0; i < 110; i++) {
+      const r = await a.jwt.mint({ userId: w.user.id, sessionId: w.session.id });
+      if (!r.ok) throw new Error(r.code);
+      kids.add(kidOf(r.value.token));
+    }
+    // One change of key, so one gap. The read in it lists the key that just retired.
+    expect(kids.size).toBe(1);
+    expect(inGap).toEqual([[[first, "ES256"]]]);
+    expect(await a.retires()).toEqual([[first, "alg"]]);
+    expect(await w.rows()).toHaveLength(2);
+
+    for (let i = 0; i < 10; i++) {
+      w.clock.advance(1000);
+      const { kid } = await a.jwt.rotate();
+      expect((await a.read())[0]).toEqual([kid, "EdDSA"]);
+    }
+    expect(inGap).toHaveLength(11);
+    expect((await a.retires()).map(([, why]) => why)).toEqual(["alg", ...Array(10).fill("rotate")]);
+    expect(await w.rows()).toHaveLength(12);
+  });
+
+  it("makes a key again when the slot is empty and the last key retired 24 hours ago", async () => {
+    const w = await world();
+    const a = w.app("EdDSA");
+    const old = kidOf(await a.mint());
+    // A signature that ends between its two writes, such as at a stop of the process, leaves this state.
+    const now = w.clock.now();
+    await w.storage.update("jwk", [{ field: "id", op: "eq", value: old }], {
+      slot: null,
+      retiredAt: now,
+      updatedAt: now,
+    });
+    w.clock.advance(RETIRED_KEY_MS - 1);
+    expect(await a.read()).toEqual([[old, "EdDSA"]]);
+    expect(await w.rows()).toHaveLength(1);
+    w.clock.advance(1);
+    const [[kid, alg] = []] = await a.read();
+    expect(alg).toBe("EdDSA");
+    expect(kid).not.toBe(old);
+    expect(kidOf(await a.mint())).toBe(kid);
+  });
+
+  it("signs on an empty table while two first reads of another version make their keys", async () => {
+    const w = await world();
+    const a = w.app("EdDSA");
+    const b = w.app("ES256");
+    // Both reads saw the empty table, and each one waits just before its create.
+    const go: (() => void)[] = [];
+    let ready = () => {};
+    const both = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    w.between.beforeCreate = () =>
+      new Promise<void>((resolve) => {
+        go.push(resolve);
+        if (go.length === 2) ready();
+      });
+    const reads = [b.read(), b.read()];
+    await both;
+
+    // The worst order. Each time the signature saw the empty slot, one of them takes it first.
+    let step = 0;
+    w.between.beforeCreate = async () => {
+      if (step === 2) return;
+      go[step]?.();
+      await reads[step++];
+    };
+    expect(decodeJws(await a.mint())?.header.alg).toBe("EdDSA");
+    expect(step).toBe(2);
+    await Promise.all(reads);
+    expect((await w.rows()).map((r) => r.publicJwk.alg).sort()).toEqual([
+      "ES256",
+      "ES256",
+      "EdDSA",
+    ]);
+  });
+
+  it("lists a key once when a rotation comes between the two reads of the list", async () => {
+    const w = await world();
+    const a = w.app("EdDSA");
+    const old = kidOf(await a.mint());
+    let rotated: { kid: string } | undefined;
+    w.between.afterFindOne = async () => {
+      w.between.afterFindOne = undefined;
+      rotated = await a.jwt.rotate();
+    };
+    expect(await a.read()).toEqual([[old, "EdDSA"]]);
+    if (!rotated) throw new Error("no rotation came between the reads");
+    expect(await a.read()).toEqual([
+      [rotated.kid, "EdDSA"],
+      [old, "EdDSA"],
+    ]);
+  });
+
+  it.each(JWK_PRIVATE_MEMBERS)("never lists a key with the private member %s", async (member) => {
+    const w = await world();
+    const a = w.app("EdDSA");
+    const old = await a.mint();
+    // No version of core stores this row. The check guards the public answer if one ever does.
+    await newerCoreSigns(w, { [member]: "AAAA" });
+    const before = await w.rows();
+    expect(await a.read()).toEqual([[kidOf(old), "EdDSA"]]);
+    expect(await w.rows()).toEqual(before);
+    expect(await a.retires()).toEqual([]);
+    // The same key, retired.
+    const next = await a.mint();
+    expect(await a.retires()).toEqual([["newer", "alg"]]);
+    expect(await a.read()).toEqual([
+      [kidOf(next), "EdDSA"],
+      [kidOf(old), "EdDSA"],
+    ]);
+  });
+
+  it("lists a signing key of an unknown alg first, as it is stored, and changes nothing", async () => {
     const w = await world();
     const a = w.app("EdDSA");
     const old = await a.mint();
     await newerCoreSigns(w);
     const before = await w.rows();
-    expect(await a.read()).toEqual([[kidOf(old), "EdDSA"]]);
-    expect((await a.jwt.jwks()).keys.map((k) => k.kid)).toEqual([kidOf(old)]);
+    expect(await a.read()).toEqual([
+      ["newer", "ML-DSA-65"],
+      [kidOf(old), "EdDSA"],
+    ]);
+    expect((await a.jwt.jwks()).keys[0]).toEqual(NEWER_JWK);
     expect((await a.jwt.verify(old))?.sub).toBe(w.user.id);
 
-    // Past 24 hours no retired key is left, and the set is an empty list.
+    // Past 24 hours no retired key is left.
     w.clock.advance(RETIRED_KEY_MS);
-    expect(await a.read()).toEqual([]);
+    expect(await a.read()).toEqual([["newer", "ML-DSA-65"]]);
     expect(await w.rows()).toEqual(before);
     expect(await a.retires()).toEqual([]);
 

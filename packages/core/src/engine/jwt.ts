@@ -8,6 +8,7 @@ import {
   decodeJws,
   generateSigningKey,
   importPrivateKey,
+  JWK_PRIVATE_MEMBERS,
   JWKS_RETIRED_MAX,
   JWS_ALGS,
   type JwsAlg,
@@ -181,13 +182,20 @@ async function createKey(config: ResolvedConfig, alg: JwsAlg): Promise<JwkRow | 
   }
 }
 
-/** The two callers of `createKey` try three times: each try can lose the race for the slot. */
-const KEY_TRIES = 3;
-const noKey = () => new Error("authtempo: no signing key after three tries");
+/**
+ * The tries of the two callers of `createKey`. A signature on an empty table
+ * can meet reads of a version with another alg, which make a first key too.
+ * Each such key costs two tries: one that loses the slot to it, and one that
+ * retires it. So five tries sign past two of them. Three tries failed in 4 to
+ * 5 of 60 first signatures, with 8 readers and a delay on each key call, and
+ * five tries in 0 of 300 (measured 2026-12-04, ML-DSA-44, readers on EdDSA).
+ */
+const KEY_TRIES = 5;
+const noKey = () => new Error("authtempo: no signing key after five tries");
 
 /**
  * The signing key of `alg`, for a signature or a rotation. A read of the key
- * set calls `listedKey` instead, because this function can retire a key. The
+ * set never calls it, because this function can retire a key. The
  * first call writes one. Two isolates that race write two, and the unique
  * key on `slot` keeps one: the loser reads the winner's row on the next
  * turn. A signing key of another alg retires, and a new one takes the slot.
@@ -222,28 +230,20 @@ async function signingKey(
   throw noKey();
 }
 
-/**
- * The key that the key set lists first. This function never retires a key.
- * The key set is public, so a read of it must not change which key signs.
- * - The slot holds a key of an alg of `JWS_ALGS`: that key, also when
- *   `jwtMint.alg` is another alg. Its tokens can still be live.
- * - The slot is empty: a new first key, with the race rule of `signingKey`.
- * - The slot holds a key of an alg that this core does not know, so a newer
- *   core made it: null. The set then lists the retired keys alone, because
- *   this core cannot tell which members of the new key are public. The
- *   tokens of the listed keys still verify. A verifier that finds no key for
- *   a token refuses that token, with no error, also when the set is empty.
- *   The newer core lists its own key.
- */
-async function listedKey(config: ResolvedConfig): Promise<JwkRow | null> {
-  for (let attempt = 0; attempt < KEY_TRIES; attempt++) {
-    const row = await slotRow(config);
-    if (row) return algOf(row) === null ? null : row;
-    const made = await createKey(config, mintConfig(config).alg);
-    if (made) return made;
-  }
-  throw noKey();
+/** At most 100 keys retired less than 24 hours ago, the last retired first. */
+function retiredKeys(config: ResolvedConfig): Promise<JwkRow[]> {
+  const since = new Date(config.clock.now().getTime() - RETIRED_KEY_MS);
+  return config.storage.findMany("jwk", [{ field: "retiredAt", op: "gt", value: since }], {
+    sort: [
+      { field: "retiredAt", dir: "desc" },
+      { field: "id", dir: "desc" },
+    ],
+    limit: JWKS_RETIRED_MAX,
+  });
 }
+
+/** False for a key that holds a private member. No core stores one: this guards the public answer. */
+const listable = (key: PublicJwk) => !JWK_PRIVATE_MEMBERS.some((m) => m in key);
 
 /**
  * Seals a key again under the current version (plan 12b), at its first
@@ -330,25 +330,28 @@ export { JWKS_RETIRED_MAX };
  * less than 24 hours ago, the last retired first. By `retiredAt`, not
  * `createdAt`: under two live versions a long-lived key retires last and
  * its tokens are the newest, so it must stay in the set (round 2 re-review).
- * A read retires no key: `listedKey` gives the rules.
+ *
+ * The key set is public, so a read of it must not change which key signs:
+ * - It never retires a key. It lists the signing key of any alg, also of one
+ *   that this core does not know (a newer core made it). A verifier drops a
+ *   key of an alg that it does not know, and it keeps the other keys.
+ * - It makes a key only when the set would be empty. A signature that changes
+ *   the key retires the old one and then makes the new one. A key that a
+ *   read made between the two would make that signature fail.
+ * The slot read comes first: a key that left the slot before it is then in
+ * the list of retired keys.
  */
 export async function publicKeySet(config: ResolvedConfig): Promise<{ keys: PublicJwk[] }> {
-  const current = await listedKey(config);
-  const since = new Date(config.clock.now().getTime() - RETIRED_KEY_MS);
-  const retired = await config.storage.findMany(
-    "jwk",
-    [{ field: "retiredAt", op: "gt", value: since }],
-    {
-      sort: [
-        { field: "retiredAt", dir: "desc" },
-        { field: "id", dir: "desc" },
-      ],
-      limit: JWKS_RETIRED_MAX,
-    },
-  );
-  // A rotation between the two reads can list one key twice.
-  const rows = current ? [current, ...retired.filter((r) => r.id !== current.id)] : retired;
-  return { keys: rows.map(asPublic) };
+  for (let attempt = 0; attempt < KEY_TRIES; attempt++) {
+    const current = await slotRow(config);
+    const retired = await retiredKeys(config);
+    // A rotation between the two reads can list one key twice.
+    const rows = current ? [current, ...retired.filter((r) => r.id !== current.id)] : retired;
+    if (rows.length > 0) return { keys: rows.map(asPublic).filter(listable) };
+    const made = await createKey(config, mintConfig(config).alg);
+    if (made) return { keys: [asPublic(made)] };
+  }
+  throw noKey();
 }
 
 /**

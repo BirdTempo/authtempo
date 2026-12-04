@@ -127,7 +127,7 @@ export const BUDGET_TRIES = 18;
  * deletes of `standsAfterInsert`. Outside the bound (ruling T15-R7): a
  * signature in which more than two isolates race on the signing key, or a
  * third secret version is live at once. The loops of jwt.ts then allow up
- * to 14 key queries, and the call can meet the query limit. It is safe then
+ * to 22 key queries, and the call can meet the query limit. It is safe then
  * (ruling T15-R8, test/agent-delegate-stop.test.ts): no token is answered
  * before the checks after the insert pass, so a call that the query limit
  * stops after its insert answers an error. It can leave one grant row and
