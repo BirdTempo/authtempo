@@ -146,7 +146,7 @@ The key set answers another status than 200, or no JSON with `keys`. The log of 
 
 <h3 id="jwks_empty"><code>jwks_empty</code></h3>
 
-The key set holds no key. Core always lists its signing key, so another handler answers this path.
+The key set holds no key. Core lists its signing key, so another handler answers this path. Or the core of this instance is older than the one that made the key, and it does not know the algorithm. Update core on each instance.
 
 <h3 id="jwks_private_part"><code>jwks_private_part</code></h3>
 

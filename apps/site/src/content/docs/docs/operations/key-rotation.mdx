@@ -53,7 +53,7 @@ The test below rotates the key and checks the key set.
    - If a server checks the tokens with another library, test that it accepts ML-DSA-44.
 2. Set `jwtMint.alg` to `"ML-DSA-44"`, and deploy. Stop the old instances first. [How to deploy the change](#how-to-deploy-the-change) tells how.
    - First check each instance: its runtime has ML-DSA-44, and `oauth` is off. If not, `createAuth` throws, and the API does not start.
-   - The first signature or key set read of a new instance retires the old key and makes the new one.
+   - The first signature of a new instance retires the old key and makes the new one. Until then, the key set lists the old key.
    - Do not rotate a key by hand while old instances run. Each rotation adds one more key that the verifiers do not know yet.
 3. Wait 24 hours, which is `RETIRED_KEY_MS` in core. [When the wait starts](#when-the-wait-starts) tells when to start the clock.
    - Until then, an old classical key still verifies. So a token that someone forged with it still passes.
@@ -68,7 +68,7 @@ The test below rotates the key and checks the key set.
 - A verifier can refuse a new token for up to 30 seconds. It reads the key set for an unknown key at most once in that time.
 - Behind a shared cache, it can refuse a new token for up to 5 minutes and 30 seconds.
 
-**The last resort: let old and new instances run together.** Use this way only if your host cannot stop the old instances first. Keep this time as short as you can. The old and the new instances retire the keys of each other, so this can happen:
+**The last resort: let old and new instances run together.** Use this way only if your host cannot stop the old instances first. Keep this time as short as you can. An old and a new instance retire the key of each other when they sign. So this can happen:
 
 - Every live token can fail in this time, also a token from before the change. A verifier can then refuse such a token until its `exp`.
 - A verifier of 0.4.0 or older can also refuse good `EdDSA` tokens, for up to 24 hours.
@@ -83,12 +83,18 @@ Two times tell when this ends. Both start when the last old instance stops:
 ### When the wait starts
 
 1. Wait until the last old instance has stopped.
-2. Read `GET /auth/jwks` from the API itself, not from a cache. The first key must have the `alg` `ML-DSA-44`.
-3. Start the 24 hours at this read.
+2. Make one signature: call `GET /auth/token` as a signed-in person.
+   - The answer must be 200. If an old instance left a classical key, this signature retires it.
+   - If you skip this step, that key can still be the signing key. It then retires later, so the wait must start later too.
+3. Read `GET /auth/jwks` from the API itself, not from a cache. The first key must have the `alg` `ML-DSA-44`.
+   - This read retires no key. It only shows which key signs.
+   - If you skip this step, a missed old instance can make a classical key. Your 24 hours then end too early.
+   - If the first key has another `alg` after step 2, an old instance still runs. Stop it, and start again at step 1.
+4. Start the 24 hours at this read.
 
-If an old instance left a classical key, this read retires it. So no classical key retires after this read.
+After step 3, no classical key signs, and no old instance can make one. So no classical key retires after this read.
 
-If the app has an event sink, check this with the [`jwt.key_retire`](/docs/reference/events/) events. The last one with `why: "alg"` marks the last change of key. It does not prove that the overlap ended, because an idle old instance can still run. So the three steps above set the clock. If a new one comes after this read, an old instance still runs. Stop it, and do these three steps again.
+If the app has an event sink, check this with the [`jwt.key_retire`](/docs/reference/events/) events. The last one with `why: "alg"` marks the last change of key. It does not prove that the overlap ended, because an idle old instance can still run. So the four steps above set the clock. If a new one comes after this read, an old instance still runs. Stop it, and do these four steps again.
 
 ### Go back to EdDSA
 
@@ -107,8 +113,11 @@ If you skip step 2, the ML-DSA-44 tokens that still live fail only when your cha
 ## How it behaves
 
 - A rotation retires the signing key and writes a new one. The retired key verifies for 24 hours and signs nothing.
-- With `jwtMint.rotateEvery`, the first signature with a key of that many days makes the new key. A read of the key set never runs this timer, but it can retire a key of another `alg`.
+- With `jwtMint.rotateEvery`, the first signature with a key of that many days makes the new key. A read of the key set never runs this timer.
 - `GET /auth/jwks` lists the signing key first, then at most 100 keys retired less than 24 hours ago.
+- A read of the key set never retires a key. With no signing key yet, it makes the first one.
+- After a change of `jwtMint.alg`, the old key stays first in the set until the next signature.
+- A newer core can sign with an algorithm that an older core does not know. The older core then lists the retired keys only.
 - A server that verifies session JWTs reads the key set again for a new `kid`. With a cache of the key set, the cache must be shorter than 24 hours.
 - The sweep deletes a key 24 hours after it retired.
 - With `jwtMint.alg: "RS256"`, one key generation took 20 to 129 ms of wall time in local workerd. One signature took less than 1 ms. These are wall times on a loaded machine, measured on 2026-10-19.

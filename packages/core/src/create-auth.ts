@@ -413,6 +413,7 @@ export interface JwtApi {
   verify(token: string): Promise<SessionJwtClaims | null>;
   /** A new signing key. The old one retires: it verifies for 24 hours and signs nothing. */
   rotate(): Promise<{ kid: string }>;
+  /** The key set of `GET /jwks`. With no signing key, it makes the first one. It never retires a key. */
   jwks(): Promise<{ keys: PublicJwk[] }>;
   /**
    * True while the session of `sid` exists and is not expired. A resource

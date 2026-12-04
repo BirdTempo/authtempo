@@ -313,7 +313,7 @@ Another key of `jwtMint` is refused.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
-| `jwtMint.alg` | `"EdDSA"`, `"ES256"`, `"RS256"`, or `"ML-DSA-44"` | `"EdDSA"` | Every JWT of the deployment signs with this alg. A change retires the signing key at the next signature or key set read. `"ML-DSA-44"` needs Node 24.7 or newer, or Workers with the flag `webcrypto_modern_algorithms`. It does not work with `oauth`. Its token has about 3,300 characters before the payload. |
+| `jwtMint.alg` | `"EdDSA"`, `"ES256"`, `"RS256"`, or `"ML-DSA-44"` | `"EdDSA"` | Every JWT of the deployment signs with this alg. A change retires the signing key at the next signature. `"ML-DSA-44"` needs Node 24.7 or newer, or Workers with the flag `webcrypto_modern_algorithms`. It does not work with `oauth`. Its token has about 3,300 characters before the payload. |
 | `jwtMint.audience` | string or string list | `[baseURL]`, the picked entry | 1 to 10 strings of 1 to 2048 characters with no control character, and none an `oauth.resources` entry. |
 | `jwtMint.ttlMinutes` | number | 15 | An integer from 1 to 60. |
 | `jwtMint.claims` | function of the user and the session | none | Answers an object of claims. Core sets the reserved claims itself. |

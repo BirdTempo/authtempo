@@ -68,6 +68,73 @@ describe("the key cache (plan 11d)", () => {
     expect(keys.keys).toHaveLength(1);
   });
 
+  it("meets the new kid after a change of jwtMint.alg, and keeps the old token", async () => {
+    const { server, v, jwt } = await setup();
+    const old = await jwt();
+    const kindOf = async (token: string) => {
+      const r = await v.verifyRequest(withBearer(FILES, token));
+      return r.ok ? (r.value?.kind ?? null) : r.code;
+    };
+    const kids = async () => {
+      const res = await server.fetch(`${ISSUER}/jwks`);
+      return ((await res.json()) as { keys: { kid: string }[] }).keys.map((k) => k.kid);
+    };
+    const [oldKid] = await kids();
+
+    // The app starts again with ES256, on the same database. Only reads come for a while.
+    const next = makeServer({
+      storage: server.storage,
+      clock: server.clock,
+      jwtMint: { alg: "ES256", audience: [FILES] },
+    });
+    server.serve(next.auth);
+    expect(await kindOf(old)).toBe("session-jwt");
+    server.clock.advance(60_000);
+    expect(await kids()).toEqual([oldKid]);
+
+    // The first signature. The verifier still holds the set of one key, and reads it again for the new kid.
+    const s = await signedIn(next);
+    const fresh = await sessionJwt(next, s.sessionToken);
+    const reads = server.count("/auth/jwks");
+    expect(await kindOf(fresh)).toBe("session-jwt");
+    expect(server.count("/auth/jwks")).toBe(reads + 1);
+    expect(await kindOf(old)).toBe("session-jwt");
+    const after = await kids();
+    expect(after).toHaveLength(2);
+    expect(after[1]).toBe(oldKid);
+  });
+
+  it("verifies the tokens of the retired keys when core does not know the alg of the signing key", async () => {
+    const { server, v, jwt } = await setup();
+    const old = await jwt();
+    // The two writes of a newer core that signs with another alg.
+    const now = server.clock.now();
+    await server.storage.update("jwk", [{ field: "slot", op: "eq", value: "signing" }], {
+      slot: null,
+      retiredAt: now,
+      updatedAt: now,
+    });
+    await server.storage.create("jwk", {
+      id: "newer",
+      publicJwk: { kty: "AKP", alg: "ML-DSA-65", pub: "AAAA", kid: "newer", use: "sig" },
+      privateKey: "sealed",
+      slot: "signing",
+      retiredAt: null,
+      createdAt: now,
+      updatedAt: now,
+      secretVersion: 1,
+    });
+    const r = await v.verifyRequest(withBearer(FILES, old));
+    expect(r.ok && r.value?.kind).toBe("session-jwt");
+    expect((await server.storage.findMany("jwk", [])).map((k) => k.slot)).toContain("signing");
+    expect(
+      await server.storage.findOne("jwk", [{ field: "id", op: "eq", value: "newer" }]),
+    ).toMatchObject({ slot: "signing", retiredAt: null });
+    // With no retired key left, the set is an empty list: an answer of "no", not an outage.
+    server.clock.advance(86_400_000);
+    expect(await v.verifyRequest(withBearer(FILES, old))).toEqual({ ok: true, value: null });
+  });
+
   it("answers network, not null, when the key set does not answer (Review Focus 2)", async () => {
     const { server, v, jwt } = await setup();
     const token = await jwt();
