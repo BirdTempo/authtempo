@@ -147,6 +147,7 @@ The key set answers another status than 200, or no JSON with `keys`. The log of 
 <h3 id="jwks_empty"><code>jwks_empty</code></h3>
 
 The key set holds no key. Core lists its signing key, so another handler answers this path.
+
 <h3 id="jwks_private_part"><code>jwks_private_part</code></h3>
 
 Warning: a key of the key set holds a private member: `d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`, or `priv`. Rotate the key at once with `authtempo keys rotate`, and remove the handler that serves it.

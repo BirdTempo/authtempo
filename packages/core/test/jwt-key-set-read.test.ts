@@ -21,7 +21,7 @@ const SECRET = "0123456789abcdef0123456789abcdef";
 
 /** Steps that a test puts between two storage calls on the `jwk` model. Each one runs when it is set. */
 interface Between {
-  afterFindOne?: (() => Promise<unknown>) | undefined;
+  afterRead?: (() => Promise<unknown>) | undefined;
   /** After a key left the slot: the gap before the new key. */
   afterRetire?: () => Promise<unknown>;
   beforeCreate?: () => Promise<unknown>;
@@ -31,7 +31,8 @@ function withSteps(storage: StorageAdapter, between: Between): StorageAdapter {
   return new Proxy(storage, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
-      if (key !== "create" && key !== "findOne" && key !== "update") return value;
+      const isRead = key === "findOne" || key === "findMany";
+      if (key !== "create" && key !== "update" && !isRead) return value;
       return async (model: string, ...args: unknown[]) => {
         if (model === "jwk" && key === "create") await between.beforeCreate?.();
         const answer = await (value as (...a: unknown[]) => Promise<unknown>).call(
@@ -39,7 +40,7 @@ function withSteps(storage: StorageAdapter, between: Between): StorageAdapter {
           model,
           ...args,
         );
-        if (model === "jwk" && key === "findOne") await between.afterFindOne?.();
+        if (model === "jwk" && isRead) await between.afterRead?.();
         if (model === "jwk" && key === "update" && (args[1] as Partial<JwkRow>).slot === null)
           await between.afterRetire?.();
         return answer;
@@ -324,19 +325,25 @@ describe("a read of the key set", () => {
         go.push(resolve);
         if (go.length === 2) ready();
       });
-    const reads = [b.read(), b.read()];
+    // The reads can be ready in another order than they started. So a step waits for the end of
+    // either one: the other one still waits, and cannot end.
+    const running = new Set<Promise<unknown>>();
+    for (let i = 0; i < 2; i++) {
+      const read: Promise<unknown> = b.read().finally(() => running.delete(read));
+      running.add(read);
+    }
     await both;
 
     // The worst order. Each time the signature saw the empty slot, one of them takes it first.
     let step = 0;
     w.between.beforeCreate = async () => {
       if (step === 2) return;
-      go[step]?.();
-      await reads[step++];
+      go[step++]?.();
+      await Promise.race(running);
     };
     expect(decodeJws(await a.mint())?.header.alg).toBe("EdDSA");
     expect(step).toBe(2);
-    await Promise.all(reads);
+    expect(running.size).toBe(0);
     expect((await w.rows()).map((r) => r.publicJwk.alg).sort()).toEqual([
       "ES256",
       "ES256",
@@ -349,8 +356,8 @@ describe("a read of the key set", () => {
     const a = w.app("EdDSA");
     const old = kidOf(await a.mint());
     let rotated: { kid: string } | undefined;
-    w.between.afterFindOne = async () => {
-      w.between.afterFindOne = undefined;
+    w.between.afterRead = async () => {
+      w.between.afterRead = undefined;
       rotated = await a.jwt.rotate();
     };
     expect(await a.read()).toEqual([[old, "EdDSA"]]);
@@ -359,6 +366,43 @@ describe("a read of the key set", () => {
       [rotated.kid, "EdDSA"],
       [old, "EdDSA"],
     ]);
+  });
+
+  it("lists the old key, and makes none, when a rotation retires it between the two reads of the list", async () => {
+    const w = await world();
+    const a = w.app("EdDSA");
+    const b = w.app("ES256");
+    const old = kidOf(await a.mint());
+    // The rotation starts after the first of the two reads, and stops in its gap until the list is done.
+    let leaveGap = () => {};
+    const gapEnds = new Promise<void>((resolve) => {
+      leaveGap = resolve;
+    });
+    let rotation: Promise<{ kid: string }> | undefined;
+    w.between.afterRead = () => {
+      w.between.afterRead = undefined;
+      return new Promise<void>((inGap) => {
+        w.between.afterRetire = () => {
+          inGap();
+          return gapEnds;
+        };
+        rotation = a.jwt.rotate();
+      });
+    };
+    const listed = await b.read();
+    const inGap = await w.rows();
+    leaveGap();
+    if (!rotation) throw new Error("no rotation came between the reads");
+    const { kid } = await rotation;
+
+    expect(inGap.map((r) => [r.id, r.slot])).toEqual([[old, null]]);
+    expect(listed).toEqual([[old, "EdDSA"]]);
+    expect(await b.read()).toEqual([
+      [kid, "EdDSA"],
+      [old, "EdDSA"],
+    ]);
+    expect((await w.rows()).map((r) => r.publicJwk.alg)).toEqual(["EdDSA", "EdDSA"]);
+    expect(await a.retires()).toEqual([[old, "rotate"]]);
   });
 
   it.each(JWK_PRIVATE_MEMBERS)("never lists a key with the private member %s", async (member) => {
