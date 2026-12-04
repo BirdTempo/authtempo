@@ -1,5 +1,6 @@
 import type { ResolvedConfig, ResolvedOAuth } from "../config.js";
 import type { OAuthErrorCode } from "../errors.js";
+import { holdsBadText } from "../http/body-text.js";
 import { ipKey } from "../limiter/ip-key.js";
 import { limit } from "../limiter/limit.js";
 import type { Observer } from "../observe/observer.js";
@@ -22,6 +23,7 @@ import {
 } from "./oauth-grant-types.js";
 import {
   CIMD_MAX_BYTES,
+  CIMD_TEXT_RULE,
   CIMD_TYPES,
   type CimdRule,
   JWKS_MAX_BYTES,
@@ -782,7 +784,8 @@ function cimdCredentialRule(m: Record<string, unknown>): CimdRule | null {
  * The client fields of a client ID metadata document, or null with one log
  * line that names the reason and never the document. The guards are those
  * of `guardedJson` with the cap `CIMD_MAX_BYTES`. The document must name its
- * own URL as `client_id` (-02 section 4). Then `readClientMetadata` reads it
+ * own URL as `client_id` (-02 section 4). It must hold no text that storage
+ * refuses (`holdsBadText`). Then `readClientMetadata` reads it
  * with the rules of -02 section 4.1, so a `jwks_uri` gets the host rule of
  * `validCimdUrl` too (-02 section 8.6). Each dropped member writes one
  * warning line with its name, never its value.
@@ -799,6 +802,8 @@ export async function fetchCimd(config: ResolvedConfig, url: string): Promise<Cl
   const got = await guardedJson(config.oauth?.fetch ?? null, url, CIMD_TYPES, CIMD_MAX_BYTES);
   if ("why" in got) return refuse(got.why, got.status);
   const d = got.doc;
+  // The whole document, keys and values.
+  if (holdsBadText(d)) return refuse(CIMD_TEXT_RULE);
   if (d.client_id !== url) return refuse("client_id is not the document URL");
   const read = readClientMetadata(config, d, "cimd");
   if (!read.ok) return refuse(read.why);
