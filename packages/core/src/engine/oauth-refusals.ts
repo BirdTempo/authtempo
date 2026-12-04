@@ -33,8 +33,12 @@ export function overCap(max: number): string {
   return `larger than ${max} bytes, not UTF-8, or not in time`;
 }
 
-/** The rules of a document that are not one member (-02 sections 4 and 4.1). */
+/** The rule of the text of a whole document, keys and values. */
+export const CIMD_TEXT_RULE = "text that storage refuses";
+
+/** The rules of a document that are not one member (-02 sections 4 and 4.1, and the text). */
 export const CIMD_RULES = [
+  CIMD_TEXT_RULE,
   "client_id is not the document URL",
   "client_secret is present (-02 section 4.1)",
   "client_secret_expires_at is present (-02 section 4.1)",
