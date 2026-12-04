@@ -39,7 +39,9 @@ describe("scripts/node-versions.mjs", () => {
   it("runs each floor of a released package, and the ML-DSA floor", () => {
     // Each floor is in the list: a floor that no step runs has no proof.
     const floors = new Set(MANIFESTS.map((m) => floorOf(m.engines?.node)));
-    expect([...floors, ML_DSA_FLOOR].sort()).toEqual([...PACKAGE_NODES].sort());
+    // 24.0.0 is the start of the next line. A floor of 22.13 does not prove it:
+    // node:sqlite got numbered values in 22.20.0, and only in 24.7.0 of that line.
+    expect([...floors, "24.0.0", ML_DSA_FLOOR].sort()).toEqual([...PACKAGE_NODES]);
     // The contributor floor is the ML-DSA floor: the tests need ML-DSA-44.
     expect(NODE_FLOOR).toBe(ML_DSA_FLOOR);
   });
@@ -54,8 +56,9 @@ describe("scripts/node-versions.mjs", () => {
         entries: required?.entries,
       });
     }
-    // One row for each version of the job, and no other row.
-    expect(REQUIRED_CHECKS.map((r) => r.from).sort()).toEqual([...PACKAGE_NODES].sort());
+    // One row for each version of the job where the counts change, and no other
+    // row. 24.0.0 has the counts of 22.13.0.
+    expect(REQUIRED_CHECKS.map((r) => r.from)).toEqual(PACKAGE_NODES.filter((v) => v !== "24.0.0"));
   });
 
   it("plans only the packages that promise the version, and names the others", () => {

@@ -111,8 +111,7 @@ jobs:
   # the packages do. Then it runs scripts/node-versions.mjs on each version of
   # PACKAGE_NODES (scripts/release/src/lib/release-facts.ts). The script fails
   # when another Node runs it, and when its count of checks is not the required
-  # number. A step that fails hides the steps after it. So the order is: the two
-  # versions with no known fault, then 22.13.0, where SQLite fails (2026-12-04).
+  # number. A step that fails hides the steps after it.
   node-versions:
     runs-on: ubuntu-24.04
     # On 2026-12-04, the build took 5 seconds and each script run 1 to 2 seconds on
@@ -142,15 +141,22 @@ jobs:
           node-version: "22.0.0"
           package-manager-cache: false
       - run: node scripts/node-versions.mjs 22.0.0
-      # 24.7.0: the first Node with ML-DSA-44 (NODE_FLOOR).
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: "24.7.0"
-          package-manager-cache: false
-      - run: node scripts/node-versions.mjs 24.7.0
       # 22.13.0: the floor of each package with engines ">=22.13".
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22.13.0"
           package-manager-cache: false
       - run: node scripts/node-versions.mjs 22.13.0
+      # 24.0.0: the start of the Node 24 line. Node can add an API to 22 and to 24
+      # at different times, so a pass on 22.13.0 does not prove this version.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.0.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 24.0.0
+      # 24.7.0: the first Node with ML-DSA-44 (NODE_FLOOR).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24.7.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 24.7.0

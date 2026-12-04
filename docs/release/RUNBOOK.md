@@ -224,7 +224,7 @@ This branch is a stop: it needs a reviewed change before any publish. `check-wor
 
 ## What the checks do not prove
 
-- The job `node-versions` of `ci.yml` runs the built packages on Node 22.0.0, 22.13.0, and 24.7.0. All other jobs run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.
+- The job `node-versions` of `ci.yml` runs the built packages on Node 22.0.0, 22.13.0, 24.0.0, and 24.7.0. All other jobs run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.
 - That job loads each entry, signs in, mints and verifies JWTs, and runs `authtempo check`. A newer Node API in other code can still pass every check. An app on the floor then fails at run time.
 - `release.yml` does not run the job `node-versions`. If the branch rule of `main` does not require that job, a pull request can merge while it fails. A release of that commit then breaks a Node version that `engines` promises.
 - Two paths stay outside the code: an edited tagged commit, and the publish by hand of "The token fallback". Steps 3, 4, and 5 of "Once, before the first release", step 8 of "At each release", and `verify-published` are the guards.
