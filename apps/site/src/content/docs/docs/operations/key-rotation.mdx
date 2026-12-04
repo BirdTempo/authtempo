@@ -77,8 +77,8 @@ The test below rotates the key and checks the key set.
 
 Two times tell when this ends. Both start when the last old instance stops:
 
-- With an updated verifier, the refused tokens end after at most 60 minutes. No token lives longer than that.
-- With a verifier of 0.4.0 or older, good `EdDSA` tokens can fail for up to 24 hours.
+- With an updated verifier, a token that lives at the stop can fail for at most 60 minutes. No token lives longer than that. If core makes one more key later, a new token can fail for the times of the rule above.
+- With a verifier of 0.4.0 or older, good `EdDSA` tokens can fail for at most 60 minutes after the switch. After the return to `EdDSA`, they can fail for up to 24 hours.
 
 ### When the wait starts
 
@@ -107,7 +107,7 @@ If you skip step 2, the ML-DSA-44 tokens that still live fail only when your cha
 ## How it behaves
 
 - A rotation retires the signing key and writes a new one. The retired key verifies for 24 hours and signs nothing.
-- With `jwtMint.rotateEvery`, the first signature with a key of that many days makes the new key. A read of the key set never rotates.
+- With `jwtMint.rotateEvery`, the first signature with a key of that many days makes the new key. A read of the key set never runs this timer, but it can retire a key of another `alg`.
 - `GET /auth/jwks` lists the signing key first, then at most 100 keys retired less than 24 hours ago.
 - A server that verifies session JWTs reads the key set again for a new `kid`. With a cache of the key set, the cache must be shorter than 24 hours.
 - The sweep deletes a key 24 hours after it retired.
