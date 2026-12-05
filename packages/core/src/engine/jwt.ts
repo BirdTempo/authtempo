@@ -2,7 +2,7 @@ import type { ResolvedConfig, ResolvedJwtMint } from "../config.js";
 import { limit } from "../limiter/limit.js";
 import type { Observer } from "../observe/observer.js";
 import { SESSION_JWT_TYPE } from "../primitives/credentials.js";
-import { newId } from "../primitives/ids.js";
+import { ID_RE, newId } from "../primitives/ids.js";
 import {
   type DecodedJws,
   decodeJws,
@@ -37,7 +37,6 @@ import { claimedFor, sessionIsLive } from "./sessions.js";
  */
 
 export const SIGNING_SLOT = "signing";
-const KID_MAX = 64;
 /** A session id is a ULID of 26 characters; a longer value names no row and costs no read. */
 const SID_MAX = 64;
 /** One day in milliseconds: `jwtMint.rotateEvery` counts days (plan 11c). */
@@ -320,7 +319,9 @@ export async function verifyLocal(
   token: string,
 ): Promise<DecodedJws | null> {
   const decoded = decodeJws(token);
-  if (!decoded || decoded.header.kid.length > KID_MAX) return null;
+  // Each key id is an id of `newId` (`signingKey` is the one place that writes
+  // a key), so another shape names no row and costs no read.
+  if (!decoded || !ID_RE.test(decoded.header.kid)) return null;
   const row = await config.storage.findOne("jwk", [
     { field: "id", op: "eq", value: decoded.header.kid },
   ]);

@@ -12,6 +12,9 @@
  * Plan 12d adds the SCIM body (readScimBody, routes/scim.ts), the SAML form
  * of the ACS, and the query of the SSO manager reads (acsForm and
  * readQuery, routes/sso.ts).
+ * The read of a client metadata document calls it too (fetchCimd,
+ * engine/oauth-clients.ts). So do the subject rules of a provider profile
+ * (engine/social.ts, engine/sso/oidc.ts).
  * One helper holds the rule, so the readers cannot drift.
  */
 export function holdsBadText(raw: unknown): boolean {
