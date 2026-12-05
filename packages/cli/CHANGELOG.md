@@ -1,5 +1,21 @@
 # @authtempo/cli
 
+## 0.1.3
+
+### Patch Changes
+
+- 1c84d0e: Update ws to 8.23.1 in the lockfile, for GHSA-37g9-w4hg-h9qr. The CLI reaches ws through @libsql/client.
+  
+  Version 0.1.2 was tagged and not published, because the release check found this advisory. This version holds each change of 0.1.2.
+- @authtempo/adapter-d1@0.1.3
+  - @authtempo/adapter-mysql@0.1.3
+  - @authtempo/adapter-postgres@0.1.3
+  - @authtempo/adapter-sqlite@0.1.3
+  - @authtempo/compat-better-auth@0.1.3
+  - @authtempo/core@0.1.3
+  - @authtempo/import@0.1.3
+  - @authtempo/legacy-hashes@0.1.3
+
 ## 0.1.2
 
 ### Patch Changes
