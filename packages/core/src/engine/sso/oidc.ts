@@ -1,4 +1,5 @@
 import type { ResolvedConfig, ResolvedSso } from "../../config.js";
+import { holdsBadText } from "../../http/body-text.js";
 import { safeNext } from "../../http/safe-next.js";
 import { ipKey } from "../../limiter/ip-key.js";
 import { limit } from "../../limiter/limit.js";
@@ -342,6 +343,7 @@ function profileOf(claims: Record<string, unknown>): SsoProfile | null {
     subject.length < 1 ||
     subject.length > SUBJECT_MAX ||
     hasControlChar(subject) ||
+    holdsBadText(subject) ||
     subject.trim().length === 0
   )
     return null;

@@ -1,5 +1,8 @@
 const CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
+/** The shape of each id of `newId` and `newMonotonicId`: 26 characters of the alphabet above. */
+export const ID_RE = /^[0-9A-HJKMNP-TV-Z]{26}$/;
+
 /** A ULID: 10 chars of time, 16 chars of randomness. Sorts by creation time. */
 export function newId(now: Date): string {
   let ms = now.getTime();
