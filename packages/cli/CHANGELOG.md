@@ -1,5 +1,19 @@
 # @authtempo/cli
 
+## 0.2.3
+
+### Patch Changes
+
+- Updated dependencies [b6e5291]
+  - @authtempo/core@0.2.3
+  - @authtempo/adapter-d1@0.2.3
+  - @authtempo/adapter-mysql@0.2.3
+  - @authtempo/adapter-postgres@0.2.3
+  - @authtempo/adapter-sqlite@0.2.3
+  - @authtempo/compat-better-auth@0.2.3
+  - @authtempo/import@0.2.3
+  - @authtempo/legacy-hashes@0.2.3
+
 ## 0.2.2
 
 ### Patch Changes
