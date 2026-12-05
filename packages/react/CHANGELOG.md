@@ -1,5 +1,11 @@
 # @authtempo/react
 
+## 0.1.4
+
+### Patch Changes
+
+- @authtempo/client@0.1.4
+
 ## 0.1.3
 
 ### Patch Changes

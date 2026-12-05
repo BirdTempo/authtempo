@@ -1,5 +1,13 @@
 # @authtempo/mcp
 
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [c4f384a]
+  - @authtempo/core@0.1.4
+  - @authtempo/cli@0.1.4
+
 ## 0.1.3
 
 ### Patch Changes
