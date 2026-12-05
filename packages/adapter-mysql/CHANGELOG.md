@@ -1,5 +1,12 @@
 # @authtempo/adapter-mysql
 
+## 0.2.1
+
+### Patch Changes
+
+- Updated dependencies [ce28e62]
+  - @authtempo/core@0.2.1
+
 ## 0.2.0
 
 ### Minor Changes
