@@ -41,6 +41,17 @@ if (wanted !== version) {
   process.exit(2);
 }
 
+// The exit code is 1 until the verdict sets it. Without this handler, an entry
+// that calls process.exit(0) at its load, or leaves no event, ends the run with
+// no verdict, and the step passes (review I1). The handler is the first one, so
+// it runs before any handler of an entry.
+let verdictPrinted = false;
+process.on("exit", () => {
+  if (verdictPrinted) return;
+  console.error(`node-versions: FAIL node=${version} the process ended with no verdict`);
+  process.exitCode = 1;
+});
+
 // The ConfigError text of packages/core/src/config.ts. node-versions.test.ts holds the two together.
 const REFUSAL =
   "jwtMint.alg ML-DSA-44 needs ML-DSA-44 in the Web Crypto of the runtime: Node 24.7 or newer, or the Workers flag webcrypto_modern_algorithms";
@@ -369,4 +380,7 @@ const verdict = verdictOf(
 );
 console.log(verdict.line);
 for (const failure of verdict.failures) console.log(`  ${failure}`);
+verdictPrinted = true;
+// An exit handler of an entry must not change the code of the verdict.
+process.removeAllListeners("exit");
 process.exit(verdict.code);

@@ -3,6 +3,16 @@
 // Node 22.0.0, the lowest promise of a released package. So it is plain
 // JavaScript: Node strips types by default only from 22.18.0.
 
+// The versions that the promise covers. The engines ">=22" and ">=22.13" cover
+// each newer line too: 23, 24, 25, 26, and later. The job runs the floors, the
+// first version of the lines 23 and 24 with node:sqlite, and 24.7.0.
+//
+// The text ">=22.13" also covers Node 23.0.0 to 23.3.0, and SQLite does not
+// work there: node:sqlite needs the flag --experimental-sqlite until 23.4.0. On
+// 2026-12-04, this script failed on 23.0.0, 23.1.0, 23.2.0, and 23.3.0 for that
+// cause only: each entry loads, and the memory flows pass. No step runs them,
+// because the fix is a change of engines, which the owner decides.
+
 /** The first Node with ML-DSA-44 in Web Crypto. Core names it in its ConfigError. */
 export const ML_DSA_FLOOR = "24.7.0";
 

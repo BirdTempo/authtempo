@@ -147,6 +147,13 @@ jobs:
           node-version: "22.13.0"
           package-manager-cache: false
       - run: node scripts/node-versions.mjs 22.13.0
+      # 23.4.0: the first Node 23 with node:sqlite and no flag. SQLite does not
+      # work on 23.0 to 23.3 (scripts/node-versions-plan.mjs).
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "23.4.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 23.4.0
       # 24.0.0: the start of the Node 24 line. Node can add an API to 22 and to 24
       # at different times, so a pass on 22.13.0 does not prove this version.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0

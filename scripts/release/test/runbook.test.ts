@@ -208,6 +208,14 @@ describe("docs/release/RUNBOOK.md", () => {
       'Add the same rule for the branch name pattern "release/*", the branches of a patch of an older minor.',
     );
     expect(stepOf(TEXT, "At each release", 7)).toContain(`the job \`check\` of \`${CI_FILE}\``);
+    // The job node-versions runs on each pull request, but only a required job stops a merge.
+    const protect = stepOf(TEXT, "Once, before the first release", 3);
+    expect(protect).toContain(
+      `For \`main\`, also require the job \`node-versions\` of \`${CI_FILE}\`. Without it, a pull request that breaks a promised Node version can merge.`,
+    );
+    expect(protect).toContain(
+      "Do not require `node-versions` for a release branch that has no such job. Its pull request then waits for a job that never runs.",
+    );
   });
 
   it("names the key form of RELEASE_DATES that the feed reads", () => {
@@ -641,6 +649,12 @@ describe("docs/release/RUNBOOK.md", () => {
     const named = [...(line ?? "").matchAll(/`(@authtempo\/[^`]+)`/g)].map((m) => m[1]).sort();
     expect(named).toEqual(floor);
     expect(line).toContain("It is 22 for the other packages.");
+    // What the job reads: the dist folders and the lockfile, not the tarballs.
+    expect(part).toContain(
+      "It tests the `dist` folders of the workspace, not the packed tarballs.",
+    );
+    // "the lockfile" with no code span: the test above allows only the two workflow files there.
+    expect(part).toContain("It tests the dependency versions of the lockfile only.");
     // The job that runs these floors, and each version that it runs.
     expect(part).toContain(`The job \`node-versions\` of \`${CI_FILE}\``);
     for (const v of PACKAGE_NODES) expect(part, v).toContain(v);
