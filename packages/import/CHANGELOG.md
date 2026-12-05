@@ -1,5 +1,15 @@
 # @authtempo/import
 
+## 0.1.4
+
+### Patch Changes
+
+- Updated dependencies [c4f384a]
+  - @authtempo/core@0.1.4
+  - @authtempo/adapter-d1@0.1.4
+  - @authtempo/compat-better-auth@0.1.4
+  - @authtempo/legacy-hashes@0.1.4
+
 ## 0.1.3
 
 ### Patch Changes
