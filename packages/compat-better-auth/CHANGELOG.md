@@ -1,5 +1,16 @@
 # @authtempo/compat-better-auth
 
+## 0.2.2
+
+### Patch Changes
+
+- @authtempo/adapter-d1@0.2.2
+  - @authtempo/adapter-postgres@0.2.2
+  - @authtempo/adapter-sqlite@0.2.2
+  - @authtempo/client@0.2.2
+  - @authtempo/core@0.2.2
+  - @authtempo/handoff@0.2.2
+
 ## 0.2.1
 
 ### Patch Changes
