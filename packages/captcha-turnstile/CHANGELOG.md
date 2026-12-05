@@ -1,5 +1,12 @@
 # @authtempo/captcha-turnstile
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [f8474f8]
+  - @authtempo/core@0.3.1
+
 ## 0.3.0
 
 ### Patch Changes
