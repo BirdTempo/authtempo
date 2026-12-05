@@ -1,5 +1,13 @@
 # @authtempo/solid
 
+## 0.2.3
+
+### Patch Changes
+
+- Updated dependencies [b6e5291]
+  - @authtempo/core@0.2.3
+  - @authtempo/client@0.2.3
+
 ## 0.2.2
 
 ### Patch Changes
