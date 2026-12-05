@@ -1,9 +1,6 @@
 import type Database from "better-sqlite3";
 import type { SqliteDriver } from "./adapter.js";
-import { syncDriver } from "./sync.js";
-
-/** `?1`, `?2`, ... in the text: the D1 limiter's statements use them. */
-const NUMBERED = /\?\d/;
+import { NUMBERED, syncDriver } from "./sync.js";
 
 /**
  * A SqliteDriver over a better-sqlite3 database that the app opened. Open it

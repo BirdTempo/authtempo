@@ -4,6 +4,13 @@ import type { SqliteDriver } from "./adapter.js";
 
 type Row = Record<string, unknown>;
 
+/**
+ * `?1`, `?2`, ... in the text: only the D1 limiter's statements use them. The
+ * rule does not read SQL: it also matches inside a string, a comment, or a
+ * quoted name (`SqliteDriver.db`).
+ */
+export const NUMBERED = /\?\d/;
+
 /** What a synchronous driver gives the seam. Each entry adapts its handle to it (plan 12g). */
 export interface SyncHandle {
   readonly name: "node:sqlite" | "better-sqlite3" | "bun:sqlite";
