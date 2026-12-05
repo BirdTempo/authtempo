@@ -1,5 +1,12 @@
 # @authtempo/solid
 
+## 0.2.2
+
+### Patch Changes
+
+- @authtempo/client@0.2.2
+  - @authtempo/core@0.2.2
+
 ## 0.2.1
 
 ### Patch Changes
