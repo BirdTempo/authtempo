@@ -1,5 +1,11 @@
 # @authtempo/express
 
+## 0.4.2
+
+### Patch Changes
+
+- @authtempo/core@0.4.2
+
 ## 0.4.1
 
 ### Patch Changes

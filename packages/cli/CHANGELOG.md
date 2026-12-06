@@ -1,5 +1,19 @@
 # @authtempo/cli
 
+## 0.4.2
+
+### Patch Changes
+
+- Updated dependencies [4f7b709]
+  - @authtempo/adapter-sqlite@0.4.2
+  - @authtempo/compat-better-auth@0.4.2
+  - @authtempo/import@0.4.2
+  - @authtempo/adapter-d1@0.4.2
+  - @authtempo/adapter-mysql@0.4.2
+  - @authtempo/adapter-postgres@0.4.2
+  - @authtempo/core@0.4.2
+  - @authtempo/legacy-hashes@0.4.2
+
 ## 0.4.1
 
 ### Patch Changes

@@ -13,6 +13,20 @@ import { integerProbe } from "./probe.js";
 /** One SQLite database through one driver (plan 12g). The app opens the database; the entry wraps the handle. */
 export interface SqliteDriver {
   readonly name: "node:sqlite" | "better-sqlite3" | "bun:sqlite" | "libsql";
+  /**
+   * The statements of the driver. A text has plain `?` parameters only, or
+   * numbered parameters only: `?1` to `?N`, each used, with one value for each.
+   * On node:sqlite and better-sqlite3, these forms are not supported:
+   *
+   * - a plain `?` beside `?1`;
+   * - a gap, such as `?1` and `?3` with no `?2`;
+   * - a zero in front, such as `?01`;
+   * - `?` and a digit inside a string, a comment, or a quoted name of a text
+   *   with plain `?` parameters. Send such a string as a value.
+   *
+   * These drivers then bind by name, and the call throws. Version 0.4.0 took
+   * these forms on node:sqlite, from Node 22.20 and from Node 24.7.
+   */
   readonly db: D1Subset;
   /** Runs `script` and `record` in one write transaction when `done` answers no row. Answers true when it ran. */
   migrateStep(done: Statement, script: string, record: Statement): Promise<boolean>;
