@@ -1,5 +1,13 @@
 # @authtempo/observe
 
+## 0.5.0
+
+### Patch Changes
+
+- Updated dependencies [17997c7]
+- Updated dependencies [de544ed]
+  - @authtempo/core@0.5.0
+
 ## 0.4.2
 
 ### Patch Changes

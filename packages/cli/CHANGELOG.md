@@ -1,5 +1,31 @@
 # @authtempo/cli
 
+## 0.5.0
+
+### Minor Changes
+
+- fcf1391: Breaking: `authtempo check` runs a tenth check, `key_agreement`, so each count and each list of checks has one more entry. With `--strict`, the command now exits 1 for a host that negotiates a classical key agreement, and on a Node that cannot offer the group.
+  
+  The check makes one TLS handshake with the host of the base URL. It offers the post-quantum group `X25519MLKEM768` first and three classical groups after it, as a browser does. It passes when the host chooses that group with TLS 1.3. A host with a classical group gives the skip `post_quantum_off`, and an `http` base gives the skip `no_tls`. `--strict` keeps the skip `no_tls`, as it keeps `compat_database`. The probe needs Node 24 or newer: an older Node gives the skip `runtime_no_ml_kem`.
+  
+  `runChecks` takes the probe as the new input `keyAgreement`. A caller that gives none gets the skip `no_tls_probe`. The `check` tool of the MCP server answers the new check, and it makes the handshake behind the same gate as its fetch.
+- de544ed: The `jwks` check of `authtempo check` accepts ML-DSA-44 keys. It reads a key set of up to 262,144 bytes. Each other read keeps its limit of 65,536 bytes. The text of `jwks_bad_key` names ML-DSA-44.
+  
+  Breaking: the `jwks` check now fails with `jwks_private_part` for a key that holds a `priv` member. Remove the private member from the key set, and rotate the key.
+
+### Patch Changes
+
+- Updated dependencies [17997c7]
+- Updated dependencies [de544ed]
+  - @authtempo/core@0.5.0
+  - @authtempo/adapter-d1@0.5.0
+  - @authtempo/adapter-mysql@0.5.0
+  - @authtempo/adapter-postgres@0.5.0
+  - @authtempo/adapter-sqlite@0.5.0
+  - @authtempo/compat-better-auth@0.5.0
+  - @authtempo/import@0.5.0
+  - @authtempo/legacy-hashes@0.5.0
+
 ## 0.4.2
 
 ### Patch Changes
