@@ -107,10 +107,13 @@ describe("the signing key (plan 9g)", () => {
       const at = t0 - 3_600_000 + i * 1000;
       await row(`k${String(i).padStart(3, "0")}`, at, at);
     }
+    // No key holds the slot here. A read beside retired keys makes none: the empty slot can be
+    // the gap of a signature that changes the key, and a key of the read would take its place.
     const kids = (await publicKeySet(auth.config)).keys.map((k) => k.kid);
-    expect(kids).toHaveLength(101);
-    expect(kids[1]).toBe("orig");
+    expect(kids).toHaveLength(100);
+    expect(kids[0]).toBe("orig");
     expect(kids).not.toContain("k000");
+    expect(await auth.storage.findMany("jwk", [])).toHaveLength(101);
   });
 
   it("rotate retires the old key: it verifies for 24 hours, signs nothing, and then fails (Review Focus 4)", async () => {

@@ -313,7 +313,7 @@ Another key of `jwtMint` is refused.
 
 | Key | Type | Default | Rule |
 | --- | --- | --- | --- |
-| `jwtMint.alg` | `"EdDSA"`, `"ES256"`, `"RS256"`, or `"ML-DSA-44"` | `"EdDSA"` | Every JWT of the deployment signs with this alg. A change retires the signing key at the next signature or key set read. `"ML-DSA-44"` needs Node 24.7 or newer, or Workers with the flag `webcrypto_modern_algorithms`. It does not work with `oauth`. Its token has about 3,300 characters before the payload. |
+| `jwtMint.alg` | `"EdDSA"`, `"ES256"`, `"RS256"`, or `"ML-DSA-44"` | `"EdDSA"` | Every JWT of the deployment signs with this alg. A change retires the signing key at the next signature. `"ML-DSA-44"` needs Node 24.7 or newer, or Workers with the flag `webcrypto_modern_algorithms`. It does not work with `oauth`. Its token has about 3,300 characters before the payload. |
 | `jwtMint.audience` | string or string list | `[baseURL]`, the picked entry | 1 to 10 strings of 1 to 2048 characters with no control character, and none an `oauth.resources` entry. |
 | `jwtMint.ttlMinutes` | number | 15 | An integer from 1 to 60. |
 | `jwtMint.claims` | function of the user and the session | none | Answers an object of claims. Core sets the reserved claims itself. |
@@ -321,7 +321,7 @@ Another key of `jwtMint` is refused.
 
 `jwtMint.alg: "RS256"` costs more CPU than EdDSA or ES256. One RSA key generation took 20 to 129 ms of wall time in local workerd. One RS256 signature took less than 1 ms. These are wall times on a loaded machine, measured on 2026-10-19.
 
-On Workers, every RS256 key generation runs inside a Worker invocation, a request or a scheduled event. The first signature or the first key set read with no key makes a key. A `rotateEvery` rotation, a change of `jwtMint.alg`, and `api.jwt.rotate()` make a key too. `authtempo keys rotate` calls `POST <basePath>/operator/keys/rotate`, which is a Worker request. A new app `secret` opens no old key: the key retires, and the next signature makes a key. Workers Free allows 10 ms of CPU per invocation, so it can refuse each of these.
+On Workers, every RS256 key generation runs inside a Worker invocation, a request or a scheduled event. A signature with no signing key makes one, and so does a read of an empty key set. A `rotateEvery` rotation, a change of `jwtMint.alg`, and `api.jwt.rotate()` make a key too. `authtempo keys rotate` calls `POST <basePath>/operator/keys/rotate`, which is a Worker request. A new app `secret` opens no old key: the key retires, and the next signature makes a key. Workers Free allows 10 ms of CPU per invocation, so it can refuse each of these.
 
 `jwtMint.alg: "ML-DSA-44"` signs with a post-quantum signature (FIPS 204, RFC 9964). `createAuth` checks `jwtMint.alg` at the start, in this order, and throws one of these texts:
 

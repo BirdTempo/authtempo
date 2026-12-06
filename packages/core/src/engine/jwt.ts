@@ -8,6 +8,7 @@ import {
   decodeJws,
   generateSigningKey,
   importPrivateKey,
+  JWK_PRIVATE_MEMBERS,
   JWKS_RETIRED_MAX,
   JWS_ALGS,
   type JwsAlg,
@@ -152,22 +153,63 @@ function rotationDue(config: ResolvedConfig, row: JwkRow): boolean {
   return days !== null && row.createdAt.getTime() + days * DAY_MS <= config.clock.now().getTime();
 }
 
+/** The row that holds the signing slot, or null. */
+const slotRow = (config: ResolvedConfig): Promise<JwkRow | null> =>
+  config.storage.findOne("jwk", [{ field: "slot", op: "eq", value: SIGNING_SLOT }]);
+
 /**
- * The signing key of `alg`. The first call writes one. Two isolates that
- * race write two, and the unique key on `slot` keeps one: the loser reads
- * the winner's row on the next turn. A signing key of another alg retires,
- * and a new one takes the slot. Not in a transaction: the unique error is
- * caught here (plan 3 rule). With `rotateDue` (the signing path only), a key
- * that the timer of `jwtMint.rotateEvery` names retires first (plan 11c).
+ * Writes a new signing key of `alg` to the empty slot. Null when another
+ * isolate wrote the signing key first: the caller then reads that row.
  */
-export async function signingKey(
+async function createKey(config: ResolvedConfig, alg: JwsAlg): Promise<JwkRow | null> {
+  const now = config.clock.now();
+  const kid = newId(now);
+  const generated = await generateSigningKey(alg, kid);
+  try {
+    return await config.storage.create("jwk", {
+      id: kid,
+      publicJwk: { ...generated.publicJwk },
+      privateKey: await sealPrivateKey(currentSecret(config.keyring), kid, generated.pkcs8),
+      slot: SIGNING_SLOT,
+      retiredAt: null,
+      createdAt: now,
+      updatedAt: now,
+      secretVersion: config.keyring.current,
+    });
+  } catch (e) {
+    if (e instanceof StorageError && e.code === "unique_violation") return null;
+    throw e;
+  }
+}
+
+/**
+ * The tries of the two callers of `createKey`. A signature on an empty table
+ * can meet reads of a version with another alg, which make a first key too.
+ * Each such key costs two tries: one that loses the slot to it, and one that
+ * retires it. So five tries sign past two of them. Three tries failed in 4 to
+ * 5 of 60 first signatures, with 8 readers and a delay on each key call, and
+ * five tries in 0 of 300 (measured 2026-12-04, ML-DSA-44, readers on EdDSA).
+ */
+const KEY_TRIES = 5;
+const noKey = () => new Error("authtempo: no signing key after five tries");
+
+/**
+ * The signing key of `alg`, for a signature or a rotation. A read of the key
+ * set never calls it, because this function can retire a key. The
+ * first call writes one. Two isolates that race write two, and the unique
+ * key on `slot` keeps one: the loser reads the winner's row on the next
+ * turn. A signing key of another alg retires, and a new one takes the slot.
+ * Not in a transaction: the unique error is caught in `createKey` (plan 3
+ * rule). With `rotateDue` (the signing path only), a key that the timer of
+ * `jwtMint.rotateEvery` names retires first (plan 11c).
+ */
+async function signingKey(
   config: ResolvedConfig,
   alg: JwsAlg,
   options: { rotateDue?: boolean } = {},
 ): Promise<JwkRow> {
-  const { storage } = config;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const row = await storage.findOne("jwk", [{ field: "slot", op: "eq", value: SIGNING_SLOT }]);
+  for (let attempt = 0; attempt < KEY_TRIES; attempt++) {
+    const row = await slotRow(config);
     if (row && algOf(row) === alg) {
       // The lazy timer (plan 11c). The retire is the claim: it matches the
       // row by id and slot, so of two callers that read the same old key one
@@ -182,27 +224,26 @@ export async function signingKey(
       await retireKey(config, row, "alg");
       continue;
     }
-    const now = config.clock.now();
-    const kid = newId(now);
-    const generated = await generateSigningKey(alg, kid);
-    try {
-      return await storage.create("jwk", {
-        id: kid,
-        publicJwk: { ...generated.publicJwk },
-        privateKey: await sealPrivateKey(currentSecret(config.keyring), kid, generated.pkcs8),
-        slot: SIGNING_SLOT,
-        retiredAt: null,
-        createdAt: now,
-        updatedAt: now,
-        secretVersion: config.keyring.current,
-      });
-    } catch (e) {
-      // Another isolate wrote the signing key first: read it on the next turn.
-      if (!(e instanceof StorageError && e.code === "unique_violation")) throw e;
-    }
+    const made = await createKey(config, alg);
+    if (made) return made;
   }
-  throw new Error("authtempo: no signing key after three tries");
+  throw noKey();
 }
+
+/** At most 100 keys retired less than 24 hours ago, the last retired first. */
+function retiredKeys(config: ResolvedConfig): Promise<JwkRow[]> {
+  const since = new Date(config.clock.now().getTime() - RETIRED_KEY_MS);
+  return config.storage.findMany("jwk", [{ field: "retiredAt", op: "gt", value: since }], {
+    sort: [
+      { field: "retiredAt", dir: "desc" },
+      { field: "id", dir: "desc" },
+    ],
+    limit: JWKS_RETIRED_MAX,
+  });
+}
+
+/** False for a key that holds a private member. No core stores one: this guards the public answer. */
+const listable = (key: PublicJwk) => !JWK_PRIVATE_MEMBERS.some((m) => m in key);
 
 /**
  * Seals a key again under the current version (plan 12b), at its first
@@ -289,24 +330,28 @@ export { JWKS_RETIRED_MAX };
  * less than 24 hours ago, the last retired first. By `retiredAt`, not
  * `createdAt`: under two live versions a long-lived key retires last and
  * its tokens are the newest, so it must stay in the set (round 2 re-review).
+ *
+ * The key set is public, so a read of it must not change which key signs:
+ * - It never retires a key. It lists the signing key of any alg, also of one
+ *   that this core does not know (a newer core made it). A verifier drops a
+ *   key of an alg that it does not know, and it keeps the other keys.
+ * - It makes a key only when the set would be empty. A signature that changes
+ *   the key retires the old one and then makes the new one. A key that a
+ *   read made between the two would make that signature fail.
+ * The slot read comes first: a key that left the slot before it is then in
+ * the list of retired keys.
  */
 export async function publicKeySet(config: ResolvedConfig): Promise<{ keys: PublicJwk[] }> {
-  const current = await signingKey(config, mintConfig(config).alg);
-  const since = new Date(config.clock.now().getTime() - RETIRED_KEY_MS);
-  const retired = await config.storage.findMany(
-    "jwk",
-    [{ field: "retiredAt", op: "gt", value: since }],
-    {
-      sort: [
-        { field: "retiredAt", dir: "desc" },
-        { field: "id", dir: "desc" },
-      ],
-      limit: JWKS_RETIRED_MAX,
-    },
-  );
-  // A rotation between the two reads can list one key twice.
-  const rows = [current, ...retired.filter((r) => r.id !== current.id)];
-  return { keys: rows.map(asPublic) };
+  for (let attempt = 0; attempt < KEY_TRIES; attempt++) {
+    const current = await slotRow(config);
+    const retired = await retiredKeys(config);
+    // A rotation between the two reads can list one key twice.
+    const rows = current ? [current, ...retired.filter((r) => r.id !== current.id)] : retired;
+    if (rows.length > 0) return { keys: rows.map(asPublic).filter(listable) };
+    const made = await createKey(config, mintConfig(config).alg);
+    if (made) return { keys: [asPublic(made)] };
+  }
+  throw noKey();
 }
 
 /**
@@ -336,9 +381,7 @@ export async function verifyLocal(
 
 /** A new signing key; the old one retires and verifies for 24 hours. */
 export async function rotateKey(config: ResolvedConfig): Promise<{ kid: string }> {
-  const row = await config.storage.findOne("jwk", [
-    { field: "slot", op: "eq", value: SIGNING_SLOT },
-  ]);
+  const row = await slotRow(config);
   if (row) await retireKey(config, row, "rotate");
   return { kid: (await signingKey(config, mintConfig(config).alg)).id };
 }

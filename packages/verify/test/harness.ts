@@ -57,16 +57,21 @@ export function makeServer(extra: Partial<AuthConfig> = {}) {
   const counts = new Map<string, number>();
   const inits: (RequestInit | undefined)[] = [];
   let down: string | null = null;
+  let serving = auth;
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     inits.push(init);
     const req = new Request(input, init);
     const path = new URL(req.url).pathname;
     counts.set(path, (counts.get(path) ?? 0) + 1);
     if (down !== null && path.endsWith(down)) throw new TypeError("fetch failed");
-    return auth.handle(req);
+    return serving.handle(req);
   }) as typeof globalThis.fetch;
   return {
     auth,
+    /** The app that answers each later fetch, as after a deploy on the same host. */
+    serve(next: typeof auth) {
+      serving = next;
+    },
     storage,
     mail,
     clock,

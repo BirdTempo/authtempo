@@ -146,7 +146,7 @@ The key set answers another status than 200, or no JSON with `keys`. The log of 
 
 <h3 id="jwks_empty"><code>jwks_empty</code></h3>
 
-The key set holds no key. Core always lists its signing key, so another handler answers this path.
+The key set holds no key. Core lists its signing key, so another handler answers this path.
 
 <h3 id="jwks_private_part"><code>jwks_private_part</code></h3>
 
@@ -157,6 +157,8 @@ The check finds these standard names only. A host that puts a secret under anoth
 <h3 id="jwks_bad_key"><code>jwks_bad_key</code></h3>
 
 The detail is `a key is not a public signing key of EdDSA, ES256, RS256, or ML-DSA-44`. The key has no `kid`, or a `use` other than `sig`. Or its members do not fit its `alg`, its RSA modulus is under 2048 bits, or its ML-DSA-44 `pub` is not 1312 bytes. Another handler answers this path.
+
+A key of a newer algorithm gives this code too. Core lists such a key when a newer core made it. This is also true after a return to an older core. Update the CLI to the version of the newest core.
 
 The CLI of 0.4.0 or older gives this code for a good ML-DSA-44 key, if the key set has at most 65,536 bytes. Its detail names three algorithms only. A larger key set, such as one of 36 ML-DSA-44 keys, stops that CLI with exit 2 and no code. Update the CLI.
 
