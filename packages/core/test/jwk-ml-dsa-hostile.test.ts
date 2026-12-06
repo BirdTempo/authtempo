@@ -184,16 +184,21 @@ describe("hostile ML-DSA-44 tokens at the engine (plan 17a Task 7)", () => {
     expect((await a.verify(good))?.sub).toBe(a.userId);
   });
 
-  it("looks up a kid of 64 characters, and refuses 65 with no key read", async () => {
+  it("looks up an unknown kid of the id shape, and refuses 64 and 65 characters with no key read", async () => {
     const a = await changedApp();
-    const tokenOf = (length: number) =>
-      a.sign("ML-DSA-44", { alg: "ML-DSA-44", kid: "k".repeat(length) });
-    const [longest, over] = [await tokenOf(64), await tokenOf(65)];
+    const tokenOf = (kid: string) => a.sign("ML-DSA-44", { alg: "ML-DSA-44", kid });
+    // A key id is an id of newId: 26 characters of the Crockford alphabet (GHSA-fh6h-69fw-rvp6).
+    const [unknown, long, over] = [
+      await tokenOf("0".repeat(26)),
+      await tokenOf("K".repeat(64)),
+      await tokenOf("K".repeat(65)),
+    ];
     const findOne = vi.spyOn(a.storage, "findOne");
     const keyReads = () => findOne.mock.calls.filter(([model]) => model === "jwk").length;
     expect(await a.verify(over)).toBeNull();
+    expect(await a.verify(long)).toBeNull();
     expect(keyReads()).toBe(0);
-    expect(await a.verify(longest)).toBeNull();
+    expect(await a.verify(unknown)).toBeNull();
     expect(keyReads()).toBe(1);
     expect((await a.verify(a.akpToken))?.sub).toBe(a.userId);
     expect(keyReads()).toBe(2);
