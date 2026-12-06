@@ -29,6 +29,7 @@ export {
 } from "./primitives/dpop.js";
 export { FOREIGN_ALGS, type ForeignAlg } from "./primitives/foreign-jwk.js";
 export {
+  type AkpPublicJwk,
   type DecodedJws,
   decodeJws,
   isPublicJwk,
@@ -37,7 +38,13 @@ export {
   JWS_ALGS,
   JWS_RE,
   type JwsAlg,
+  ML_DSA_44_PKCS8_BYTES,
+  ML_DSA_44_PUBLIC_BYTES,
+  ML_DSA_44_SIGNATURE_BYTES,
   type PublicJwk,
+  runtimeHasJwsAlg,
+  SIGNING_KEY_SET_MAX_BYTES,
+  TOKEN_MAX,
   verifyJws,
 } from "./primitives/jwk.js";
 export { isResourceUrl, resourceOf } from "./primitives/resource.js";

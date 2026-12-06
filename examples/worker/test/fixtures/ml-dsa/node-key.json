@@ -1,0 +1,21 @@
+{
+  "about": "A TEST KEY of make.mjs, sealed under the test secret of vitest.config.ts. It guards nothing.",
+  "node": "v26.10.0",
+  "date": "2026-12-03",
+  "row": {
+    "id": "01M8Z2VJWAMVRY5NZVBB9G0B7T",
+    "publicJwk": {
+      "kty": "AKP",
+      "alg": "ML-DSA-44",
+      "pub": "bXhPUu9wIEXOqg6fr4HQPdXBTzYuY-ldKlbsjcwaUgseWDjfeC-hUqZz8piqjxzKdj8EkbWkXtp92K9n0yQLnyJVxFcHRHedP5ugJvZX8h3fXC215o8BMxw2x07XE_SvV6JuLbeV7tRyPGRHHova5R-OrQlWe-IDmKuP1hKiRqQ29pNCHuQQrrde1oNP7ISPEo1WEYhRM4rC8iBWMqePcb1pSBA2g_nVbpWAfN-cPRGeKBgArwit3MECDvdXutqD65bUU1sIt5IapqdQZZc5PLycQ9dzVF2Xo1s3Uq2qlaCE3-ksox4EbwkvMZkANmBNAbMxVCusM5hz5t6RjH-4pd0EYh_42IXbjBl6tUekjPnyxoMKGTFwJtylzz3d6GLgp0KgQ4BTKj6DRJOdm99n7xIEQXFpRni0BAlh_TU3Gc_vhPSzm87ZX6ybWctwbnfqAxIivnD9fXxPC437nOl0Rd-D9FhlmaRVY_70IioxoW9T_1jNMLyxAbqhSisohPL-gD7xiek765jXFLToZwd5vIoecOihyWY_iLVazoRXfmLXjLZTKBoI1caahyyDxwV_PjPAbPwZz_sQv79WiQFSwWfl_aTlBGNgPnrHZJoJAkrQ2V0r-pbldbwH-dkN2ohM__jirFK9JKRQIjOFDwlTeVwMrO8PBkMrl6xUVfDaoJRs_CLyxYXxRVy373xZnaJTHgqDrhQPxwGNHO3RXpy2ROVd046bOSrIJLzjnPMW_LBNDqWGNzKlWUEqoXk-SnpHOKWIjLgccd_EpfegvNRFcEPYA7qsI7fVWUjplYxnAw1PW4F8nxDPtDbM74vhtOO-_NqGrEsNeZBKjglTzCNThQBPdwAQ6MReNLb5ublK9ZuBFSzui6kvwkyLgOIWfRmCCiVaCu-ZbpX_1jMNwfFYpXAPFoc05IO-jvGzjXsfczx6yarQOYRhN0VccmpblXKenR6nAYc-vkFb2SWkt1B1Yu_3eK3diqjnQpBPhjyxUtl79g8MRm9oDofkApRgh_57F5nEaxPHe5vV_t0dWUliYTDiK1WFaWnvamaz8TtuSvXmULY3WTpfE3rea8_lvBNDDPNf_N_yRW01KIoxvZcTq4r7Co1xUtHg0PEKH7BR9vvOTj-BdL7gC5vNBYH6Bu8sxqIOWI9yQ9JzZjoCxm0yxRzXy3HaxqsR2ePbO-43FDZ7jLjTyx9sje62Xen2RVJ29j-YMDO9Uwa7vA6FiApPPuwft4HoYDC1-xMUhvYeoYmYXsyfDQ-P7w60D9DEHvxeZElr_P_CLGnjiQ6cGwIG6zL1AFY7ASUMnOFQ8qGbeEo8Wge4czu7MaG8v6N2uHOylvmnPa5M6qIC15u-uDdQJZ0MWQuv49lWeewkwq0mQ0qDWSNHkVSksPTvAowqvLuEm7rsw8SMJUgO6DX7JKNkU7LCeR1AzWj3xNxfv2hs_uBu2hCBPo4vLT6zshfb0cmEbf9T-1p7EBD-iAahwdX5-Bgj78fHbCXKHEXzHF8RGoUYl_8djJHwd2CKkcUc2zgVF10UAxj_HMaCRjDHX4Ba8_OgLI4Eb5ewHPa9mXHKRKMHqNuyHxYePsgDar8afllXny6A6iC4xgsxlLWQI7XjvUqvYOJQtdxE8Svzw69c_NiUiR7cnj3JE-h6shrnUDrE0B5bXyziiohJjmbmmLC5xB8qazP99aNrtIGIp3dQtqatcaE7D_qq3pJDhi2mliGibXg_k70_NUr8iQeqk7iwrg",
+      "kid": "01M8Z2VJWAMVRY5NZVBB9G0B7T",
+      "use": "sig"
+    },
+    "privateKey": "QeW7rF2gJFMN18caY900jz2L0nVh_O9YoJ83awDy-qCG-LDpZjF3Jy3kluT8MvX9h6DCzyQe0U2rYmvFCBjnQUD2woflxRT203fIYQSkqiQ63g",
+    "slot": "signing",
+    "retiredAt": null,
+    "createdAt": "2026-12-03T23:11:58.346Z",
+    "updatedAt": "2026-12-03T23:11:58.346Z",
+    "secretVersion": 1
+  }
+}

@@ -119,7 +119,7 @@ An email code of 8 digits divides each figure of its row by 100.
 - There is no lockout per account. The limits bound the guesses instead.
 - The sink of an app is app code. It can write what it wants, and core cannot see it. A sink that copies events with `include.ip: "raw"` to a third party sends the addresses there. The app owns its sink and its log inventory (ASVS 5.0.0 16.2.3).
 - An event can drop. A full buffer and a slow sink lose events, and `observe.dropped` counts them. An isolate that stops before a flush loses its buffer with no count. The audit table, not an event, is the record of an operator act.
-- The signatures of the JWTs that core mints are classical. A quantum computer can forge one from the day that it exists. [Post-quantum cryptography](/docs/concepts/post-quantum/) tells the risk.
+- The signatures of the JWTs that core mints are classical by default. A quantum computer can forge one from the day that it exists. The way out is `jwtMint.alg: "ML-DSA-44"`. An app with `oauth` cannot set it. [Post-quantum cryptography](/docs/concepts/post-quantum/) tells the risk.
 
 ## A browser client on another origin
 

@@ -751,7 +751,7 @@ export const COMPARE_ROWS: readonly CompareRow[] = [
     "b9",
     "better-auth",
     "JWT algorithms",
-    "EdDSA, ES256, or RS256, with key retirement and rotateEvery. No PS256 and no ES512.",
+    "EdDSA, ES256, RS256, or ML-DSA-44, with key retirement and rotateEvery. No PS256 and no ES512.",
     "RS256, PS256, ES256, ES512, and EdDSA.",
     [P12E],
   ),

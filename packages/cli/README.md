@@ -156,7 +156,8 @@ group X25519MLKEM768 with TLS 1.3), `mount` (`GET <basePath>/session`
 answers 401 JSON),
 `origin_rule` (a POST from `https://check.invalid` answers 403), `cookie`
 (the clear cookie of a sign-out is HttpOnly, Secure, and `Path=/`), `jwks`
-(public keys only, EdDSA, ES256, or RS256, `use: "sig"`, a cache header),
+(public keys only, EdDSA, ES256, RS256, or ML-DSA-44, `use: "sig"`, a cache
+header, at most 262,144 bytes),
 `well_known` (both documents at the origin root name the issuer and the
 key set), `schema_version`, `schema_shape`, and `ready`. The check `ready`
 reads `GET <basePath>/health`, which answers 200, and then

@@ -102,7 +102,7 @@ import { movedPrefixFault, sessionCookieNames } from "./primitives/credentials.j
 import { DPOP_WINDOW_SECONDS } from "./primitives/dpop.js";
 import { FOREIGN_ALGS, type ForeignAlg } from "./primitives/foreign-jwk.js";
 import { onDomainTree } from "./primitives/host.js";
-import { JWS_ALGS, type JwsAlg } from "./primitives/jwk.js";
+import { JWS_ALGS, type JwsAlg, runtimeHasJwsAlg } from "./primitives/jwk.js";
 import {
   createKeyring,
   currentSecret,
@@ -1082,9 +1082,13 @@ export interface ResolvedTotp {
 
 export interface JwtMintConfig {
   /**
-   * `EdDSA` (Ed25519, default), `ES256` (ECDSA P-256), or `RS256` (RSA 2048, plan 12e).
+   * `EdDSA` (Ed25519, default), `ES256` (ECDSA P-256), `RS256` (RSA 2048, plan 12e), or
+   * `ML-DSA-44` (the post-quantum signature of FIPS 204, plan 17a).
    * With `RS256`, every JWT of the deployment then signs with RS256 (plan 12e).
-   * A change retires the signing key at the next signature.
+   * `ML-DSA-44` needs Node 24.7 or newer, or the Workers flag
+   * `webcrypto_modern_algorithms`. It does not work with `oauth` in this version.
+   * `createAuth` refuses `ML-DSA-44` on another runtime, and with `oauth`.
+   * A change retires the signing key at the next signature or key set read.
    */
   alg?: JwsAlg;
   /** The `aud` of a session JWT: 1 to 10 strings, each 1 to 2048 characters. Default `[baseURL]`. */
@@ -2287,7 +2291,8 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
     throw new ConfigError(
       `cookieName must not be ${SIGN_UP_PROOF_COOKIE}: it is the sign-up proof cookie of core`,
     );
-  const jwtMint = resolveJwtMint(input.jwtMint, baseURL);
+  const oauthOn = input.oauth !== undefined && input.oauth !== false;
+  const jwtMint = resolveJwtMint(input.jwtMint, baseURL, input.oauth);
   // Before `totp`: with no password, the TOTP setup needs the email code as its proof.
   const emailOtp = resolveEmailOtp(input.emailOtp);
   const magicLink = resolveMagicLink(input.magicLink, baseURL, basePath);
@@ -2310,9 +2315,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
   const anonymous = resolveAnonymous(input.anonymous, input.limiter);
   // Core's own sign-in page serves the handoff and the OAuth login step,
   // unless the app gives handoff.signInPage.
-  const corePageServed =
-    (handoff !== null || (input.oauth !== undefined && input.oauth !== false)) &&
-    input.handoff?.signInPage === undefined;
+  const corePageServed = (handoff !== null || oauthOn) && input.handoff?.signInPage === undefined;
   // Until plan 16a the link was always on, so no rule asked for another way in.
   if (!magicLink.enabled) {
     // The methods of core's sign-in page other than the link (http/sign-in-page.ts).
@@ -2378,7 +2381,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       },
       input.agents !== false,
     ),
-    agents: resolveAgents(input.agents, input.oauth !== undefined && input.oauth !== false),
+    agents: resolveAgents(input.agents, oauthOn),
     operator: resolveOperator(input.operator, organizations?.platformRole ?? null),
     sso,
     scim: resolveScim(input.scim, organizations),
@@ -3337,10 +3340,14 @@ const JWT_MINT_KEYS: Readonly<Record<keyof JwtMintConfig, true>> = {
   rotateEvery: true,
 };
 
+/** One text for `resolveOAuth` and for the ML-DSA-44 check, which reads `oauth` first. */
+const OAUTH_NOT_OBJECT = "oauth must be an object or false";
+
 /** `jwtMint` (plan 9g). Absent: on, with the defaults. `false`: off. */
 function resolveJwtMint(
   input: JwtMintConfig | false | undefined,
   baseURL: string,
+  oauth: unknown,
 ): ResolvedJwtMint | null {
   if (input === false) return null;
   const o: JwtMintConfig = input === undefined ? {} : input;
@@ -3352,7 +3359,23 @@ function resolveJwtMint(
         `jwtMint.${key} is not an option; core has alg, audience, ttlMinutes, claims, and rotateEvery`,
       );
   const alg = o.alg ?? "EdDSA";
-  if (!JWS_ALGS.includes(alg)) throw new ConfigError("jwtMint.alg must be EdDSA, ES256, or RS256");
+  if (!JWS_ALGS.includes(alg))
+    throw new ConfigError("jwtMint.alg must be EdDSA, ES256, RS256, or ML-DSA-44");
+  // One alg signs the ID token too, and OIDC gives no at_hash rule for ML-DSA. Without this
+  // check, the token route spends the code and then throws (plan 17a, D2). It comes before the
+  // runtime check: no Workers flag helps an app with oauth. Each value that is not off throws
+  // here, so a wrong type of `oauth` cannot pass.
+  if (alg === "ML-DSA-44" && oauth !== undefined && oauth !== false)
+    throw new ConfigError(
+      isPlainObject(oauth)
+        ? "jwtMint.alg ML-DSA-44 does not work with oauth in this version"
+        : OAUTH_NOT_OBJECT,
+    );
+  // Without this check, each mint fails, and the first one retires the stored key (plan 17a, D4).
+  if (!runtimeHasJwsAlg(alg))
+    throw new ConfigError(
+      `jwtMint.alg ${alg} needs ${alg} in the Web Crypto of the runtime: Node 24.7 or newer, or the Workers flag webcrypto_modern_algorithms`,
+    );
   const audience: unknown =
     o.audience === undefined
       ? [baseURL]
@@ -3995,7 +4018,7 @@ function resolveOAuth(
   agentsOn: boolean,
 ): ResolvedOAuth | null {
   if (input === undefined || input === false) return null;
-  if (!isPlainObject(input as unknown)) throw new ConfigError("oauth must be an object or false");
+  if (!isPlainObject(input as unknown)) throw new ConfigError(OAUTH_NOT_OBJECT);
   for (const [key, value] of Object.entries(input))
     if (value !== undefined && !Object.hasOwn(OAUTH_KEYS, key))
       throw new ConfigError(

@@ -1,4 +1,8 @@
-import { isPublicJwk, JWK_PRIVATE_MEMBERS } from "@authtempo/core/credentials";
+import {
+  isPublicJwk,
+  JWK_PRIVATE_MEMBERS,
+  SIGNING_KEY_SET_MAX_BYTES,
+} from "@authtempo/core/credentials";
 import type { ExpectedShape, LiveShape } from "@authtempo/core/sql";
 import { type Fetcher, fetchWithin, HostError, isLocalHost } from "./net.js";
 import { compareShape, findingText } from "./schema-shape.js";
@@ -184,6 +188,8 @@ const STRICT_KEEPS: ReadonlySet<string> = new Set(["compat_database", "no_tls"])
 /**
  * The cap of one body read. Core answers each check with a few hundred
  * bytes, and a hostile host could stream data until the time limit ends.
+ * The read of the key set has its own cap, `SIGNING_KEY_SET_MAX_BYTES` of
+ * core: a set of ML-DSA-44 keys is larger than this cap (plan 17a, D5).
  */
 export const BODY_CAP_BYTES = 64 * 1024;
 
@@ -231,8 +237,12 @@ export async function textOf(
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === "object" && v !== null && !Array.isArray(v);
 
-async function jsonOf(res: Response, request: string): Promise<Record<string, unknown> | null> {
-  const text = await textOf(res, request);
+async function jsonOf(
+  res: Response,
+  request: string,
+  cap: number = BODY_CAP_BYTES,
+): Promise<Record<string, unknown> | null> {
+  const text = await textOf(res, request, cap);
   try {
     const v: unknown = JSON.parse(text);
     return isRecord(v) ? v : null;
@@ -434,7 +444,7 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
       add("jwks", "skip", "jwt_mint_off", `GET ${auth}/jwks answers 404: jwtMint is false`);
     } else {
       const cache = jwks.headers.get("cache-control");
-      const body = await jsonOf(jwks, `GET ${auth}/jwks`);
+      const body = await jsonOf(jwks, `GET ${auth}/jwks`, SIGNING_KEY_SET_MAX_BYTES);
       const keys = body && Array.isArray(body.keys) ? (body.keys as unknown[]) : null;
       const records = keys?.filter(isRecord) ?? [];
       if (jwks.status !== 200 || keys === null)
@@ -458,7 +468,7 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
           "jwks",
           "fail",
           "jwks_bad_key",
-          "a key is not a public signing key of EdDSA, ES256, or RS256",
+          "a key is not a public signing key of EdDSA, ES256, RS256, or ML-DSA-44",
         );
       else if (!cache)
         add("jwks", "fail", "jwks_no_cache_control", "the key set has no cache-control");

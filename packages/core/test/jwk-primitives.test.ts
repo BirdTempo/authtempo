@@ -12,24 +12,32 @@ import {
   tokenHashClaim,
   verifyJws,
 } from "../src/primitives/jwk.js";
+import { requireMlDsa } from "./support/ml-dsa.js";
 
 const SECRET = "0123456789abcdef0123456789abcdef";
 const OTHER = "another secret of 32 characters!";
-const ALGS: JwsAlg[] = ["EdDSA", "ES256", "RS256"];
-/** The `crypto.subtle.sign` parameters of each alg, typed here from the RFC 7518 names. */
+const ALGS: JwsAlg[] = ["EdDSA", "ES256", "RS256", "ML-DSA-44"];
+/** The `crypto.subtle.sign` parameters of each alg, typed here from the RFC 7518 and RFC 9964 names. */
 const SUBTLE_SIGN = {
   EdDSA: { name: "Ed25519" },
   ES256: { name: "ECDSA", hash: "SHA-256" },
   RS256: { name: "RSASSA-PKCS1-v1_5" },
+  "ML-DSA-44": { name: "ML-DSA-44" },
 } as const;
 /** For each alg, another alg whose key the test puts under the same kid. */
-const OTHER_ALG = { EdDSA: "ES256", ES256: "RS256", RS256: "EdDSA" } as const;
+const OTHER_ALG = {
+  EdDSA: "ES256",
+  ES256: "RS256",
+  RS256: "ML-DSA-44",
+  "ML-DSA-44": "EdDSA",
+} as const;
 const enc = new TextEncoder();
 const part = (v: unknown) => toBase64Url(enc.encode(JSON.stringify(v)));
 const B64 = /^[A-Za-z0-9_-]{43}$/;
 
 /** A key pair whose private half went through the seal and the open, as core stores it. */
 async function keyFor(alg: JwsAlg, kid = `k-${alg}`) {
+  if (alg === "ML-DSA-44") await requireMlDsa();
   const g = await generateSigningKey(alg, kid);
   const sealed = await sealPrivateKey(SECRET, kid, g.pkcs8);
   const key = await openPrivateKey(SECRET, kid, sealed, alg);

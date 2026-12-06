@@ -1,5 +1,5 @@
 import { getDefaultSupportedAlgorithmIDs, SettingsService } from "@simplewebauthn/server";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { CaptchaPort } from "../src/captcha.js";
 import {
   type AuthConfig,
@@ -27,6 +27,9 @@ import type { OAuth2Entry } from "../src/social/oauth2.js";
 import type { OidcEntry } from "../src/social/oidc.js";
 import { COMING_PRESET_NAMES, PRESET_PROVIDER_NAMES } from "../src/social/provider.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
+import { makeAuth, sessionFor } from "./helpers.js";
+import { codeFor, exchange, oauthHandle, RESOURCE } from "./oauth-helpers.js";
+import { requireMlDsa } from "./support/ml-dsa.js";
 
 const base = {
   baseURL: "https://api.example.com",
@@ -883,7 +886,7 @@ describe("jwtMint (plan 9g)", () => {
       "jwtMint.audience must be 1 to 10 strings of 1 to 2048 characters with no control character";
     const ROTATE = "jwtMint.rotateEvery must be a whole number of days from 1 to 365";
     const bad: [unknown, string][] = [
-      [{ alg: "RS512" }, "jwtMint.alg must be EdDSA, ES256, or RS256"],
+      [{ alg: "RS512" }, "jwtMint.alg must be EdDSA, ES256, RS256, or ML-DSA-44"],
       [{ ttlMinutes: 0 }, "jwtMint.ttlMinutes must be an integer from 1 to 60"],
       [{ ttlMinutes: 61 }, "jwtMint.ttlMinutes must be an integer from 1 to 60"],
       [{ ttlMinutes: 1.5 }, "jwtMint.ttlMinutes must be an integer from 1 to 60"],
@@ -904,6 +907,133 @@ describe("jwtMint (plan 9g)", () => {
     ];
     for (const [jwtMint, message] of bad)
       expect(() => resolveConfig({ ...base, jwtMint: jwtMint as never })).toThrowError(message);
+  });
+});
+
+describe("jwtMint.alg ML-DSA-44 (plan 17a)", () => {
+  const ML_DSA = { alg: "ML-DSA-44" as const };
+  const NOT_AN_ALG = "jwtMint.alg must be EdDSA, ES256, RS256, or ML-DSA-44";
+  const NO_RUNTIME =
+    "jwtMint.alg ML-DSA-44 needs ML-DSA-44 in the Web Crypto of the runtime: Node 24.7 or newer, or the Workers flag webcrypto_modern_algorithms";
+  const NO_OAUTH = "jwtMint.alg ML-DSA-44 does not work with oauth in this version";
+
+  /** The refusal of `createAuth`, by its class and its whole text. */
+  const refuses = (input: AuthConfig, message: string) =>
+    expect(() => createAuth(input)).toThrow(new ConfigError(message));
+
+  /** Runs `run` on a runtime with no `SubtleCrypto.supports`, as workerd is without its flag. */
+  async function withNoSupports(run: () => unknown): Promise<void> {
+    const own = Object.getOwnPropertyDescriptor(SubtleCrypto, "supports");
+    if (!own) throw new Error("SubtleCrypto has no supports");
+    Reflect.deleteProperty(SubtleCrypto, "supports");
+    try {
+      await run();
+    } finally {
+      Object.defineProperty(SubtleCrypto, "supports", own);
+    }
+  }
+
+  beforeAll(requireMlDsa);
+
+  it("takes the key", () => {
+    expect(() => createAuth({ ...base, jwtMint: ML_DSA })).not.toThrow();
+    expect(resolveConfig({ ...base, jwtMint: ML_DSA }).jwtMint?.alg).toBe("ML-DSA-44");
+    // `false` is the off value of oauth, so it is no `oauth`.
+    expect(resolveConfig({ ...base, jwtMint: ML_DSA, oauth: false }).jwtMint?.alg).toBe(
+      "ML-DSA-44",
+    );
+  });
+
+  it("keeps the default", () => {
+    expect(() => createAuth(base)).not.toThrow();
+    expect(resolveConfig(base).jwtMint?.alg).toBe("EdDSA");
+    expect(resolveConfig({ ...base, jwtMint: {} }).jwtMint?.alg).toBe("EdDSA");
+  });
+
+  it("refuses another value", () => {
+    refuses({ ...base, jwtMint: { alg: "ML-DSA-65" as never } }, NOT_AN_ALG);
+  });
+
+  it("refuses a runtime without it, and takes each other alg there", async () => {
+    await withNoSupports(() => {
+      refuses({ ...base, jwtMint: ML_DSA }, NO_RUNTIME);
+      expect(() => createAuth(base)).not.toThrow();
+      for (const alg of ["EdDSA", "ES256", "RS256"] as const)
+        expect(() => createAuth({ ...base, jwtMint: { alg } })).not.toThrow();
+    });
+  });
+
+  it("refuses oauth", () => {
+    const oauth = { resources: [RESOURCE], registration: { cimd: false } };
+    refuses({ ...base, jwtMint: ML_DSA, oauth }, NO_OAUTH);
+    // The `oauth` itself is valid: each other alg takes it.
+    for (const alg of ["EdDSA", "ES256", "RS256"] as const)
+      expect(() => createAuth({ ...base, jwtMint: { alg }, oauth })).not.toThrow();
+  });
+
+  it("names oauth first on a runtime without it: the flag alone does not help", async () => {
+    const oauth = { resources: [RESOURCE], registration: { cimd: false } };
+    await withNoSupports(() => refuses({ ...base, jwtMint: ML_DSA, oauth }, NO_OAUTH));
+  });
+
+  it("refuses an oauth that is not an object with the text of oauth, as each other alg does", () => {
+    for (const alg of ["ML-DSA-44", "EdDSA", "ES256", "RS256"] as const)
+      for (const oauth of [null, 0, "", true, []])
+        refuses(
+          { ...base, jwtMint: { alg }, oauth: oauth as never },
+          "oauth must be an object or false",
+        );
+  });
+
+  it("ignores the alg with the mint off", async () => {
+    // `false` has no alg: the mint resolves to null, so there is nothing to check.
+    const off = () => {
+      expect(() => createAuth({ ...base, jwtMint: false })).not.toThrow();
+      expect(resolveConfig({ ...base, jwtMint: false }).jwtMint).toBeNull();
+    };
+    off();
+    await withNoSupports(off);
+  });
+
+  it("refuses oauth at the start, so no code is spent", async () => {
+    const h = oauthHandle();
+    const c = await codeFor(h, "openid mcp:read", { nonce: "n-1" });
+    // The next deploy: the same database, with ML-DSA-44. Past the start, it would spend the code.
+    const next = async () => {
+      const { auth } = oauthHandle({ storage: h.storage, clock: h.clock, jwtMint: ML_DSA });
+      return auth.handle(exchange(c.code, c.clientId, c.verifier));
+    };
+    await expect(next()).rejects.toThrow(new ConfigError(NO_OAUTH));
+    const res = await h.auth.handle(exchange(c.code, c.clientId, c.verifier));
+    expect(res.status).toBe(200);
+  });
+
+  it("refuses a runtime without it at the start, so the mint retires no stored key", async () => {
+    for (const alg of ["EdDSA", "ML-DSA-44"] as const) {
+      const old = makeAuth({ jwtMint: { alg } });
+      const user = await old.seedUser("ada@example.com");
+      const { session } = await sessionFor(old.config, user);
+      const input = { ...base, storage: old.storage, clock: old.clock };
+      const ids = { userId: user.id, sessionId: session.id };
+      const first = await createAuth({ ...input, jwtMint: { alg } }).api.jwt?.mint(ids);
+      expect(first?.ok).toBe(true);
+      const before = await old.storage.findMany("jwk", []);
+      expect(before.map((row) => [row.publicJwk.alg, row.slot])).toEqual([[alg, "signing"]]);
+      // Past the start, this mint would retire the stored key: its alg is another one, or the
+      // runtime does not import it.
+      const importKey = vi.spyOn(crypto.subtle, "importKey").mockImplementation(async () => {
+        throw new DOMException("no ML-DSA-44", "NotSupportedError");
+      });
+      try {
+        await withNoSupports(async () => {
+          const next = async () => createAuth({ ...input, jwtMint: ML_DSA }).api.jwt?.mint(ids);
+          await expect(next()).rejects.toThrow(new ConfigError(NO_RUNTIME));
+        });
+      } finally {
+        importKey.mockRestore();
+      }
+      expect(await old.storage.findMany("jwk", [])).toEqual(before);
+    }
   });
 });
 

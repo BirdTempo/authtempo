@@ -134,6 +134,8 @@ A warning, not a failure. The cookie is `SameSite=None`, from `cookie: { sameSit
 
 ## jwks
 
+The check reads at most 262,144 bytes of the key set. A longer key set stops the command with exit 2.
+
 <h3 id="jwt_mint_off"><code>jwt_mint_off</code></h3>
 
 A skip: `GET <basePath>/jwks` answers 404, because the config sets `jwtMint: false`.
@@ -148,11 +150,15 @@ The key set holds no key. Core always lists its signing key, so another handler 
 
 <h3 id="jwks_private_part"><code>jwks_private_part</code></h3>
 
-Warning: a key of the key set holds a private member: `d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, or `k`. Rotate the key at once with `authtempo keys rotate`, and remove the handler that serves it.
+Warning: a key of the key set holds a private member: `d`, `p`, `q`, `dp`, `dq`, `qi`, `oth`, `k`, or `priv`. Rotate the key at once with `authtempo keys rotate`, and remove the handler that serves it.
+
+The check finds these standard names only. A host that puts a secret under another name is not found.
 
 <h3 id="jwks_bad_key"><code>jwks_bad_key</code></h3>
 
-A key is not a public signing key of `EdDSA`, `ES256`, or `RS256`. It has no `kid`, or a `use` other than `sig`. Or its members do not fit its `alg`, it holds a private member, or its RSA modulus is under 2048 bits. Another handler answers this path.
+The detail is `a key is not a public signing key of EdDSA, ES256, RS256, or ML-DSA-44`. The key has no `kid`, or a `use` other than `sig`. Or its members do not fit its `alg`, its RSA modulus is under 2048 bits, or its ML-DSA-44 `pub` is not 1312 bytes. Another handler answers this path.
+
+The CLI of 0.4.0 or older gives this code for a good ML-DSA-44 key, if the key set has at most 65,536 bytes. Its detail names three algorithms only. A larger key set, such as one of 36 ML-DSA-44 keys, stops that CLI with exit 2 and no code. Update the CLI.
 
 <h3 id="jwks_no_cache_control"><code>jwks_no_cache_control</code></h3>
 
