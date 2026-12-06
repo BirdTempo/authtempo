@@ -76,7 +76,7 @@ The third line creates or updates the tables in a SQLite file. The fourth line l
 ## SQLite
 
 - Give one of `--file`, `--url-env`, or `--url-file`. Two of them, or none, is a usage error.
-- `--file` opens the file through `node:sqlite` (Node.js 22.13 and later). The command waits up to 5 seconds for the write lock of another process.
+- `--file` opens the file through `node:sqlite` (Node.js 22.13 to 22.x, and Node.js 23.4 and later). The command waits up to 5 seconds for the write lock of another process.
 - A URL opens a libSQL server through `@libsql/client`. A host that is not a loopback address needs `https:`, `wss:`, or `libsql:` with TLS. A plain `http:` URL to such a host stops the run with exit 2, before any connection.
 - The command reads the URL with the parser of `@libsql/client`, so it judges the host that the driver connects to. A URL with a backslash, or with a query key more than once, stops the run with exit 2.
 - `--dry-run` on a missing file makes no file. Without `--tables compat`, it lists every migration as pending.

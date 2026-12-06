@@ -37,7 +37,7 @@ sources:
 
 | Export | What it is |
 | --- | --- |
-| `nodeSqlite` | A `SqliteDriver` over a `DatabaseSync` of `node:sqlite` (Node 22.13 or newer). |
+| `nodeSqlite` | A `SqliteDriver` over a `DatabaseSync` of `node:sqlite` (Node 22.13 to 22.x, and Node 23.4 or newer). On Node 23.0 to 23.3, `node:sqlite` needs the flag `--experimental-sqlite`. |
 
 ## The better-sqlite3 entry
 

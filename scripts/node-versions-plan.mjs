@@ -10,8 +10,10 @@
 // The text ">=22.13" also covers Node 23.0.0 to 23.3.0, and SQLite does not
 // work there: node:sqlite needs the flag --experimental-sqlite until 23.4.0. On
 // 2026-12-04, this script failed on 23.0.0, 23.1.0, 23.2.0, and 23.3.0 for that
-// cause only: each entry loads, and the memory flows pass. No step runs them,
-// because the fix is a change of engines, which the owner decides.
+// cause only: each entry loads, and the memory flows pass. No step runs them.
+// The owner kept engines as it is on 2026-12-06: Node 23 gets no more fixes, and
+// only the SQLite entry fails there. The docs name 22.13 to 22.x and 23.4 or
+// newer for node:sqlite instead.
 
 /** The first Node with ML-DSA-44 in Web Crypto. Core names it in its ConfigError. */
 export const ML_DSA_FLOOR = "24.7.0";

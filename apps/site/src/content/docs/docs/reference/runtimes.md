@@ -22,7 +22,7 @@ sources:
 | Runtime | Version | Storage | Tutorial |
 | --- | --- | --- | --- |
 | Cloudflare Workers | compatibility date `2026-09-30` | D1, or Postgres through Hyperdrive. Also libSQL over `https:` or `libsql:`, and MySQL through Hyperdrive: each in a bundle proof, not a deploy. | [Workers on D1](/docs/start/workers-d1/), [Workers on Postgres](/docs/start/workers-hyperdrive/) |
-| Node | 22 or newer | Postgres. SQLite through `node:sqlite` (Node 22.13 or newer), better-sqlite3, or libSQL. MySQL 8.4 or later. | [Node](/docs/start/node/), [SQLite](/docs/guides/sqlite/), [MySQL](/docs/guides/mysql/) |
+| Node | 22 or newer | Postgres. SQLite through `node:sqlite` (Node 22.13 to 22.x, and Node 23.4 or newer), better-sqlite3 (Node 22 or newer), or libSQL. MySQL 8.4 or later. | [Node](/docs/start/node/), [SQLite](/docs/guides/sqlite/), [MySQL](/docs/guides/mysql/) |
 | Bun | 1.4.3, the tested version | Postgres. SQLite through `bun:sqlite`. | [Bun](/docs/start/bun/), [SQLite](/docs/guides/sqlite/) |
 
 ## The Workers flags
