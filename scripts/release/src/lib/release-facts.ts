@@ -49,9 +49,23 @@ export const PUBLIC_REGISTRY = "https://registry.npmjs.org/";
 export const NPM_FLOOR = "11.5.1";
 
 /**
- * The lowest Node that the workflows run. Read by check-workflows and the
- * runbook test. npm trusted publishing needs 22.14.0. The release scripts and
- * the pack proofs are .ts files. Node strips types by default from 22.18.0
- * (ruling 14 of plan 12j), so the floor is 22.18.0.
+ * The lowest Node that builds and tests in the workflows, and the lowest one of
+ * a contributor. Read by check-workflows and by the tests of the runbook and
+ * CONTRIBUTING.md. The release check of both workflows runs the tests of
+ * ML-DSA-44, which Node has from 24.7.0 (2026-12-04). It was 22.18.0 before,
+ * where Node strips types by default. npm trusted publishing needs 22.14.0.
+ * The floor of a user of a package is in its engines field, not here.
  */
-export const NODE_FLOOR = "22.18.0";
+export const NODE_FLOOR = "24.7.0";
+
+/**
+ * The Node versions of the job node-versions of ci.yml, in the order of its
+ * steps. They are each floor of the engines of a released package, the first
+ * Node 23 with node:sqlite and no flag, the start of the Node 24 line, and the
+ * first Node with ML-DSA-44. Node adds an API to an old line and to a new line
+ * at different times, so a pass on 22.13.0 does not prove 24.0.0.
+ * node-versions.test.ts holds the list to the manifests, and
+ * scripts/node-versions-plan.mjs says which versions the promise covers. Read
+ * by check-workflows, which gives each step its exact version.
+ */
+export const PACKAGE_NODES = ["22.0.0", "22.13.0", "23.4.0", "24.0.0", "24.7.0"] as const;

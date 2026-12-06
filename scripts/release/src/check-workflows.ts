@@ -17,6 +17,7 @@ import {
   CI_FILE,
   ENVIRONMENT,
   NODE_FLOOR,
+  PACKAGE_NODES,
   TAG_PREFIX,
   WORKFLOW_FILE,
 } from "./lib/release-facts.ts";
@@ -227,6 +228,11 @@ interface Step {
   copy?: true;
   /** A checkout with the full history (fetch-depth: 0). */
   history?: true;
+  /**
+   * The exact Node of a setup-node step that tests an old Node. Without it, the
+   * step keeps the floor rule: any full version at or above NODE_FLOOR.
+   */
+  node?: string;
   /** The id of a step whose output a job output reads. */
   id?: string;
   /** The env of the step, each value exact. */
@@ -293,6 +299,23 @@ const JOBS: Record<string, Record<string, Job>> = {
     leaks: {
       keys: ["runs-on", "timeout-minutes", "steps"],
       steps: [checkout(true), NODE, { run: "node scripts/secret-scan.mjs" }],
+    },
+    // The built packages on each Node that their engines promise. One job and
+    // no matrix: a matrix needs an expression in node-version, and gives a job
+    // name for each version, so the owner must require each one.
+    "node-versions": {
+      keys: ["runs-on", "timeout-minutes", "steps"],
+      steps: [
+        checkout(false),
+        PNPM,
+        NODE,
+        { run: "pnpm install --frozen-lockfile" },
+        { run: 'pnpm turbo run build --force --filter="./packages/*"' },
+        ...PACKAGE_NODES.flatMap((node): Step[] => [
+          { ...NODE, node },
+          { run: `node scripts/node-versions.mjs ${node}` },
+        ]),
+      ],
     },
   },
   [WORKFLOW_FILE]: {
@@ -472,7 +495,11 @@ function checkWith(action: string, step: Step | undefined, w: Record<string, Yam
       out.push("the checkout has no full history (fetch-depth: 0)");
   } else if (action === "actions/setup-node") {
     const v = scalarOf(w["node-version"]) ?? "";
-    if (!VERSION.test(v) || compare(v, NODE_FLOOR) < 0)
+    if (step?.node !== undefined) {
+      // An old Node is the subject of this step, so the version is exact.
+      if (v !== step.node)
+        out.push(`node-version ${v} is not ${step.node}, the version of the step`);
+    } else if (!VERSION.test(v) || compare(v, NODE_FLOOR) < 0)
       out.push(`node-version ${v} is not a full version at or above ${NODE_FLOOR}`);
     if (scalarOf(w["package-manager-cache"]) !== "false")
       out.push("the setup-node cache is on; a cache is never evidence");

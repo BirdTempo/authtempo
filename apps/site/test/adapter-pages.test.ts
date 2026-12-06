@@ -190,12 +190,22 @@ describe("the drivers table of the SQLite guide (plan 12g Task 9)", () => {
     );
   });
 
-  it("states the Node floor of the package", () => {
+  it("states the Node floor of the package, and the Node 23 versions of node:sqlite", () => {
     const floor = nodeFloor("adapter-sqlite");
     expect(part(text, "Before you start")[1]).toBe(
       `- Node ${floor} or newer, or Bun 1.4.3, the tested version.`,
     );
-    expect(rows[0]?.[2]).toBe(`Node ${floor} or newer`);
+    // node:sqlite needs the flag --experimental-sqlite on Node 23.0 to 23.3, and the
+    // engines ">=22.13" keep that gap (owner, 2026-12-06). The job node-versions runs
+    // the first Node 23 with no flag, so the row names that version of PACKAGE_NODES.
+    const facts = readFileSync(`${REPO}scripts/release/src/lib/release-facts.ts`, "utf8");
+    const nodes = /PACKAGE_NODES = \[([^\]]*)\]/.exec(facts)?.[1] ?? "";
+    const node23 = /"(23\.\d+)\.0"/.exec(nodes)?.[1];
+    // A miss would put "undefined" in the expected text, so name it first.
+    expect(node23).toBeDefined();
+    expect(rows[0]?.[2]).toBe(
+      `Node ${floor} to ${floor.split(".")[0]}.x, and Node ${node23} or newer`,
+    );
   });
 });
 

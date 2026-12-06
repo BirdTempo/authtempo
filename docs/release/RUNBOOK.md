@@ -18,7 +18,7 @@ Each step states what breaks without it. The test `scripts/release/test/runbook.
 | The first release | `0.1.0` | `FIRST_RELEASE` |
 | The key of a release date | `<name>@<version>` | `entryKey` in `apps/site/scripts/lib/feed.ts` |
 | The lowest npm of the job `publish` | `11.5.1` | `NPM_FLOOR` |
-| The lowest Node of the workflows | `22.18.0` | `NODE_FLOOR` |
+| The lowest Node that builds and tests in the workflows | `24.7.0` | `NODE_FLOOR` |
 | The security mailbox | `security@authtempo.com` | `SECURITY.md` |
 
 The released packages are the fixed group of `.changeset/config.json`. Every released package has the same version.
@@ -57,7 +57,7 @@ Do these steps in this order, before step 1 of "At each release". Step 8 of "At 
 
 1. Create the npm organization `authtempo` on npmjs.com, with your account as the owner. Without it, npm refuses each `@authtempo` name, and the job `publish` fails.
 2. WARNING: Read the whole git history for secrets before you make the repository public. A public history cannot become private again, because each clone and each fork keeps a copy. Read the output of `git log --all -p` for a key, a token, or a password. Each commit names its author too, and the history cannot change after the repository is public. Decide whether that is acceptable before the change. Then make the repository `BirdTempo/authtempo` public. Without it, npm refuses the provenance of each tarball, and the job `publish` fails. The npm docs say: "Provenance generation is not supported for private repositories" (read 2026-10-30).
-3. Protect the branch `main`. Require a pull request and the job `check` of `ci.yml`. Select "Do not allow bypassing the above settings", so the rule holds for administrators too. The GitHub docs name this setting (read 2026-10-30). Add the same rule for the branch name pattern "release/*", the branches of a patch of an older minor. Without it, a commit with no check reaches `main`, and `check-tag` accepts a tag on it. By default an administrator, such as you, can push past the rule. `check-tag` also accepts a tag on a release branch. So a push there with no check is a release source too.
+3. Protect the branch `main`. Require a pull request and the job `check` of `ci.yml`. Select "Do not allow bypassing the above settings", so the rule holds for administrators too. The GitHub docs name this setting (read 2026-10-30). Add the same rule for the branch name pattern "release/*", the branches of a patch of an older minor. Without it, a commit with no check reaches `main`, and `check-tag` accepts a tag on it. By default an administrator, such as you, can push past the rule. `check-tag` also accepts a tag on a release branch. So a push there with no check is a release source too. For `main`, also require the job `node-versions` of `ci.yml`. Without it, a pull request that breaks a promised Node version can merge. Do not require `node-versions` for a release branch that has no such job. Its pull request then waits for a job that never runs.
 4. Create the environment `release` in the settings of the repository. Add yourself as the required reviewer. Add a deployment rule that allows the tags `v*` only. Without it, GitHub makes the environment at the first run with no reviewer. The job `publish` then starts with no approval.
 5. Add a tag ruleset for `v*` that lets only you create, move, or delete such a tag. Without it, a person with write access starts a release with a tag. GitHub runs `release.yml` from the tagged commit, so `check-tag` guards only what that commit holds.
 6. Turn on private vulnerability reporting in the security settings of the repository. Without it, the first channel of `SECURITY.md` does not exist. A reporter then has no private way to report a fault.
@@ -224,8 +224,11 @@ This branch is a stop: it needs a reviewed change before any publish. `check-wor
 
 ## What the checks do not prove
 
-- No CI job runs the floor of Node. `ci.yml` and `release.yml` run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.
-- So a package can use a Node API that is newer than its floor, and every check still passes. An app on the floor then fails at load or at run time. A CI job on the floor is a follow-up of plan 12j.
+- The job `node-versions` of `ci.yml` runs the built packages on Node 22.0.0, 22.13.0, 23.4.0, 24.0.0, and 24.7.0. All other jobs run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.
+- That job loads each entry, signs in, mints and verifies JWTs, and runs `authtempo check`. A newer Node API in other code can still pass every check. An app on the floor then fails at run time.
+- It tests the `dist` folders of the workspace, not the packed tarballs. The smoke of the dry run loads the tarballs, on Node 26.10.0 only. It tests the dependency versions of the lockfile only. An app can install a newer version of a dependency, and that version can need a newer Node.
+- The range `>=22.13` also covers Node 23.0 to 23.3, and no job runs them. SQLite through `node:sqlite` fails there, because Node 23 has that module with no flag only from 23.4.0. The docs of SQLite name this gap, and `engines` keeps it (owner, 2026-12-06).
+- `release.yml` does not run the job `node-versions`. If the branch rule of `main` does not require that job, a pull request can merge while it fails. A release of that commit then breaks a Node version that `engines` promises. Step 3 of "Once, before the first release" makes the job required.
 - Two paths stay outside the code: an edited tagged commit, and the publish by hand of "The token fallback". Steps 3, 4, and 5 of "Once, before the first release", step 8 of "At each release", and `verify-published` are the guards.
 
 ## Owner-run items of the enterprise setup
