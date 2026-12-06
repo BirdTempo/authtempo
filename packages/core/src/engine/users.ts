@@ -95,12 +95,13 @@ const EMAIL_MAX = 254;
 
 /**
  * The steps that an address and an address prefix share: trimmed,
- * lowercase, at most `EMAIL_MAX` long, and with no control character. Or
- * null. One function, so the address rule and the prefix rule cannot drift.
+ * lowercase, at most `EMAIL_MAX` long, and with no control character and no
+ * lone surrogate. Or null. One function, so the address rule and the prefix
+ * rule cannot drift.
  */
 function normalizeAddressText(raw: string): string | null {
   const text = raw.trim().toLowerCase();
-  if (text.length > EMAIL_MAX) return null;
+  if (text.length > EMAIL_MAX || /\p{Cs}/u.test(text)) return null;
   for (const ch of text) {
     const code = ch.codePointAt(0) ?? 0;
     if (code <= 0x1f || code === 0x7f) return null;
@@ -111,7 +112,8 @@ function normalizeAddressText(raw: string): string | null {
 /**
  * Lowercase, trimmed, and shaped like an address, or null. The shape check
  * is loose on purpose: the magic link proves the address. A control
- * character is never part of an address, and storage rejects U+0000.
+ * character and a lone surrogate are never part of an address. A surrogate
+ * pair is one character, so an emoji passes.
  */
 export function normalizeEmail(raw: string): string | null {
   const email = normalizeAddressText(raw);
@@ -122,13 +124,10 @@ export function normalizeEmail(raw: string): string | null {
 /**
  * The start of an address for a prefix search (plan 12f): the steps of
  * `normalizeEmail` with no shape check, or null. An empty prefix is null.
- * A lone surrogate is null too, because the `startsWith` rule of the
- * storage port refuses it. NUL is a control character, so it is null.
  */
 export function normalizeEmailPrefix(raw: string): string | null {
   const prefix = normalizeAddressText(raw);
-  if (prefix === null || prefix === "" || /\p{Cs}/u.test(prefix)) return null;
-  return prefix;
+  return prefix === "" ? null : prefix;
 }
 
 export interface ClaimKeep {
