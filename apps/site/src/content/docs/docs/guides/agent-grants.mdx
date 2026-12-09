@@ -275,8 +275,9 @@ To check a page:
 - Core never sends rows with no head. A party that changes the rows can also remove the head, so do step 2.
 - The head proves the rows of its page, not the page that you asked for. So a true page of another grant or place passes step 3.
 - After the sweep removed the oldest receipts, a read with no cursor starts after 1, and step 5 fails it. Keep the last number that you checked, and read on from it.
-- `reason` is `signature`, `claims`, `gap`, or `rows`. `rows` means that a receipt differs from the rows that core signed.
-- On D1 and SQLite, `gap` can also come from a number with no row. See [Numbers with no gap](#numbers-with-no-gap).
+- `reason` is `signature`, `claims`, `rows`, or `gap`. The check compares the rows before the numbers.
+- `rows` means that a row was removed, added, or changed after core signed the page. A removed first or last row answers `claims`.
+- `gap` comes only from rows that core signed with a missing number. The page is authentic but not whole. See [Numbers with no gap](#numbers-with-no-gap).
 - An empty page has no head, and `next` has no signature. So a user cannot prove that a page is the last one.
 - A delete of the newest receipts in the database leaves pages that still check `ok`. To find it, compare the last number that you read with `receipts` of the grant in the tree view. That count is the last number that core gave, so a larger count shows missing rows.
 - When the key set does not answer, `checkReceiptHead` rejects. That is no verdict.
@@ -447,7 +448,8 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - The sweep deletes the grant rows of a deleted user, with their refresh rows and canaries, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 7 free calls does not run the step, and that sweep does not count as a run.
 - `goneUserGrantsLeft` is true while a round of the cursor over the grant rows is open. It is also true when the step did not run or a storage error stopped it. It is false at the run that ends a round. Each user who was gone when that round began has no grant row left. A storage fault writes `sweep.gone_user_grants_stopped`.
 - A second step deletes the receipts and the canaries of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. It reads page after page of `GONE_RECEIPT_PAGE` rows while its calls fit, so a larger `callBudget` walks more rows. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
-- To erase each user who is gone now, first run the sweep until `goneUserGrantsLeft` is false two times. Then run it until `goneUserReceiptsLeft` is false two times.
+- To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` is false two times. Then run it until `goneUserReceiptsLeft` is false two times.
+- Count only the falses of `goneUserReceiptsLeft` that come after the second false of `goneUserGrantsLeft`.
 - The order matters: a trip can write a receipt of a deleted user while a grant row of that user stays.
 - [Delete an account](/docs/operations/delete-an-account/) gives the rows that one sweep walks, where to read the flags, and what to do when a flag stays true.
 - A canary of a deleted user with no grant row and no receipt stays. Such a canary never trips: a reader that finds it finds no grant, and answers as for an unknown value.
@@ -468,7 +470,7 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - The decoy calls of one grant in one window that changed no grant, in the row of `agents-trip:grant` (`AGENT_TOOL_TRIPS`).
 - The trip mails of one person in one window, in the row of `agents-trip:user` (`AGENT_TRIP_NOTICES`).
 - The canaries of one grant, `AGENT_CANARIES_MAX`, and the receipts of one page of the receipt read, `AGENT_RECEIPT_PAGE_MAX`.
-- The receipts that one sweep deletes: `AGENT_RECEIPT_SWEEP_MAX` past `retainDays`, and `GONE_RECEIPT_PAGE` of deleted users.
+- The receipts that one sweep deletes: `AGENT_RECEIPT_SWEEP_MAX` past `retainDays`, and pages of `GONE_RECEIPT_PAGE` of deleted users.
 
 ## If it fails
 
