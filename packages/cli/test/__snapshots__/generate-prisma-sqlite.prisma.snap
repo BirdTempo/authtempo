@@ -1,8 +1,8 @@
-// authtempo schema version 20, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
+// authtempo schema version 21, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
 // This file is for reads. A write through the ORM skips the engine's guards: the claim rule, the conditional consume, and the undo of a user create.
 // Add these two keys to prisma.config.ts, so Prisma Migrate leaves the ta_ tables alone:
 //   experimental: { externalTables: true },
-//   tables: { external: ["ta_user", "ta_identity", "ta_session", "ta_verification", "ta_passkey", "ta_organization", "ta_member", "ta_invitation", "ta_password", "ta_api_token", "ta_totp", "ta_trusted_device", "ta_jwk", "ta_oauth_client", "ta_oauth_consent", "ta_oauth_token", "ta_oauth_device", "ta_oauth_subject", "ta_oauth_session_client", "ta_oauth_logout", "ta_second_factor", "ta_operator_audit", "ta_organization_role", "ta_team", "ta_team_member", "ta_organization_token", "ta_moved_token", "ta_sso_connection", "ta_sso_domain", "ta_scim_token", "ta_scim_user", "ta_scim_group", "ta_scim_group_member", "ta_sso_setup_link", "ta_sso_test_run", "ta_sso_setup_session", "ta_agent_grant"] },
+//   tables: { external: ["ta_user", "ta_identity", "ta_session", "ta_verification", "ta_passkey", "ta_organization", "ta_member", "ta_invitation", "ta_password", "ta_api_token", "ta_totp", "ta_trusted_device", "ta_jwk", "ta_oauth_client", "ta_oauth_consent", "ta_oauth_token", "ta_oauth_device", "ta_oauth_subject", "ta_oauth_session_client", "ta_oauth_logout", "ta_second_factor", "ta_operator_audit", "ta_organization_role", "ta_team", "ta_team_member", "ta_organization_token", "ta_moved_token", "ta_sso_connection", "ta_sso_domain", "ta_scim_token", "ta_scim_user", "ta_scim_group", "ta_scim_group_member", "ta_sso_setup_link", "ta_sso_test_run", "ta_sso_setup_session", "ta_agent_grant", "ta_agent_receipt", "ta_agent_canary"] },
 // Externally managed tables are a Preview feature in Prisma 7.10 (read 2026-10-22).
 // Keep ta_meta, ta_limit, and ta_migrations out of each Prisma migration too.
 
@@ -858,6 +858,10 @@ model TaAgentGrant {
   unitsLeft Int? @map("units_left")
   perMinute Int? @map("per_minute")
   children Int @map("children")
+  seq Int @map("seq")
+  /// epoch milliseconds
+  taintedAt BigInt? @map("tainted_at")
+  taintedBy String? @map("tainted_by")
 
   @@unique([path], map: "ux_ta_agent_grant__path")
   @@index([rootId], map: "ix_ta_agent_grant__root_id")
@@ -868,4 +872,54 @@ model TaAgentGrant {
   @@index([rootClientId], map: "ix_ta_agent_grant__root_client_id")
   @@index([expiresAt], map: "ix_ta_agent_grant__expires_at")
   @@map("ta_agent_grant")
+}
+
+model TaAgentReceipt {
+  id String @id @map("id")
+  /// epoch milliseconds
+  createdAt BigInt @map("created_at")
+  /// epoch milliseconds
+  updatedAt BigInt @map("updated_at")
+  grantId String @map("grant_id")
+  seq Int @map("seq")
+  rootId String @map("root_id")
+  userId String @map("user_id")
+  clientId String @map("client_id")
+  /// JSON text
+  actors String @map("actors")
+  tool String @map("tool")
+  effect String? @map("effect")
+  source String? @map("source")
+  units Int @map("units")
+  /// hash
+  detailsHash String? @map("details_hash")
+  summary String? @map("summary")
+  decision String @map("decision")
+  reason String? @map("reason")
+  approvalId String? @map("approval_id")
+
+  @@unique([grantId, seq], map: "ux_ta_agent_receipt__grant_id__seq")
+  @@index([userId, id], map: "ix_ta_agent_receipt__user_id__id")
+  @@index([createdAt], map: "ix_ta_agent_receipt__created_at")
+  @@map("ta_agent_receipt")
+}
+
+model TaAgentCanary {
+  id String @id @map("id")
+  /// epoch milliseconds
+  createdAt BigInt @map("created_at")
+  /// epoch milliseconds
+  updatedAt BigInt @map("updated_at")
+  grantId String @map("grant_id")
+  userId String @map("user_id")
+  /// hash
+  valueHash String @map("value_hash")
+  shape String @map("shape")
+  /// epoch milliseconds
+  trippedAt BigInt? @map("tripped_at")
+
+  @@unique([valueHash], map: "ux_ta_agent_canary__value_hash")
+  @@index([grantId], map: "ix_ta_agent_canary__grant_id")
+  @@index([userId], map: "ix_ta_agent_canary__user_id")
+  @@map("ta_agent_canary")
 }

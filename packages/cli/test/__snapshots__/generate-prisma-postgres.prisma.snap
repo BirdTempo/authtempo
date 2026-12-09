@@ -1,8 +1,8 @@
-// authtempo schema version 20, dialect postgres, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
+// authtempo schema version 21, dialect postgres, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
 // This file is for reads. A write through the ORM skips the engine's guards: the claim rule, the conditional consume, and the undo of a user create.
 // Add these two keys to prisma.config.ts, so Prisma Migrate leaves the ta_ tables alone:
 //   experimental: { externalTables: true },
-//   tables: { external: ["public.ta_user", "public.ta_identity", "public.ta_session", "public.ta_verification", "public.ta_passkey", "public.ta_organization", "public.ta_member", "public.ta_invitation", "public.ta_password", "public.ta_api_token", "public.ta_totp", "public.ta_trusted_device", "public.ta_jwk", "public.ta_oauth_client", "public.ta_oauth_consent", "public.ta_oauth_token", "public.ta_oauth_device", "public.ta_oauth_subject", "public.ta_oauth_session_client", "public.ta_oauth_logout", "public.ta_second_factor", "public.ta_operator_audit", "public.ta_organization_role", "public.ta_team", "public.ta_team_member", "public.ta_organization_token", "public.ta_moved_token", "public.ta_sso_connection", "public.ta_sso_domain", "public.ta_scim_token", "public.ta_scim_user", "public.ta_scim_group", "public.ta_scim_group_member", "public.ta_sso_setup_link", "public.ta_sso_test_run", "public.ta_sso_setup_session", "public.ta_agent_grant"] },
+//   tables: { external: ["public.ta_user", "public.ta_identity", "public.ta_session", "public.ta_verification", "public.ta_passkey", "public.ta_organization", "public.ta_member", "public.ta_invitation", "public.ta_password", "public.ta_api_token", "public.ta_totp", "public.ta_trusted_device", "public.ta_jwk", "public.ta_oauth_client", "public.ta_oauth_consent", "public.ta_oauth_token", "public.ta_oauth_device", "public.ta_oauth_subject", "public.ta_oauth_session_client", "public.ta_oauth_logout", "public.ta_second_factor", "public.ta_operator_audit", "public.ta_organization_role", "public.ta_team", "public.ta_team_member", "public.ta_organization_token", "public.ta_moved_token", "public.ta_sso_connection", "public.ta_sso_domain", "public.ta_scim_token", "public.ta_scim_user", "public.ta_scim_group", "public.ta_scim_group_member", "public.ta_sso_setup_link", "public.ta_sso_test_run", "public.ta_sso_setup_session", "public.ta_agent_grant", "public.ta_agent_receipt", "public.ta_agent_canary"] },
 // Externally managed tables are a Preview feature in Prisma 7.10 (read 2026-10-22).
 // The list names the schema public. Write the schema of the app in its place.
 // Keep ta_meta, ta_limit, and ta_migrations out of each Prisma migration too.
@@ -701,6 +701,9 @@ model TaAgentGrant {
   unitsLeft Int? @map("units_left")
   perMinute Int? @map("per_minute")
   children Int @map("children")
+  seq Int @map("seq")
+  taintedAt DateTime? @map("tainted_at") @db.Timestamptz(6)
+  taintedBy String? @map("tainted_by")
 
   @@unique([path], map: "ux_ta_agent_grant__path")
   @@index([rootId], map: "ix_ta_agent_grant__root_id")
@@ -711,4 +714,48 @@ model TaAgentGrant {
   @@index([rootClientId], map: "ix_ta_agent_grant__root_client_id")
   @@index([expiresAt], map: "ix_ta_agent_grant__expires_at")
   @@map("ta_agent_grant")
+}
+
+model TaAgentReceipt {
+  id String @id @map("id")
+  createdAt DateTime @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(6)
+  grantId String @map("grant_id")
+  seq Int @map("seq")
+  rootId String @map("root_id")
+  userId String @map("user_id")
+  clientId String @map("client_id")
+  actors Json @map("actors")
+  tool String @map("tool")
+  effect String? @map("effect")
+  source String? @map("source")
+  units Int @map("units")
+  /// hash
+  detailsHash String? @map("details_hash")
+  summary String? @map("summary")
+  decision String @map("decision")
+  reason String? @map("reason")
+  approvalId String? @map("approval_id")
+
+  @@unique([grantId, seq], map: "ux_ta_agent_receipt__grant_id__seq")
+  @@index([userId, id], map: "ix_ta_agent_receipt__user_id__id")
+  @@index([createdAt], map: "ix_ta_agent_receipt__created_at")
+  @@map("ta_agent_receipt")
+}
+
+model TaAgentCanary {
+  id String @id @map("id")
+  createdAt DateTime @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @map("updated_at") @db.Timestamptz(6)
+  grantId String @map("grant_id")
+  userId String @map("user_id")
+  /// hash
+  valueHash String @map("value_hash")
+  shape String @map("shape")
+  trippedAt DateTime? @map("tripped_at") @db.Timestamptz(6)
+
+  @@unique([valueHash], map: "ux_ta_agent_canary__value_hash")
+  @@index([grantId], map: "ix_ta_agent_canary__grant_id")
+  @@index([userId], map: "ix_ta_agent_canary__user_id")
+  @@map("ta_agent_canary")
 }

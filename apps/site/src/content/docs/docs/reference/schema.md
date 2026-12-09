@@ -182,7 +182,7 @@ Version 20 comes from the `0020_schema_v20` migration of D1 and Postgres, from `
 
 Core at version 20 refuses a database at version 19 with `schema_mismatch`. Apply the migration before you deploy core at version 20.
 
-Version 21 comes from the `0021_schema_v21` migration of D1 and Postgres (plan 14b). MySQL and the compatibility package each have a migration of version 21 too. It adds two tables and three columns of `ta_agent_grant`. The migration writes `seq` 0 into each grant row of version 20 and leaves the taint null, so each grant reads clean with no receipt.
+Version 21 comes from the `0021_schema_v21` migration of D1 and Postgres, from `0009_schema_v21` on MySQL, and from `0018_compat_schema_v21` in the compatibility package (plan 14b). It adds two tables and three columns of `ta_agent_grant`. The migration writes `seq` 0 into each grant row of version 20 and leaves the taint null, so each grant reads clean with no receipt.
 
 | Field | Column | Type | What it holds |
 | --- | --- | --- | --- |
@@ -316,6 +316,7 @@ The compatibility package keeps the tables of Better Auth 1.7. It adds columns t
 | `0015_compat_schema_v18` | No table. The columns and indexes that version 18 adds to `ta_operator_audit`, `ta_sso_connection`, `ta_scim_token`, and `ta_sso_setup_link`. Each new column is nullable with no default. The text names `ta_` tables only, so it is the same for every naming. |
 | `0016_compat_schema_v19` | The table `ta_agent_grant` of version 19, `grant_id` on `ta_oauth_token`, and `delegate_at` on `ta_oauth_consent`, each nullable with no default. The text names `ta_` tables only, so it is the same for every naming. |
 | `0017_compat_schema_v20` | `taClient` on `session`, which holds `client`. Nullable with no default and no fill. The text names the session table, so tables with other names take the text of `compatMigration0017Sql`. |
+| `0018_compat_schema_v21` | The tables `ta_agent_receipt` and `ta_agent_canary` of version 21, and `seq`, `tainted_at`, and `tainted_by` on `ta_agent_grant`. `seq` is NOT NULL with the default 0. The two other columns are nullable with no default. No foreign key names the new tables. The text names `ta_` tables only, so it is the same for every naming. |
 
 On D1, a database made by a Better Auth older than 1.7 uses the folder `d1-before-1.7`. [Better Auth compatibility](/docs/reference/compat-better-auth/) tells the rest.
 

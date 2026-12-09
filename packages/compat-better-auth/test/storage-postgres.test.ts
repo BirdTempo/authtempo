@@ -635,10 +635,10 @@ describe("the compat migration on postgres", () => {
       expect(added).toEqual([
         // Better Auth's own table of dynamicAccessControl, which the fixture lacks (migration 0010).
         "organizationRole",
-        // Core's agent grants (migration 0016, plan 14a).
-        "ta_agent_grant",
-        // Core's canaries and receipts of the agent grants (migration 0018, plan 14b).
+        // Core's canaries and receipts of the agent grants (migration 0018, plan 14b), and the
+        // agent grants (migration 0016, plan 14a), in name order.
         "ta_agent_canary",
+        "ta_agent_grant",
         "ta_agent_receipt",
         // Core's own token tables (migration 0010, Task 12).
         "ta_api_token",

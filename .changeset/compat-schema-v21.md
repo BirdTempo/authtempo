@@ -3,7 +3,7 @@
 "@authtempo/cli": minor
 ---
 
-Breaking: compat migration 0018 serves core's schema version 21. It adds `seq` to `ta_agent_grant`, not null with the default 0, so each grant of compat 17 reads 0: no receipt. It adds `tainted_at` and `tainted_by` to `ta_agent_grant`, nullable with no default, so each grant of compat 17 reads clean. It adds the tables `ta_agent_receipt`, with a unique key on `grant_id` and `seq` and two indexes, and `ta_agent_canary`, with a unique key on `value_hash` and two indexes. No column of the two new tables has a default. The migration changes no Better Auth row. The text names `ta_` tables only, so it is the same for every naming. The new export is `compatMigration0018Sql`.
+Breaking: compat migration 0018 serves core's schema version 21. It adds `seq` to `ta_agent_grant`, not null with the default 0, so each grant of compat 17 reads 0: no receipt. It adds `tainted_at` and `tainted_by` to `ta_agent_grant`, nullable with no default, so each grant of compat 17 reads clean. It adds the table `ta_agent_receipt`, with a unique key on `grant_id` and `seq` and two indexes. It adds the table `ta_agent_canary`, with a unique key on `value_hash` and two indexes. No column of the two new tables has a default. The migration changes no Better Auth row. The text names `ta_` tables only, so it is the same for every naming. The new export is `compatMigration0018Sql`.
 
 Apply 0018 before you deploy core at version 21. The storage refuses a database at compat 17.
 
