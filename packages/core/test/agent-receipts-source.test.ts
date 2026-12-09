@@ -12,11 +12,13 @@ interface SourceFs {
 const FS_MODULE = "node:fs";
 
 /**
- * A write call that changes a row of the receipt model: `update` or
- * `updateMany`, with the model name as the first argument. The pattern spans
- * lines and spaces, so a split call still matches.
+ * A write call that changes a row of the receipt model: `update`, with the
+ * model name as the first argument, also with a type argument such as
+ * `update<"agentReceipt">(` (ruling C30). The storage port has no other call
+ * that changes a row in place. The pattern spans lines and spaces, so a
+ * split call still matches.
  */
-const CHANGE = /\.(update|updateMany)\(\s*["'`]agentReceipt["'`]/g;
+const CHANGE = /\.update\s*(<[^>]*>)?\s*\(\s*["'`]agentReceipt["'`]/g;
 
 describe("the receipts are append-only (plan 14b Task 4, contract 3.2, spec 6.9 item 5)", () => {
   it("no file of the engine updates a receipt row", async () => {

@@ -182,6 +182,7 @@ Each event has these fields too:
 | `sweep.agent_grants_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep agent grants step stopped` |
 | `sweep.gone_user_grants_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep gone user grants step stopped` |
 | `anonymous.cleanup_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: the anonymous upgrade cleanup failed` |
+| `agents.receipt_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: the receipt of a canary trip failed` |
 | `sso.guard_refused` | error | `step: enum` | `authtempo: sso guard refused` |
 | `sso.failed` | error | `connectionId: id`, `organizationId?: id`, `step: enum` | `authtempo: sso failed` |
 | `sso.denied` | error | `connectionId: id`, `organizationId?: id` | `authtempo: sso denied` |

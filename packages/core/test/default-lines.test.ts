@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AuthConfig, resolveConfig, secretValues } from "../src/config.js";
 import { createAuth } from "../src/create-auth.js";
 import { deleteAccount } from "../src/engine/account-delete.js";
+import { tripGrant } from "../src/engine/agent-trip.js";
 import { confirmEmailChange, requestEmailChange } from "../src/engine/email-change.js";
 import { requestEmailOtp, verifyEmailOtp } from "../src/engine/email-otp.js";
 import { runBefore } from "../src/engine/hooks.js";
@@ -46,6 +47,8 @@ import { createRouter } from "../src/http/router.js";
 import { coreRoutes } from "../src/http/routes/index.js";
 import { EVENTS, type EventSpec } from "../src/observe/events.js";
 import type { AuthEvent } from "../src/observe/port.js";
+import { sha256Hex } from "../src/primitives/crypto.js";
+import { newId } from "../src/primitives/ids.js";
 import { decodeJws } from "../src/primitives/jwk.js";
 import { ok } from "../src/result.js";
 import type { JwtSeam } from "../src/seams/jwt.js";
@@ -56,6 +59,7 @@ import { type StorageAdapter, StorageError } from "../src/storage/port.js";
 import { createRecordingSms } from "../src/testing/recording-sms.js";
 import { createTestIdp } from "../src/testing/saml-idp.js";
 import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
+import { insertFault, layered, seedRoot } from "./agent-receipts-world.js";
 import { d1Like } from "./d1-like.js";
 import { APP_ORIGIN, BASE_URL, get, makeAuth, post, sessionFor, tokenFromMail } from "./helpers.js";
 import { codeFor, exchange, oauthHandle, REDIRECT, RESOURCE, SCOPES } from "./oauth-helpers.js";
@@ -2320,6 +2324,39 @@ describe("the SSO lines (plan 12d)", () => {
     expect(res.status).toBe(200);
     expect(log.mock.calls).toEqual([
       ["authtempo: the anonymous upgrade cleanup failed", anonymous?.id, "Error"],
+    ]);
+  });
+
+  it("agents.receipt_failed", async () => {
+    // Plan 14b ruling C27: the receipt insert of a canary trip throws after the commit of the end.
+    const mem = createMemoryAdapter();
+    const auth = makeAuth({
+      storage: layered(mem, insertFault),
+      oauth: { resources: [RESOURCE], scopes: SCOPES, registration: { cimd: false } },
+    });
+    const g = await seedRoot({ mem, clock: auth.clock });
+    const now = auth.clock.now();
+    const canary = await mem.create("agentCanary", {
+      id: `ac_${newId(now)}`,
+      grantId: g.id,
+      userId: g.userId,
+      valueHash: await sha256Hex(`tk_${newId(now)}`),
+      shape: "api-token",
+      trippedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const log = errors();
+    expect(
+      await tripGrant(auth.config, g, {
+        via: "credential",
+        reader: "caller",
+        shape: "api-token",
+        canaryId: canary.id,
+      }),
+    ).toEqual({ signal: true, action: "end" });
+    expect(log.mock.calls).toEqual([
+      ["authtempo: the receipt of a canary trip failed", g.id, "Error"],
     ]);
   });
 

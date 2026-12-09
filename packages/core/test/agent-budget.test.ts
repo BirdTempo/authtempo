@@ -9,18 +9,13 @@ import {
 } from "../src/engine/agent-budget.js";
 import { appendReceipt } from "../src/engine/agent-receipts.js";
 import { newId } from "../src/primitives/ids.js";
-import {
-  AGENT_CHILDREN_MAX,
-  AGENT_GRANT_PREFIX,
-  type AgentGrantRow,
-  type ModelName,
-  type Models,
-} from "../src/schema.js";
+import { AGENT_CHILDREN_MAX, AGENT_GRANT_PREFIX, type AgentGrantRow } from "../src/schema.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import {
   ALLOW_WRITE,
   type Around,
+  insertFault,
   RIVAL_DENY,
   receiptsOf,
   receiptWorld,
@@ -525,14 +520,6 @@ function taintFirst() {
   });
   return { seen, around };
 }
-
-/** Each create of a receipt throws, also inside a transaction. */
-const insertFault: Around = (s) => ({
-  create<M extends ModelName>(model: M, data: Models[M]): Promise<Models[M]> {
-    if (model === "agentReceipt") return Promise.reject(new Error("insert fault"));
-    return s.create(model, data);
-  },
-});
 
 describe("spendUnits with a step (plan 14b Task 4)", () => {
   it("spend and receipt: spends 1 of 10, takes number 1, and writes one receipt in one transaction", async () => {

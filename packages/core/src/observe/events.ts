@@ -796,6 +796,13 @@ export const EVENTS = {
     rowId: ROW_ID,
     errorName: ERROR_NAME,
   }),
+  // Plan 14b ruling C27: the receipt of a canary trip after the commit of its action. The trip
+  // stands with no receipt. `rowId` is the grant. `errorName` is `ReceiptBusyError` (each number
+  // try lost), `ReceiptGoneError` (no grant row), or the name of the thrown error.
+  "agents.receipt_failed": fault("error", "authtempo: the receipt of a canary trip failed", {
+    rowId: ROW_ID,
+    errorName: ERROR_NAME,
+  }),
   // The lines of plan 12d (SSO and SCIM). The raw IP of a refused sign-in is
   // an address input: only the include rule writes it (spec 31 item 8).
   "sso.guard_refused": fault("error", "authtempo: sso guard refused", {

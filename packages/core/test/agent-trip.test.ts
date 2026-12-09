@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { AgentsConfig, AuthConfig } from "../src/config.js";
+import type { AgentsConfig, AuthConfig, ResolvedConfig } from "../src/config.js";
 import { spendUnits } from "../src/engine/agent-budget.js";
-import type { ReceiptDraft } from "../src/engine/agent-receipts.js";
+import { AGENT_DENY_RECEIPTS, type ReceiptDraft } from "../src/engine/agent-receipts.js";
 import { type Trip, tripGrant } from "../src/engine/agent-trip.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
@@ -13,17 +13,19 @@ import {
   type ModelName,
   type Models,
 } from "../src/schema.js";
-import type { Where } from "../src/storage/port.js";
+import type { StorageAdapter, Where } from "../src/storage/port.js";
 import {
   type Around,
   grantRow,
+  insertFault,
+  layered,
   type ReceiptWorld,
   receiptsOf,
   receiptWorld,
   seedChild,
   seedRoot,
 } from "./agent-receipts-world.js";
-import { recordAddress } from "./helpers.js";
+import { makeAuth, recordAddress } from "./helpers.js";
 
 // Plan 14b Task 4: the trip of a grant (`tripGrant`), rulings P-R1, P-R10, P-R14, C18, and
 // C24. A root G "planner" (no budget, seq 0) has a child C "coder". K is a canary of G with the
@@ -43,34 +45,114 @@ function tripWorld(
 ) {
   const batches: AuthEvent[][] = [];
   const hooks: unknown[] = [];
-  const w = receiptWorld(
-    {
-      oauth: {
-        resources: [RESOURCE],
-        scopes: { "mcp:read": "Read your documents" },
-        registration: { cimd: false, dynamic: true },
-      },
-      agents: opts.agents ?? {},
-      observe: { sink: { write: (b: readonly AuthEvent[]) => void batches.push([...b]) } },
-      hooks: {
-        agents: {
-          tripped: (e) => {
-            hooks.push(e);
-            opts.hook?.();
-          },
+  const extra: Partial<AuthConfig> = {
+    oauth: {
+      resources: [RESOURCE],
+      scopes: { "mcp:read": "Read your documents" },
+      registration: { cimd: false, dynamic: true },
+    },
+    agents: opts.agents ?? {},
+    observe: { sink: { write: (b: readonly AuthEvent[]) => void batches.push([...b]) } },
+    hooks: {
+      agents: {
+        tripped: (e) => {
+          hooks.push(e);
+          opts.hook?.();
         },
       },
-      ...opts.extra,
     },
-    opts.around,
-  );
+    ...opts.extra,
+  };
+  const w = receiptWorld(extra, opts.around);
+  /** The configs of other callers on this world. */
+  const others: ResolvedConfig[] = [];
+  /** A config of another caller with its own `storage`, on the same events, hooks, mail, and clock. */
+  const callerOn = (storage: StorageAdapter): ResolvedConfig => {
+    const config = makeAuth({
+      ...extra,
+      storage,
+      clock: w.clock,
+      mail: { send: async (m) => void w.mail.push(m) },
+    }).config;
+    others.push(config);
+    return config;
+  };
   /** Each event so far with the name `name`. */
   const events = async (name: string) => {
-    await w.config.observe.flush();
+    for (const config of [w.config, ...others]) await config.observe.flush();
     return batches.flat().filter((e) => e.name === name);
   };
-  return { ...w, hooks, events };
+  return { ...w, hooks, events, callerOn };
 }
+type TripWorld = ReturnType<typeof tripWorld>;
+
+/** The port calls that write: each update, create, delete, and transaction. */
+const writesOf = (calls: readonly string[]) =>
+  calls.filter((c) => /^(tx\.)?(update|create|createMany|delete|deleteRows|transaction)\b/.test(c));
+
+/** An update of grant rows by the action of a trip: the end or the taint. */
+const actionWrite = (model: string, data: object) =>
+  model === "agentGrant" && ("endReason" in data || "taintedBy" in data);
+
+/**
+ * Two first trips A and B of one canary on a store with no isolation, the form of D1 and
+ * SQLite (review C1). The calls run in one outer memory transaction `o`. Each transaction of a
+ * caller opens as a nested transaction of `o`: it takes no lock, each write shows at once, and
+ * a throw undoes only its own writes. The order of finding C1: B (the loser) writes its action
+ * first; then A writes its action (it changes no row), marks K, and ends its call; then B's
+ * mark changes no row.
+ */
+async function raceOnD1(w: TripWorld, g: AgentGrantRow, trip: () => Trip) {
+  let bActed: () => void = () => {};
+  const bActedP = new Promise<void>((r) => {
+    bActed = r;
+  });
+  let aDone: () => void = () => {};
+  const aDoneP = new Promise<void>((r) => {
+    aDone = r;
+  });
+  let aWaited = false;
+  return w.mem.transaction(async (o) => {
+    const party = (who: "A" | "B") =>
+      w.callerOn(
+        layered(o, (s) => ({
+          async update<M extends ModelName>(
+            model: M,
+            where: Where<M>[],
+            data: Partial<Omit<Models[M], "id">>,
+          ): Promise<number> {
+            if (who === "A" && !aWaited && actionWrite(model, data)) {
+              aWaited = true;
+              await bActedP;
+            }
+            if (who === "B" && model === "agentCanary") await aDoneP;
+            const n = await s.update(model, where, data);
+            if (who === "B" && actionWrite(model, data)) bActed();
+            return n;
+          },
+        })),
+      );
+    const a = party("A");
+    const b = party("B");
+    const pa = tripGrant(a, g, trip()).then((r) => {
+      aDone();
+      return r;
+    });
+    return Promise.all([pa, tripGrant(b, g, trip())]);
+  });
+}
+
+/** Each try of a receipt number loses, and the row shows no change: `appendReceipt` answers "busy". */
+const numberLost: Around = (s) => ({
+  async update<M extends ModelName>(
+    model: M,
+    where: Where<M>[],
+    data: Partial<Omit<Models[M], "id">>,
+  ): Promise<number> {
+    if (model === "agentGrant" && Object.keys(data).join() === "seq") return 0;
+    return s.update(model, where, data);
+  },
+});
 
 /** The user `u_ada` with an address, G, its child C, and the canary K of G. */
 async function scene(w: Pick<ReceiptWorld, "mem" | "clock">) {
@@ -114,7 +196,6 @@ const viaCaller = (k: AgentCanaryRow): Trip => ({
   reader: "caller",
   shape: "api-token",
   canaryId: k.id,
-  use: null,
 });
 
 /** The draft of a call of the decoy tool "export", as the use check builds it. */
@@ -135,8 +216,6 @@ async function exportUse(): Promise<ReceiptDraft> {
 const viaTool = (use: ReceiptDraft): Trip => ({
   via: "tool",
   reader: "use",
-  shape: null,
-  canaryId: null,
   use,
 });
 
@@ -413,5 +492,159 @@ describe("tripGrant (plan 14b Task 4)", () => {
     expect(await w.events("agents.canary_tripped")).toEqual([]);
     expect(w.hooks).toEqual([]);
     expect(w.mail).toEqual([]);
+  });
+});
+
+// Ruling C27 (review of Task 4, C1 and I1): a trip never undoes its action. One transaction
+// holds the action and the canary mark; the receipt comes after the commit.
+describe("a trip keeps its action (ruling C27)", () => {
+  it("race on D1: the loser ends G and C first, the winner marks K; the end stays, one signal", async () => {
+    const w = tripWorld();
+    const { g, c, k } = await scene(w);
+    const [a, b] = await raceOnD1(w, g, () => viaCaller(k));
+    expect([a.signal, b.signal]).toEqual([true, false]);
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject(endedBy(w.clock.now()));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    expect((await receiptsOf(w, g.id)).map((r) => [r.seq, r.reason])).toEqual([[1, "end"]]);
+    expect(await grantRow(w, g.id)).toMatchObject({ seq: 1 });
+    expect(w.mail).toHaveLength(1);
+    expect(w.hooks).toHaveLength(1);
+    // The loser ended both rows, so it emits the one end event.
+    expect(await w.events("agents.end")).toMatchObject([{ reason: "canary", count: 2 }]);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(2);
+  });
+
+  it("race on D1 with read-only: G and C stay tainted by the canary mark, one signal", async () => {
+    const w = tripWorld({ agents: { canary: { onTrip: "read-only" } } });
+    const { g, c, k } = await scene(w);
+    const [a, b] = await raceOnD1(w, g, () => viaCaller(k));
+    expect([a.signal, b.signal]).toEqual([true, false]);
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject({
+        taintedBy: "canary",
+        taintedAt: w.clock.now(),
+        endedAt: null,
+      });
+    expect((await receiptsOf(w, g.id)).map((r) => [r.seq, r.reason])).toEqual([[1, "read-only"]]);
+    expect(w.mail).toHaveLength(1);
+    expect(w.hooks).toHaveLength(1);
+  });
+
+  it("receipt busy: each number try loses; the trip stands, signals, and writes one log line", async () => {
+    const w = tripWorld({ around: numberLost });
+    const { g, c, k } = await scene(w);
+    const trip = viaCaller(k);
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: true, action: "end" });
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject(endedBy(w.clock.now()));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    expect(await w.mem.findMany("agentReceipt", [])).toEqual([]);
+    expect(await grantRow(w, g.id)).toMatchObject({ seq: 0 });
+    expect(await w.events("agents.canary_tripped")).toHaveLength(1);
+    expect(w.hooks).toEqual([hookOf(g, trip, "end", w.clock.now())]);
+    expect(w.mail).toHaveLength(1);
+    expect(await w.events("agents.receipt_failed")).toMatchObject([
+      { rowId: g.id, errorName: "ReceiptBusyError" },
+    ]);
+  });
+
+  it("receipt insert throws: the trip stands, the number goes back, and one log line", async () => {
+    const w = tripWorld({ around: insertFault });
+    const { g, c, k } = await scene(w);
+    expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: true, action: "end" });
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject(endedBy(w.clock.now()));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    expect(await w.mem.findMany("agentReceipt", [])).toEqual([]);
+    // The insert and its number are one transaction: no number with no row.
+    expect(await grantRow(w, g.id)).toMatchObject({ seq: 0 });
+    expect(await w.events("agents.canary_tripped")).toHaveLength(1);
+    expect(w.hooks).toHaveLength(1);
+    expect(w.mail).toHaveLength(1);
+    expect(await w.events("agents.receipt_failed")).toMatchObject([
+      { rowId: g.id, errorName: "Error" },
+    ]);
+  });
+
+  it("the type of a trip (ruling C29): a credential needs its canary row; a tool comes from the use check", async () => {
+    // @ts-expect-error A credential trip with no canary row has no bound of ruling P-R1.
+    const noCanary: Trip = { via: "credential", reader: "caller", shape: "api-token" };
+    // @ts-expect-error A tool trip comes from the use check only.
+    const toolAtCaller: Trip = { via: "tool", reader: "caller", use: await exportUse() };
+    expect([noCanary.via, toolAtCaller.via]).toEqual(["credential", "tool"]);
+  });
+
+  it("a repeat of a tripped canary: one event and zero storage writes", async () => {
+    const w = tripWorld();
+    const { g, k } = await scene(w);
+    await tripGrant(w.config, g, viaCaller(k));
+    const events = (await w.events("agents.canary_tripped")).length;
+    w.calls.length = 0;
+    expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: false, action: "end" });
+    expect(writesOf(w.calls)).toEqual([]);
+    expect(w.calls).toHaveLength(1);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(events + 1);
+  });
+});
+
+/** The numbers 1 to `n`. */
+const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
+
+// Ruling C28 (review of Task 4, I2): a tool trip whose action changed a grant row signals. A
+// tool trip whose action changed no row passes the limiter agents-deny:grant first: inside the
+// cap the receipt and the hook, with no mail; past the cap the event only.
+describe("the bound of a tool trip (ruling C28)", () => {
+  it("report: calls 1 to 60 write a receipt and call the hook with no mail; call 61 emits the event only", async () => {
+    const w = tripWorld({ agents: { canary: { onTrip: "report" } } });
+    const { g } = await scene(w);
+    const other = await seedRoot(w, { agentName: "other" });
+    const trip = viaTool(await exportUse());
+    // Task 12 measures the number on D1 and sets it.
+    expect(AGENT_DENY_RECEIPTS).toEqual({ seconds: 60, max: 60 });
+    const signals: boolean[] = [];
+    for (let i = 0; i < 61; i++) signals.push((await tripGrant(w.config, g, trip)).signal);
+    expect(signals).toEqual([...Array(60).fill(true), false]);
+    expect((await receiptsOf(w, g.id)).map((r) => r.seq)).toEqual(upTo(60));
+    expect(w.hooks).toHaveLength(60);
+    expect(w.mail).toEqual([]);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(61);
+    expect(await w.events("limit.hit")).toMatchObject([{ family: "agents-deny:grant" }]);
+    // The cap counts for each grant: another grant is not affected.
+    expect(await tripGrant(w.config, other, trip)).toEqual({ signal: true, action: "report" });
+    expect((await receiptsOf(w, other.id)).map((r) => r.seq)).toEqual([1]);
+    expect(w.hooks).toHaveLength(61);
+  });
+
+  it("read-only: call 1 taints, signals, and mails; calls 2 and later follow the cap rule", async () => {
+    const w = tripWorld({ agents: { canary: { onTrip: "read-only" } } });
+    const { g, c } = await scene(w);
+    const trip = viaTool(await exportUse());
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: true, action: "read-only" });
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject({ taintedBy: "canary" });
+    expect(w.mail).toHaveLength(1);
+    expect(w.hooks).toHaveLength(1);
+    // Calls 2 to 62: the grant is tainted, so the action changes no row. The cap gives 60.
+    const signals: boolean[] = [];
+    for (let i = 0; i < 61; i++) signals.push((await tripGrant(w.config, g, trip)).signal);
+    expect(signals).toEqual([...Array(60).fill(true), false]);
+    expect(w.mail).toHaveLength(1);
+    expect(w.hooks).toHaveLength(61);
+    expect((await receiptsOf(w, g.id)).map((r) => r.seq)).toEqual(upTo(61));
+    expect(await w.events("agents.taint")).toHaveLength(1);
+  });
+
+  it("end: call 1 ends and signals with the mail; a later call on the ended grant follows the cap rule", async () => {
+    const w = tripWorld();
+    const { g } = await scene(w);
+    const trip = viaTool(await exportUse());
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: true, action: "end" });
+    expect(await grantRow(w, g.id)).toMatchObject(endedBy(w.clock.now()));
+    expect(w.mail).toHaveLength(1);
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: true, action: "end" });
+    expect(w.mail).toHaveLength(1);
+    expect(w.hooks).toHaveLength(2);
+    expect((await receiptsOf(w, g.id)).map((r) => r.seq)).toEqual([1, 2]);
   });
 });

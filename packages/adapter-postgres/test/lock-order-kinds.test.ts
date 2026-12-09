@@ -1307,8 +1307,8 @@ const SITES: Record<string, readonly string[] | string> = {
   "agent-budget spendStep":
     "no kind: the one update of the grant row (units, seq, taint), then its receipt row",
   "agent-receipts appendReceipt": "no kind: the update of the grant's seq, then its receipt row",
-  "agent-trip tripGrant":
-    "no kind: the end or the taint of the grant rows, the grant's seq, the canary row, then the receipt row",
+  // Ruling C27: the trip receipt goes after the commit, through appendReceipt.
+  "agent-trip tripGrant": "no kind: the end or the taint of the grant rows, then the canary row",
   "oauth-clients refreshCimdRow": "no kind: oauth rows only",
   "oauth-grants revokeGrant": "no kind: oauth rows only",
   "organization-tokens mintOrganizationToken": ["an organization token create"],

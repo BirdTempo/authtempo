@@ -106,6 +106,9 @@ export const LIMIT_FAMILIES = Object.freeze([
   "agents-use:ip",
   "agents-use:client",
   "agents-rate:grant",
+  // Plan 14b ruling C28: the receipts of one grant that no row change bounds, by grant id: a
+  // tool trip that changed no grant row (Task 4), and a deny receipt (Task 5, ruling C20).
+  "agents-deny:grant",
   // Plan 12d: the SSO manager routes, the domain proof, the sign-in, and the SCIM server.
   "sso-manage:user",
   // Ruling 69 of the 12j lane: the large body reads of one person at the SSO connection writes.

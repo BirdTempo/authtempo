@@ -1,7 +1,7 @@
 import type { AuthConfig } from "../src/config.js";
 import { agentGrantId, childPath } from "../src/engine/agent-grants.js";
 import type { ReceiptDraft } from "../src/engine/agent-receipts.js";
-import type { AgentGrantRow, AgentReceiptRow } from "../src/schema.js";
+import type { AgentGrantRow, AgentReceiptRow, ModelName, Models } from "../src/schema.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import { makeAuth } from "./helpers.js";
@@ -14,6 +14,14 @@ import { makeAuth } from "./helpers.js";
 
 /** A double: the port calls that it replaces on one store. */
 export type Around = (s: StorageAdapter) => Partial<StorageAdapter>;
+
+/** Each create of a receipt throws "insert fault", also inside a transaction (with `layered`). */
+export const insertFault: Around = (s) => ({
+  create<M extends ModelName>(model: M, data: Models[M]): Promise<Models[M]> {
+    if (model === "agentReceipt") return Promise.reject(new Error("insert fault"));
+    return s.create(model, data);
+  },
+});
 
 /**
  * Puts the double `around` on `base` and on each transaction of it, so that

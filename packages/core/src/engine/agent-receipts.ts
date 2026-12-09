@@ -16,6 +16,17 @@ import { RECEIPT_TRIES } from "./agent-budget.js";
  * before the insert. No function here catches an error inside a transaction.
  */
 
+/**
+ * The window of the limiter family `agents-deny:grant`, keyed by the grant id
+ * (rulings C20 and C28 of plan 14b). It bounds the receipts that no row change
+ * bounds: a deny receipt (the use check, Task 5) and a tool trip whose action
+ * changed no grant row (`tripGrant`). Past the cap, the call writes no
+ * receipt and takes no number; the event still counts it. Without it, a flood
+ * of denied or decoy calls of one hijacked agent writes one row for each
+ * call. A start value: Task 12 measures it on D1 and sets the number.
+ */
+export const AGENT_DENY_RECEIPTS = { seconds: 60, max: 60 };
+
 /** The fields of a receipt that the caller decides. The caller makes the hash of `details`. */
 export type ReceiptDraft = Pick<
   AgentReceiptRow,
