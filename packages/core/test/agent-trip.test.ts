@@ -53,14 +53,19 @@ function tripWorld(
     },
     agents: opts.agents ?? {},
     observe: { sink: { write: (b: readonly AuthEvent[]) => void batches.push([...b]) } },
-    hooks: {
-      agents: {
-        tripped: (e) => {
-          hooks.push(e);
-          opts.hook?.();
-        },
-      },
-    },
+    // With the canary off, `hooks.agents` is a config error: the hooks would never run.
+    ...(opts.agents?.canary === false
+      ? {}
+      : {
+          hooks: {
+            agents: {
+              tripped: (e: unknown) => {
+                hooks.push(e);
+                opts.hook?.();
+              },
+            },
+          },
+        }),
     ...opts.extra,
   };
   const w = receiptWorld(extra, opts.around);
@@ -490,7 +495,6 @@ describe("tripGrant (plan 14b Task 4)", () => {
     expect(await rowsOf(w)).toEqual(before);
     expect(w.calls).toEqual([]);
     expect(await w.events("agents.canary_tripped")).toEqual([]);
-    expect(w.hooks).toEqual([]);
     expect(w.mail).toEqual([]);
   });
 });
