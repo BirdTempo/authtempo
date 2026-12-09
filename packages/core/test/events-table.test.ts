@@ -130,8 +130,9 @@ const START_LIST: readonly string[] = [
   // Plan 14b Task 4 (ruling C27): the receipt of a canary trip after the commit of its action.
   // Task 5 (ruling C33): each receipt that a fault lost, so the text names no trip.
   "authtempo: an agent receipt was not written",
-  // Plan 14b Task 6 (ruling C35): the canary lookup of a reader, or its trip, threw.
-  "authtempo: a canary lookup failed",
+  // Plan 14b Task 6 (ruling C35): the canary lookup of a reader, or its trip, threw. Review N2
+  // of Task 4: the text names a trip too, as a fault after the commit of a trip is no lookup.
+  "authtempo: a canary lookup or a trip failed",
 ];
 
 /** Field names that can hold a secret, a credential, or free text (spec 31 item 8). */

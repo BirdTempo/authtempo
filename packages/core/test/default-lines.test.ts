@@ -2415,7 +2415,7 @@ describe("the SSO lines (plan 12d)", () => {
     });
     const log = errors();
     await canaryOf(auth.config, `tk_${"A".repeat(43)}`, "caller");
-    expect(log.mock.calls).toEqual([["authtempo: a canary lookup failed", "?", "Error"]]);
+    expect(log.mock.calls).toEqual([["authtempo: a canary lookup or a trip failed", "?", "Error"]]);
   });
 
   it("sweep.organization_rest_stopped", async () => {

@@ -205,12 +205,10 @@ export async function tripGrant(
   // throw of one step does not stop the steps after it, and nothing here makes the call reject.
   // A store fault here once lost the hook, the receipt, and the notice for good: the mark was
   // set, so each later use of the value was a repeat that only emits the event.
+  // `rowId`: the canary of a credential trip, else the grant of the decoy call, so that an
+  // operator can find the tree (a fault of the second run can leave a child live).
   const tripFailed = (e: unknown) =>
-    config.observe.emit({
-      name: "agents.trip_failed",
-      ...(canaryId === null ? {} : { rowId: canaryId }),
-      errorName: e,
-    });
+    config.observe.emit({ name: "agents.trip_failed", rowId: canaryId ?? row.id, errorName: e });
   await alone(() => emitChanged(config, action, first), tripFailed);
   // Ruling R18: on Postgres one update does not see a child that commits while it runs. A child
   // that a fault here leaves live stays so until the next end of the tree; the event says so.

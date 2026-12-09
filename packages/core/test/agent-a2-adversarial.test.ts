@@ -1021,6 +1021,31 @@ describe("a fault in the canary lookup or the trip at each reader (plan 14b Task
       receipts: (await receiptsOf(h, gid)).map((r) => [r.seq, r.decision]),
     }).toEqual({ hooks: 1, notices: 1, receipts: [[1, "trip"]] });
   });
+
+  it("a fault at the second run of a decoy trip: agents.trip_failed names the grant as rowId, so an operator can find the tree; the signal still goes (N2)", async () => {
+    const w = await a2World();
+    const { h } = w;
+    const { t, gid } = await rootOf(w);
+    const second = FAULTS.find((f) => f.at === "the second run of the end");
+    if (!second) throw new Error("no fault row");
+    const from = (await h.events()).length;
+    const fault = arm(w, second);
+    expect(
+      await decided(
+        await use(w, t.access_token, { tool: "export", effect: "read", canary: "true" }),
+      ),
+    ).toEqual({ status: 200, body: { decision: "deny", reason: "canary" } });
+    expect(fault.fired()).toBe(1);
+    fault.off();
+    expect(await eventsOf(h, "agents.trip_failed", from)).toMatchObject([
+      { rowId: gid, errorName: "Error" },
+    ]);
+    expect(await grantOf(h, gid)).toMatchObject({ endReason: "canary" });
+    expect({
+      hooks: w.hooks.length,
+      receipts: (await receiptsOf(h, gid)).map((r) => [r.seq, r.decision]),
+    }).toEqual({ hooks: 1, receipts: [[1, "trip"]] });
+  });
 });
 
 /** Each row of `userId` in the models that hold the rows of an agent grant. */

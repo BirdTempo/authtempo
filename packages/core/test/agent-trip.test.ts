@@ -769,7 +769,7 @@ describe("each step of a trip after its commit stands alone (ruling C42)", () =>
     ]);
   });
 
-  it("a throw of the limiter in a tool trip that changed no row: past the cap (the event only), and one agents.trip_failed with no rowId", async () => {
+  it("a throw of the limiter in a tool trip that changed no row: past the cap (the event only), and one agents.trip_failed with the grant as rowId (review N2)", async () => {
     const w = tripWorld({
       agents: { canary: { onTrip: "report" } },
       extra: {
@@ -793,8 +793,8 @@ describe("each step of a trip after its commit stands alone (ruling C42)", () =>
     expect(w.hooks).toEqual([]);
     expect(w.mail).toEqual([]);
     const failed = await w.events("agents.trip_failed");
-    expect(failed).toMatchObject([{ errorName: "StoreFaultError" }]);
-    expect(Object.keys(failed[0] ?? {})).not.toContain("rowId");
+    // A tool trip has no canary, so the event names the grant of the call (review N2).
+    expect(failed).toMatchObject([{ rowId: g.id, errorName: "StoreFaultError" }]);
   });
 
   it("a throw inside the transaction (the end or the mark): tripGrant rejects, with no end, no mark, and no signal; the next trip signals", async () => {
