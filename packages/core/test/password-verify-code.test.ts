@@ -591,6 +591,10 @@ describe("the answer time of the uniform sign-up (ruling 39 M1, final fix wave i
       for (let i = 0; i < ROUNDS; i++) {
         const known = await signUp(recordAddress(`known${i}@example.com`));
         const fresh = await signUp(recordAddress(`new${i}@example.com`));
+        // Only a store read can tell a known address. With no store call and
+        // no mail before the answer, no step before the answer can differ by
+        // address. An equal read, then other work for one address, fails here.
+        expect(known.beforeAnswer).toEqual([]);
         expect(fresh.beforeAnswer).toEqual(known.beforeAnswer);
         // The log sees the work after the answer: the rows of the new user, and a mail for each.
         expect(fresh.afterAnswer).toContain("create user");
@@ -620,6 +624,8 @@ describe("the answer time of the uniform sign-up (ruling 39 M1, final fix wave i
       for (let i = 0; i < ROUNDS; i++) {
         const pending = await resend(known(i));
         const unknown = await resend(recordAddress(`nobody${i}@example.com`));
+        // Only a store read can tell a known address: see the sign-up test above.
+        expect(pending.beforeAnswer).toEqual([]);
         expect(pending.beforeAnswer).toEqual(unknown.beforeAnswer);
         // The log sees the work after the answer: both reads and the mail of the known user.
         expect(pending.afterAnswer).toContain("findOne password");
