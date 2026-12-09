@@ -1,6 +1,14 @@
 import { z } from "zod";
 import { USE_UNITS_RE } from "../../engine/agent-use.js";
-import { AGENT_TOOL_MAX, USE_DENY_REASONS, USE_EFFECTS } from "../../schema.js";
+import { GRANT_ID_RE } from "../../engine/oauth-grants.js";
+import {
+  AGENT_TOOL_MAX,
+  CANARY_TRIP_ACTIONS,
+  RECEIPT_DECISIONS,
+  USE_DENY_REASONS,
+  USE_EFFECTS,
+  USE_SOURCES,
+} from "../../schema.js";
 import type { RouteKey } from "../route-list.js";
 import type { RouteContract } from "./types.js";
 
@@ -27,10 +35,52 @@ export const UseAnswerJson = z.union([
   z.strictObject({ decision: z.literal("deny"), reason: z.enum(USE_DENY_REASONS) }),
 ]);
 
+/**
+ * The query of the receipt read (plan 14b Task 8, ruling P-R13). `grantId`
+ * has the grant id form. `after` is a `seq` in its one decimal form,
+ * default `"0"`. Each other key, a repeated key, and a wrong form answer
+ * `invalid_body`. The engine holds the same rules for the in-process api.
+ */
+export const receiptsQuery = z.strictObject({
+  grantId: z.string().regex(GRANT_ID_RE),
+  after: z.string().regex(USE_UNITS_RE).optional(),
+});
+
+/** One receipt of the read: the fields of `AgentReceiptJson`, never `userId`. */
+const ReceiptJson = z.strictObject({
+  id: z.string(),
+  grantId: z.string(),
+  seq: z.number().int().min(1),
+  rootId: z.string(),
+  clientId: z.string(),
+  actors: z.array(z.string()),
+  tool: z.string(),
+  effect: z.enum(USE_EFFECTS).nullable(),
+  source: z.enum(USE_SOURCES).nullable(),
+  units: z.number().int().min(0),
+  detailsHash: z.string().nullable(),
+  summary: z.string().nullable(),
+  decision: z.enum(RECEIPT_DECISIONS),
+  reason: z.union([z.enum(USE_DENY_REASONS), z.enum(CANARY_TRIP_ACTIONS)]).nullable(),
+  approvalId: z.string().nullable(),
+  createdAt: z.string(),
+});
+
+/** One page of the receipt read: the rows, the cursor, and the signed head (null with no row). */
+export const ReceiptPageJson = z.strictObject({
+  receipts: z.array(ReceiptJson),
+  next: z.string().nullable(),
+  head: z.string().nullable(),
+});
+
 /** The contract of `routes/agents.ts` (plan 14a). */
 export const AGENTS_CONTRACT = {
   "POST /oauth/agents/use": {
     body: { schema: agentUseBody, media: ["form"], parsedBy: "hand" },
     answer: { kind: "json", schema: UseAnswerJson },
+  },
+  "GET /oauth/grants/receipts": {
+    query: { schema: receiptsQuery, parsedBy: "zod" },
+    answer: { kind: "json", schema: ReceiptPageJson },
   },
 } as const satisfies Partial<Record<RouteKey, RouteContract>>;

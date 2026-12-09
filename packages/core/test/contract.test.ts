@@ -1007,7 +1007,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 13b Task 0 adds GET /organizations/audit, and Task 6 mounts it.
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
     // Plan 14a Task 9 adds POST /oauth/agents/use.
-    expect(keys.length).toBe(225);
+    // Plan 14b Task 8 adds GET /oauth/grants/receipts.
+    expect(keys.length).toBe(226);
     // Every mounted route of every module has a key with a contract, and every contract is mounted.
     const mounted = new Set<string>();
     const modules = coreRouteModules(everyFeature());

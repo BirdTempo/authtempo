@@ -112,7 +112,8 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 13b Task 0 adds GET /organizations/audit.
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
     // Plan 14a Task 9 adds POST /oauth/agents/use.
-    expect(keys.length).toBe(225);
+    // Plan 14b Task 8 adds GET /oauth/grants/receipts.
+    expect(keys.length).toBe(226);
     const firstSeen = [...new Set(ROUTES.map((r) => r.path.replace(/:([A-Za-z]+)/g, "{$1}")))];
     expect(Object.keys(doc.paths)).toEqual(firstSeen);
   });
@@ -532,7 +533,8 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 13b Task 0 adds the answer and the query of GET /organizations/audit.
     // POST /sessions/revoke-all adds one JSON answer.
     // Plan 14a Task 9 adds the answer and the form of POST /oauth/agents/use.
-    expect([answers, bodies, queries]).toEqual([173, 129, 41]);
+    // Plan 14b Task 8 adds the answer and the query of GET /oauth/grants/receipts.
+    expect([answers, bodies, queries]).toEqual([174, 129, 42]);
   });
 
   it("lists the not_found of the related origins document, which it answers on another host (final fix wave item 29)", () => {

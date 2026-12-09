@@ -17,6 +17,11 @@ import {
   confirmAccountDelete,
   startAccountDelete,
 } from "./engine/account-delete.js";
+import {
+  listReceipts,
+  type ReceiptPage,
+  type ReceiptPageInput,
+} from "./engine/agent-receipt-list.js";
 import { type UseAnswer, type UseInput, useOfCaller } from "./engine/agent-use.js";
 import {
   type AnonymousDelete,
@@ -625,6 +630,17 @@ export interface OAuthApi {
       | { userId: string; clientId: string; grantId?: undefined }
       | { userId: string; grantId: string; clientId?: undefined },
   ): Promise<Result<{ ok: true }>>;
+  /**
+   * One page of the receipts of one agent grant of the user (plan 14b Task
+   * 8), in `seq` order, at most 100 rows. Present while `agents.receipts` is
+   * on. `after` is the `next` of the page before, default `"0"`. The read
+   * authorizes by the user of each receipt, so a receipt stays readable after
+   * the sweep deletes its grant. A grant of another user answers as a grant
+   * with no receipt: no row, `next` null, `head` null. `head` is a JWS under
+   * the `jwtMint` key that covers the page; `checkReceiptHead` of
+   * `@authtempo/verify` checks it. A page with no row has `head` null.
+   */
+  receipts?(input: ReceiptPageInput): Promise<Result<ReceiptPage>>;
   /** The clients of the provider (plan 12e). In process only: no route answers them. */
   clients: OAuthClientsApi;
 }
@@ -1900,6 +1916,9 @@ export function createAuth(input: AuthConfig): Auth {
             oauth: {
               grants: (i) => listGrants(config, i),
               revoke: (i) => revokeUserGrant(config, i),
+              ...(config.agents?.receipts
+                ? { receipts: (i: ReceiptPageInput) => listReceipts(config, i) }
+                : {}),
               clients: {
                 create: (i) => createClient(config, i),
                 get: (i) => getClient(config, i),

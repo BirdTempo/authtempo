@@ -2426,6 +2426,15 @@ export const ROUTES = Object.freeze([
     oauthCodes: ["invalid_request", "rate_limited", "invalid_client"],
   },
   {
+    // Plan 14b Task 8: the receipts of one agent grant of the session's user, by pages.
+    method: "GET",
+    path: "/oauth/grants/receipts",
+    feature: "agents",
+    auth: ["session"],
+    codes: ["unauthorized", "invalid_body"],
+    oauthCodes: [],
+  },
+  {
     method: "GET",
     path: "/sso/domains",
     feature: "sso",

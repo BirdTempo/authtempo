@@ -99,8 +99,8 @@ describe("the demo lists and the routes of core", () => {
       // Plan 13a adds the thirteen routes of ssoSetup: the five of the setup links and the
       // eight of the setup session. The demo turns ssoSetup off (DEMO_EXEMPT.ssoSetup), so
       // 120 became 133 (run of 2026-11-23). Plan 14a Task 9 adds POST /oauth/agents/use of
-      // agents, so 133 became 134.
-      expect(checked).toBe(134);
+      // agents, so 133 became 134. Plan 14b Task 8 adds GET /oauth/grants/receipts: 135.
+      expect(checked).toBe(135);
     },
     LONG_TEST_MS,
   );

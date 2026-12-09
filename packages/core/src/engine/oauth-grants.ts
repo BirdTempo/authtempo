@@ -285,7 +285,7 @@ export async function revokeUserGrant(
 }
 
 /** The form of a grant id: `ag_` and an id of `newId` (`agentGrantId`). */
-const GRANT_ID_RE = new RegExp(`^${AGENT_GRANT_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`);
+export const GRANT_ID_RE = new RegExp(`^${AGENT_GRANT_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`);
 
 /**
  * Ends one agent grant of the user and each grant below it, with the reason

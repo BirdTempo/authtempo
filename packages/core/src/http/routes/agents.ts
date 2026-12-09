@@ -1,4 +1,5 @@
 import type { ResolvedConfig } from "../../config.js";
+import { listReceipts } from "../../engine/agent-receipt-list.js";
 import {
   AGENT_USE_PER_CLIENT,
   AGENT_USE_PER_IP,
@@ -7,12 +8,42 @@ import {
 } from "../../engine/agent-use.js";
 import { authenticateClient } from "../../engine/oauth-client-auth.js";
 import { oauthFail } from "../../engine/oauth-result.js";
+import { renewedSessionCookie, sessionFromRequest } from "../../engine/sessions.js";
 import { OAUTH_ERRORS } from "../../errors.js";
 import { ipKey } from "../../limiter/ip-key.js";
 import { limit } from "../../limiter/limit.js";
-import { json } from "../json.js";
+import { receiptsQuery } from "../contract/agents.js";
+import { json, respond } from "../json.js";
 import type { Route } from "../router.js";
 import { clientRefused, formParams, noCache, oauthJson } from "./oauth.js";
+import { readQuery } from "./sso.js";
+
+/**
+ * The receipt read of plan 14b Task 8: one page of the receipts of one
+ * agent grant of the signed-in person, with its signed head. It exists
+ * while `agents.receipts` is on. A session only, through
+ * `sessionFromRequest`, as `GET /oauth/grants`: an agent token answers 401,
+ * so an agent cannot read the receipts. The query has the form of
+ * `receiptsQuery`; the engine (`listReceipts`) authorizes by the user of
+ * each receipt (ruling C4). `json` sets `cache-control: no-store`.
+ */
+const receiptsRoute: Route = {
+  method: "GET",
+  path: "/oauth/grants/receipts",
+  key: "GET /oauth/grants/receipts",
+  async handler(ctx) {
+    const resolved = await sessionFromRequest(ctx.config, ctx.request);
+    if (!resolved) return json({ error: "unauthorized" }, 401);
+    const renewed = renewedSessionCookie(ctx.config, ctx.request, resolved);
+    const query = readQuery(ctx.url, receiptsQuery);
+    const r = query.ok
+      ? await listReceipts(ctx.config, { ...query.value, userId: resolved.user.id })
+      : query;
+    const res = r.ok ? json(r.value) : respond(r);
+    if (renewed) res.headers.append("set-cookie", renewed);
+    return res;
+  },
+};
 
 /**
  * The use route of agent grants (plan 14a Task 9). A resource server asks
@@ -30,6 +61,7 @@ import { clientRefused, formParams, noCache, oauthJson } from "./oauth.js";
 export function agentRoutes(config: ResolvedConfig): Route[] {
   if (!config.oauth || !config.agents) return [];
   return [
+    ...(config.agents.receipts ? [receiptsRoute] : []),
     {
       method: "POST",
       path: "/oauth/agents/use",

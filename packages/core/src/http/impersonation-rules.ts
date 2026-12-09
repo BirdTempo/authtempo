@@ -269,6 +269,8 @@ export const IMPERSONATION_ALLOWED: Readonly<Partial<Record<RouteKey, string>>> 
   "GET /oauth/userinfo": NO_SESSION,
   "POST /oauth/userinfo": NO_SESSION,
   "GET /oauth/grants": READ,
+  // Plan 14b Task 8: the receipts of a grant are a read, as the grants list is.
+  "GET /oauth/grants/receipts": READ,
   "GET /.well-known/oauth-authorization-server": NO_SESSION,
   "GET /.well-known/openid-configuration": NO_SESSION,
   "GET /.well-known/webauthn": NO_SESSION,
