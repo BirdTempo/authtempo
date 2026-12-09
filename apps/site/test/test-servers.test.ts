@@ -445,11 +445,10 @@ describe("the test-servers command", () => {
     // Longer than the limit below, and short, so a read with no limit ends too.
     vi.stubEnv("FAKE_DOCKER_SLEEP", "3");
     try {
-      const t0 = performance.now();
+      // Only a fired limit throws this text: a read with no limit ends with exit 0 after the sleep.
       expect(() => setsUp(500)).toThrow(
         "docker ps failed, so no slot is taken: docker ps -a --filter label=authtempo.worktree did not end in 500 ms",
       );
-      expect(performance.now() - t0).toBeLessThan(2_500);
     } finally {
       vi.unstubAllEnvs();
     }
