@@ -45,6 +45,19 @@ const SCRIPT = `${REPO}scripts/test-servers.mjs`;
  * The real docker read below holds this copy.
  */
 const SETS_FORMAT = '{{.Label "authtempo.worktree"}}\t{{.Label "com.docker.compose.project"}}';
+/**
+ * The time limit of the test that calls real docker. It makes 5 docker calls
+ * and a read of the sets. It took 0.3 s at a machine load of 5 (2026-12-10),
+ * and it timed out at the default of 5 s at a load of 18 to 21. The name
+ * and the value are those of core (packages/core/test/helpers.ts).
+ */
+const LONG_TEST_MS = 20_000;
+/**
+ * The limit of one docker call of that test. A hung docker then fails with a
+ * line that names the call, before LONG_TEST_MS ends the test with no cause.
+ * Two slow calls at this limit still end inside LONG_TEST_MS.
+ */
+const DOCKER_CALL_MS = 8_000;
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-servers-")));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
@@ -422,10 +435,12 @@ describe("the test-servers command", () => {
 
   // The fake docker answers only SETS_FORMAT. This test holds that format
   // against real docker. It makes two containers and starts none of them.
-  it("lists the sets under their worktree labels in a real docker read", (ctx) => {
+  it("lists the sets under their worktree labels in a real docker read", {
+    timeout: LONG_TEST_MS,
+  }, (ctx) => {
     const daemon = spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], {
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: DOCKER_CALL_MS,
     });
     ctx.skip(
       daemon.status !== 0,
@@ -436,8 +451,11 @@ describe("the test-servers command", () => {
       /image: (ghcr\.io\/tursodatabase\/libsql-server\S+)/.exec(
         readFileSync(`${REPO}docker-compose.yml`, "utf8"),
       )?.[1] ?? "no libSQL image in docker-compose.yml";
+    const inspect = spawnSync("docker", ["image", "inspect", image], { timeout: DOCKER_CALL_MS });
+    // A hung inspect fails here: it must not look like a missing image.
+    expect(inspect.error?.message, "docker image inspect").toBeUndefined();
     ctx.skip(
-      spawnSync("docker", ["image", "inspect", image]).status !== 0,
+      inspect.status !== 0,
       `the image ${image} is not on this machine, and this test pulls no image`,
     );
     // No take gives a slot above MAX_SLOT, and no owner check reads one.
@@ -462,14 +480,14 @@ describe("the test-servers command", () => {
             `com.docker.compose.project=authtempo-s${s.slot}`,
             image,
           ],
-          { encoding: "utf8" },
+          { encoding: "utf8", timeout: DOCKER_CALL_MS },
         );
-        expect(create.status, create.stderr).toBe(0);
+        expect(create.status, create.error?.message ?? create.stderr).toBe(0);
       });
       const mine = setsUp().filter((s) => s.worktree.startsWith(join(temp, "real-read-")));
       expect(mine.sort((a, b) => a.slot - b.slot)).toEqual(sets);
     } finally {
-      spawnSync("docker", ["rm", "-f", ...names]);
+      spawnSync("docker", ["rm", "-f", ...names], { timeout: DOCKER_CALL_MS });
     }
   });
 
