@@ -285,7 +285,7 @@ describe("two trips of one canary at one time on D1 (plan 14b Task 14, ruling C2
       const value = await mint(w.auth, gid);
       const order = ORDERS[i % ORDERS.length] ?? "free";
       // The gates: each read of the mark (the second read of agentCanary, in tripGrant), and
-      // each write of the trip transaction (the end, then the mark).
+      // each write of the trip (the end, then the mark: two writes with no transaction, C45).
       const [aRead, bRead, aEnd, bEnd, aMark, bMark] = [
         gate(),
         gate(),

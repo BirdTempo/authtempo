@@ -390,7 +390,7 @@ describe("a canary at the four readers (plan 14b Task 6)", () => {
     expect(await grantOf(h, gid)).toMatchObject({ endReason: "canary" });
   });
 
-  it("a fault at the agentCanary read, the grant read, or in the trip transaction: each reader gives its unknown answer and one agents.trip_failed (ruling C35)", async () => {
+  it("a fault at the agentCanary read, the grant read, or the end of the trip: each reader gives its unknown answer and one agents.trip_failed (ruling C35)", async () => {
     const w = await canaryWorld();
     const { h, gid } = w;
     const value = await minted(h, gid, "access-token");
@@ -398,7 +398,7 @@ describe("a canary at the four readers (plan 14b Task 6)", () => {
       { field: "valueHash", op: "eq", value: await sha256Hex(value) },
     ]);
     if (!row) throw new Error("no canary row");
-    // The read of the canary by hash, the read of its grant, and the end in the trip transaction.
+    // The read of the canary by hash, the read of its grant, and the end of the trip.
     const faults = [
       ["findOne:agentCanary", {}],
       ["findOne:agentGrant", { rowId: row.id }],

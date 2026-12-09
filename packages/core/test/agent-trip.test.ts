@@ -797,26 +797,130 @@ describe("each step of a trip after its commit stands alone (ruling C42)", () =>
     expect(failed).toMatchObject([{ rowId: g.id, errorName: "StoreFaultError" }]);
   });
 
-  it("a throw inside the transaction (the end or the mark): tripGrant rejects, with no end, no mark, and no signal; the next trip signals", async () => {
-    for (const call of ["update:agentGrant", "update:agentCanary"] as const) {
-      const fault = faultAt(call, 1);
-      const w = tripWorld({ around: fault.around });
-      const { g, c, k } = await scene(w);
-      await expect(tripGrant(w.config, g, viaCaller(k))).rejects.toThrow(StoreFaultError);
-      expect({ call, fired: fault.fired() }).toEqual({ call, fired: 1 });
-      expect(await grantRow(w, g.id)).toEqual(g);
-      expect(await grantRow(w, c.id)).toEqual(c);
-      expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: null });
-      expect(await receiptsOf(w, g.id)).toEqual([]);
-      expect(await w.events("agents.end")).toEqual([]);
-      expect(await w.events("agents.canary_tripped")).toEqual([]);
-      expect(await w.events("agents.trip_failed")).toEqual([]);
-      expect(w.hooks).toEqual([]);
-      expect(w.mail).toEqual([]);
-      // The canary has no mark, so the next use trips again.
-      expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: true, action: "end" });
-      expect(w.hooks).toHaveLength(1);
-    }
+  it("a throw of the action (the end): tripGrant rejects, with no end, no mark, and no signal; the next trip signals", async () => {
+    // Ruling C45: a fault of the action rejects with no mark. A fault of the mark is below.
+    const fault = faultAt("update:agentGrant", 1);
+    const w = tripWorld({ around: fault.around });
+    const { g, c, k } = await scene(w);
+    await expect(tripGrant(w.config, g, viaCaller(k))).rejects.toThrow(StoreFaultError);
+    expect(fault.fired()).toBe(1);
+    expect(await grantRow(w, g.id)).toEqual(g);
+    expect(await grantRow(w, c.id)).toEqual(c);
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: null });
+    expect(await receiptsOf(w, g.id)).toEqual([]);
+    expect(await w.events("agents.end")).toEqual([]);
+    expect(await w.events("agents.canary_tripped")).toEqual([]);
+    expect(await w.events("agents.trip_failed")).toEqual([]);
+    expect(w.hooks).toEqual([]);
+    expect(w.mail).toEqual([]);
+    // The canary has no mark, so the next use trips again.
+    expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: true, action: "end" });
+    expect(w.hooks).toHaveLength(1);
+  });
+});
+
+/**
+ * Ruling C45 (final review 2, I1): the order of the finding on a store with no isolation, the
+ * form of D1 and SQLite. Trip A ends G and C. Trip B's end then changes 0 rows; B marks K and
+ * signals. Then the mark update of A throws a store fault. The calls run in one outer memory
+ * transaction `o`, as in `raceOnD1`: a transaction of a caller is a nested one of `o`, and its
+ * throw undoes each row that it wrote, as the undo log of D1 does for a column that no other
+ * call wrote. The answer of A: its error, or its answer.
+ */
+async function markFaultAfterRival(w: TripWorld, g: AgentGrantRow, k: AgentCanaryRow) {
+  let aActed: () => void = () => {};
+  const aActedP = new Promise<void>((r) => {
+    aActed = r;
+  });
+  let bDone: () => void = () => {};
+  const bDoneP = new Promise<void>((r) => {
+    bDone = r;
+  });
+  return w.mem.transaction(async (o) => {
+    const party = (who: "A" | "B") =>
+      w.callerOn(
+        layered(o, (s) => ({
+          async update<M extends ModelName>(
+            model: M,
+            where: Where<M>[],
+            data: Partial<Omit<Models[M], "id">>,
+          ): Promise<number> {
+            if (who === "B" && actionWrite(model, data)) await aActedP;
+            if (who === "A" && model === "agentCanary") {
+              await bDoneP;
+              throw new StoreFaultError();
+            }
+            const n = await s.update(model, where, data);
+            if (who === "A" && actionWrite(model, data)) aActed();
+            return n;
+          },
+        })),
+      );
+    const a = party("A");
+    const b = party("B");
+    const pa = tripGrant(a, g, viaCaller(k)).then(
+      (answer) => ({ answer }),
+      (e: unknown) => ({ error: e }),
+    );
+    const pb = tripGrant(b, g, viaCaller(k)).then((r) => {
+      bDone();
+      return r;
+    });
+    return Promise.all([pa, pb]);
+  });
+}
+
+// Ruling C45 (final review 2, I1; replaces the transaction of C27): the action and the mark of a
+// trip are two writes with no transaction, the action first. A fault of the mark rejects with the
+// action done, and the next use of the value marks and signals.
+describe("the action and the mark are two writes (ruling C45)", () => {
+  it("the order of the finding on D1: A ends G, B marks K and signals, A's mark throws: G and C stay ended, and one call signalled", async () => {
+    const w = tripWorld();
+    const { g, c, k } = await scene(w);
+    const [a, b] = await markFaultAfterRival(w, g, k);
+    expect(a).toEqual({ error: expect.any(StoreFaultError) });
+    expect(b).toEqual({ signal: true, action: "end" });
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject(endedBy(w.clock.now()));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    expect((await receiptsOf(w, g.id)).map((r) => [r.seq, r.reason])).toEqual([[1, "end"]]);
+    expect(w.hooks).toHaveLength(1);
+    expect(w.mail).toHaveLength(1);
+    // A ended both rows, so A emits the one end event, also when its mark then fails.
+    expect(await w.events("agents.end")).toMatchObject([{ reason: "canary", count: 2 }]);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(1);
+  });
+
+  it("a throw of the mark with no rival: the call rejects, G and C are ended, K has no mark; the next use marks K and signals one time", async () => {
+    const fault = faultAt("update:agentCanary", 1);
+    const w = tripWorld({ around: fault.around });
+    const { g, c, k } = await scene(w);
+    const trip = viaCaller(k);
+    await expect(tripGrant(w.config, g, trip)).rejects.toThrow(StoreFaultError);
+    expect(fault.fired()).toBe(1);
+    const at = w.clock.now();
+    for (const id of [g.id, c.id]) expect(await grantRow(w, id)).toMatchObject(endedBy(at));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: null });
+    expect(await receiptsOf(w, g.id)).toEqual([]);
+    expect(await w.events("agents.end")).toMatchObject([{ reason: "canary", count: 2 }]);
+    expect(await w.events("agents.canary_tripped")).toEqual([]);
+    expect(await w.events("agents.trip_failed")).toEqual([]);
+    expect(w.hooks).toEqual([]);
+    expect(w.mail).toEqual([]);
+    // The next use of the value: the end changes no row, the mark takes K, and the trip signals.
+    w.clock.advance(60_000);
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: true, action: "end" });
+    for (const id of [g.id, c.id]) expect(await grantRow(w, id)).toMatchObject(endedBy(at));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    expect((await receiptsOf(w, g.id)).map((r) => [r.seq, r.reason])).toEqual([[1, "end"]]);
+    expect(w.hooks).toEqual([hookOf(g, trip, "end", w.clock.now())]);
+    expect(w.mail).toHaveLength(1);
+    expect(await w.events("agents.end")).toHaveLength(1);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(1);
+    // A third use is a repeat: the event only.
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: false, action: "end" });
+    expect(w.hooks).toHaveLength(1);
+    expect(w.mail).toHaveLength(1);
   });
 });
 

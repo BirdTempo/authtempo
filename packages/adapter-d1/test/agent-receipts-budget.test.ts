@@ -98,8 +98,15 @@ const WORST_HEAD = [
   GRANT,
 ];
 
-/** The lists of a decoy trip of a grant: the action in a transaction, its second run, the receipt. */
-const DECOY_END = [...TX_UPDATE, UPDATE, GRANT, ...WON];
+/**
+ * The lists of a decoy trip of a grant: the action, its second run, the receipt. Ruling C45 of
+ * plan 14b: the action has no transaction, so it sends 1 statement, not the 2 of `TX_UPDATE`
+ * (measured 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of lane FA, one-minute
+ * load 15.10).
+ */
+const DECOY_END = [UPDATE, UPDATE, GRANT, ...WON];
+/** The mark of a canary, with no transaction (ruling C45). */
+const MARK = "UPDATE ta_agent_canary";
 
 /**
  * The pins, measured 2026-12-09 17:13 (UTC+8) on Miniflare, head 16cd88421 with the files of
@@ -137,20 +144,22 @@ const MEASURED = {
    * The decoy tool on the leaf of a tree of 3. "end" and "read-only" change rows: the action,
    * `actorsOf`, the receipt, the limiter `agents-trip:user` (ruling C44, +1, measured
    * 2026-12-09 in lane 14b-fix), the user read, and the mail `fetch`. "report" changes no row:
-   * the limiter `agents-deny:grant` first, and no mail (ruling C28).
+   * the limiter `agents-deny:grant` first, and no mail (ruling C28). Ruling C45: "end" and
+   * "read-only" send 1 fewer, the action with no transaction (17 and 18 before; measured
+   * 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of lane FA, load 15.10).
    */
   decoy: {
     end: {
-      queries: 17,
+      queries: 16,
       fetches: [MAIL_API],
       list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
-      subrequests: 18,
+      subrequests: 17,
     },
     "read-only": {
-      queries: 17,
+      queries: 16,
       fetches: [MAIL_API],
       list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
-      subrequests: 18,
+      subrequests: 17,
     },
     report: {
       queries: 13,
@@ -200,26 +209,28 @@ const MEASURED = {
   /**
    * A credential trip at each reader, a tree of 3: [queries, subrequests with the mail fetch].
    * Each is 1 more than at Task 12: the limiter `agents-trip:user` before the user read (ruling
-   * C44, measured 2026-12-09 in lane 14b-fix).
+   * C44, measured 2026-12-09 in lane 14b-fix). Ruling C45: each is 2 fewer, the end and the mark
+   * with no transaction (measured 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of
+   * lane FA, load 15.10).
    */
   trips: {
-    "api-token caller": [16, 17],
-    "api-token tokensCurrent": [16, 17],
-    "api-token token": [17, 18],
-    "api-token introspect": [18, 19],
-    "api-token use": [18, 19],
-    "api-token userinfo": [15, 16],
-    "access-token caller": [16, 17],
-    "access-token token": [18, 19],
-    "access-token introspect": [19, 20],
-    "access-token use": [19, 20],
-    "access-token userinfo": [16, 17],
+    "api-token caller": [14, 15],
+    "api-token tokensCurrent": [14, 15],
+    "api-token token": [15, 16],
+    "api-token introspect": [16, 17],
+    "api-token use": [16, 17],
+    "api-token userinfo": [13, 14],
+    "access-token caller": [14, 15],
+    "access-token token": [16, 17],
+    "access-token introspect": [17, 18],
+    "access-token use": [17, 18],
+    "access-token userinfo": [14, 15],
   },
   /**
    * The trip of an access token canary at introspection: the head of introspection, the key,
    * the canary by its hash, its grant, the canary again by id (`tripGrant`, P-R1), the end and
-   * the mark in one transaction, the second end (R18), `actorsOf`, the receipt, the limiter of
-   * the trip mails (C44), the user.
+   * the mark as two writes with no transaction (C45), the second end (R18), `actorsOf`, the
+   * receipt, the limiter of the trip mails (C44), the user.
    */
   tripList: [
     LIMIT,
@@ -230,8 +241,8 @@ const MEASURED = {
     CANARY,
     GRANT,
     CANARY,
-    ...TX_UPDATE,
-    ...TX_UPDATE,
+    UPDATE,
+    MARK,
     UPDATE,
     GRANT,
     ...WON,
@@ -720,7 +731,7 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
    * One worst trip of `kind` in a new worst world: the decoy tool with "end" on the grant at
    * depth 5, or an access token canary of that grant at a reader with a `private_key_jwt` caller
    * by `jwks_uri` (and a DPoP proof at the token endpoint). The updates of a grant row: the end
-   * in the transaction (0), its second run (1), then the number tries of the receipt; a rival
+   * (0), its second run (1), then the number tries of the receipt; a rival
    * number makes try n lose while `lose(n)` answers true. `tries.n` counts the number tries.
    */
   async function worstTrip(
@@ -814,8 +825,8 @@ const tripWorstList = (head: string[]) => [
   CANARY,
   GRANT,
   CANARY,
-  ...TX_UPDATE,
-  ...TX_UPDATE,
+  UPDATE,
+  MARK,
   UPDATE,
   GRANT,
   ...LOST(8),
@@ -843,43 +854,50 @@ const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_clie
  * M4: the run where each try loses sends the same as the run that wins at the last try (9 lost
  * tries of 3 against 8 lost and 1 won). `d1Count` is D1's own count, one `db.batch()` as one
  * query (D1 limits page, read 2026-12-09): 36 for each.
+ *
+ * Final fix wave, ruling C45 (measured 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change
+ * of lane FA, Apple M5 Max, 18 cores, one-minute load 15.10): the action and the mark of a trip
+ * are two writes with no transaction, so each sends 1 statement, not the 2 of a D1 update in a
+ * transaction. The decoy trip sends 1 fewer (46 to 45 subrequests, the insert at 42) and each
+ * credential trip 2 fewer (47 to 45, the insert at 42). `TRIP_RECEIPT_TRIES` stays 9 in this
+ * round. `d1Count` stays 36: a batch was one query by D1's own count.
  */
 const MEASURED_TRIP_WORST = {
   decoy: {
     tries: 9,
-    lost: { queries: 44, subrequests: 46 },
+    lost: { queries: 43, subrequests: 45 },
     d1Count: 36,
-    queries: 44,
-    subrequests: 46,
-    insertAt: 43,
-    list: [...WORST_HEAD, ...TX_UPDATE, UPDATE, GRANT, ...LOST(8), ...WON, LIMIT, USER],
+    queries: 43,
+    subrequests: 45,
+    insertAt: 42,
+    list: [...WORST_HEAD, UPDATE, UPDATE, GRANT, ...LOST(8), ...WON, LIMIT, USER],
   },
   introspect: {
     tries: 9,
-    lost: { queries: 45, subrequests: 47 },
+    lost: { queries: 43, subrequests: 45 },
     d1Count: 36,
-    queries: 45,
-    subrequests: 47,
-    insertAt: 44,
+    queries: 43,
+    subrequests: 45,
+    insertAt: 42,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
   },
   use: {
     tries: 9,
-    lost: { queries: 45, subrequests: 47 },
+    lost: { queries: 43, subrequests: 45 },
     d1Count: 36,
-    queries: 45,
-    subrequests: 47,
-    insertAt: 44,
+    queries: 43,
+    subrequests: 45,
+    insertAt: 42,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
   },
   // The proof jti of DPoP takes the place of the client limit.
   token: {
     tries: 9,
-    lost: { queries: 45, subrequests: 47 },
+    lost: { queries: 43, subrequests: 45 },
     d1Count: 36,
-    queries: 45,
-    subrequests: 47,
-    insertAt: 44,
+    queries: 43,
+    subrequests: 45,
+    insertAt: 42,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
   },
 };

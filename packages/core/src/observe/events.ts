@@ -808,7 +808,7 @@ export const EVENTS = {
     rowId: ROW_ID,
     errorName: ERROR_NAME,
   }),
-  // Plan 14b rulings C27 and C33: a receipt that a fault lost. A trip receipt after the commit of
+  // Plan 14b rulings C27 and C33: a receipt that a fault lost. A trip receipt after the write of
   // its action (the trip stands), a deny receipt (the deny stands), or the receipt of a recorded
   // spend (the use answers deny rate_limited, or the call rejects on a throw). `rowId` is the
   // grant. `errorName` is `ReceiptBusyError` (each number try lost, or no try left in the query
@@ -820,8 +820,9 @@ export const EVENTS = {
   }),
   // Plan 14b ruling C35: the canary lookup of a reader, or its trip, threw. The reader still gives
   // its unknown answer. `rowId` is the canary, once its row was read; `errorName` names the throw.
-  // Ruling C42: a trip also emits it for a fault after its commit (the second run, the limiter, or
-  // the user read). The trip then goes on. A credential trip gives the canary as `rowId`; a tool
+  // Ruling C42: a trip also emits it for a fault after its mark (the second run, the limiter, or
+  // the user read). The trip then goes on. Ruling C45: a trip has no transaction; a fault of its
+  // end or of its mark rejects the trip, and the reader emits this event. A credential trip gives the canary as `rowId`; a tool
   // trip (a decoy call) has no canary, so it gives the grant of the call (review N2).
   "agents.trip_failed": fault("error", "authtempo: a canary lookup or a trip failed", {
     rowId: OPTIONAL_ID,
@@ -1188,7 +1189,7 @@ export const HOOK_EVENTS: Readonly<Record<HookName, EventName | { readonly exemp
   "request.before": REFUSAL_EXEMPT,
   // The router emits `request` for each answer, with its status and its code.
   "request.after": "request",
-  // Plan 14b: the trip emits the event and runs the hook after the commit.
+  // Plan 14b: the trip emits the event and runs the hook after its action and its mark.
   "agents.tripped": "agents.canary_tripped",
 };
 

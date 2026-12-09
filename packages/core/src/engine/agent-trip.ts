@@ -23,8 +23,8 @@ import { sendNotice } from "./notices.js";
  * a reader finds after the real check fails, or a call of a decoy tool at
  * the use check, applies `agents.canary.onTrip` to the grant and each grant
  * below it. This file keeps the promise "a canary trip ends the grant": the
- * end commits before the receipt, the event, the hook, and the notice, and
- * none of them can undo it (ruling C27).
+ * end is written before the mark, the receipt, the event, the hook, and the
+ * notice, and none of them can undo it (rulings C27 and C45).
  */
 
 /**
@@ -77,12 +77,17 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  * - 9 tries, at the head of the limiter (measured again 2026-12-09 18:22 UTC+8, head 70bac441a
  *   with the fix round of Task 12, load 13.30): the credential trip sends 47 subrequests, and
  *   the decoy trip 46. A run where each try loses sends the same.
+ * - Ruling C45 removed the transaction of the action and the mark. On D1 an update in a
+ *   transaction sends 2 statements (the undo read and the update), and an update alone sends 1.
+ *   With 9 tries (measured 2026-12-09 19:03 UTC+8, head 7fc445c22 with the change of lane FA of
+ *   the final fix wave, load 15.10): the credential trip and the decoy trip each send 45. This
+ *   round keeps 9.
  *
- * Where the end of the worst trip falls. When the insert succeeds: the insert at 44, the limiter
- * at 45, the user read at 46, and the notice `fetch` at 47. When the insert fails: its undo at
- * 45, the limiter at 46, the user read at 47, and the notice at 48. So 3 subrequests of a hook or
- * an event sink stay free before the notice is lost (2 after a failed insert), and 5 before the
- * insert, so that its undo still fits in 50.
+ * Where the end of the worst trip falls (after ruling C45). When the insert succeeds: the insert
+ * at 42, the limiter at 43, the user read at 44, and the notice `fetch` at 45. When the insert
+ * fails: its undo at 43, the limiter at 44, the user read at 45, and the notice at 46. So 5
+ * subrequests of a hook or an event sink stay free before the notice is lost (4 after a failed
+ * insert), and 7 before the insert, so that its undo still fits in 50.
  *
  * D1's own count is lower: one `db.batch()` counts as one query (Cloudflare "D1 limits" page,
  * read 2026-12-09). By that count the worst trips send 36 subrequests. The repository keeps the
@@ -115,7 +120,7 @@ function emitTripped(config: ResolvedConfig, trip: Trip, action: CanaryTripActio
   });
 }
 
-/** The event of one committed run of the action that changed rows (final review M3 of plan 14a). */
+/** The event of one written run of the action that changed rows (final review M3 of plan 14a). */
 function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: number): void {
   if (count === 0) return;
   if (action === "end") config.observe.emit({ name: "agents.end", reason: "canary", count });
@@ -124,23 +129,27 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
 
 /**
  * Applies a trip to `row`, the grant row that the reader read, and answers
- * whether it signalled and the action (ruling C27, P-R1):
+ * whether it signalled and the action (rulings C27, C45, and P-R1):
  *
  * 1. A credential trip reads its canary row. A row with `trippedAt` set, or
  *    no row, is a repeat: the event only, and no write. So a flood of a
  *    stolen value writes no row and sends no mail.
- * 2. One transaction holds the action (`endGrants` with the reason
- *    `"canary"` and `endedBy` null, `taintGrants` with the mark
- *    `AGENT_CANARY_MARK`, or nothing for `"report"`), then the mark of
- *    `trippedAt` (where null) of a credential: the lock order of ruling
- *    P-R10. Each step is a conditional update that is safe to run two
- *    times, and nothing in it throws to undo. A lost mark (a parallel trip
- *    marked the canary first) keeps the action and answers `signal: false`.
- *    On D1 and SQLite a transaction has no isolation, so an undo of a lost
- *    trip could undo an end that the winner needs (review C1).
- * 3. After the commit: the second run of the action (ruling R18 of plan
- *    14a), and `agents.end` or `agents.taint` for each run that changed
- *    rows, also for a trip that does not signal. For a signal: the receipt
+ * 2. The action (`endGrants` with the reason `"canary"` and `endedBy` null,
+ *    `taintGrants` with the mark `AGENT_CANARY_MARK`, or nothing for
+ *    `"report"`), then the mark of `trippedAt` (where null) of a credential:
+ *    the order of ruling P-R10. They are two writes with no transaction
+ *    (ruling C45). Each is a conditional update that is safe to run two
+ *    times. `agents.end` or `agents.taint` follows the action when it
+ *    changed rows. A throw of the action rejects with no mark. A throw of
+ *    the mark rejects with the action done: the canary has no mark, so the
+ *    next use of the value runs the action again, takes the mark, and
+ *    signals. A lost mark (a parallel trip marked the canary first) keeps
+ *    the action and answers `signal: false`. On D1 and SQLite a transaction
+ *    has no isolation, so an undo of a lost trip could undo an end that the
+ *    winner needs (review C1, final review 2 I1).
+ * 3. After the mark: the second run of the action (ruling R18 of plan
+ *    14a), and `agents.end` or `agents.taint` when it changed rows, also
+ *    for a trip that does not signal. For a signal: the receipt
  *    (`appendOrReport`, with `agents.receipts` on), the event
  *    `agents.canary_tripped`, the hook `agents.tripped`, and the notice.
  *    Else the event only. Each of these steps runs alone (ruling C42): a
@@ -148,8 +157,8 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  *    run. A fault of the second run, of the limiter, or of the user read
  *    emits `agents.trip_failed`. A limiter fault counts as past the cap.
  *    The call then answers as with no fault, and it never rejects after the
- *    commit. A throw before the commit or in the transaction rejects, and
- *    the canary has no mark, so the next use trips again.
+ *    mark. A throw before the mark rejects, and the canary has no mark, so
+ *    the next use trips again.
  *
  * A tool trip has no mark (ruling C28). One whose action changed a grant
  * row (in either run) signals with the notice. One whose action changed no
@@ -195,28 +204,33 @@ export async function tripGrant(
       : action === "read-only"
         ? taintGrants(s, tree, { at: now, by: AGENT_CANARY_MARK })
         : Promise.resolve(0);
-  const { first, marked } = await config.storage.transaction(async (tx) => {
-    const changed = await act(tx);
-    if (canaryId === null) return { first: changed, marked: true };
-    const n = await tx.update(
+  // `rowId`: the canary of a credential trip, else the grant of the decoy call, so that an
+  // operator can find the tree (a fault of the second run can leave a child live).
+  const tripFailed = (e: unknown) =>
+    config.observe.emit({ name: "agents.trip_failed", rowId: canaryId ?? row.id, errorName: e });
+  // Ruling C45: the action and the mark are two writes with no transaction, the action first.
+  // On D1 and SQLite a transaction gives no isolation, and its undo was the defect: the loser of
+  // two trips ended the tree, the winner signalled, a store fault at the loser's mark undid the
+  // end, and the grant stayed live with the canary marked and the mail sent. Now a throw of the
+  // action rejects with no mark. A throw of the mark rejects with the action done: the canary has
+  // no mark, so the next use of the value runs the action again (no row changes), takes the
+  // mark, and signals.
+  const first = await act(config.storage);
+  await alone(() => emitChanged(config, action, first), tripFailed);
+  const marked =
+    canaryId === null ||
+    (await config.storage.update(
       "agentCanary",
       [
         { field: "id", op: "eq", value: canaryId },
         { field: "trippedAt", op: "eq", value: null },
       ],
       { trippedAt: now, updatedAt: now },
-    );
-    return { first: changed, marked: n === 1 };
-  });
-  // Ruling C42: from here on the action and the mark are committed. Each step runs alone, so a
-  // throw of one step does not stop the steps after it, and nothing here makes the call reject.
-  // A store fault here once lost the hook, the receipt, and the notice for good: the mark was
-  // set, so each later use of the value was a repeat that only emits the event.
-  // `rowId`: the canary of a credential trip, else the grant of the decoy call, so that an
-  // operator can find the tree (a fault of the second run can leave a child live).
-  const tripFailed = (e: unknown) =>
-    config.observe.emit({ name: "agents.trip_failed", rowId: canaryId ?? row.id, errorName: e });
-  await alone(() => emitChanged(config, action, first), tripFailed);
+    )) === 1;
+  // Ruling C42: from here on the action and the mark are done. Each step runs alone, so a throw
+  // of one step does not stop the steps after it, and nothing here makes the call reject. A store
+  // fault here once lost the hook, the receipt, and the notice for good: the mark was set, so
+  // each later use of the value was a repeat that only emits the event.
   // Ruling R18: on Postgres one update does not see a child that commits while it runs. A child
   // that a fault here leaves live stays so until the next end of the tree; the event says so.
   const second =
@@ -280,9 +294,9 @@ export async function tripGrant(
 }
 
 /**
- * Runs one step after the commit of a trip (ruling C42), and answers its value. A throw of `step`
- * goes to `fault`, the fault event of that step, and the answer is `undefined`. A throw of
- * `fault` itself has no other place to go, so it stops here: no step after the commit can make
+ * Runs one step of a trip after its action (rulings C42 and C45), and answers its value. A throw
+ * of `step` goes to `fault`, the fault event of that step, and the answer is `undefined`. A throw
+ * of `fault` itself has no other place to go, so it stops here: no step after the mark can make
  * the trip reject.
  */
 async function alone<T>(

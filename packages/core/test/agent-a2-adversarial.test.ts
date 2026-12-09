@@ -826,14 +826,15 @@ describe("the receipt read of another user (plan 14b Task 14)", () => {
 /**
  * The faults of the lookup and the trip (ruling C35): a port call that throws at its `n`-th
  * call after the arm, or the mail port or the hook of the app. `before` marks a fault before
- * the commit of the trip: the canary then has no mark, and the next use trips again.
+ * the mark of the trip took the canary: the canary then has no mark, and the next use trips
+ * again. A fault of the mark leaves the end in place (ruling C45).
  */
 const FAULTS = [
   { at: "the canary read", call: "findOne:agentCanary", n: 1, before: true },
   { at: "the grant read", call: "findOne:agentGrant", n: 1, before: true },
   { at: "the canary read of the trip", call: "findOne:agentCanary", n: 2, before: true },
-  { at: "the end in the trip transaction", call: "update:agentGrant", n: 1, before: true },
-  { at: "the mark in the trip transaction", call: "update:agentCanary", n: 1, before: true },
+  { at: "the end of the trip", call: "update:agentGrant", n: 1, before: true },
+  { at: "the mark of the trip", call: "update:agentCanary", n: 1, before: true },
   { at: "the receipt insert", call: "create:agentReceipt", n: 1, before: false },
   { at: "the second run of the end", call: "update:agentGrant", n: 2, before: false },
   { at: "the user read of the notice", call: "findOne:user", n: 1, before: false },

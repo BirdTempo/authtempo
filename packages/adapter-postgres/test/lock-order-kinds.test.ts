@@ -1310,8 +1310,8 @@ const SITES: Record<string, readonly string[] | string> = {
   "agent-budget spendStep":
     "no kind: the one update of the grant row (units, seq, taint), then its receipt row",
   "agent-receipts appendReceipt": "no kind: the update of the grant's seq, then its receipt row",
-  // Ruling C27: the trip receipt goes after the commit, through appendReceipt.
-  "agent-trip tripGrant": "no kind: the end or the taint of the grant rows, then the canary row",
+  // Ruling C45 of plan 14b removes the transaction of the trip (agent-trip tripGrant): its action
+  // and its mark are two writes, and its receipt goes through appendReceipt.
   "oauth-clients refreshCimdRow": "no kind: oauth rows only",
   "oauth-grants revokeGrant": "no kind: oauth rows only",
   "organization-tokens mintOrganizationToken": ["an organization token create"],
@@ -1551,8 +1551,9 @@ describe("the transaction sites of the engine (ruling 51 of plan 12k)", () => {
     // (sweepClients): 102 (2026-11-27). Ruling O-R7 adds the sweep of the grants of users
     // that are gone (sweepGoneUserGrants): 103 (2026-11-29). Plan 14b Task 4 adds the spend
     // with a receipt (spendStep), the receipt of a deny or a trip (appendReceipt), and the trip
-    // (tripGrant): 106 (2026-12-09).
-    expect(found.length).toBe(106);
+    // (tripGrant): 106 (2026-12-09). Ruling C45 of plan 14b removes the transaction of the trip
+    // (tripGrant): 105 (2026-12-09).
+    expect(found.length).toBe(105);
     expect([...found].sort()).toEqual(Object.keys(SITES).sort());
     for (const [key, pin] of Object.entries(SITES))
       if (typeof pin !== "string") {
