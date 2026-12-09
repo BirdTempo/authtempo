@@ -278,7 +278,13 @@ describe("the receipts and the taint of an agent grant (plan 14b Task 11)", () =
   });
 
   it("answers unexpected for a page with no cursor or no head", async () => {
-    for (const bad of [{ receipts: [] }, { receipts: [], next: null }, { next: null, head: null }])
+    for (const bad of [
+      { receipts: [] },
+      { receipts: [], next: null },
+      { next: null, head: null },
+      { receipts: [], head: null },
+      { receipts: [], next: 101, head: null },
+    ])
       expect(await double(bad).client.oauth.receipts({ grantId: "ag_X" })).toEqual({
         ok: false,
         code: "unexpected",

@@ -225,7 +225,7 @@ runs without `oauth`.
 | --- | --- | --- |
 | `client.oauth.grants()` | `GET /oauth/grants` | `ClientResult<OAuthGrantJSON[]>`: `clientId`, `clientName`, `scopes`, `createdAt`, `refreshTokens`, `agents` (`AgentGrantNodeJSON[]`), `agentsTruncated`. A node has `taintedAt` (ISO text, null when clean), `taintedBy`, and `receipts`, the count of its receipts |
 | `client.oauth.revoke({ clientId \| grantId })` | `POST /oauth/grants/revoke` | `ClientResult<{ ok: true }>`, with exactly one key |
-| `client.oauth.receipts({ grantId, after? })` | `GET /oauth/grants/receipts` | `ClientResult<{ receipts: AgentReceiptJSON[]; next: string \| null; head: string \| null }>`. Pass `next` as `after` for the next page. `head` is the signed head of the page, null for an empty page. `not_found` while `agents.receipts` is off |
+| `client.oauth.receipts({ grantId, after? })` | `GET /oauth/grants/receipts` | `ClientResult<{ receipts: AgentReceiptJSON[]; next: string \| null; head: string \| null }>`. Pass `next` as `after` for the next page. `head` is the signed head of the page, null for an empty page. `checkReceiptHead` of a `@authtempo/verify` verifier checks a head against its page. `not_found` while `agents.receipts` is off |
 | `client.oauth.clearTaint({ grantId })` | `POST /oauth/grants/clear-taint` | `ClientResult<{ ok: true }>`. Needs a fresh session. The grant can write again; a grant below it keeps its own taint. `not_found` while `agents.taint` is off |
 
 `revoke` deletes the consent and every refresh token of the client, and

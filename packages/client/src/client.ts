@@ -896,7 +896,8 @@ export interface Client {
      * One page of the receipts of one agent grant (plan 14b), in `seq` order.
      * Pass `next` as `after` for the next page; `next` is null on the last
      * page. `head` is the signed head of the page, null for an empty page.
-     * `@authtempo/verify` checks a head against its page. A grant of another
+     * `checkReceiptHead` of a `@authtempo/verify` verifier checks a head
+     * against its page. A grant of another
      * person answers an empty page. It answers `not_found` while the server
      * has `agents.receipts` off.
      */
