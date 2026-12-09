@@ -181,7 +181,11 @@ describe("the stop rows of a cascading delete on the compat D1 storage (decision
     // the hook, and the queries of the sweep. The sweep's read of the stop rows (ruling 19 of
     // plan 12o) made it 27, from 26. Plan 14a ruling O-R7 (run of 2026-11-29): the step of the
     // agent grants of deleted users sends 2 idle queries, so the sweep sends 29. The act stays.
-    expect([deleted.queries, deleted.ends.length, swept.queries]).toEqual([47, 14, 29]);
+    // Plan 14b, rulings C15 and C47 (run of 2026-12-09 19:28 CST, head 7fc445c22 with the files
+    // of lane FB, Apple M5 Max, 18 cores, load 16.03): the step of the receipts of deleted users
+    // sends 2 idle queries, the cursor read and an empty page, so the sweep sends 31. `agents` is
+    // off here, so the step of old receipts does not run. The act stays.
+    expect([deleted.queries, deleted.ends.length, swept.queries]).toEqual([47, 14, 31]);
   });
 
   it("writes the stop rows of 100 impersonation sessions of 5 operators over sweeps of 50 calls", {
