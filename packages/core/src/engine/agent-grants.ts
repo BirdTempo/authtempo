@@ -64,11 +64,14 @@ export function endGrants(
 }
 
 /**
- * Taints the grant at `at.path` and each grant below it, in one update, as
- * `endGrants` ends them (plan 14b). The term `taintedAt` eq null keeps the
- * first mark of each row (spec 6.7 item 1). Answers the count of rows that
- * this call marked. A trip with `onTrip: "read-only"` calls it with the mark
- * `AGENT_CANARY_MARK`. Each caller runs it again after its commit (ruling R18).
+ * Taints the grant at `at.path` and each live grant below it, in one update,
+ * as `endGrants` ends them (plan 14b). The term `taintedAt` eq null keeps the
+ * first mark of each row (spec 6.7 item 1). The term `endedAt` eq null skips
+ * an ended row, as `endGrants` does: a trip of a grant that ended changes no
+ * grant (final review 3, M2). Answers the count of rows that this call
+ * marked. A trip with `onTrip: "read-only"` calls it with the mark
+ * `AGENT_CANARY_MARK`. Each caller runs it again after its action (ruling
+ * R18).
  */
 export function taintGrants(
   storage: StorageAdapter,
@@ -81,6 +84,7 @@ export function taintGrants(
       { field: "rootId", op: "eq", value: at.rootId },
       { field: "path", op: "startsWith", value: at.path },
       { field: "taintedAt", op: "eq", value: null },
+      { field: "endedAt", op: "eq", value: null },
     ],
     { taintedAt: mark.at, taintedBy: mark.by, updatedAt: mark.at },
   );

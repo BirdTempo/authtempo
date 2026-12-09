@@ -408,6 +408,31 @@ describe("tripGrant (plan 14b Task 4)", () => {
     });
   });
 
+  it("read-only on an ended grant (final review 3, M2): taints no ended row, and still signals", async () => {
+    const w = tripWorld({ agents: { canary: { onTrip: "read-only" } } });
+    const { g, c, k } = await scene(w);
+    // The user ended G and C before a reader found the canary of G.
+    const ended = {
+      endedAt: w.clock.now(),
+      endReason: "user" as const,
+      endedBy: null,
+      updatedAt: w.clock.now(),
+    };
+    await w.mem.update("agentGrant", [{ field: "rootId", op: "eq", value: g.rootId }], ended);
+    const before = { g: await grantRow(w, g.id), c: await grantRow(w, c.id) };
+    w.clock.advance(60_000);
+    expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({
+      signal: true,
+      action: "read-only",
+    });
+    expect(await grantRow(w, g.id)).toEqual({ ...before.g, seq: 1 });
+    expect(await grantRow(w, c.id)).toEqual(before.c);
+    expect(await w.events("agents.taint")).toEqual([]);
+    expect((await receiptsOf(w, g.id)).map((r) => r.reason)).toEqual(["read-only"]);
+    expect(w.hooks).toHaveLength(1);
+    expect(w.mail).toHaveLength(1);
+  });
+
   it("report: changes no grant, and writes the receipt, the hook, and the mail", async () => {
     const w = tripWorld({ agents: { canary: { onTrip: "report" } } });
     const { g, c, k } = await scene(w);
