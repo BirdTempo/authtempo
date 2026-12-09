@@ -205,7 +205,7 @@ const MEASURED_PAGE = [836_001, 1000];
  * A live grant row of the user `userId`, whose user row an account delete took. With `long`, the
  * agent name and the purpose have their most characters (80 and 200), for the result size.
  */
-async function goneGrant(id: string, userId: string, long = false) {
+async function goneGrant(id: string, userId: string, long = false, tainted = false) {
   await createD1Adapter(env.DB).create("agentGrant", {
     id,
     rootId: id,
@@ -229,8 +229,9 @@ async function goneGrant(id: string, userId: string, long = false) {
     perMinute: null,
     children: 0,
     seq: 0,
-    taintedAt: null,
-    taintedBy: null,
+    // An untrusted use of a tool of 128 characters (AGENT_TOOL_MAX) writes the longest mark.
+    taintedAt: tainted ? NOW : null,
+    taintedBy: tainted ? "t".repeat(128) : null,
     createdAt: NOW,
     updatedAt: NOW,
   });
@@ -291,6 +292,44 @@ const MEASURED_OLD_RECEIPTS: [number, number, number, boolean][] = [
  * Ruling C40 (measured 2026-12-09): 7, 6, 4, and 2 queries: still 37.
  */
 const MEASURED_WORST = 37;
+
+// Plan 14b Task 12: measured 2026-12-09 17:19 (UTC+8) on the binding, head 16cd88421 with the
+// files of the task, Apple M5 Max, 18 cores, one-minute load 17.42. Each first run had its pin
+// at 0 and failed.
+
+/**
+ * The JSON bytes and the rows read of a page of 1000 tainted rows with the longest texts and a
+ * mark (`taintedBy`) of 128 characters: 971 001 bytes, 135 more for each row than the clean
+ * rows of MEASURED_PAGE. The comment of `GONE_USER_PAGE` (engine/sweep.ts) names this number.
+ */
+const MEASURED_TAINTED_PAGE = [971_001, 1000];
+
+/**
+ * The JSON bytes and the rows read of a page of 1000 of the widest receipts, by the read of the
+ * gone-receipt step (GONE_RECEIPT_PAGE) and of the retention step (AGENT_RECEIPT_SWEEP_MAX):
+ * 1 270 001 bytes and 1000 rows each (load 8.30). Each step reads whole rows and keeps only ids.
+ */
+const MEASURED_RECEIPT_PAGE = {
+  goneReceipts: [1_270_001, 1000],
+  oldReceipts: [1_270_001, 1000],
+};
+
+/**
+ * The step of old grants with a full page (AGENT_SWEEP_MAX, 100) and AGENT_CANARIES_MAX (10)
+ * canaries for each grant: still 4 queries; the canary delete takes 1000 rows in one list.
+ */
+const MEASURED_CANARY_PAGE = [4, 100, true];
+
+/**
+ * For each client delete call: its queries, the grant rows and canaries left, its answer. The
+ * first call reads the client, ends the 300 trees, deletes the client row in its transaction,
+ * and meets query 51 in `deleteTreesOf` before a page commits: it deletes no grant row. The
+ * second call finds no client and deletes the 6 pages of 50 (4 statements each) in 31 queries.
+ */
+const MEASURED_CLIENT_DELETE = [
+  [50, 300, 300, "stopped"],
+  [31, 0, 0, false],
+];
 
 async function rows(table: string): Promise<number> {
   const r = await env.DB.prepare(`SELECT count(*) AS n FROM ${table}`).first<{ n: number }>();
@@ -655,6 +694,182 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(await plan(oldRead, NOW.getTime())).toEqual([
       "SEARCH ta_agent_receipt USING INDEX ix_ta_agent_receipt__created_at (created_at<?)",
     ]);
+  });
+
+  it("Task 12 of plan 14b: a page of 1000 tainted gone-user rows with the longest texts and a mark of 128 characters", async () => {
+    const userOf = (i: number) => `ut${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    for (let i = 0; i < 1000; i++)
+      await goneGrant(`ag_t${String(i).padStart(4, "0")}`, userOf(i), true, true);
+    const page = await env.DB.prepare(
+      "SELECT * FROM ta_agent_grant WHERE user_id > ? ORDER BY user_id ASC, id ASC LIMIT ?",
+    )
+      .bind("", 1000)
+      .all();
+    expect([JSON.stringify(page.results).length, page.meta.rows_read]).toEqual(
+      MEASURED_TAINTED_PAGE,
+    );
+    const s = await sweep(true);
+    expect([s.gone.length, s.swept.goneUserGrants, s.swept.goneUserGrantsLeft]).toEqual([
+      7,
+      1000,
+      true,
+    ]);
+  });
+
+  it("Task 12 of plan 14b: a page of 1000 receipts with the longest texts, as each receipt step reads it", async () => {
+    // A tool of 128 characters, a summary of 200, 5 actors of 80, a details hash, a reason, and
+    // user ids of 64 characters: the widest receipt that the use check writes.
+    const userOf = (i: number) => `ur${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    const old = new Date(NOW.getTime() - 91 * DAY);
+    await createD1Adapter(env.DB).createMany(
+      "agentReceipt",
+      Array.from({ length: 1000 }, (_, i) => ({
+        ...receiptRow(`ar_w${String(i).padStart(4, "0")}`.padEnd(29, "w"), userOf(i), old),
+        actors: Array.from({ length: 5 }, (_, k) => `${k}`.repeat(80)),
+        tool: "t".repeat(128),
+        summary: "s".repeat(200),
+        detailsHash: "d".repeat(64),
+        decision: "deny" as const,
+        reason: "budget_exhausted" as const,
+      })),
+    );
+    const read = async (sql: string, first: unknown) => {
+      const r = await env.DB.prepare(sql).bind(first, 1000).all();
+      return [JSON.stringify(r.results).length, r.meta.rows_read];
+    };
+    expect({
+      goneReceipts: await read(
+        "SELECT * FROM ta_agent_receipt WHERE user_id > ? ORDER BY user_id ASC, id ASC LIMIT ?",
+        "",
+      ),
+      oldReceipts: await read(
+        "SELECT * FROM ta_agent_receipt WHERE created_at < ? ORDER BY created_at ASC LIMIT ?",
+        NOW.getTime() - 90 * DAY,
+      ),
+    }).toEqual(MEASURED_RECEIPT_PAGE);
+  });
+
+  it("Task 12 of plan 14b: a full page of old grants with AGENT_CANARIES_MAX canaries each sends 4 queries", async () => {
+    // 50 trees of 2 rows: AGENT_SWEEP_MAX (100) old grants, each with 10 canaries.
+    const store = createD1Adapter(env.DB);
+    for (let t = 0; t < 50; t++) await seedTree(`ag_k${String(t).padStart(2, "0")}`);
+    const grants = await store.findMany("agentGrant", []);
+    expect(grants).toHaveLength(100);
+    await store.createMany(
+      "agentCanary",
+      grants.flatMap((g, i) =>
+        Array.from({ length: 10 }, (_, k) => ({
+          id: `ac_k${String(i).padStart(3, "0")}${k}`,
+          grantId: g.id,
+          userId: "u1",
+          valueHash: `${String(i).padStart(3, "0")}${k}`.padEnd(64, "h"),
+          shape: "api-token" as const,
+          trippedAt: null,
+          createdAt: NOW,
+          updatedAt: NOW,
+        })),
+      ),
+    );
+    expect(await rows("ta_agent_canary")).toBe(1000);
+    const s = await sweep(true);
+    expect([s.step.length, s.swept.agentGrants, s.swept.agentGrantsLeft]).toEqual(
+      MEASURED_CANARY_PAGE,
+    );
+    expect(await rows("ta_agent_canary")).toBe(0);
+    expect(s.queries).toBeLessThanOrEqual(50);
+  });
+
+  it("Task 12 of plan 14b: the client delete of 300 one-row trees on D1 Free, call by call", async () => {
+    // 300 roots of C, 100 for each of 3 users (the cap of one user under one consent), each with
+    // a refresh row and a canary. Each call runs in its own invocation, and query 51 throws, as
+    // on D1 Free. A page of trees sends 4 statements (the read and 3 deletes).
+    const made = await engine(env.DB, true).api.oauth?.clients.create({
+      name: "Mail app",
+      authMethod: "none",
+      redirectUris: ["https://client.example.com/cb"],
+    });
+    if (!made?.ok) throw new Error("the client create failed");
+    const c = made.value.client.id;
+    const store = createD1Adapter(env.DB);
+    for (const u of ["u1", "u2", "u3"]) {
+      await seedUser(u);
+      for (let i = 0; i < 100; i++) {
+        const id = `ag_${u}r${String(i).padStart(3, "0")}`;
+        await store.create("agentGrant", {
+          id,
+          rootId: id,
+          parentId: null,
+          path: `${id}/`,
+          depth: 1,
+          userId: u,
+          clientId: c,
+          rootClientId: c,
+          agentName: "sorter",
+          purpose: "sort mail",
+          scopes: ["read"],
+          resource: `${BASE}/mcp`,
+          expiresAt: new Date(NOW.getTime() + DAY),
+          endedAt: null,
+          endReason: null,
+          endedBy: null,
+          dpopJkt: null,
+          unitsTotal: null,
+          unitsLeft: null,
+          perMinute: null,
+          children: 0,
+          seq: 0,
+          taintedAt: null,
+          taintedBy: null,
+          createdAt: NOW,
+          updatedAt: NOW,
+        });
+        await store.create("oauthToken", {
+          id: `rt_${id}`,
+          tokenHash: `r-${id}`,
+          familyId: `f-${id}`,
+          userId: u,
+          clientId: c,
+          scopes: ["offline_access"],
+          resource: `${BASE}/mcp`,
+          expiresAt: new Date(NOW.getTime() + DAY),
+          usedAt: null,
+          parentId: null,
+          dpopJkt: null,
+          grantId: id,
+          createdAt: NOW,
+          updatedAt: NOW,
+        });
+        await store.create("agentCanary", {
+          id: `ac_${id}`,
+          grantId: id,
+          userId: u,
+          valueHash: id.padEnd(64, "h"),
+          shape: "api-token",
+          trippedAt: null,
+          createdAt: NOW,
+          updatedAt: NOW,
+        });
+      }
+    }
+    const calls: [number, number, number, boolean | string][] = [];
+    for (let call = 0; call < 5; call++) {
+      const { db, count } = counting(env.DB);
+      let answer: boolean | string = "stopped";
+      try {
+        const r = await engine(db, true).api.oauth?.clients.delete({ clientId: c });
+        answer = r?.ok ?? false;
+      } catch {
+        // D1 Free stops the call at its 51st query; the next call goes on.
+      }
+      calls.push([
+        count.queries,
+        await rows("ta_agent_grant"),
+        await rows("ta_agent_canary"),
+        answer,
+      ]);
+      if (answer !== "stopped") break;
+    }
+    expect(calls).toEqual(MEASURED_CLIENT_DELETE);
   });
 
   it("the read uses the index on expires_at, and a temp B-tree for the depth tie", async () => {

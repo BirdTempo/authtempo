@@ -163,7 +163,20 @@ export interface Options {
   rotateEvery?: number;
   /** Secret version 2 is the current one, so a key sealed under version 1 reseals. */
   switched?: boolean;
+  /** The keys of plan 14b in `agents` (`canary`, `taint`, `receipts`), beside `maxDepth`. */
+  agents?: { canary?: false | { onTrip?: "end" | "read-only" | "report" } } & Record<
+    string,
+    unknown
+  >;
+  /**
+   * The mail port sends each mail by one `fetch`, as a mail API on Workers does (plan 14b Task
+   * 12). The `fetch` counts on the subrequest limit with the D1 queries.
+   */
+  mailFetch?: boolean;
 }
+
+/** The URL of the mail API of `mailFetch`. */
+export const MAIL_API = "https://mail.example.net/send";
 
 /** The app secret of version 1, built at run time. */
 const SECRET_V1 = "0123456789abcdef".repeat(2);
@@ -201,7 +214,12 @@ export function engineOn(db: D1Database, opts: Options = {}, hooks: Hooks = {}) 
     storage: hooked(createD1Adapter(db), hooks),
     clock,
     limiter: createD1Limiter(db, clock),
-    mail: { send: async (m) => void mail.push(m.text) },
+    mail: {
+      send: async (m) => {
+        mail.push(m.text);
+        if (opts.mailFetch) await fetchStub(MAIL_API, { method: "POST", body: m.text });
+      },
+    },
     oauth: {
       resources: [RESOURCE],
       scopes: { read: "Read your mail", write: "Change your mail" },
@@ -209,7 +227,14 @@ export function engineOn(db: D1Database, opts: Options = {}, hooks: Hooks = {}) 
       fetch: fetchStub,
     },
     ...(opts.rotateEvery !== undefined ? { jwtMint: { rotateEvery: opts.rotateEvery } } : {}),
-    ...(opts.maxDepth !== undefined ? { agents: { maxDepth: opts.maxDepth } } : {}),
+    ...(opts.maxDepth !== undefined || opts.agents !== undefined
+      ? {
+          agents: {
+            ...(opts.maxDepth !== undefined ? { maxDepth: opts.maxDepth } : {}),
+            ...opts.agents,
+          } as NonNullable<AuthConfig["agents"]>,
+        }
+      : {}),
   };
   return createAuth(input);
 }
