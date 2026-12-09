@@ -1,5 +1,19 @@
 # @authtempo/mcp
 
+## 0.6.0
+
+### Patch Changes
+
+- Updated dependencies [d232de0]
+- Updated dependencies [13ccdba]
+- Updated dependencies [70bac44]
+- Updated dependencies [daa9fd9]
+- Updated dependencies [6b6a94f]
+- Updated dependencies [16cd884]
+- Updated dependencies [f4ab267]
+  - @authtempo/core@0.6.0
+  - @authtempo/cli@0.6.0
+
 ## 0.5.0
 
 ### Minor Changes
