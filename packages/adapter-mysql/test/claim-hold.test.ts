@@ -32,6 +32,7 @@ let db: MysqlDatabase;
 interface Pause {
   hold: (() => Promise<void>) | null;
   read: (() => Promise<void>) | null;
+  link: (() => Promise<void>) | null;
 }
 
 /** The claim's hold as `recording` writes it: the conditional update of an unverified user row. */
@@ -50,12 +51,22 @@ function latch() {
  * `<call> <model> [<where fields>] [<written fields>]`, in order. While
  * `pause.hold` is set, the next hold runs it once with the row lock held.
  * While `pause.read` is set, the next read of a user by address in a
- * transaction runs it once first.
+ * transaction runs it once first. While `pause.link` is set, the next read
+ * of a verification row by its hash, outside a transaction, runs it once
+ * first: the read of a magic link before its spend.
  */
 function recording(storage: StorageAdapter, pause: Pause) {
   const runs: string[][] = [];
   const store: StorageAdapter = {
     ...storage,
+    findOne: async (m, w) => {
+      const wait = pause.link;
+      if (wait && m === "verification" && w.some((x) => x.field === "valueHash")) {
+        pause.link = null;
+        await wait();
+      }
+      return storage.findOne(m, w);
+    },
     transaction: <T>(fn: (tx: StorageAdapter) => Promise<T>): Promise<T> =>
       storage.transaction((tx) => {
         const calls: string[] = [];
@@ -102,7 +113,8 @@ function recording(storage: StorageAdapter, pause: Pause) {
 
 /**
  * The engine on MySQL, with a barrier in `user.beforeVerify` while
- * `gate.wait` is set. `gate.hold` and `gate.read` are the waits of `recording`.
+ * `gate.wait` is set. `gate.hold`, `gate.read`, and `gate.link` are the
+ * waits of `recording`.
  */
 function world() {
   const sent: MailMessage[] = [];
@@ -111,6 +123,7 @@ function world() {
     wait: null,
     hold: null,
     read: null,
+    link: null,
   };
   const { store, runs } = recording(createMysqlAdapter(db.pool), gate);
   const auth = createAuth({
@@ -278,7 +291,8 @@ for (const server of MYSQL_SERVERS)
         const rows = await rowsOf(userId);
         if (gone.ok) {
           // The delete took the user row first. The claim found no user: 409,
-          // or a new user of the address when it read after the commit.
+          // or a new user of the address when it read after the commit, or
+          // 400 invalid_token when it read its link after the delete removed it.
           // Either way no row of the claimant stays.
           expect(rows).toEqual({
             users: 0,
@@ -288,7 +302,20 @@ for (const server of MYSQL_SERVERS)
             emailIdentities: 0,
             leases: 0,
           });
-          expect(claim.ok || claim.code === "conflict").toBe(true);
+          // Three answers mean that the delete won. After its commit the delete
+          // removes the links of the address (accountDeleted). So a claim that
+          // reads its link after that answers 400 invalid_token. A cold pool
+          // connection of the claim gives that order: a wait of 5 ms before the
+          // link read gave all three answers on 2026-12-09. The test held ok and
+          // conflict only, and CI run 47603571715 failed it on MySQL 8.4 with a
+          // code that the old check did not show. The Postgres test already
+          // holds the third answer. The test "serves a claim that reads its
+          // link after an account delete ended" forces it. The message names
+          // the round and the whole answer, so a failure shows the code.
+          expect(
+            claim.ok ? "ok" : claim.code,
+            `round ${round}: ${JSON.stringify(claim.ok ? "ok" : claim)}`,
+          ).toBeOneOf(["ok", "conflict", "invalid_token"]);
           if (claim.ok) {
             // The claim's user is a new one, so the claimant holds nothing of it.
             if (!("token" in claim.value)) throw new Error("the claim opened no session");
@@ -343,6 +370,51 @@ for (const server of MYSQL_SERVERS)
         emailIdentities: 0,
         leases: 0,
       });
+    });
+
+    it("serves a claim that reads its link after an account delete ended: invalid_token, and no row of the address", async () => {
+      // The third order of the race above, which a cold connection of the
+      // claim meets. The claim starts first and waits before it reads its
+      // link. The delete runs to its end in that wait. After its commit,
+      // accountDeleted removes each verification row of the address, so the
+      // link goes too. Then the claim finds no link and answers 400
+      // invalid_token. That answer is right: the account delete ends the
+      // links of the account on purpose, and the claim writes nothing. A
+      // person who wants a new account asks for a new link.
+      const w = world();
+      const email = "link-after@example.com";
+      const { userId, token } = await w.claimant(email);
+      const session = await w.auth.api.getSession(token);
+      if (!session) throw new Error("no session");
+      const link = await w.link(email);
+      const atLink = latch();
+      const goLink = latch();
+      w.gate.link = async () => {
+        atLink.open();
+        await goLink.wait;
+      };
+      const claim = w.auth.api.verifyMagicLink({ token: link, ip: null, userAgent: null });
+      await atLink.wait;
+      const gone = await w.auth.api.user.delete({ session, ip: null, userAgent: null });
+      expect(gone.ok).toBe(true);
+      goLink.open();
+      expect(await claim).toEqual({ ok: false, code: "invalid_token", status: 400 });
+      expect(w.after).toEqual([]);
+      expect(await rowsOf(userId)).toEqual({
+        users: 0,
+        verified: null,
+        passwords: 0,
+        sessions: [],
+        emailIdentities: 0,
+        leases: 0,
+      });
+      // No user of the address, and no row of the address: the link went with the account.
+      const count = async (sql: string) =>
+        Number((await db.pool.query<RowDataPacket[]>(sql, [email]))[0][0]?.n ?? 0);
+      expect({
+        users: await count("SELECT COUNT(*) AS n FROM ta_user WHERE email = ?"),
+        links: await count("SELECT COUNT(*) AS n FROM ta_verification WHERE identifier = ?"),
+      }).toEqual({ users: 0, links: 0 });
     });
 
     it("serves a claim that holds the user row and an account delete that starts in the hold: the delete refuses, with no deadlock", async () => {
