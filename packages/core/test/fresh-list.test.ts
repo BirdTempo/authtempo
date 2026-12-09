@@ -269,8 +269,10 @@ describe("the routes that answer session_not_fresh and the client README list", 
     // A fresh route that no listed call reaches: the code has a rule that the README omits.
     const reached = new Set(listed.flatMap((name) => ops(name).map((c) => c.path)));
     expect(fresh.filter((p) => !reached.has(p) && !CLIENT_CALL_PENDING.has(p))).toEqual([]);
-    // A pending route that a listed call reaches: remove it from CLIENT_CALL_PENDING.
-    expect([...CLIENT_CALL_PENDING].filter((p) => reached.has(p))).toEqual([]);
+    // A pending route that any client call reaches, listed or not: remove it from
+    // CLIENT_CALL_PENDING. Else the entry stays and hides a fresh route that the
+    // README omits (review I1 of plan 14b Task 7).
+    expect([...CLIENT_CALL_PENDING].filter((p) => calls.some((c) => c.path === p))).toEqual([]);
     // Each pending route is a fresh route, so the exemption hides no other gap.
     expect([...CLIENT_CALL_PENDING].filter((p) => !fresh.includes(p))).toEqual([]);
   });

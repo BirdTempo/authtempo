@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { RESERVE_TRIES, spendUnits } from "../src/engine/agent-budget.js";
 import { endGrants } from "../src/engine/agent-grants.js";
+import { type Trip, tripGrant } from "../src/engine/agent-trip.js";
 import { endFamilies, familyEnds } from "../src/engine/oauth-family.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { OAuthResult } from "../src/engine/oauth-result.js";
@@ -1269,6 +1270,64 @@ describe("the taint at the delegation (plan 14b Task 7, ruling P-R9)", () => {
     const child = await delegated(h, c, g.access_token);
     await taint(h, gidOf(g));
     expect((await grantOf(h, gidOf(g))).taintedBy).toBe("fetch");
+    expect(await grantOf(h, gidOf(child))).toMatchObject({ taintedAt: null, taintedBy: null });
+  });
+
+  // The order of the review (M2, ruling C39): the reserve read the parent clean and
+  // committed, then a trip or a use taints the parent, then the child row goes in.
+  // The hook runs before the first insert of an agent grant row.
+  const tripOf = async (): Promise<Trip> => ({
+    via: "tool",
+    reader: "use",
+    use: {
+      tool: "export",
+      effect: "write",
+      source: "untrusted",
+      units: 1,
+      detailsHash: await sha256Hex('{"list":"all"}'),
+      summary: "export the list",
+      decision: "allow",
+      reason: null,
+    },
+  });
+
+  it("race, a canary trip between the reserve and the insert: the read-only action and its second run miss the child, and the check after the insert taints it with the canary mark", async () => {
+    const { h, c, u } = await rootWorld({ agents: { canary: { onTrip: "read-only" } } });
+    const g = await delegated(h, c, u.access_token);
+    const id = gidOf(g);
+    const trip = await tripOf();
+    let tripped = 0;
+    h.hooks.beforeCreate = async (model) => {
+      if (model !== "agentGrant" || tripped++ > 0) return;
+      const parent = await grantOf(h, id);
+      expect(parent.taintedAt).toBeNull();
+      await tripGrant(h.rival.config, parent, trip);
+    };
+    const child = await delegated(h, c, g.access_token);
+    delete h.hooks.beforeCreate;
+    expect(tripped).toBe(1);
+    expect(await grantOf(h, id)).toMatchObject({ taintedBy: "canary" });
+    expect(await grantOf(h, gidOf(child))).toMatchObject({
+      parentId: id,
+      taintedBy: "canary",
+      taintedAt: h.clock.now(),
+      endedAt: null,
+    });
+  });
+
+  it("race, a taint by a use between the reserve and the insert: the child stays clean (the reserve committed first)", async () => {
+    const { h, c, u } = await rootWorld({ agents: { canary: { onTrip: "read-only" } } });
+    const g = await delegated(h, c, u.access_token);
+    const id = gidOf(g);
+    let used = 0;
+    h.hooks.beforeCreate = async (model) => {
+      if (model !== "agentGrant" || used++ > 0) return;
+      await taint(h, id);
+    };
+    const child = await delegated(h, c, g.access_token);
+    delete h.hooks.beforeCreate;
+    expect(used).toBe(1);
+    expect(await grantOf(h, id)).toMatchObject({ taintedBy: "fetch" });
     expect(await grantOf(h, gidOf(child))).toMatchObject({ taintedAt: null, taintedBy: null });
   });
 });

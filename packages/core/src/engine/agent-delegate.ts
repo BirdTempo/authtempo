@@ -5,6 +5,7 @@ import { namedResource } from "../primitives/resource.js";
 import { agentText } from "../primitives/text.js";
 import { clientRef } from "../redact.js";
 import {
+  AGENT_CANARY_MARK,
   AGENT_CHILDREN_MAX,
   AGENT_DEPTH_MAX,
   AGENT_NAME_MAX,
@@ -368,7 +369,8 @@ async function dropOwn(config: ResolvedConfig, row: AgentGrantRow): Promise<void
  * The check after the writes. A child reads its parent again. A parent that
  * is gone, or past its life, reads as gone. A parent that ended makes the
  * call end its own row with the parent's reason, as the end of the parent
- * would have. A child for another client then reads that client again. A
+ * would have. A parent that a canary trip tainted gives its mark to a clean
+ * child (ruling C39). A child for another client then reads that client again. A
  * root counts the live roots again, then reads the consent, the client of
  * the row (B for a root of B), and the user again, and runs `revokedFor`
  * with that user row.
@@ -412,6 +414,21 @@ async function standsAfterInsert(
       await dropOwn(config, row);
       return false;
     }
+    // Ruling C39: a canary trip that ran between the reserve and the insert
+    // tainted the parent, and its two runs missed this row. The child takes the
+    // canary mark, as the action reaches each grant below it (spec 6.6, item 3).
+    // A taint by a use is not copied: the reserve committed first (ruling P-R9).
+    // One update, and only in this race. The `taintedAt` term keeps a mark that
+    // a later trip or use already put on the child.
+    if (again.taintedBy === AGENT_CANARY_MARK && row.taintedAt === null)
+      await config.storage.update(
+        "agentGrant",
+        [
+          { field: "id", op: "eq", value: row.id },
+          { field: "taintedAt", op: "eq", value: null },
+        ],
+        { taintedAt: now, taintedBy: AGENT_CANARY_MARK, updatedAt: now },
+      );
     return true;
   }
   // A `delegateAt` never goes back to null: a consent loses it only by its

@@ -355,11 +355,12 @@ export async function revokeAgentGrant(
  * The answer is `{ ok: true }` for each string: a tainted grant of the user,
  * a clean grant, a grant of another user, an unknown id, and an id of another
  * form. So no answer tells which grants exist. An id of another form reads
- * nothing, as at `revokeAgentGrant`. Else one read by id. A clean or unknown
- * grant then writes nothing. A tainted grant gets one update, with `where` on
- * `id`, `userId`, and `taintedAt` not null: the `userId` term keeps a grant
- * of another user tainted, and the `taintedAt` term emits no event for a
- * grant that a parallel clear cleared first. A changed row emits
+ * nothing, as at `revokeAgentGrant`. Else one read by id. An unknown grant, a
+ * clean grant, and a grant of another user then write nothing: they cost the
+ * one read. A tainted grant of the user gets one update, with `where` on
+ * `id`, `userId`, and `taintedAt` not null: the `userId` term stays as a
+ * second guard for a parallel change, and the `taintedAt` term emits no event
+ * for a grant that a parallel clear cleared first. A changed row emits
  * `agents.taint` with `change: "clear"`. A user id or a grant id that is not
  * a string is a fault of the caller: `invalid_body`, with no read.
  */
@@ -373,7 +374,10 @@ export async function clearTaint(
   const row = await config.storage.findOne("agentGrant", [
     { field: "id", op: "eq", value: input.grantId },
   ]);
-  if (row === null || row.taintedAt === null) return ok({ ok: true });
+  // A row of another user returns here, as at `revokeAgentGrant`: the calls of the
+  // port for it equal those for an unknown id, so no call count tells that it exists.
+  if (row === null || row.userId !== input.userId || row.taintedAt === null)
+    return ok({ ok: true });
   const n = await config.storage.update(
     "agentGrant",
     [

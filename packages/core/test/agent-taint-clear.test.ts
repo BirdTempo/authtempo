@@ -142,6 +142,24 @@ describe("POST /oauth/grants/clear-taint (plan 14b Task 7)", () => {
     expect(await answerOf(unknown)).toEqual(OK);
   });
 
+  it("other user, tainted grant: the calls of the port equal those of an unknown id (one read, no update), with no event, and G stays tainted", async () => {
+    const { h, gid } = await clearWorld();
+    const v = await signedIn(h, "bob@example.com");
+    const clear = h.auth.api.oauth?.clearTaint;
+    const before = await taintOf(h, gid);
+    const from = (await h.events()).length;
+    const unknown = await callsOf(h, async () =>
+      clear?.({ userId: v.user.id, grantId: agentGrantId(new Date(0)) }),
+    );
+    const cross = await callsOf(h, async () => clear?.({ userId: v.user.id, grantId: gid }));
+    expect(unknown.value).toEqual({ ok: true, value: { ok: true } });
+    expect(cross.value).toEqual({ ok: true, value: { ok: true } });
+    expect(unknown.calls).toEqual(["findOne:agentGrant"]);
+    expect(cross.calls).toEqual(unknown.calls);
+    expect(await taintOf(h, gid)).toEqual(before);
+    expect(await taintEvents(h, from)).toEqual([]);
+  });
+
   it("clean grant: a clear of a clean grant of U answers { ok: true }, writes nothing after the read, and emits no event", async () => {
     const { h, c, u, ut } = await clearWorld();
     const clean = gidOf((await delegated(h, c, ut.access_token)).access_token);
