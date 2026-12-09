@@ -4,6 +4,7 @@ export { ERRORS, type ErrorCode } from "@authtempo/core/errors";
 export { CLIENT_CALLS, type ClientCall, type ClientOperation } from "./calls.js";
 export {
   type AgentGrantNodeJSON,
+  type AgentReceiptJSON,
   type ApiTokenSummaryJSON,
   type BrowserSessionJSON,
   type ChallengeMethodJSON,

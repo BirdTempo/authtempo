@@ -19,13 +19,12 @@ const DAY = 86_400_000;
 const EMAIL = "ada@example.com";
 
 /**
- * Fresh routes of core whose client call comes in a later task. Plan 14b Task 7
- * adds POST /oauth/grants/clear-taint; plan 14b Task 11 adds the client call
- * `oauth.clearTaint`. The README line of that call then removes the entry: the
- * test fails while a listed call reaches a pending route. Without the entry the
- * core lane of Task 7 cannot pass, because the client is not in that lane.
+ * Fresh routes of core whose client call comes in a later task. The test fails
+ * while any client call reaches a pending route, so the task that adds the call
+ * and its README line removes the entry. Plan 14b Task 11 removed
+ * POST /oauth/grants/clear-taint: the client call `oauth.clearTaint` reaches it.
  */
-const CLIENT_CALL_PENDING: ReadonlySet<string> = new Set(["/oauth/grants/clear-taint"]);
+const CLIENT_CALL_PENDING: ReadonlySet<string> = new Set<string>([]);
 const credential = { id: "x", response: { clientDataJSON: "x" } };
 
 /**
@@ -261,7 +260,8 @@ describe("the routes that answer session_not_fresh and the client README list", 
     // sso.connections, and scim.tokens. Plan 12i Task 2 adds username.set,
     // and Task 5 phone.add, phone.verifyAdd, and phone.remove.
     // POST /sessions/revoke-all adds sessions.revokeAll.
-    expect(listed).toHaveLength(31);
+    // Plan 14b Task 11 adds oauth.clearTaint.
+    expect(listed).toHaveLength(32);
     const ops = (name: string) =>
       calls.filter((c) => c.operation === name || c.operation.startsWith(`${name}.`));
     // A listed call with no fresh route: the README promises a rule that the code lacks.

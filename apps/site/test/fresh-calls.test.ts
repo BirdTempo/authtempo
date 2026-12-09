@@ -37,7 +37,8 @@ describe("the calls that can answer session_not_fresh", () => {
     // Plan 12i Task 2 adds username.set, and Task 5 phone.add, phone.verifyAdd,
     // and phone.remove.
     // POST /sessions/revoke-all adds sessions.revokeAll.
-    expect(listed).toHaveLength(31);
+    // Plan 14b Task 11 adds oauth.clearTaint.
+    expect(listed).toHaveLength(32);
     expect(named).toEqual(listed);
   });
 });

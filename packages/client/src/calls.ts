@@ -266,6 +266,9 @@ export const CLIENT_CALLS = [
   { operation: "jwt.token", method: "GET", path: "/token" },
   { operation: "oauth.grants", method: "GET", path: "/oauth/grants", select: "grants" },
   { operation: "oauth.revoke", method: "POST", path: "/oauth/grants/revoke" },
+  // Plan 14b Task 11: the receipts of one agent grant, and the clear of its taint.
+  { operation: "oauth.receipts", method: "GET", path: "/oauth/grants/receipts" },
+  { operation: "oauth.clearTaint", method: "POST", path: "/oauth/grants/clear-taint" },
   { operation: "totp.setup", method: "POST", path: "/totp/setup" },
   { operation: "totp.enable", method: "POST", path: "/totp/enable" },
   { operation: "totp.verify", method: "POST", path: "/totp/verify" },

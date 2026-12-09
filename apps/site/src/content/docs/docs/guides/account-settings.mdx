@@ -49,6 +49,7 @@ import test from "../../../../../samples/guides/account-settings.test.ts?raw";
 - Each call of `sso.domains`, `sso.connections`, and `scim.tokens` can answer it, for an owner of an organization.
 - `password.change` can answer it while the second factor is on, and for a first password.
 - The second factor calls can answer it: `totp.enable`, `totp.disable`, `totp.regenerateBackupCodes`, `secondFactor.passkey.enable`, `secondFactor.email.enable`, and `secondFactor.disable`.
+- The clear of the taint of an agent grant can answer it: `oauth.clearTaint`.
 - `withFresh` runs the change. On `session_not_fresh` it runs your re-authentication, then the change once more.
 - A failed re-authentication is the answer, and the change does not run again. A second `session_not_fresh` is the answer too, so `withFresh` never loops.
 - Core checks the rule of `secondFactor.passkey.enable` after its passkey prompt. So under `withFresh`, that call can show the prompt two times.

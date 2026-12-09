@@ -1,5 +1,6 @@
 import type {
   AgentGrantNode,
+  AgentReceiptJson,
   ApiTokenSummary,
   ConnectionFields,
   IdentityEntry,
@@ -173,16 +174,23 @@ export type OrganizationTokenSummaryJSON = Omit<
 /**
  * One agent grant of the tree view (plan 14a Task 11), as JSON holds it:
  * each date is an ISO string. `clientId` is the client that holds the grant.
+ * `taintedAt` is null for a clean grant, `taintedBy` names what set the
+ * taint, and `receipts` is the count of receipts of the grant (plan 14b).
  */
 export type AgentGrantNodeJSON = Omit<
   AgentGrantNode,
-  "createdAt" | "expiresAt" | "endedAt" | "children"
+  "createdAt" | "expiresAt" | "endedAt" | "taintedAt" | "children"
 > & {
   createdAt: string;
   expiresAt: string;
   endedAt: string | null;
+  /** The text form of the date, as `endedAt` (ruling C16). */
+  taintedAt: string | null;
   children: AgentGrantNodeJSON[];
 };
+
+/** One receipt of an agent grant (plan 14b), as the receipt route sends it. It holds no user id. */
+export type AgentReceiptJSON = AgentReceiptJson;
 
 /** One OAuth grant of the signed-in person (plan 9g final fix wave), with its agent trees (plan 14a). */
 export type OAuthGrantJSON = Omit<OAuthGrantSummary, "createdAt" | "agents"> & {
@@ -884,6 +892,27 @@ export interface Client {
     revoke(
       input: { clientId: string; grantId?: undefined } | { grantId: string; clientId?: undefined },
     ): Promise<ClientResult<{ ok: true }>>;
+    /**
+     * One page of the receipts of one agent grant (plan 14b), in `seq` order.
+     * Pass `next` as `after` for the next page; `next` is null on the last
+     * page. `head` is the signed head of the page, null for an empty page.
+     * `@authtempo/verify` checks a head against its page. A grant of another
+     * person answers an empty page. It answers `not_found` while the server
+     * has `agents.receipts` off.
+     */
+    receipts(input: {
+      grantId: string;
+      after?: string;
+    }): Promise<
+      ClientResult<{ receipts: AgentReceiptJSON[]; next: string | null; head: string | null }>
+    >;
+    /**
+     * Clears the taint of one agent grant (plan 14b), so the grant can write
+     * again. A grant below it keeps its own taint. It needs a fresh session:
+     * a stale one answers `session_not_fresh`. It answers `{ ok: true }` also
+     * for an unknown id, and `not_found` while the server has `agents.taint` off.
+     */
+    clearTaint(input: { grantId: string }): Promise<ClientResult<{ ok: true }>>;
   };
   /**
    * The TOTP second factor (plan 9f). Every call but `verify` needs a
@@ -1397,6 +1426,17 @@ const isLinkStart = (v: unknown): v is { url: string } => isRecord(v) && isWebUR
  */
 const isAuditPage = (v: unknown): v is { rows: OrganizationAuditView[]; next: string | null } =>
   isRecord(v) && Array.isArray(v.rows) && (typeof v.next === "string" || v.next === null);
+/**
+ * A page of the receipts of an agent grant (plan 14b). A caller follows `next` and checks
+ * `head`, so a page with no list, no cursor, or no head of the contract is not a page.
+ */
+const isReceiptPage = (
+  v: unknown,
+): v is { receipts: AgentReceiptJSON[]; next: string | null; head: string | null } =>
+  isRecord(v) &&
+  Array.isArray(v.receipts) &&
+  (typeof v.next === "string" || v.next === null) &&
+  (typeof v.head === "string" || v.head === null);
 
 export function createClient(options: ClientOptions): Client {
   const call = createRawTransport(options);
@@ -2311,6 +2351,16 @@ export function createClient(options: ClientOptions): Client {
       // The two keys only, as given: the server answers invalid_body for both or neither.
       revoke: (input) =>
         send<{ ok: true }>("oauth.revoke", { clientId: input.clientId, grantId: input.grantId }),
+      // No `after` key with no cursor: the server reads the start, "0".
+      receipts: ({ grantId, after }) =>
+        shaped(
+          send<unknown>("oauth.receipts", undefined, {
+            grantId,
+            ...(after !== undefined ? { after } : {}),
+          }),
+          isReceiptPage,
+        ),
+      clearTaint: ({ grantId }) => send<{ ok: true }>("oauth.clearTaint", { grantId }),
     },
     totp,
     secondFactor: {
