@@ -66,23 +66,21 @@ import { COUNT_MAX } from "./token-use.js";
 export const BUDGET_TRIES = 18;
 
 /**
- * The most tries of one write with a receipt (ruling C23 of plan 14b): a
- * spend with a receipt (`spendUnits` with a step), an append of the receipt
- * of a deny or a trip (`appendReceipt`), and the number of a trip receipt
- * (`tripGrant`). A spend that writes no receipt keeps `BUDGET_TRIES`, so its
- * path does not change. A value under 8 needs a ruling (T15-R2 of plan 14a).
+ * The most tries of one write with a receipt at the use check (ruling C23 of
+ * plan 14b): a spend with a receipt (`spendUnits` with a step), and an append
+ * of the receipt of a deny (`appendReceipt`). A spend that writes no receipt
+ * keeps `BUDGET_TRIES`, so its path does not change. A value under 8 needs a
+ * ruling (T15-R2 of plan 14a). The receipt of a trip has its own count,
+ * `TRIP_RECEIPT_TRIES` (agent-trip.ts): with 11 tries the worst trip sent 52
+ * subrequests, so ruling C41 gave it 10, and the limiter of ruling C44 then 9.
  *
  * Measured on D1 (Miniflare) 2026-12-09 by Task 12 of plan 14b, head
- * 16cd88421, Apple M5 Max, 18 cores, one-minute load 4.73 to 9.58
+ * 16cd88421, Apple M5 Max, 18 cores, one-minute load 4.73 to 9.58, and again
+ * at head 70bac441a with the fix round of Task 12, load 13.30
  * (adapter-d1/test/agent-receipts-budget.test.ts): a recorded write that wins
  * at the 11th try sends 46 queries and 1 fetch, 47 subrequests, as derived. So
- * 11 stays. One limit: a trip receipt comes after the action and the
- * transaction of the trip, so its 11 tries do not fit 49 in each worst case.
- * The decoy tool on a child, each try lost but the last, sends 51 subrequests
- * with the notice; a canary at introspection, at the use route, or at the token
- * endpoint by a `private_key_jwt` client sends 52, and its last insert is
- * subrequest 50. That view counts each statement of a batch; D1 counts one
- * `db.batch()` as one query.
+ * 11 stays. That view counts each statement of a batch; D1 counts one
+ * `db.batch()` as one query (Cloudflare "D1 limits" page, read 2026-12-09).
  *
  * The derivation counts as the comment of `BUDGET_TRIES` does. The D1
  * subrequests of the worst use route call outside the tries: the 13 of plan
@@ -95,8 +93,8 @@ export const BUDGET_TRIES = 18;
  *
  * One use has one set of tries (rulings C32 and C38): the tries of its spend
  * and of the deny receipt that can follow it share `USE_TRY_QUERIES`. So 11
- * is the most tries of one spend with a receipt, and of one trip receipt, not
- * a second full set after a lost spend.
+ * is the most tries of one spend with a receipt, not a second full set after a
+ * lost spend.
  */
 export const RECEIPT_TRIES = 11;
 

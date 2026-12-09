@@ -694,17 +694,20 @@ export const AGENT_DETAILS_MAX_BYTES = 8192;
 export const RECEIPT_RETAIN_DAYS = { min: 1, max: 3650, default: 90 } as const;
 /**
  * The most receipts of one page of the receipt read. Measured on D1 2026-12-09 by Task 12 of plan
- * 14b (head 16cd88421, Apple M5 Max, 18 cores, load 9.58): a page of 100 receipts with a summary
- * of 200 characters and 5 actors of 80 sends 6 queries, reads 107 rows (101 receipts), and
- * answers 100 570 bytes. So 100 stays: the answer stays near 100 KB, and the read near 100 rows.
+ * 14b (head 16cd88421, Apple M5 Max, 18 cores, load 9.58; again at head 70bac441a with the fix
+ * round, load 13.30): a page of 100 receipts with a summary of 200 characters and 5 actors of 80
+ * sends 6 queries, reads 107 rows (101 receipts), and answers 100 570 bytes. So 100 stays: the
+ * answer stays near 100 KB, and the read near 100 rows.
  */
 export const AGENT_RECEIPT_PAGE_MAX = 100;
 /**
- * The most canaries of one grant. Set by Task 12 of plan 14b (D1, 2026-12-09, load 17.42): a
+ * The most canaries of one grant. Set by Task 12 of plan 14b (D1, 2026-12-09, head 16cd88421,
+ * Apple M5 Max, 18 cores, load 17.42; again at head 70bac441a with the fix round, load 9.22): a
  * lookup reads one row by the unique hash, so the count of canaries does not change a reader's
  * cost. A full page of the step of old grants (100 grants) with 10 canaries each still sends 4
- * queries and deletes 1000 canaries in one list. So 10 stays: enough trap values for the places
- * of one agent, and at most 1000 canary rows in one D1 transaction of a sweep page.
+ * queries; its canary delete binds one list of 100 grant ids. So 10 stays: enough trap values
+ * for the places of one agent, and about 1000 canary rows in one D1 transaction of a sweep page.
+ * The cap is a read before the insert, so parallel mints can each pass it by one.
  */
 export const AGENT_CANARIES_MAX = 10;
 

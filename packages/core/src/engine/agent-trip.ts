@@ -60,26 +60,33 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
 /**
  * The most number tries of the receipt of a trip (ruling C41 of plan 14b), fewer than the
  * `RECEIPT_TRIES` (11) of a use. A trip sends its action, the canary mark, the second run of the
- * action, and `actorsOf` before the receipt, and the user read and the notice `fetch` after it.
- * So 11 tries did not fit one Workers Free invocation in the worst trips.
+ * action, and `actorsOf` before the receipt, and the limiter `agents-trip:user`, the user read,
+ * and the notice `fetch` after it. So 11 tries did not fit one Workers Free invocation in the
+ * worst trips.
  *
- * Measured on D1 (Miniflare) 2026-12-09 by Task 12 of plan 14b, head 0d77f6a92, Apple M5 Max, 18
- * cores, with the count rule of the repository (each statement of a batch counts;
- * adapter-d1/test/agent-receipts-budget.test.ts). With 11 tries, each lost but the last:
- * - a credential trip at the token endpoint, introspection, or the use route, with a
- *   `private_key_jwt` caller by `jwks_uri`: 52 subrequests, the receipt insert at 50;
- * - the decoy tool with `"end"` on a child grant: 51, the insert at 49.
- * Each try costs 3 (the undo read, the update of `seq`, and the read or the insert). The bound is
- * 49, so that the undo of a failed insert fits in 50: 52 - 3k <= 49 gives k = 1 try fewer, so
- * 10. Measured again with 10 (one-minute load 14.21): each credential trip sends 49
- * subrequests with the insert at 47, and the decoy trip 48 with the insert at 46. So the undo of
- * a failed insert fits, and the user read and the notice end at 49 or before.
+ * The worst trips (adapter-d1/test/agent-receipts-budget.test.ts, MEASURED_TRIP_WORST), with the
+ * count rule of the repository (each statement of a batch counts): a credential trip at the
+ * token endpoint, introspection, or the use route with a `private_key_jwt` caller by `jwks_uri`,
+ * and the decoy tool with `"end"` on a child grant. Each try costs 3: the undo read, the update
+ * of `seq`, and the read or the insert. The history, all on D1 (Miniflare), Apple M5 Max, 18
+ * cores:
+ * - 11 tries: 52 subrequests, the insert at 50 (2026-12-09 17:15 UTC+8, head 16cd88421, load
+ *   4.73). The bound is 49, so that the undo of a failed insert fits in 50: so 10 (ruling C41).
+ * - 10 tries: 49, the insert at 47 (17:47, head 0d77f6a92 with the change, load 14.21).
+ * - Ruling C44 added the limiter, one query before the user read. 10 tries then sent 50, so 9.
+ * - 9 tries, at the head of the limiter (measured again 2026-12-09 18:22 UTC+8, head 70bac441a
+ *   with the fix round of Task 12, load 13.30): the credential trip sends 47 subrequests, and
+ *   the decoy trip 46. A run where each try loses sends the same.
  *
- * Ruling C44 adds the limiter `agents-trip:user` before the user read: one more query. Measured
- * on D1 2026-12-09 (lane 14b-fix, same machine) with 10 tries: the credential trip sent 50, past
- * the bound. One try fewer takes 3 queries off, so 9: the credential trip sends 47 with the
- * insert at 44, and the decoy trip 46 with the insert at 43. With 10 the insert stays at 47, but
- * the whole trip does not fit. The test of the measure is the same file.
+ * Where the end of the worst trip falls. When the insert succeeds: the insert at 44, the limiter
+ * at 45, the user read at 46, and the notice `fetch` at 47. When the insert fails: its undo at
+ * 45, the limiter at 46, the user read at 47, and the notice at 48. So 3 subrequests of a hook or
+ * an event sink stay free before the notice is lost (2 after a failed insert), and 5 before the
+ * insert, so that its undo still fits in 50.
+ *
+ * D1's own count is lower: one `db.batch()` counts as one query (Cloudflare "D1 limits" page,
+ * read 2026-12-09). By that count the worst trips send 36 subrequests. The repository keeps the
+ * stricter rule.
  *
  * With no try left the trip stands with no receipt and emits `agents.receipt_failed` (rulings
  * C27 and C33). The rivals of a trip receipt are few: after an `"end"` no spend takes a number,

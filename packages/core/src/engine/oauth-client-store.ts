@@ -308,10 +308,13 @@ export async function updateClient(
  * trees, 6 for each page of a held subtree, 2 at the end; plan 14b added the
  * canary delete). So 14 + 2F + H + P, and 17 + 2F with no grant (9 + 2F
  * before plan 14a). A call for an id with no client row: 1 + 1 + 1 + H + P,
- * so 6 with no grant. Measured on D1 2026-12-09 (plan 14b Task 12,
- * adapter-d1/test/agent-sweep-budget.test.ts) for 300 one-row trees: the
- * first call meets query 51 and deletes no grant row; the second call finds no
- * client and deletes the 300 rows in 31 queries (30 and the schema check).
+ * so 6 with no grant. Measured on D1 2026-12-09 (plan 14b Task 12, head
+ * 70bac441a with the fix round of the task, Apple M5 Max, 18 cores, load
+ * 9.22; adapter-d1/test/agent-sweep-budget.test.ts) for 300 one-row trees
+ * with a refresh family each: the first call meets query 51 in `endFamilies`
+ * (its last statement deletes the refresh rows of one family) and deletes no
+ * grant row; the second call finds no client and deletes the 300 rows in 31
+ * queries (30 and the schema check).
  */
 export async function deleteClient(
   config: ResolvedConfig,
