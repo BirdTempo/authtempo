@@ -512,113 +512,121 @@ describe("the sign-up code (plan 12i Task 20)", () => {
   });
 });
 
-/** A view of `s` that waits `ms` before each call, as a remote store does. */
-function slowStore(s: StorageAdapter, ms: number): StorageAdapter {
+/**
+ * A view of `s` that waits `ms` before each call, as a remote store does.
+ * When a call ends, it writes "<method> <model>" to `log`.
+ */
+function slowStore(s: StorageAdapter, ms: number, log: string[]): StorageAdapter {
   return new Proxy(s, {
     get(target, key) {
       const v = Reflect.get(target, key);
       if (typeof v !== "function") return v;
       if (key === "transaction")
         return (fn: (tx: StorageAdapter) => Promise<unknown>) =>
-          target.transaction((tx) => fn(slowStore(tx, ms)));
+          target.transaction((tx) => fn(slowStore(tx, ms, log)));
       return async (...a: unknown[]) => {
         await new Promise((r) => setTimeout(r, ms));
-        return (v as (...x: unknown[]) => unknown).apply(target, a);
+        const out = await (v as (...x: unknown[]) => unknown).apply(target, a);
+        log.push(`${String(key)} ${String(a[0])}`);
+        return out;
       };
     },
   }) as StorageAdapter;
 }
 
-describe("the answer time of the uniform sign-up (ruling 39 M1, final fix wave item 19)", () => {
-  it.each(["code", "link"] as const)(
-    "answers a known and a new address within a small fixed bound (%s)",
-    async (verifyBy) => {
-      // A store with 2 ms per call, through auth.handle with a waitUntil. The
-      // user rows, made.after, and the mail run after the answer for both, so
-      // the answer waits for no storage call. Before ruling 39, a new address
-      // waited for 6 more calls: about 9 ms more (review probe P1).
-      const PER_CALL_MS = 2;
-      const BOUND_MS = 3;
-      const ROUNDS = 15;
-      const auth = createAuth({
-        baseURL: "https://api.example.com",
-        secret: "0123456789abcdef0123456789abcdef",
-        trustedOrigins: ["https://app.example.com"],
-        storage: slowStore(createMemoryAdapter(), PER_CALL_MS),
-        mail: { send: async () => {} },
-        password: { hash: FAST, verifyBy },
-      });
-      const after: Promise<unknown>[] = [];
-      const time = async (email: string) => {
-        const request = post("/auth/password/sign-up", { email, password: PASSWORD }, ip());
-        const t0 = performance.now();
-        const res = await auth.handle(request, { waitUntil: (p) => void after.push(p) });
-        const ms = performance.now() - t0;
-        expect(await res.json()).toEqual(SENT_WITH_PROOF);
-        await Promise.all(after.splice(0));
-        return ms;
-      };
-      for (let i = 0; i < ROUNDS; i++) await time(recordAddress(`known${i}@example.com`));
-      const known: number[] = [];
-      const fresh: number[] = [];
-      for (let i = 0; i < ROUNDS; i++) {
-        known.push(await time(recordAddress(`known${i}@example.com`)));
-        fresh.push(await time(recordAddress(`new${i}@example.com`)));
-      }
-      const median = (x: number[]) => [...x].sort((a, b) => a - b)[Math.floor(x.length / 2)] ?? 0;
-      expect(Math.abs(median(fresh) - median(known))).toBeLessThan(BOUND_MS);
+/**
+ * An Auth whose store calls and mails write to one log when they end. The
+ * test compares the work that the answer waits for, not a wall-clock time:
+ * a median of times failed at a machine load of 17 to 21. `call` answers the
+ * entries that ended before `auth.handle` answered, and the entries of the
+ * work after the answer. Each store call and each mail waits on a timer
+ * (`PER_CALL_MS`). The answer path after a route has no timer and no I/O,
+ * so work after the answer cannot end before the answer.
+ */
+function recordedAuth(verifyBy: "code" | "link") {
+  const PER_CALL_MS = 2;
+  const log: string[] = [];
+  const auth = createAuth({
+    baseURL: "https://api.example.com",
+    secret: "0123456789abcdef0123456789abcdef",
+    trustedOrigins: ["https://app.example.com"],
+    storage: slowStore(createMemoryAdapter(), PER_CALL_MS, log),
+    mail: {
+      send: async () => {
+        await new Promise((r) => setTimeout(r, PER_CALL_MS));
+        log.push("mail");
+      },
     },
-    20_000,
+    password: { hash: FAST, verifyBy },
+  });
+  const after: Promise<unknown>[] = [];
+  return async (path: string, body: unknown, expected: unknown) => {
+    log.splice(0);
+    const res = await auth.handle(post(path, body, ip()), {
+      waitUntil: (p) => void after.push(p),
+    });
+    // Read in the same microtask run as the answer, before any timer of the work after it.
+    const beforeAnswer = log.splice(0);
+    expect(await res.json()).toEqual(expected);
+    await Promise.all(after.splice(0));
+    return { beforeAnswer, afterAnswer: log.splice(0) };
+  };
+}
+
+describe("the answer time of the uniform sign-up (ruling 39 M1, final fix wave item 19)", () => {
+  // Each round compares one pair of addresses. The record is exact, so a
+  // few rounds are enough: they cover a first and a repeated call.
+  const ROUNDS = 3;
+  it.each(["code", "link"] as const)(
+    "waits for the same store calls and mails for a known and a new address (%s)",
+    async (verifyBy) => {
+      // The user rows, made.after, and the mail run after the answer for
+      // both addresses, so the answer waits for no store call and no mail.
+      // Before ruling 39 (code) and final fix wave item 19 (link), a new
+      // address waited for 6 more calls: about 9 ms more (review probe P1).
+      const call = recordedAuth(verifyBy);
+      const signUp = (email: string) =>
+        call("/auth/password/sign-up", { email, password: PASSWORD }, SENT_WITH_PROOF);
+      for (let i = 0; i < ROUNDS; i++) await signUp(recordAddress(`known${i}@example.com`));
+      for (let i = 0; i < ROUNDS; i++) {
+        const known = await signUp(recordAddress(`known${i}@example.com`));
+        const fresh = await signUp(recordAddress(`new${i}@example.com`));
+        expect(fresh.beforeAnswer).toEqual(known.beforeAnswer);
+        // The log sees the work after the answer: the rows of the new user, and a mail for each.
+        expect(fresh.afterAnswer).toContain("create user");
+        expect(known.afterAnswer).not.toContain("create user");
+        expect(fresh.afterAnswer).toContain("mail");
+        expect(known.afterAnswer).toContain("mail");
+      }
+    },
   );
   it.each(["code", "link"] as const)(
-    "answers the resend of a known unverified and an unknown address within a small fixed bound (%s)",
+    "waits for the same store calls and mails for the resend of a known unverified and an unknown address (%s)",
     async (verifyBy) => {
-      // Ruling 46 of plan 12i: a store with 2 ms per call and a mail of
-      // 20 ms, through auth.handle with a waitUntil. The reads and the mail
-      // of the resend run after the answer for both addresses. Before the
-      // fix, the link resend of a known unverified user waited for both:
-      // about 30 ms more (review probe R1).
-      const PER_CALL_MS = 2;
-      const MAIL_MS = 20;
-      const BOUND_MS = 3;
-      const ROUNDS = 15;
-      const auth = createAuth({
-        baseURL: "https://api.example.com",
-        secret: "0123456789abcdef0123456789abcdef",
-        trustedOrigins: ["https://app.example.com"],
-        storage: slowStore(createMemoryAdapter(), PER_CALL_MS),
-        mail: { send: () => new Promise((resolve) => setTimeout(resolve, MAIL_MS)) },
-        password: { hash: FAST, verifyBy },
-      });
-      const after: Promise<unknown>[] = [];
-      const call = async (path: string, body: unknown) => {
-        const t0 = performance.now();
-        const res = await auth.handle(post(path, body, ip()), {
-          waitUntil: (p) => void after.push(p),
-        });
-        const ms = performance.now() - t0;
-        expect(await res.json()).toEqual(
-          path.endsWith("/sign-up") ? SENT_WITH_PROOF : { sent: true },
-        );
-        await Promise.all(after.splice(0));
-        return ms;
-      };
+      // Ruling 46 of plan 12i: the reads and the mail of the resend run
+      // after the answer for both addresses. Before the fix, the link resend
+      // of a known unverified user waited for both: about 30 ms more with a
+      // mail of 20 ms (review probe R1).
+      const call = recordedAuth(verifyBy);
       const known = (i: number) => recordAddress(`pending${i}@example.com`);
       for (let i = 0; i < ROUNDS; i++)
-        await call("/auth/password/sign-up", { email: known(i), password: PASSWORD });
-      const pending: number[] = [];
-      const unknown: number[] = [];
-      for (let i = 0; i < ROUNDS; i++) {
-        pending.push(await call("/auth/password/verify/resend", { email: known(i) }));
-        unknown.push(
-          await call("/auth/password/verify/resend", {
-            email: recordAddress(`nobody${i}@example.com`),
-          }),
+        await call(
+          "/auth/password/sign-up",
+          { email: known(i), password: PASSWORD },
+          SENT_WITH_PROOF,
         );
+      const resend = (email: string) =>
+        call("/auth/password/verify/resend", { email }, { sent: true });
+      for (let i = 0; i < ROUNDS; i++) {
+        const pending = await resend(known(i));
+        const unknown = await resend(recordAddress(`nobody${i}@example.com`));
+        expect(pending.beforeAnswer).toEqual(unknown.beforeAnswer);
+        // The log sees the work after the answer: both reads and the mail of the known user.
+        expect(pending.afterAnswer).toContain("findOne password");
+        expect(pending.afterAnswer).toContain("mail");
+        expect(unknown.afterAnswer).toContain("findOne user");
+        expect(unknown.afterAnswer).not.toContain("mail");
       }
-      const median = (x: number[]) => [...x].sort((a, b) => a - b)[Math.floor(x.length / 2)] ?? 0;
-      expect(Math.abs(median(pending) - median(unknown))).toBeLessThan(BOUND_MS);
     },
-    30_000,
   );
 });
