@@ -15,6 +15,7 @@ import {
   type UserRow,
 } from "../schema.js";
 import { reserveUnits } from "./agent-budget.js";
+import { canaryOf } from "./agent-canary.js";
 import { agentGrantId, childPath, endGrants, grantLive } from "./agent-grants.js";
 import { consentScopes, DPOP_JKT_RE } from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
@@ -25,7 +26,7 @@ import {
   issueGrantTokens,
   liveUser,
   type OAuthAccess,
-  resolveAccessToken,
+  resolveAccessTokenWhy,
   type TokenAnswer,
   userStands,
 } from "./oauth-token.js";
@@ -255,8 +256,12 @@ async function subjectOf(
   token: string,
 ): Promise<Subject | null> {
   // The client row of the auth serves the resolve, so it is not read again (T5-R1).
-  const r = await resolveAccessToken(config, token, client.client);
-  if (r?.kind !== "oauth" || r.access.clientId !== client.client.id) return null;
+  const r = await resolveAccessTokenWhy(config, token, client.client);
+  // Plan 14b, ruling P-R2: a value that verifies under no key is looked up as a canary.
+  // The answer stays the one of an unknown subject token (ruling C8).
+  if (r === "unsigned") await canaryOf(config, token, "token");
+  if (r === "unsigned" || r?.kind !== "oauth" || r.access.clientId !== client.client.id)
+    return null;
   // The payload of the token that verified above: the same bytes, so no second check of the signature.
   const p = decodeJws(token)?.payload;
   if (!p || typeof p.iat !== "number") return null;

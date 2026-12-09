@@ -8,8 +8,9 @@ import { newId } from "../primitives/ids.js";
 import { JWS_RE } from "../primitives/jwk.js";
 import { hasControlChar } from "../primitives/text.js";
 import { fail, ok, type Result } from "../result.js";
-import type { ApiTokenRow, SessionRow, UserRow } from "../schema.js";
+import type { ApiTokenRow, CanaryReader, SessionRow, UserRow } from "../schema.js";
 import { handleProved, type ProofCaller } from "./address.js";
+import { canaryOf } from "./agent-canary.js";
 import { hookGuard } from "./hooks.js";
 import type { OAuthClientAccess } from "./oauth-credentials.js";
 import { readDpopToken, resourceProofHolds } from "./oauth-dpop.js";
@@ -17,7 +18,7 @@ import {
   type OAuthAccess,
   type ResolvedAccess,
   requestResource,
-  resolveAccessToken,
+  resolveAccessTokenWhy,
 } from "./oauth-token.js";
 import { activeBan } from "./operator/ban-rule.js";
 import {
@@ -47,7 +48,8 @@ import { holdUser, userStays } from "./user-hold.js";
 export { API_TOKEN_PREFIX, ORGANIZATION_TOKEN_PREFIX };
 
 // Built from the prefix, so the pattern and the prefix cannot drift (the prefix has no regex character).
-const API_TOKEN_RE = new RegExp(`^${API_TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
+// The mint of a canary of the shape "api-token" makes a value of this form (plan 14b).
+export const API_TOKEN_RE = new RegExp(`^${API_TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
 /** The part of a moved key after its prefix (ruling 4 of plan 12k). */
 const MOVED_REST_RE = /^[A-Za-z0-9_-]{1,256}$/;
 
@@ -411,10 +413,16 @@ export function isTokenBearer(config: ResolvedConfig, bearer: string): boolean {
  * the spend of `spendUse` (none with no quota), and one update of
  * `lastUsedAt` at most once per hour. One limiter call for a token with a
  * window.
+ *
+ * With `reader` (plan 14b, ruling P-R2): a `tk_` value with no row is
+ * looked up as a canary (`canaryOf`, one more read), and the answer stays
+ * `unauthorized` (ruling C8). A row that exists, also an expired or a
+ * retired one, pays no lookup.
  */
 export async function authenticateApiToken(
   config: ResolvedConfig,
   token: string,
+  reader?: CanaryReader,
 ): Promise<Result<ResolvedApiToken>> {
   const moved = movedPrefixOf(config, token);
   const formed = moved === undefined ? API_TOKEN_RE.test(token) : movedFormed(moved, token);
@@ -422,7 +430,11 @@ export async function authenticateApiToken(
   const row = await config.storage.findOne("apiToken", [
     { field: "tokenHash", op: "eq", value: await sha256Hex(token) },
   ]);
-  if (!row) return fail(moved === undefined ? "unauthorized" : "token_retired");
+  if (!row) {
+    if (moved !== undefined) return fail("token_retired");
+    if (reader !== undefined) await canaryOf(config, token, reader);
+    return fail("unauthorized");
+  }
   const now = config.clock.now();
   if (row.expiresAt !== null && row.expiresAt.getTime() <= now.getTime()) {
     await config.storage.delete("apiToken", [{ field: "id", op: "eq", value: row.id }]);
@@ -699,7 +711,8 @@ function tokenCaller(config: ResolvedConfig, request: Request, bearer: string) {
       const o = await authenticateOrganizationToken(config, bearer);
       return o.ok ? ok<Caller>({ kind: "organizationToken", ...o.value }) : o;
     }
-    const t = await authenticateApiToken(config, bearer);
+    // A `tk_` value with no row is looked up as a canary of `auth.caller` (plan 14b).
+    const t = await authenticateApiToken(config, bearer, "caller");
     if (t.ok) return ok<Caller>({ kind: "token", ...t.value });
     if (
       t.code !== "token_retired" ||
@@ -749,7 +762,8 @@ export function organizationTokenFromRequest(
 /**
  * A DPoP-bound access token with its proof (RFC 9449 section 7.1), for the
  * resource that this request falls under only. The proof is checked last,
- * so a request that fails another check spends no `jti`.
+ * so a request that fails another check spends no `jti`. A value that
+ * verifies under no key is looked up as a canary (plan 14b, ruling P-R2).
  */
 async function dpopCaller(
   config: ResolvedConfig,
@@ -757,8 +771,9 @@ async function dpopCaller(
   token: string,
 ): Promise<Caller | null> {
   if (!config.oauth) return null;
-  const r = await resolveAccessToken(config, token);
-  if (!r || r.access.dpopJkt === null) return null;
+  const r = await resolveAccessTokenWhy(config, token);
+  if (r === "unsigned") await canaryOf(config, token, "caller");
+  if (!r || r === "unsigned" || r.access.dpopJkt === null) return null;
   if (r.access.resource !== requestResource(config, request)) return null;
   // The resource check above pins the origin, so the request URL is the target here.
   const bound = { token, jkt: r.access.dpopJkt };
@@ -803,8 +818,11 @@ export async function authenticateRequest(
   // JWT bearer answered null here before; it still does while oauth is off.
   if (JWS_RE.test(bearer)) {
     if (!config.oauth) return fail("unauthorized");
-    const r = await resolveAccessToken(config, bearer);
-    if (!r || r.access.resource !== requestResource(config, request)) return fail("unauthorized");
+    const r = await resolveAccessTokenWhy(config, bearer);
+    // Plan 14b, ruling P-R2: a value that verifies under no key is looked up as a canary.
+    if (r === "unsigned") await canaryOf(config, bearer, "caller");
+    if (!r || r === "unsigned" || r.access.resource !== requestResource(config, request))
+      return fail("unauthorized");
     // RFC 9449 section 7.2: a bound token never passes as a Bearer token.
     if (r.access.dpopJkt !== null) return fail("unauthorized");
     return ok(accessCaller(r));

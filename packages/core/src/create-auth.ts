@@ -17,6 +17,7 @@ import {
   confirmAccountDelete,
   startAccountDelete,
 } from "./engine/account-delete.js";
+import { mintCanary } from "./engine/agent-canary.js";
 import {
   listReceipts,
   type ReceiptPage,
@@ -344,7 +345,7 @@ import type { HandleOptions, ObserveStats } from "./observe/port.js";
 import type { PublicJwk } from "./primitives/jwk.js";
 import type { PasskeyHint } from "./primitives/passkey-hints.js";
 import { fail, ok, type Result } from "./result.js";
-import type { ScimScope, SessionRow, UserRow } from "./schema.js";
+import type { CanaryShape, ScimScope, SessionRow, UserRow } from "./schema.js";
 import type {
   PublicKeyCredentialCreationOptionsJSON,
   PublicKeyCredentialRequestOptionsJSON,
@@ -662,6 +663,28 @@ export interface AgentsApi {
    * rejects: treat it as a deny.
    */
   use(input: UseInput & { caller: Caller }): Promise<Result<UseAnswer>>;
+  /**
+   * The canaries of a grant (plan 14b, spec 6.6). Present while
+   * `agents.canary` is not false. In process only: no route answers it.
+   */
+  canaries?: AgentCanariesApi;
+}
+
+/** `auth.api.agents.canaries` (plan 14b, ruling P-R8). */
+export interface AgentCanariesApi {
+  /**
+   * A new canary of the live grant `grantId`: a value in the form of
+   * `shape`, an API token or an access token that verifies under no key. The
+   * value shows once: core keeps its SHA-256 only. An unknown, ended, or
+   * expired grant answers `not_found`. A grant with `AGENT_CANARIES_MAX`
+   * canaries answers `conflict`; the count is a read, so two parallel calls
+   * can each pass it by one. Another shape answers `invalid_body`. A reader
+   * that gets the value ends or marks the grant by `agents.canary.onTrip`.
+   */
+  create(input: {
+    grantId: string;
+    shape: CanaryShape;
+  }): Promise<Result<{ id: string; value: string }>>;
 }
 
 /**
@@ -1931,7 +1954,14 @@ export function createAuth(input: AuthConfig): Auth {
           }
         : {}),
       ...(config.agents
-        ? { agents: { use: (i) => useOfCaller(config, i) } satisfies AgentsApi }
+        ? {
+            agents: {
+              use: (i) => useOfCaller(config, i),
+              ...(config.agents.canary !== null
+                ? { canaries: { create: (i) => mintCanary(config, i) } }
+                : {}),
+            } satisfies AgentsApi,
+          }
         : {}),
     },
     errors: ERRORS,

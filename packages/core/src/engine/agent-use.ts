@@ -11,10 +11,11 @@ import {
   type UseSource,
 } from "../schema.js";
 import { spendUnits } from "./agent-budget.js";
+import { canaryOf } from "./agent-canary.js";
 import { grantLive } from "./agent-grants.js";
 import { visibleResources } from "./oauth-introspect.js";
 import { oauthOf } from "./oauth-result.js";
-import { resolveAccessToken } from "./oauth-token.js";
+import { resolveAccessTokenWhy } from "./oauth-token.js";
 import { COUNT_MAX } from "./token-use.js";
 import type { Caller } from "./tokens.js";
 
@@ -287,7 +288,8 @@ export function useFieldsOf(form: URLSearchParams): { token: string; use: Checke
  * `clientId`. A token that does not resolve, a token of a resource outside
  * `visibleResources` of the caller, and a token with no grant answer the one
  * deny `invalid_token` (ruling R13). So no answer tells which tokens exist.
- * `resolveAccessToken` read the grant row and found it live and in
+ * A value that verifies under no key is looked up as a canary first (plan
+ * 14b), with the same answer. The resolve read the grant row and found it live and in
  * agreement with the token, so the rules run on that row with no second
  * read. The resource server checks a DPoP proof itself (RFC 9449 section 7,
  * read 2026-11-27).
@@ -298,9 +300,13 @@ export async function useOfToken(
   token: string,
   use: CheckedUse,
 ): Promise<UseAnswer> {
-  const resolved = await resolveAccessToken(config, token);
+  const resolved = await resolveAccessTokenWhy(config, token);
+  // Plan 14b, ruling P-R2: a value that verifies under no key is looked up as a canary.
+  // The answer stays the deny `invalid_token` (ruling C8).
+  if (resolved === "unsigned") await canaryOf(config, token, "use");
   if (
     resolved === null ||
+    resolved === "unsigned" ||
     resolved.kind !== "oauth" ||
     resolved.grant === null ||
     !visibleResources(oauthOf(config), clientId).includes(resolved.access.resource)
