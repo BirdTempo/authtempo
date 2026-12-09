@@ -2284,6 +2284,44 @@ describe("the SSO lines (plan 12d)", () => {
     ]);
   });
 
+  it("sweep.gone_user_receipts_stopped", async () => {
+    const auth = makeAuth();
+    const findMany = auth.storage.findMany.bind(auth.storage);
+    // The step of the receipts of gone users reads the receipt rows by userId (ruling C15 of
+    // plan 14b); no step before it does. It runs with `agents` off too.
+    auth.storage.findMany = ((m, where, opts) =>
+      m === "agentReceipt" && where.some((w) => w.field === "userId")
+        ? Promise.reject(new Error("too many queries"))
+        : findMany(m, where, opts)) as StorageAdapter["findMany"];
+    const log = errors();
+    const result = await sweepExpired(auth.config);
+    expect(result).toMatchObject({ goneUserReceipts: 0, goneUserReceiptsLeft: true });
+    expect(log.mock.calls).toEqual([
+      ["authtempo: the sweep gone user receipts step stopped", "Error"],
+    ]);
+  });
+
+  it("sweep.agent_receipts_stopped", async () => {
+    const auth = makeAuth({
+      oauth: {
+        resources: ["https://api.example.com/mcp"],
+        scopes: { read: "Read" },
+        registration: { cimd: false },
+      },
+    });
+    const findMany = auth.storage.findMany.bind(auth.storage);
+    // The retention step of the receipts reads them by createdAt (plan 14b Task 9); no step
+    // before it does.
+    auth.storage.findMany = ((m, where, opts) =>
+      m === "agentReceipt" && where.some((w) => w.field === "createdAt")
+        ? Promise.reject(new Error("too many queries"))
+        : findMany(m, where, opts)) as StorageAdapter["findMany"];
+    const log = errors();
+    const result = await sweepExpired(auth.config);
+    expect(result).toMatchObject({ agentReceipts: 0, agentReceiptsLeft: true });
+    expect(log.mock.calls).toEqual([["authtempo: the sweep agent receipts step stopped", "Error"]]);
+  });
+
   it("anonymous.cleanup_failed", async () => {
     let down = false;
     const auth = makeAuth({

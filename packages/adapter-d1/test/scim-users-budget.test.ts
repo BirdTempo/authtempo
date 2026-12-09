@@ -294,6 +294,8 @@ describe("the SCIM Users on D1 (plan 12d Task 10, ruling 25 N1)", () => {
  * sessions (10 before), and the second sweep sends 36 (33 before).
  * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
  * 2 idle queries in the second sweep: 38. A sweep of 50 has no room for its 6 calls.
+ * Plan 14b Task 9 (run of 2026-12-09 on the binding): the step of the receipts of deleted users
+ * sends 2 idle queries in the second sweep: 40.
  */
 const MEASURED = {
   create: 20,
@@ -307,7 +309,7 @@ const MEASURED = {
     mint: [4, 1],
     read: [6, 1],
   },
-  sweeps: [50, 38],
+  sweeps: [50, 40],
   get: 5,
   list: 5,
   delete: 13,
@@ -556,10 +558,14 @@ describe("the OAuth families of a SCIM deactivate on D1 (ruling 55 of plan 12d)"
  *
  * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
  * 2 idle queries in each sweep with room for its 6 calls: 38 becomes 40.
+ *
+ * Plan 14b Task 9 (run of 2026-12-09 on the binding): these runs have `oauth` on, so `agents` is
+ * on. A sweep with room sends 2 idle queries of the step of the receipts of deleted users and 1
+ * of the step of old receipts: 40 becomes 43, and 48 becomes 49. A sweep of 50 stays 50.
  */
 const FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [49, 7, 0, [50, 40]],
-  7: [49, 1, 3, [50, 48]],
+  0: [49, 7, 0, [50, 43]],
+  7: [49, 1, 3, [50, 49]],
   20: [49, 1, 3, [50, 50, 50]],
 };
 

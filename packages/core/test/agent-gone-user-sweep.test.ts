@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { childPath } from "../src/engine/agent-grants.js";
+import { appendReceipt, type ReceiptDraft } from "../src/engine/agent-receipts.js";
 import {
   GONE_USER_CALLS,
   GONE_USER_CURSOR,
@@ -10,6 +11,7 @@ import {
 } from "../src/engine/sweep.js";
 import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
 import { EVENTS } from "../src/observe/events.js";
+import { sha256Hex } from "../src/primitives/crypto.js";
 import type { AgentGrantRow } from "../src/schema.js";
 import { listCalls, listChunks } from "../src/storage/batch.js";
 import { meterOf } from "../src/storage/meter.js";
@@ -36,6 +38,18 @@ const OAUTH: Exclude<AuthConfig["oauth"], false | undefined> = {
 };
 
 type W = ReturnType<typeof makeAuth>;
+
+/** The receipt of a credential trip with `onTrip: "report"` (P-R14 of plan 14b). */
+const TRIP: ReceiptDraft = {
+  tool: "canary",
+  effect: null,
+  source: null,
+  units: 0,
+  detailsHash: null,
+  summary: null,
+  decision: "trip",
+  reason: "report",
+};
 
 function world(extra: Partial<AuthConfig> = {}): W {
   return makeAuth({ oauth: OAUTH, ...extra });
@@ -319,6 +333,125 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     expect(await base.findMany("oauthToken", [])).toEqual([]);
   });
 
+  /**
+   * The rows of `userId` that the account delete keeps (rulings C2 and C14 of plan 14b): a root
+   * and its child, a refresh row of the child, a canary of the root, and 5 receipts of the
+   * child through `appendReceipt`, the path of a trip receipt.
+   */
+  async function agentRows(w: W, userId: string) {
+    const root = grant(w, `ag_${userId}_1`, userId);
+    const child = grant(w, `ag_${userId}_2`, userId, root);
+    await seed(w, [root, child]);
+    await refresh(w, `rt_${userId}`, child);
+    const now = w.clock.now();
+    await w.storage.create("agentCanary", {
+      id: `ac_${userId}`,
+      grantId: root.id,
+      userId,
+      valueHash: await sha256Hex(`canary of ${userId}`),
+      shape: "api-token",
+      trippedAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (let i = 0; i < 5; i++) {
+      const row = await w.storage.findOne("agentGrant", [
+        { field: "id", op: "eq", value: child.id },
+      ]);
+      if (row === null) throw new Error("no grant row");
+      expect(await appendReceipt(w.config, row, TRIP)).toBe("written");
+    }
+  }
+
+  /** The rows of each model of `agentRows` that stay, by the user id of the row. */
+  async function agentRowsOf(w: W) {
+    const users = async (model: "agentGrant" | "oauthToken" | "agentCanary" | "agentReceipt") =>
+      (await w.storage.findMany(model, [])).map((r) => r.userId).sort();
+    return {
+      grants: await users("agentGrant"),
+      refresh: await users("oauthToken"),
+      canaries: await users("agentCanary"),
+      receipts: await users("agentReceipt"),
+    };
+  }
+
+  it("gone user (C2, C14): the grants, the refresh rows, the canary, and the receipts of a deleted user go; the rows of a live user stay", async () => {
+    const w = world();
+    await user(w, "u_live");
+    await agentRows(w, "u_gone");
+    await agentRows(w, "u_live");
+    const opened = vi.spyOn(w.storage, "transaction");
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 2,
+      goneUserGrantsLeft: false,
+      goneUserReceipts: 0,
+    });
+    // One transaction of the sweep: the deletes of the gone user.
+    expect(opened).toHaveBeenCalledTimes(1);
+    opened.mockRestore();
+    expect(await agentRowsOf(w)).toEqual({
+      grants: ["u_live", "u_live"],
+      refresh: ["u_live"],
+      canaries: ["u_live"],
+      receipts: Array(5).fill("u_live"),
+    });
+  });
+
+  it("live user: the same rows of a user who exists all stay", async () => {
+    const w = world();
+    await user(w, "u_live");
+    await agentRows(w, "u_live");
+    expect(await sweepExpired(w.config)).toMatchObject({ goneUserGrants: 0, goneUserReceipts: 0 });
+    expect(await agentRowsOf(w)).toEqual({
+      grants: ["u_live", "u_live"],
+      refresh: ["u_live"],
+      canaries: ["u_live"],
+      receipts: Array(5).fill("u_live"),
+    });
+  });
+
+  it("gone user: one transaction; a stop at the receipt delete keeps each row of the user", async () => {
+    const w = world();
+    await agentRows(w, "u_gone");
+    const base = w.storage;
+    const failing: StorageAdapter = {
+      ...base,
+      transaction: (work) =>
+        base.transaction((tx) =>
+          work({
+            ...tx,
+            delete: (model, where) =>
+              model === "agentReceipt"
+                ? Promise.reject(new Error("too many queries"))
+                : tx.delete(model, where),
+          }),
+        ),
+    };
+    await expect(
+      sweepGoneUserGrants(w.config, failing, w.clock.now(), meterOf(failing, 0)),
+    ).rejects.toThrow("too many queries");
+    expect(await agentRowsOf(w)).toEqual({
+      grants: ["u_gone", "u_gone"],
+      refresh: ["u_gone"],
+      canaries: ["u_gone"],
+      receipts: Array(5).fill("u_gone"),
+    });
+  });
+
+  it("the lock order of the transaction (P-R10): oauthToken, agentGrant, agentCanary, agentReceipt", async () => {
+    const w = world();
+    await agentRows(w, "u_gone");
+    const calls: string[] = [];
+    const store = countedStore(w.storage, calls);
+    await sweepGoneUserGrants(w.config, store, w.clock.now(), meterOf(store, 0));
+    expect(calls.filter((c) => c.startsWith("delete:"))).toEqual([
+      "delete:oauthToken",
+      "delete:agentGrant",
+      "delete:agentCanary",
+      "delete:agentReceipt",
+    ]);
+  });
+
   it(`the calls: a full page of gone users with no cursor row yet sends ${GONE_USER_CALLS}, an idle step 2`, async () => {
     const w = world();
     const rows: AgentGrantRow[] = [];
@@ -351,12 +484,14 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
         "findMany:user",
         "delete:oauthToken",
         "delete:agentGrant",
+        "delete:agentCanary",
+        "delete:agentReceipt",
         "create:verification",
       ],
     });
-    expect(GONE_USER_CALLS).toBe(6);
+    expect(GONE_USER_CALLS).toBe(8);
     // The last row, then the end: the cursor goes back to the start.
-    expect((await run()).calls).toHaveLength(6);
+    expect((await run()).calls).toHaveLength(8);
     expect(await run()).toEqual({
       r: { deleted: 0, full: false },
       calls: ["findOne:verification", "findMany:agentGrant"],
@@ -478,7 +613,12 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
   it("SWEEP_KEYS holds goneUserGrants and goneUserGrantsLeft, and goneUserGrantsLeft is a flag", () => {
     expect(SWEEP_KEYS.goneUserGrants).toBe(true);
     expect(SWEEP_KEYS.goneUserGrantsLeft).toBe(true);
-    expect(Object.keys(SWEEP_FLAG_KEYS).sort()).toEqual(["agentGrantsLeft", "goneUserGrantsLeft"]);
+    expect(Object.keys(SWEEP_FLAG_KEYS).sort()).toEqual([
+      "agentGrantsLeft",
+      "agentReceiptsLeft",
+      "goneUserGrantsLeft",
+      "goneUserReceiptsLeft",
+    ]);
     expect(EVENTS.sweep.fields).toMatchObject({
       goneUserGrants: { kind: "count" },
       goneUserGrantsLeft: { kind: "flag" },

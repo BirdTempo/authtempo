@@ -1012,6 +1012,67 @@ describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
     ]);
   });
 
+  it("client delete (C14): a client with 2 trees and 3 canaries; the grants and the 3 canaries go, and the canary of the D root stays", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    // A canary row as the mint writes it (plan 14b Task 6): the grant, its user, and the hash.
+    const canary = async (grantId: string) => {
+      const row = await grantOf(s.h.storage, grantId);
+      const now = s.h.clock.now();
+      await s.h.storage.create("agentCanary", {
+        id: `ac_${grantId}`,
+        grantId,
+        userId: row.userId,
+        valueHash: await sha256Hex(randomBase64Url(32)),
+        shape: "api-token",
+        trippedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    };
+    // The trees of C: the tree of U (a root and a child) and the root of V.
+    for (const t of [g.cRoot, g.cKid, g.vRoot]) await canary(gidOf(t));
+    await canary(gidOf(g.dRoot));
+    await FLOWS["client delete"]?.(s.h, s);
+    expect((await s.h.storage.findMany("agentGrant", [])).map((r) => r.id)).toEqual([
+      gidOf(g.dRoot),
+    ]);
+    expect((await s.h.storage.findMany("agentCanary", [])).map((r) => r.grantId)).toEqual([
+      gidOf(g.dRoot),
+    ]);
+    // The lock order of P-R10: no grant row and no refresh row after a canary row.
+    for (const [i, steps] of s.h.meter.txs.entries()) {
+      const first = steps.findIndex((x) => x.endsWith(":agentCanary"));
+      if (first < 0) continue;
+      expect(
+        steps.slice(first).filter((x) => /:(oauthToken|agentGrant)$/.test(x)),
+        `transaction ${i + 1}`,
+      ).toEqual([]);
+    }
+    expect(s.h.meter.txs.some((steps) => steps.includes("delete:agentCanary"))).toBe(true);
+  });
+
+  it("client delete (C14): a canary of the subtree that C holds below the D root goes with it", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    const now = s.h.clock.now();
+    for (const id of [g.held.id, gidOf(g.dRoot)])
+      await s.h.storage.create("agentCanary", {
+        id: `ac_${id}`,
+        grantId: id,
+        userId: s.u.user.id,
+        valueHash: await sha256Hex(randomBase64Url(32)),
+        shape: "access-token",
+        trippedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    await FLOWS["client delete"]?.(s.h, s);
+    expect((await s.h.storage.findMany("agentCanary", [])).map((r) => r.grantId)).toEqual([
+      gidOf(g.dRoot),
+    ]);
+  });
+
   /**
    * The rows of the trees of C and the rows that C holds that are live. A row
    * of a third client below the subtree of C is not one of them (T10-R1).
@@ -2087,7 +2148,9 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     const left = async () =>
       (await h.storage.findMany("agentGrant", [{ field: "rootClientId", op: "eq", value: c.id }]))
         .length;
-    // As D1 Free: each call stops at its 18th storage call, with no undo of what committed.
+    // As D1 Free: each call stops at its 19th storage call, with no undo of what committed.
+    // Plan 14b Task 9 adds the canary delete to each page (4 calls, was 3), so the stop moves
+    // from the 18th call to the 19th: the first call still has room for one page.
     const limited = (): StorageAdapter => {
       let n = 0;
       const wrap = (st: StorageAdapter): StorageAdapter =>
@@ -2101,7 +2164,7 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
             if (key === "statementsSent" || key === "rowsPerInsert") return value.bind(target);
             return (...args: unknown[]) => {
               n++;
-              if (n > 17) throw new Error("D1: too many API requests by single worker invocation");
+              if (n > 18) throw new Error("D1: too many API requests by single worker invocation");
               return (value as (...a: unknown[]) => unknown).apply(target, args);
             };
           },

@@ -41,6 +41,11 @@ export const SWEEP_KEYS: Readonly<Record<keyof SweepResult, true>> = {
   // The count and the flag of the grants of deleted users (ruling O-R7 of plan 14a).
   goneUserGrants: true,
   goneUserGrantsLeft: true,
+  // The counts and the flags of the receipt steps of plan 14b Task 9 (ruling C15).
+  agentReceipts: true,
+  agentReceiptsLeft: true,
+  goneUserReceipts: true,
+  goneUserReceiptsLeft: true,
 };
 
 /** The keys of `SweepResult` that hold a boolean. */
@@ -58,4 +63,6 @@ type SweepFlagKey = {
 export const SWEEP_FLAG_KEYS: Readonly<Record<SweepFlagKey, true>> = {
   agentGrantsLeft: true,
   goneUserGrantsLeft: true,
+  agentReceiptsLeft: true,
+  goneUserReceiptsLeft: true,
 };

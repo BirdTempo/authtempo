@@ -221,6 +221,12 @@ export type VerificationPurpose =
    */
   | "agent-user-cursor"
   /**
+   * The cursor of the sweep step of the agent receipts of deleted users
+   * (ruling C15 of plan 14b), in the form of `agent-user-cursor`: one row,
+   * whose id, identifier, and purpose are this text. The data is { userId }.
+   */
+  | "agent-receipt-user-cursor"
+  /**
    * One SAML AuthnRequest that core sent (plan 12d). The ACS spends it
    * once, so one Response opens at most one session.
    */

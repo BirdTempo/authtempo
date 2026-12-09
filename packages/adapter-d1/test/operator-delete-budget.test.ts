@@ -392,8 +392,12 @@ async function sweepAll(sent: MailMessage[]) {
 // sends 42, was 39. The step of old agent grants sends 1 idle query (Task 13), and the step of
 // the agent grants of deleted users sends 2 (ruling O-R7). A sweep of 48 has no room for them.
 // The acts do not change.
-const LOAD_COUNTS = { act: 49, inAct: 8, sweeps: [48, 48, 48, 48, 42] };
-const OPERATOR_COUNTS = { act: 48, inAct: 4, sweeps: [48, 48, 42] };
+// Plan 14b Task 9 (run of 2026-12-09 on the binding): the full sweeps send 49, were 48, and the
+// last sweep sends 45, was 42. The step of the receipts of deleted users sends 2 idle queries
+// and the step of old receipts 1, each in a sweep with room for its calls. The acts do not
+// change.
+const LOAD_COUNTS = { act: 49, inAct: 8, sweeps: [49, 49, 49, 49, 45] };
+const OPERATOR_COUNTS = { act: 48, inAct: 4, sweeps: [49, 49, 45] };
 
 /**
  * The solo organizations of the load. Until the move onto main each cost

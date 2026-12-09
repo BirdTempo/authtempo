@@ -12,6 +12,10 @@ import { countingD1 } from "./d1-counter.js";
 // refuses query 51, as D1 Free does. The file holds no user delete pin. Ruling O-R7 (measured
 // 2026-11-29): the step of the agent grants of deleted users sends 2 queries while idle and 6 at
 // the most, as `GONE_USER_CALLS` of core trusts.
+// Plan 14b Task 9 (measured 2026-12-09 on the binding): the step of old grants sends 4 at the
+// most (the canary delete), the step of the gone users 8 (the canary and receipt deletes), the
+// step of the gone receipts 2 idle and 5 at the most, and the step of old receipts 1 idle and 2
+// at the most. A sweep with a full page in each of the four sends 37.
 
 const BASE = "https://api.example.com";
 const DAY = 86_400_000;
@@ -35,21 +39,39 @@ function engine(db: D1Database, agents: boolean) {
 }
 
 /**
- * One sweep in its own invocation: its queries, the SQL of the step of old grants, the SQL of
- * the step of the gone users (ruling O-R7), and its counts.
+ * One sweep in its own invocation: its queries, the SQL of each agent step, and its counts. The
+ * agent steps run last, in the order of `sweepExpired`: the gone users (ruling O-R7), the gone
+ * users of the receipts (ruling C15 of plan 14b), the old grants, and the old receipts (plan
+ * 14b Task 9). Each part runs from the first statement of its step to the first statement of
+ * the next step that ran, or to the end. A gone-user step starts with its cursor read, the
+ * statement before its page read.
  */
 async function sweep(agents: boolean) {
   const { db, count } = counting(env.DB);
   const swept = await engine(db, agents).api.sweepExpired();
-  const step = count.sql.filter((s) =>
-    /ta_agent_grant WHERE expires_at|grant_id IN|ta_agent_grant WHERE id IN/.test(s),
-  );
-  const gone = count.sql.filter((s) =>
-    /ta_verification WHERE id = |user_id > |ta_user WHERE id IN|user_id IN|INTO ta_verification|UPDATE ta_verification/.test(
-      s,
-    ),
-  );
-  return { queries: count.queries, step, gone, swept };
+  const at = (re: RegExp, back = 0) => {
+    const i = count.sql.findIndex((s) => re.test(s));
+    return i < 0 ? -1 : i - back;
+  };
+  const starts = {
+    gone: at(/FROM ta_agent_grant WHERE user_id > /, 1),
+    goneReceipts: at(/FROM ta_agent_receipt WHERE user_id > /, 1),
+    step: at(/FROM ta_agent_grant WHERE expires_at < /),
+    receipts: at(/FROM ta_agent_receipt WHERE created_at < /),
+  };
+  const marks = Object.values(starts)
+    .filter((i) => i >= 0)
+    .sort((a, b) => a - b);
+  const part = (i: number) =>
+    i < 0 ? [] : count.sql.slice(i, marks.find((m) => m > i) ?? count.sql.length);
+  return {
+    queries: count.queries,
+    gone: part(starts.gone),
+    goneReceipts: part(starts.goneReceipts),
+    step: part(starts.step),
+    receipts: part(starts.receipts),
+    swept,
+  };
 }
 
 /** The user row `id`, as a sign-up writes it. */
@@ -148,17 +170,21 @@ async function seedTree(id: string) {
 // Measured again 2026-11-29 with the step of the gone users (ruling O-R7): 23 to 26 and 19 to
 // 22. The step reads the cursor, a page of the 84 grant rows, and the one user row; the user
 // stands, so it deletes nothing, and the page is not full, so it writes no cursor.
+// Measured again 2026-12-09 with the receipt steps of plan 14b Task 9: 26 to 29 and 22 to 25.
+// The idle step of the gone receipts sends 2 and the idle step of the old receipts 1.
 const MEASURED_HELD: [number, number, number][] = [
-  [26, 80, 0],
-  [22, 80, 0],
+  [29, 80, 0],
+  [25, 80, 0],
 ];
 
 /** The queries, the queries of the step, the count, and the flag of each sweep of the gone users case. */
 // Ruling I1A-R1 (2026-11-29): the page is 1000 rows, was 100. The calls do not change.
+// Measured again 2026-12-09 (plan 14b Task 9): the step sends 8, with the canary and receipt
+// deletes, and each sweep 3 more for the idle receipt steps.
 const MEASURED_GONE: [number, number, number, boolean][] = [
-  [25, 6, 1000, true],
-  [25, 6, 1, false],
-  [21, 2, 0, false],
+  [30, 8, 1000, true],
+  [30, 8, 1, false],
+  [24, 2, 0, false],
 ];
 
 /**
@@ -204,6 +230,57 @@ async function goneGrant(id: string, userId: string, long = false) {
   });
 }
 
+/**
+ * A receipt of `userId` at `createdAt`, as `insertReceipt` writes it: the number `seq` of the
+ * grant `grantId`. With no grant id, a grant of its own that the step of old grants removed
+ * (ruling C4).
+ */
+function receiptRow(id: string, userId: string, createdAt: Date, seq = 1, grantId = `ag_${id}`) {
+  return {
+    id,
+    grantId,
+    seq,
+    rootId: grantId,
+    userId,
+    clientId: "cl_C",
+    actors: ["sorter"],
+    tool: "export",
+    effect: "write" as const,
+    source: "trusted" as const,
+    units: 1,
+    detailsHash: null,
+    summary: null,
+    decision: "allow" as const,
+    reason: null,
+    approvalId: null,
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
+/** The queries, the queries of the step, the count, and the flag of each sweep of the gone receipts case. */
+// Measured 2026-12-09 on the binding (plan 14b Task 9).
+const MEASURED_GONE_RECEIPTS: [number, number, number, boolean][] = [
+  [27, 5, 1000, true],
+  [27, 5, 1, false],
+  [24, 2, 0, false],
+];
+
+/** The queries, the queries of the step, the count, and the flag of each sweep of the old receipts case. */
+// Measured 2026-12-09 on the binding (plan 14b Task 9). The step of the gone receipts reads the
+// page of the user who stands and writes its cursor too: 27, 26, then 24 idle.
+const MEASURED_OLD_RECEIPTS: [number, number, number, boolean][] = [
+  [27, 2, 1000, true],
+  [26, 2, 1, false],
+  [24, 1, 0, false],
+];
+
+/**
+ * The queries of a sweep with a full page in each of the four agent steps: 8, 5, 4, and 2
+ * queries. Measured 2026-12-09 on the binding (plan 14b Task 9): 37, at or under 50.
+ */
+const MEASURED_WORST = 37;
+
 async function rows(table: string): Promise<number> {
   const r = await env.DB.prepare(`SELECT count(*) AS n FROM ${table}`).first<{ n: number }>();
   return r?.n ?? 0;
@@ -222,27 +299,33 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(on.step[0]).toMatch(
       /FROM ta_agent_grant WHERE expires_at < \? ORDER BY expires_at ASC, depth DESC LIMIT \?$/,
     );
-    expect(on.queries - off.queries).toBe(1);
+    // Measured 2026-12-09 (plan 14b Task 9): 2, was 1. The idle step of the old receipts sends
+    // its read too, while `agents` is on.
+    expect(on.queries - off.queries).toBe(2);
     expect(on.swept).toMatchObject({ agentGrants: 0, agentGrantsLeft: false });
   });
 
-  it("a page of old grants with refresh rows sends 3 queries: the read and the two deletes", async () => {
+  it("a page of old grants with refresh rows sends 4 queries: the read and the three deletes", async () => {
     for (const id of ["ag_a", "ag_b", "ag_c"]) await seedTree(id);
     expect(await rows("ta_agent_grant")).toBe(6);
     const on = await sweep(true);
-    expect(on.step).toHaveLength(3);
+    // Measured 2026-12-09 (plan 14b, ruling C14): 4, was 3. The canaries of the grants go in
+    // the same transaction.
+    expect(on.step).toHaveLength(4);
     expect(on.step[1]).toMatch(/^DELETE FROM ta_oauth_token WHERE grant_id IN /);
     expect(on.step[2]).toMatch(/^DELETE FROM ta_agent_grant WHERE id IN /);
+    expect(on.step[3]).toMatch(/^DELETE FROM ta_agent_canary WHERE grant_id IN /);
     expect(on.swept).toMatchObject({ agentGrants: 6, agentGrantsLeft: false });
     expect(on.queries).toBeLessThanOrEqual(50);
     expect(await rows("ta_agent_grant")).toBe(0);
     expect(await rows("ta_oauth_token")).toBe(0);
     // The same sweep with the grants gone: the difference is the work of a full step.
     const idle = await sweep(true);
-    expect(on.step.length - idle.step.length).toBe(2);
+    expect(on.step.length - idle.step.length).toBe(3);
     // Measured 2026-11-29 (ruling O-R7): 3, was 2. The step of the gone users reads the user
-    // row of the grants too; the user stands, so it deletes nothing.
-    expect(on.queries - idle.queries).toBe(3);
+    // row of the grants too; the user stands, so it deletes nothing. Measured 2026-12-09 (plan
+    // 14b Task 9): 4, with the canary delete.
+    expect(on.queries - idle.queries).toBe(4);
   });
 
   it("T10-R6: a whole sweep with an idle client that holds 80 subtrees stays inside 50 queries, and keeps the client when its end does not fit", async () => {
@@ -360,6 +443,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     const on = await sweep(true);
     expect(off.gone).toEqual(on.gone);
     expect(on.gone).toHaveLength(2);
+    expect(off.goneReceipts).toEqual(on.goneReceipts);
+    expect(on.goneReceipts).toHaveLength(2);
     expect(on.gone[0]).toMatch(/FROM ta_verification WHERE id = \?/);
     expect(on.gone[1]).toMatch(
       /FROM ta_agent_grant WHERE user_id > \? ORDER BY user_id ASC, id ASC LIMIT \?$/,
@@ -367,8 +452,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(on.swept).toMatchObject({ goneUserGrants: 0, goneUserGrantsLeft: false });
   });
 
-  // The core guard trusts `GONE_USER_CALLS` (6, engine/sweep.ts), which core does not export.
-  it("O-R7: a full page of gone users sends 6 queries, and the next sweeps take the rest", async () => {
+  // The core guard trusts `GONE_USER_CALLS` (8, engine/sweep.ts), which core does not export.
+  it("O-R7: a full page of gone users sends 8 queries, and the next sweeps take the rest", async () => {
     // 1001 users that an account delete took, each with one grant row, and one refresh row that
     // a delegation wrote after the delete. No user row stands, and no cursor row exists yet. A
     // page is 1000 rows (`GONE_USER_PAGE`, ruling I1A-R1). Each user id has 64 characters, the
@@ -408,7 +493,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     }
     // Measured 2026-11-29 on the binding: the first sweep reads a full page, deletes it, and
     // creates the cursor (6); the second takes the last row and moves the cursor back to the
-    // start (6); the third is idle (2).
+    // start (6); the third is idle (2). Plan 14b Task 9 adds the canary and receipt deletes (8).
     expect(runs).toEqual(MEASURED_GONE);
     expect(await rows("ta_agent_grant")).toBe(0);
     expect(await rows("ta_oauth_token")).toBe(0);
@@ -423,6 +508,141 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       .all<{ detail: string }>();
     expect(plan.results.map((r) => r.detail)).toEqual([
       "SEARCH ta_agent_grant USING INDEX ix_ta_agent_grant__user_id__id (user_id>?)",
+    ]);
+  });
+
+  it("C15: an idle step of the gone receipts sends 2 queries; an idle step of the old receipts 1, and none with agents off", async () => {
+    const off = await sweep(false);
+    const on = await sweep(true);
+    expect(on.goneReceipts).toHaveLength(2);
+    expect(on.goneReceipts[0]).toMatch(/FROM ta_verification WHERE id = \?/);
+    expect(on.goneReceipts[1]).toMatch(
+      /FROM ta_agent_receipt WHERE user_id > \? ORDER BY user_id ASC, id ASC LIMIT \?$/,
+    );
+    expect(off.receipts).toEqual([]);
+    expect(on.receipts).toHaveLength(1);
+    expect(on.receipts[0]).toMatch(
+      /FROM ta_agent_receipt WHERE created_at < \? ORDER BY created_at ASC LIMIT \?$/,
+    );
+    expect(on.swept).toMatchObject({
+      goneUserReceipts: 0,
+      goneUserReceiptsLeft: false,
+      agentReceipts: 0,
+      agentReceiptsLeft: false,
+    });
+    expect(off.swept).toMatchObject({ agentReceipts: 0, agentReceiptsLeft: false });
+  });
+
+  // The core guard trusts `GONE_RECEIPT_CALLS` (5, engine/sweep.ts).
+  it("C15: a full page of the receipts of gone users sends 5 queries, and the next sweeps take the rest", async () => {
+    // 1001 users that an account delete took, whose grant rows the step of old grants removed
+    // first (ruling C4), each with one receipt. User ids of 64 characters, the MySQL width.
+    const userOf = (i: number) => `ur${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    await createD1Adapter(env.DB).createMany(
+      "agentReceipt",
+      Array.from({ length: 1001 }, (_, i) => receiptRow(`ar_r${i}`, userOf(i), NOW)),
+    );
+    const runs: [number, number, number, boolean][] = [];
+    for (let i = 0; i < 3; i++) {
+      const s = await sweep(true);
+      runs.push([
+        s.queries,
+        s.goneReceipts.length,
+        s.swept.goneUserReceipts,
+        s.swept.goneUserReceiptsLeft,
+      ]);
+      expect(s.queries).toBeLessThanOrEqual(50);
+    }
+    // The first sweep reads a full page, deletes it, and creates the cursor (5); the second
+    // takes the last row and moves the cursor back to the start (5); the third is idle (2).
+    expect(runs).toEqual(MEASURED_GONE_RECEIPTS);
+    expect(await rows("ta_agent_receipt")).toBe(0);
+  });
+
+  // The core guard trusts `AGENT_RECEIPT_SWEEP_CALLS` (2, engine/sweep.ts).
+  it("a page of old receipts sends 2 queries, the read and the delete, and the next sweep takes the rest", async () => {
+    // 1001 receipts of a user who stands, 91 days old: past the default of 90 days.
+    await seedUser("u1");
+    const at = new Date(NOW.getTime() - 91 * DAY);
+    await createD1Adapter(env.DB).createMany(
+      "agentReceipt",
+      Array.from({ length: 1001 }, (_, i) => receiptRow(`ar_o${i}`, "u1", at, i + 1)),
+    );
+    const runs: [number, number, number, boolean][] = [];
+    for (let i = 0; i < 3; i++) {
+      const s = await sweep(true);
+      runs.push([s.queries, s.receipts.length, s.swept.agentReceipts, s.swept.agentReceiptsLeft]);
+      expect(s.queries).toBeLessThanOrEqual(50);
+    }
+    expect(runs).toEqual(MEASURED_OLD_RECEIPTS);
+    expect(await rows("ta_agent_receipt")).toBe(0);
+  });
+
+  it("the worst agent sweep: each of the four agent steps with a full page stays inside 50 queries", async () => {
+    // A full page of gone users with a refresh row, a canary, and a receipt each; a full page
+    // of the receipts of gone users whose grants went first; old grants with refresh rows; and
+    // a full page of old receipts of a user who stands. That user id sorts after the others, so
+    // the page of the gone receipts holds gone users only.
+    await seedUser("uz");
+    const store = createD1Adapter(env.DB);
+    const gone = (i: number) => `ug${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    for (let i = 0; i <= 1000; i++) await goneGrant(`ag_g${String(i).padStart(4, "0")}`, gone(i));
+    await store.create("agentCanary", {
+      id: "ac_g0000",
+      grantId: "ag_g0000",
+      userId: gone(0),
+      valueHash: "h".repeat(64),
+      shape: "api-token",
+      trippedAt: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+    });
+    await store.createMany("agentReceipt", [receiptRow("ar_g0000", gone(0), NOW, 1, "ag_g0000")]);
+    const goneReceiptUser = (i: number) => `ur${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    await store.createMany(
+      "agentReceipt",
+      Array.from({ length: 1001 }, (_, i) => receiptRow(`ar_r${i}`, goneReceiptUser(i), NOW)),
+    );
+    for (const id of ["ag_a", "ag_b", "ag_c"]) await seedTree(id);
+    const old = new Date(NOW.getTime() - 91 * DAY);
+    await store.createMany(
+      "agentReceipt",
+      Array.from({ length: 1001 }, (_, i) => receiptRow(`ar_o${i}`, "uz", old, i + 1)),
+    );
+    const s = await sweep(true);
+    expect([s.gone.length, s.goneReceipts.length, s.step.length, s.receipts.length]).toEqual([
+      8, 5, 4, 2,
+    ]);
+    // The page of the gone users holds the 6 rows of u1, who stands, and 994 gone rows.
+    expect(s.swept).toMatchObject({
+      goneUserGrants: 994,
+      goneUserGrantsLeft: true,
+      goneUserReceipts: 1000,
+      goneUserReceiptsLeft: true,
+      agentGrants: 6,
+      agentReceipts: 1000,
+      agentReceiptsLeft: true,
+    });
+    // Measured 2026-12-09 on the binding, at or under 50.
+    expect(s.queries).toBe(MEASURED_WORST);
+  });
+
+  it("C15 and Task 9: the receipt reads use the indexes on user_id and id, and on created_at, with no sort step", async () => {
+    const on = await sweep(true);
+    const [, goneRead] = on.goneReceipts;
+    const [oldRead] = on.receipts;
+    if (goneRead === undefined || oldRead === undefined) throw new Error("no read");
+    const plan = async (sql: string, first: unknown) =>
+      (
+        await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`)
+          .bind(first, 1000)
+          .all<{ detail: string }>()
+      ).results.map((r) => r.detail);
+    expect(await plan(goneRead, "")).toEqual([
+      "SEARCH ta_agent_receipt USING INDEX ix_ta_agent_receipt__user_id__id (user_id>?)",
+    ]);
+    expect(await plan(oldRead, NOW.getTime())).toEqual([
+      "SEARCH ta_agent_receipt USING INDEX ix_ta_agent_receipt__created_at (created_at<?)",
     ]);
   });
 

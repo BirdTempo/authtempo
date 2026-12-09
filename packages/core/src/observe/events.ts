@@ -791,6 +791,18 @@ export const EVENTS = {
     "authtempo: the sweep gone user grants step stopped",
     SWEEP_STOP,
   ),
+  // The sweep of the receipts of deleted users (ruling C15 of plan 14b).
+  "sweep.gone_user_receipts_stopped": fault(
+    "error",
+    "authtempo: the sweep gone user receipts step stopped",
+    SWEEP_STOP,
+  ),
+  // The sweep of the receipts past their retain days (plan 14b Task 9).
+  "sweep.agent_receipts_stopped": fault(
+    "error",
+    "authtempo: the sweep agent receipts step stopped",
+    SWEEP_STOP,
+  ),
   // The clean-up of an anonymous upgrade after its commit (plan 12i Task 7, ruling 36 L2).
   "anonymous.cleanup_failed": fault("error", "authtempo: the anonymous upgrade cleanup failed", {
     rowId: ROW_ID,

@@ -273,11 +273,14 @@ async function auditOf(userId: string): Promise<string[]> {
 // Plan 14a, ruling O-R7 (run of 2026-11-29 on the binding, load 6 to 8 on 18 CPUs): the step of
 // the agent grants of deleted users sends 2 idle queries in each sweep with room for its 6 calls.
 // A sweep of 48 has no room. The acts do not change.
+// Plan 14b Task 9 (run of 2026-12-09): the step of the receipts of deleted users sends 2 idle
+// queries in each sweep with room for its 5 calls. A sweep of 48 has no room. The acts do not
+// change.
 const BAN_COUNTS: Record<string, [number, number, number[]]> = {
-  "secret 45": [50, 28, [41]],
-  "user 45": [47, 15, [48, 27]],
-  "secret 60": [50, 28, [48, 29]],
-  "user 60": [47, 15, [48, 42]],
+  "secret 45": [50, 28, [43]],
+  "user 45": [47, 15, [48, 29]],
+  "secret 60": [50, 28, [48, 31]],
+  "user 60": [47, 15, [48, 44]],
 };
 // The revoke ends 3 sessions fewer in the act since ruling 16 of plan 12k: it deletes the team
 // rows of the member row it deletes, and so the sweep and a retry end more. The retry of a
@@ -289,11 +292,13 @@ const BAN_COUNTS: Record<string, [number, number, number[]]> = {
 // the sweep ends them.
 // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
 // 2 idle queries in each sweep with room for its 6 calls. The acts and the retries do not change.
+// Plan 14b Task 9 (run of 2026-12-09): the step of the receipts of deleted users sends 2 idle
+// queries in each sweep with room for its 5 calls. The acts and the retries do not change.
 const REVOKE_COUNTS: Record<string, [number, number, number, number, number[]]> = {
-  "secret 45": [50, 50, 18, 25, [28]],
-  "user 45": [50, 47, 18, 14, [39]],
-  "secret 60": [50, 50, 18, 25, [43]],
-  "user 60": [50, 47, 18, 14, [48, 27]],
+  "secret 45": [50, 50, 18, 25, [30]],
+  "user 45": [50, 47, 18, 14, [41]],
+  "secret 60": [50, 50, 18, 25, [45]],
+  "user 60": [50, 47, 18, 14, [48, 29]],
 };
 
 const asSecret = { authorization: `Operator ${SECRET}` };
@@ -521,7 +526,9 @@ describe("the ban and the revoke on D1 (rulings 44 and 45 of plan 12f)", () => {
     // no `oauth` too, so the act sends 47 and ends 11, and the last sweep sends 30.
     // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users
     // sends 2 idle queries in the last sweep: 32. A sweep of 47 has no room for its 6 calls.
-    expect([r.queries, inAct, sweeps]).toEqual([47, 11, [47, 47, 32]]);
+    // Plan 14b Task 9 (run of 2026-12-09): the step of the receipts of deleted users sends 2
+    // idle queries in the last sweep: 34.
+    expect([r.queries, inAct, sweeps]).toEqual([47, 11, [47, 47, 34]]);
     expect(Math.max(r.queries, ...sweeps)).toBeLessThanOrEqual(50);
   });
 
@@ -719,11 +726,16 @@ async function familyMarks(): Promise<number> {
  *
  * Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
  * 2 idle queries in each sweep with room for its 6 calls. A sweep of 48 or 50 has no room.
+ *
+ * Plan 14b Task 9 (run of 2026-12-09 on the binding): these runs have `oauth` on, so `agents`
+ * is on. Each sweep with room sends 2 idle queries of the step of the receipts of deleted users
+ * and 1 idle query of the step of old receipts. The steps of the gone users and of old grants
+ * need 8 and 4 calls now, so a sweep near 50 runs fewer of them. Each sweep stays at or under 50.
  */
 const BAN_FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
-  0: [50, 28, 0, [42]],
-  7: [50, 14, 7, [48, 29]],
-  20: [50, 2, 13, [48, 50, 26]],
+  0: [50, 28, 0, [45]],
+  7: [50, 14, 7, [49, 32]],
+  20: [50, 2, 13, [49, 50, 29]],
 };
 
 describe("the OAuth families of a ban on D1 (ruling 55 of plan 12d)", () => {
