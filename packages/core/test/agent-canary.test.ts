@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { mintCanary } from "../src/engine/agent-canary.js";
-import { issuerOf, publicKeySet, verifyLocal } from "../src/engine/jwt.js";
+import { issuerOf, publicKeySet, signToken, verifyLocal } from "../src/engine/jwt.js";
 import { API_TOKEN_RE } from "../src/engine/tokens.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
 import { decodeJws } from "../src/primitives/jwk.js";
 import { AGENT_CANARIES_MAX, type CanaryShape } from "../src/schema.js";
 import { ended, grantOf, grantWorld, type World } from "./agent-use-world.js";
 import { recordCredential } from "./helpers.js";
+import { oauthHandle, RESOURCE } from "./oauth-helpers.js";
+
+/** The scopes of the world of `agent-use-world.ts`, for a second instance on its store. */
+const SCOPES = { read: "Read your mail", write: "Change your mail" };
 
 /**
  * Plan 14b Task 6: the mint of a canary (`api.agents.canaries.create`),
@@ -54,33 +58,63 @@ describe("the mint of a canary (plan 14b Task 6)", () => {
     expect(JSON.stringify(row)).not.toContain(value);
   });
 
-  it("mint JWT: the header and claims of a real token of G, a kid of the JWKS, and a signature that verifies under no key", async () => {
-    const { h, t, gid } = await grantWorld(null);
-    const g = await grantOf(h, gid);
-    const { value } = await minted(h, gid, "access-token");
-    const decoded = decodeJws(value);
-    if (!decoded) throw new Error("no JWS");
-    const real = decodeJws(t.access_token);
-    if (!real) throw new Error("no real JWS");
-    expect(decoded.header.typ).toBe("at+jwt");
-    expect(decoded.header.alg).toBe(real.header.alg);
-    const { keys } = await publicKeySet(h.config);
-    expect(keys.map((k) => k.kid)).toContain(decoded.header.kid);
-    expect(decoded.header.kid).toBe(real.header.kid);
-    const p = claimsOf(value);
-    const r = claimsOf(t.access_token);
-    expect(p).toMatchObject({ iss: issuerOf(h.config), aud: g.resource, gid });
-    expect(Object.keys(p)).toEqual(Object.keys(r));
-    for (const claim of ["iss", "sub", "aud", "client_id", "scope", "gid", "purpose", "act"])
-      expect({ claim, value: p[claim] }).toEqual({ claim, value: r[claim] });
-    expect(p.exp).toBe(Math.floor(g.expiresAt.getTime() / 1000));
-    expect(p.jti).not.toBe(r.jti);
-    expect(decoded.signature.length).toBe(real.signature.length);
-    expect(await verifyLocal(h.config, value)).toBeNull();
-    const row = await h.storage.findOne("agentCanary", [
-      { field: "valueHash", op: "eq", value: await sha256Hex(value) },
-    ]);
-    expect(row?.shape).toBe("access-token");
+  // Each alg of `jwtMint` that a config with oauth takes (ML-DSA-44 is refused with oauth).
+  it.each(["EdDSA", "ES256", "RS256"] as const)(
+    "mint JWT (%s): the header and claims of a real token of G, a kid of the JWKS, and a signature that verifies under no key",
+    async (alg) => {
+      const { h, t, gid } = await grantWorld(null, { jwtMint: { alg } });
+      const g = await grantOf(h, gid);
+      const { value } = await minted(h, gid, "access-token");
+      const decoded = decodeJws(value);
+      if (!decoded) throw new Error("no JWS");
+      const real = decodeJws(t.access_token);
+      if (!real) throw new Error("no real JWS");
+      expect(decoded.header.typ).toBe("at+jwt");
+      expect(decoded.header.alg).toBe(alg);
+      expect(decoded.header.alg).toBe(real.header.alg);
+      const { keys } = await publicKeySet(h.config);
+      expect(keys.map((k) => k.kid)).toContain(decoded.header.kid);
+      expect(decoded.header.kid).toBe(real.header.kid);
+      const p = claimsOf(value);
+      const r = claimsOf(t.access_token);
+      expect(p).toMatchObject({ iss: issuerOf(h.config), aud: g.resource, gid });
+      expect(Object.keys(p)).toEqual(Object.keys(r));
+      for (const claim of ["iss", "sub", "aud", "client_id", "scope", "gid", "purpose", "act"])
+        expect({ claim, value: p[claim] }).toEqual({ claim, value: r[claim] });
+      expect(p.exp).toBe(Math.floor(g.expiresAt.getTime() / 1000));
+      expect(p.jti).not.toBe(r.jti);
+      expect(decoded.signature.length).toBe(real.signature.length);
+      expect(await verifyLocal(h.config, value)).toBeNull();
+      const row = await h.storage.findOne("agentCanary", [
+        { field: "valueHash", op: "eq", value: await sha256Hex(value) },
+      ]);
+      expect(row?.shape).toBe("access-token");
+    },
+  );
+
+  it("mint JWT after an alg change: the canary names the key that a real mint of this config signs with now", async () => {
+    const { h, gid } = await grantWorld(null);
+    // A new deploy on the same store with another alg: its first mint retires the EdDSA key.
+    const next = oauthHandle({
+      storage: h.storage,
+      clock: h.clock,
+      oauth: {
+        resources: [RESOURCE],
+        scopes: SCOPES,
+        registration: { cimd: false, dynamic: true },
+      },
+      jwtMint: { alg: "ES256" },
+    });
+    const r = await next.auth.api.agents?.canaries?.create({ grantId: gid, shape: "access-token" });
+    if (!r?.ok) throw new Error("no canary");
+    recordCredential(r.value.value);
+    const header = decodeJws(r.value.value)?.header;
+    expect(header?.alg).toBe("ES256");
+    const { keys } = await publicKeySet(next.config);
+    expect(keys.find((k) => k.kid === header?.kid)?.alg).toBe("ES256");
+    const signed = decodeJws(await signToken(next.config, "at+jwt", {}));
+    expect(signed?.header.kid).toBe(header?.kid);
+    expect(await verifyLocal(next.config, r.value.value)).toBeNull();
   });
 
   it("mint refused: an unknown id, an ended G, and an expired G answer not_found and write no row", async () => {

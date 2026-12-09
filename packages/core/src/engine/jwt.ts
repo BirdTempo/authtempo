@@ -304,6 +304,20 @@ async function signWithKid(
   typ: string,
   payload: Record<string, unknown>,
 ): Promise<{ token: string; kid: string }> {
+  const { alg, row, key } = await signerOf(config);
+  return { token: await signJws({ alg, kid: row.id, typ, key, payload }), kid: row.id };
+}
+
+/**
+ * The key that the next signature uses, and its private key, opened. The one
+ * choice of `signWithKid` and `signingChoice`: the timer of `rotateEvery`
+ * and a change of alg retire a key first. A key that does not open was sealed
+ * under another app secret: it retires with one log line, and a new key
+ * takes the slot.
+ */
+async function signerOf(
+  config: ResolvedConfig,
+): Promise<{ alg: JwsAlg; row: JwkRow; key: CryptoKey }> {
   const { alg } = mintConfig(config);
   for (let attempt = 0; attempt < 2; attempt++) {
     const row = await signingKey(config, alg, ROTATE_DUE);
@@ -314,12 +328,25 @@ async function signWithKid(
     const key = pkcs8 ? await importPrivateKey(pkcs8, alg) : null;
     if (key && pkcs8) {
       await resealKey(config, row, pkcs8);
-      return { token: await signJws({ alg, kid: row.id, typ, key, payload }), kid: row.id };
+      return { alg, row, key };
     }
     config.observe.emit({ name: "jwt.key_unopened", kid: row.id });
     await retireKey(config, row, "unopened");
   }
   throw new Error("authtempo: no signing key opens under this secret");
+}
+
+/**
+ * The alg, the kid, and the public key that a signature of now uses, with
+ * no signature (plan 14b, review M4 of Task 6). A canary of the shape
+ * "access-token" takes its header from here, so it names the key of a real
+ * token of the same time.
+ */
+export async function signingChoice(
+  config: ResolvedConfig,
+): Promise<{ alg: JwsAlg; kid: string; publicJwk: PublicJwk }> {
+  const { alg, row } = await signerOf(config);
+  return { alg, kid: row.id, publicJwk: asPublic(row) };
 }
 
 // Moved to primitives/jwk.ts (plan 11d); still exported here.

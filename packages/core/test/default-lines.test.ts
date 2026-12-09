@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type AuthConfig, resolveConfig, secretValues } from "../src/config.js";
 import { createAuth } from "../src/create-auth.js";
 import { deleteAccount } from "../src/engine/account-delete.js";
+import { canaryOf } from "../src/engine/agent-canary.js";
 import { tripGrant } from "../src/engine/agent-trip.js";
 import { confirmEmailChange, requestEmailChange } from "../src/engine/email-change.js";
 import { requestEmailOtp, verifyEmailOtp } from "../src/engine/email-otp.js";
@@ -51,11 +52,12 @@ import { sha256Hex } from "../src/primitives/crypto.js";
 import { newId } from "../src/primitives/ids.js";
 import { decodeJws } from "../src/primitives/jwk.js";
 import { ok } from "../src/result.js";
+import type { ModelName } from "../src/schema.js";
 import type { JwtSeam } from "../src/seams/jwt.js";
 import { createSimpleWebAuthnSeam, type WebAuthnSeam } from "../src/seams/webauthn.js";
 import type { OAuth2Entry } from "../src/social/oauth2.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
-import { type StorageAdapter, StorageError } from "../src/storage/port.js";
+import { type StorageAdapter, StorageError, type Where } from "../src/storage/port.js";
 import { createRecordingSms } from "../src/testing/recording-sms.js";
 import { createTestIdp } from "../src/testing/saml-idp.js";
 import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
@@ -2358,6 +2360,24 @@ describe("the SSO lines (plan 12d)", () => {
     expect(log.mock.calls).toEqual([
       ["authtempo: the receipt of a canary trip failed", g.id, "Error"],
     ]);
+  });
+
+  it("agents.trip_failed", async () => {
+    // Plan 14b ruling C35: the canary read of a reader throws. The lookup returns, and the reader
+    // gives its unknown answer. No canary row was read, so the line has no row id.
+    const mem = createMemoryAdapter();
+    const auth = makeAuth({
+      storage: layered(mem, (s) => ({
+        findOne<M extends ModelName>(model: M, where: Where<M>[]) {
+          if (model === "agentCanary") return Promise.reject(new Error("store down"));
+          return s.findOne(model, where);
+        },
+      })),
+      oauth: { resources: [RESOURCE], scopes: SCOPES, registration: { cimd: false } },
+    });
+    const log = errors();
+    await canaryOf(auth.config, `tk_${"A".repeat(43)}`, "caller");
+    expect(log.mock.calls).toEqual([["authtempo: a canary lookup failed", "?", "Error"]]);
   });
 
   it("sweep.organization_rest_stopped", async () => {

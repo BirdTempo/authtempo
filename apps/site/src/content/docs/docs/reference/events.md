@@ -183,6 +183,7 @@ Each event has these fields too:
 | `sweep.gone_user_grants_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep gone user grants step stopped` |
 | `anonymous.cleanup_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: the anonymous upgrade cleanup failed` |
 | `agents.receipt_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: the receipt of a canary trip failed` |
+| `agents.trip_failed` | error | `rowId?: id`, `errorName: errorName` | `authtempo: a canary lookup failed` |
 | `sso.guard_refused` | error | `step: enum` | `authtempo: sso guard refused` |
 | `sso.failed` | error | `connectionId: id`, `organizationId?: id`, `step: enum` | `authtempo: sso failed` |
 | `sso.denied` | error | `connectionId: id`, `organizationId?: id` | `authtempo: sso denied` |
@@ -256,7 +257,7 @@ An enum field takes only the values of its list. A long list names its count and
 | `agents.use.decision` | `allow`, `deny` |
 | `agents.use.reason` | `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, `canary` |
 | `agents.canary_tripped.via` | `credential`, `tool` |
-| `agents.canary_tripped.reader` | `caller`, `token`, `introspect`, `use` |
+| `agents.canary_tripped.reader` | `caller`, `token`, `introspect`, `use`, `userinfo` |
 | `agents.canary_tripped.action` | `end`, `read-only`, `report` |
 | `agents.canary_tripped.shape` | `api-token`, `access-token` |
 | `agents.taint.change` | `set`, `clear` |

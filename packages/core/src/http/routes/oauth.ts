@@ -1,5 +1,6 @@
 import { CAPTCHA_HEADER } from "../../captcha.js";
 import type { ResolvedConfig } from "../../config.js";
+import { canaryOf } from "../../engine/agent-canary.js";
 import { delegate } from "../../engine/agent-delegate.js";
 import { issuerOf } from "../../engine/jwt.js";
 import {
@@ -61,7 +62,7 @@ import { type OAuthResult, oauthFail } from "../../engine/oauth-result.js";
 import {
   exchangeCode,
   refreshGrant,
-  resolveAccessToken,
+  resolveAccessTokenWhy,
   revokeToken,
   type TokenAnswer,
   tokenLimited,
@@ -403,12 +404,23 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
     // The body names the code of the challenge (ruling 31 of plan 12e).
     return json({ error }, status, { "www-authenticate": challenge });
   };
+  /**
+   * The resolve of userinfo. A value that verifies under no key is looked up
+   * as a canary with the reader `userinfo` (plan 14b, ruling C37), and the
+   * route then gives its unknown answer (ruling C8).
+   */
+  const userinfoAccess = async (config: ResolvedConfig, token: string) => {
+    const r = await resolveAccessTokenWhy(config, token);
+    if (r !== "unsigned") return r;
+    await canaryOf(config, token, "userinfo");
+    return null;
+  };
   const userinfo = async (ctx: RouteContext): Promise<Response> => {
     const request = ctx.request;
     const dpopToken = readDpopToken(request);
     if (dpopToken !== null) {
       // RFC 9449 section 7.1: a bound token with a proof of its key.
-      const r = await resolveAccessToken(ctx.config, dpopToken);
+      const r = await userinfoAccess(ctx.config, dpopToken);
       if (r?.kind !== "oauth" || r.access.dpopJkt === null)
         return userinfoRefused(401, "DPoP", "invalid_token");
       // The public URL of this route, not the request URL (ruling 31 of plan 12e).
@@ -421,7 +433,7 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
     }
     const bearer = readBearer(request);
     // A client_credentials token names no user, so userinfo has no claims for it.
-    const r = bearer ? await resolveAccessToken(ctx.config, bearer) : null;
+    const r = bearer ? await userinfoAccess(ctx.config, bearer) : null;
     // RFC 9449 section 7.2: a bound token never passes as a Bearer token.
     const access = r?.kind === "oauth" && r.access.dpopJkt === null ? r : null;
     if (!access) return userinfoRefused(401, bearer ? "Bearer" : null, "invalid_token");

@@ -668,10 +668,11 @@ export type CanaryTripAction = (typeof CANARY_TRIP_ACTIONS)[number];
 export const CANARY_VIAS = ["credential", "tool"] as const;
 export type CanaryVia = (typeof CANARY_VIAS)[number];
 /**
- * The readers that look a failed value up as a canary: `auth.caller`, the token endpoint,
- * introspection, and the use route (contract section 5).
+ * The readers that look a failed value up as a canary: `auth.caller` and `api.tokens.current`,
+ * the token endpoint, introspection, the use route (contract section 5), and
+ * `GET /oauth/userinfo` (ruling C37).
  */
-export const CANARY_READERS = ["caller", "token", "introspect", "use"] as const;
+export const CANARY_READERS = ["caller", "token", "introspect", "use", "userinfo"] as const;
 export type CanaryReader = (typeof CANARY_READERS)[number];
 /** The uses that get a receipt (`agents.receipts.record`): the writes only, or each use. */
 export const RECEIPT_RECORDS = ["writes", "all"] as const;

@@ -24,7 +24,7 @@ import {
 import { actOf } from "./agent-delegate.js";
 import { grantLive } from "./agent-grants.js";
 import { tripGrant } from "./agent-trip.js";
-import { issuerOf, mintConfig, publicKeySet } from "./jwt.js";
+import { issuerOf, signingChoice } from "./jwt.js";
 import { subjectFor } from "./oauth-subject.js";
 import { API_TOKEN_RE } from "./tokens.js";
 
@@ -65,21 +65,21 @@ const part = (value: unknown) => toBase64Url(enc.encode(JSON.stringify(value)));
 
 /**
  * The value of a canary of the shape "access-token": a compact JWS with the
- * header of a real access token (the alg of `jwtMint`, `typ` "at+jwt", the
- * kid of the current signing key), the claims that `issueGrantTokens` gives
- * a token of `grant` with `exp` at the grant's `expiresAt`, and random bytes
- * of the signature length of the alg. No key signs it. Null when the client
- * of the grant is gone.
+ * header of a real access token (the alg and the kid of `signingChoice`,
+ * the key that a real signature of now uses; `typ` "at+jwt"), the claims
+ * that `issueGrantTokens` gives a token of `grant` with `exp` at the grant's
+ * `expiresAt`, and random bytes of the signature length of the alg. No key
+ * signs it. Null when the client of the grant is gone.
  *
  * Storage calls: the client, the subject of a pairwise client, the rows
- * above the grant (`actOf`; none for a root), and the key set (two reads).
+ * above the grant (`actOf`; none for a root), and the reads of the key
+ * choice (one, or the writes of a rotation that a real signature does too).
  */
 async function accessCanary(
   config: ResolvedConfig,
   grant: AgentGrantRow,
   now: Date,
 ): Promise<string | null> {
-  const { alg } = mintConfig(config);
   const client = await config.storage.findOne("oauthClient", [
     { field: "id", op: "eq", value: grant.clientId },
   ]);
@@ -105,15 +105,13 @@ async function accessCanary(
     purpose: grant.purpose,
     act: await actOf(config, grant),
   };
-  // The signing key leads the key set. A key of the alg of `jwtMint` names the key that signs now.
-  const { keys } = await publicKeySet(config);
-  const key = keys.find((k) => k.alg === alg) ?? keys[0];
-  if (key === undefined) throw new Error("authtempo: the key set is empty");
-  const signingInput = `${part({ alg, kid: key.kid, typ: ACCESS_TOKEN_TYPE })}.${part(payload)}`;
+  // The key choice of a real signature of now (review M4): the same alg and kid, and no sign call.
+  const { alg, kid, publicJwk } = await signingChoice(config);
+  const signingInput = `${part({ alg, kid, typ: ACCESS_TOKEN_TYPE })}.${part(payload)}`;
   for (let draw = 0; draw < SIGNATURE_DRAWS; draw++) {
     const value = `${signingInput}.${randomBase64Url(SIGNATURE_BYTES[alg])}`;
     const decoded = decodeJws(value);
-    if (decoded !== null && !(await verifyJws(decoded, key))) return value;
+    if (decoded !== null && !(await verifyJws(decoded, publicJwk))) return value;
   }
   throw new Error("authtempo: each canary draw verified");
 }
@@ -196,6 +194,12 @@ function canaryForm(value: string): boolean {
  * grant; a gone grant is an unknown value, with no trip. Else `tripGrant`
  * with the shape and the id of the row: it reads the row again by id and
  * decides a repeat (ruling P-R1), so a repeat writes nothing.
+ *
+ * It never throws (ruling C35). A throw of a read, of the trip, of the
+ * limiter, or of the user read emits `agents.trip_failed` (with the canary
+ * id as `rowId` once the row is read) and returns, so the reader gives its
+ * unknown answer: a 500 would tell a thief that the value is special. A
+ * trip that a fault stops leaves no mark, so the next use trips again.
  */
 export async function canaryOf(
   config: ResolvedConfig,
@@ -204,18 +208,28 @@ export async function canaryOf(
 ): Promise<void> {
   if (config.agents === null || config.agents.canary === null) return;
   if (!canaryForm(value)) return;
-  const canary = await config.storage.findOne("agentCanary", [
-    { field: "valueHash", op: "eq", value: await sha256Hex(value) },
-  ]);
-  if (canary === null) return;
-  const grant = await config.storage.findOne("agentGrant", [
-    { field: "id", op: "eq", value: canary.grantId },
-  ]);
-  if (grant === null) return;
-  await tripGrant(config, grant, {
-    via: "credential",
-    reader,
-    shape: canary.shape,
-    canaryId: canary.id,
-  });
+  let rowId: string | null = null;
+  try {
+    const canary = await config.storage.findOne("agentCanary", [
+      { field: "valueHash", op: "eq", value: await sha256Hex(value) },
+    ]);
+    if (canary === null) return;
+    rowId = canary.id;
+    const grant = await config.storage.findOne("agentGrant", [
+      { field: "id", op: "eq", value: canary.grantId },
+    ]);
+    if (grant === null) return;
+    await tripGrant(config, grant, {
+      via: "credential",
+      reader,
+      shape: canary.shape,
+      canaryId: canary.id,
+    });
+  } catch (e) {
+    config.observe.emit({
+      name: "agents.trip_failed",
+      ...(rowId === null ? {} : { rowId }),
+      errorName: e,
+    });
+  }
 }

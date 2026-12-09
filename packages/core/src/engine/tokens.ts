@@ -481,7 +481,8 @@ export function currentApiToken(
   config: ResolvedConfig,
   input: { token: string },
 ): Promise<Result<ResolvedApiToken>> {
-  return authenticateApiToken(config, input.token);
+  // A `tk_` value with no row is looked up as a canary of the reader caller (ruling C37).
+  return authenticateApiToken(config, input.token, "caller");
 }
 
 /** The caller's tokens, newest first. */

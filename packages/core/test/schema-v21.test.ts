@@ -238,7 +238,8 @@ describe("schema version 21 (plan 14b)", () => {
     expect([...CANARY_SHAPES]).toEqual(["api-token", "access-token"]);
     expect([...CANARY_TRIP_ACTIONS]).toEqual(["end", "read-only", "report"]);
     expect([...CANARY_VIAS]).toEqual(["credential", "tool"]);
-    expect([...CANARY_READERS]).toEqual(["caller", "token", "introspect", "use"]);
+    // Ruling C37 adds the fifth reader, userinfo, at the end.
+    expect([...CANARY_READERS]).toEqual(["caller", "token", "introspect", "use", "userinfo"]);
     expect([...RECEIPT_RECORDS]).toEqual(["writes", "all"]);
     expect([...RECEIPT_DECISIONS]).toEqual(["allow", "deny", "trip"]);
     expect(AGENT_SUMMARY_MAX).toBe(200);

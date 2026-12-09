@@ -803,6 +803,12 @@ export const EVENTS = {
     rowId: ROW_ID,
     errorName: ERROR_NAME,
   }),
+  // Plan 14b ruling C35: the canary lookup of a reader, or its trip, threw. The reader still gives
+  // its unknown answer. `rowId` is the canary, once its row was read; `errorName` names the throw.
+  "agents.trip_failed": fault("error", "authtempo: a canary lookup failed", {
+    rowId: OPTIONAL_ID,
+    errorName: ERROR_NAME,
+  }),
   // The lines of plan 12d (SSO and SCIM). The raw IP of a refused sign-in is
   // an address input: only the include rule writes it (spec 31 item 8).
   "sso.guard_refused": fault("error", "authtempo: sso guard refused", {
