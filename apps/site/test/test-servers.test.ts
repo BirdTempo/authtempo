@@ -13,7 +13,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { envFileText, MAX_SLOT, portOf, SERVICES } from "../../../scripts/test-ports.mjs";
 import { checkPortsFree, setsUp } from "../../../scripts/test-servers.mjs";
 import { type SlotTable, tablePath } from "../../../scripts/test-slots.mjs";
@@ -440,14 +440,10 @@ describe("the test-servers command", () => {
   it("ends a read of the sets that docker does not answer in its time, and names the call", () => {
     // setsUp runs in this process, so the fake goes on the PATH of this process for the call.
     const home = newHome();
-    const fake = {
-      PATH: `${BIN}:${process.env.PATH ?? ""}`,
-      FAKE_DOCKER_LOG: join(home, "docker.log"),
-      // Longer than the limit below, and short, so a read with no limit ends too.
-      FAKE_DOCKER_SLEEP: "3",
-    };
-    const saved = Object.fromEntries(Object.keys(fake).map((k) => [k, process.env[k]]));
-    Object.assign(process.env, fake);
+    vi.stubEnv("PATH", `${BIN}:${process.env.PATH ?? ""}`);
+    vi.stubEnv("FAKE_DOCKER_LOG", join(home, "docker.log"));
+    // Longer than the limit below, and short, so a read with no limit ends too.
+    vi.stubEnv("FAKE_DOCKER_SLEEP", "3");
     try {
       const t0 = performance.now();
       expect(() => setsUp(500)).toThrow(
@@ -455,9 +451,7 @@ describe("the test-servers command", () => {
       );
       expect(performance.now() - t0).toBeLessThan(2_500);
     } finally {
-      for (const [k, v] of Object.entries(saved))
-        if (v === undefined) delete process.env[k];
-        else process.env[k] = v;
+      vi.unstubAllEnvs();
     }
   });
 
