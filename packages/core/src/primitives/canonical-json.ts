@@ -24,9 +24,9 @@ import { sha256Hex } from "./crypto.js";
  */
 
 /**
- * The deepest nesting of arrays and objects that has a canonical form. The
- * limit also ends a cycle: a cycle nests with no end, so it passes the limit.
- * A value that two places share and that is not a cycle has a form.
+ * The deepest nesting of arrays and objects that has a canonical form. A value
+ * that two places share and that is not a cycle has a form. The ancestor set
+ * of the walk ends a cycle at its first repeat; the limit is the second bound.
  */
 const MAX_DEPTH = 64;
 
@@ -37,77 +37,125 @@ interface Frame {
   at: number;
 }
 
+/** The state of one walk: the pieces, the bytes so far, the budget, and the open nodes. */
+interface Walk {
+  out: string[];
+  bytes: number;
+  maxBytes: number;
+  stack: Frame[];
+  ancestors: Set<object>;
+}
+
 /**
  * The RFC 8785 text of a JSON value, or null when the value has no JSON form:
  * `undefined` at any place (an array hole too), a function, a symbol, a
  * bigint, NaN, an infinity, a lone surrogate in a key or a string, an object
  * that is not plain or an array (a Date too), a cycle, or a depth above 64.
+ * A getter that throws and a revoked Proxy also give null: the value has no
+ * form that the walk can read.
+ *
+ * With `maxBytes`, the result is null as soon as the text passes `maxBytes`
+ * UTF-8 bytes. The walk counts the bytes while it writes, so it stops early
+ * and never builds a text much larger than the budget. Without `maxBytes`
+ * the size has no limit.
+ *
  * The walk uses a stack, so a deep value cannot overflow the call stack.
  */
-export function canonicalJson(value: unknown): string | null {
-  const out: string[] = [];
-  const stack: Frame[] = [];
-  if (!emit(value, out, stack)) return null;
+export function canonicalJson(value: unknown, maxBytes?: number): string | null {
+  try {
+    return walk(value, maxBytes ?? Number.POSITIVE_INFINITY);
+  } catch {
+    // A getter or a Proxy trap threw. In-process values only.
+    return null;
+  }
+}
+
+function walk(value: unknown, maxBytes: number): string | null {
+  const w: Walk = { out: [], bytes: 0, maxBytes, stack: [], ancestors: new Set() };
+  if (!emit(value, w)) return null;
+  const { stack, ancestors } = w;
   while (stack.length > 0) {
     const frame = stack[stack.length - 1] as Frame;
     const size = frame.keys === null ? (frame.node as unknown[]).length : frame.keys.length;
     if (frame.at === size) {
-      out.push(frame.keys === null ? "]" : "}");
+      if (!write(w, frame.keys === null ? "]" : "}")) return null;
       stack.pop();
+      ancestors.delete(frame.node);
       continue;
     }
-    if (frame.at > 0) out.push(",");
+    if (frame.at > 0 && !write(w, ",")) return null;
     let item: unknown;
     if (frame.keys === null) {
       item = (frame.node as unknown[])[frame.at];
     } else {
       const key = frame.keys[frame.at] as string;
       const text = stringText(key);
-      if (text === null) return null;
-      out.push(text, ":");
+      if (text === null || !write(w, text) || !write(w, ":")) return null;
       item = (frame.node as Record<string, unknown>)[key];
     }
     frame.at++;
-    if (!emit(item, out, stack)) return null;
+    if (!emit(item, w)) return null;
   }
-  return out.join("");
+  return w.out.join("");
+}
+
+/** Adds a piece to the text. False when the text passes the byte budget. */
+function write(w: Walk, piece: string): boolean {
+  w.bytes += utf8Length(piece);
+  if (w.bytes > w.maxBytes) return false;
+  w.out.push(piece);
+  return true;
+}
+
+/**
+ * The UTF-8 bytes of a well-formed string. A pair of surrogates is one
+ * character of four bytes. The callers pass no lone surrogate.
+ */
+function utf8Length(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff) {
+      bytes += 4;
+      i++;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
 /**
  * Writes a scalar, or opens an array or an object on the stack. False when
- * the value has no JSON form.
+ * the value has no JSON form, or when the text passes the byte budget.
  */
-function emit(value: unknown, out: string[], stack: Frame[]): boolean {
+function emit(value: unknown, w: Walk): boolean {
   switch (typeof value) {
     case "string": {
       const text = stringText(value);
-      if (text === null) return false;
-      out.push(text);
-      return true;
+      return text !== null && write(w, text);
     }
     case "number":
       if (!Number.isFinite(value)) return false;
       // Number::toString of ECMAScript (RFC 8785 section 3.2.2.3). It writes minus zero as "0".
-      out.push(String(value));
-      return true;
+      return write(w, String(value));
     case "boolean":
-      out.push(value ? "true" : "false");
-      return true;
+      return write(w, value ? "true" : "false");
     case "object": {
-      if (value === null) {
-        out.push("null");
-        return true;
-      }
-      if (stack.length === MAX_DEPTH) return false;
+      if (value === null) return write(w, "null");
+      if (w.stack.length === MAX_DEPTH) return false;
+      // A node that is open already is a cycle. A shared node that is closed is not.
+      if (w.ancestors.has(value)) return false;
       if (Array.isArray(value)) {
-        out.push("[");
-        stack.push({ node: value, keys: null, at: 0 });
+        if (!write(w, "[")) return false;
+        w.stack.push({ node: value, keys: null, at: 0 });
       } else {
         const proto = Object.getPrototypeOf(value) as unknown;
         if (proto !== Object.prototype && proto !== null) return false;
-        out.push("{");
-        stack.push({ node: value, keys: Object.keys(value).sort(byCodeUnits), at: 0 });
+        if (!write(w, "{")) return false;
+        w.stack.push({ node: value, keys: Object.keys(value).sort(byCodeUnits), at: 0 });
       }
+      w.ancestors.add(value);
       return true;
     }
     default:
@@ -141,10 +189,11 @@ export function canonicalBytes(text: string): number {
 
 /**
  * The SHA-256 hex of the canonical JSON of the `details` of a use, or null
- * when the value has no canonical form.
+ * when the value has no canonical form, or when its text passes `maxBytes`
+ * UTF-8 bytes (see `canonicalJson`).
  */
-export async function detailsHashOf(value: unknown): Promise<string | null> {
-  const text = canonicalJson(value);
+export async function detailsHashOf(value: unknown, maxBytes?: number): Promise<string | null> {
+  const text = canonicalJson(value, maxBytes);
   return text === null ? null : sha256Hex(text);
 }
 

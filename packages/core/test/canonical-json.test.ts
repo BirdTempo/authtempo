@@ -238,8 +238,91 @@ describe("canonical JSON (RFC 8785) and the receipt head claims (plan 14b Task 1
     expect(canonicalJson([shared, { b: shared }])).toBe('[{"a":1},{"b":{"a":1}}]');
   });
 
-  it("walks a deep value with a stack, not the call stack", () => {
+  it("a 100,000-deep value gives null, not a RangeError", () => {
     expect(canonicalJson(nested(100_000))).toBeNull();
+  });
+
+  it("budget: a text of exactly 8192 bytes passes maxBytes 8192 and not 8191", async () => {
+    const value = "a".repeat(8190);
+    const text = `"${value}"`;
+    expect(canonicalBytes(text)).toBe(8192);
+    expect(canonicalJson(value, 8192)).toBe(text);
+    expect(canonicalJson(value, 8191)).toBeNull();
+    expect(await detailsHashOf(value, 8192)).toBe(await sha256Hex(text));
+    expect(await detailsHashOf(value, 8191)).toBeNull();
+    expect(await detailsHashOf(value)).toBe(await sha256Hex(text));
+  });
+
+  it("budget: a two-byte character at the edge counts as 2", async () => {
+    const value = `${"a".repeat(8188)}é`;
+    expect(canonicalBytes(canonicalJson(value) ?? "")).toBe(8192);
+    expect(canonicalJson(value, 8192)).toBe(`"${value}"`);
+    expect(canonicalJson(value, 8191)).toBeNull();
+    expect(await detailsHashOf(value, 8191)).toBeNull();
+    // 8189 characters of one byte and one of two bytes: 8193 bytes.
+    expect(canonicalJson(`${"a".repeat(8189)}é`, 8192)).toBeNull();
+    // A four-byte character is one pair of code units.
+    expect(canonicalJson(`${"a".repeat(8186)}😀`, 8192)).toBe(`"${"a".repeat(8186)}😀"`);
+    expect(canonicalJson(`${"a".repeat(8186)}😀`, 8191)).toBeNull();
+  });
+
+  it("budget stops early: shared sub-values with a text above 1 MB give null fast", () => {
+    let value: unknown = "xxxxxxxx";
+    for (let i = 0; i < 18; i++) value = [value, value];
+    const full = canonicalJson(value);
+    expect(canonicalBytes(full ?? "")).toBeGreaterThan(1_000_000);
+    // A deeper value would cost a lot more with no budget.
+    for (let i = 0; i < 4; i++) value = [value, value];
+    const start = performance.now();
+    expect(canonicalJson(value, 8192)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(100);
+    // The walk reads about 8192 / 12 leaves, and not the million of the full walk.
+    let reads = 0;
+    let counted: unknown = {
+      get v() {
+        reads++;
+        return "xxxxxxxx";
+      },
+    };
+    for (let i = 0; i < 22; i++) counted = [counted, counted];
+    expect(canonicalJson(counted, 8192)).toBeNull();
+    expect(reads).toBeLessThan(1000);
+  });
+
+  it("cycle: a self-cycle object with 100,000 keys gives null fast", () => {
+    const cycle: Record<string, unknown> = {};
+    for (let i = 0; i < 100_000; i++) cycle[`k${i}`] = i;
+    cycle.self = cycle;
+    const start = performance.now();
+    expect(canonicalJson(cycle)).toBeNull();
+    expect(performance.now() - start).toBeLessThan(200);
+  });
+
+  it("cycle: a cycle through a shared sub-object gives null, not a throw", () => {
+    const shared: unknown[] = [];
+    let value: unknown = shared;
+    for (let i = 0; i < 30; i++) value = [value, value];
+    shared.push(value);
+    expect(canonicalJson(value)).toBeNull();
+  });
+
+  it("cycle: a value that uses one sub-object two times has a text", () => {
+    const shared = { a: [1, 2] };
+    expect(canonicalJson({ x: shared, y: shared })).toBe('{"x":{"a":[1,2]},"y":{"a":[1,2]}}');
+  });
+
+  it("throw: a getter that throws and a revoked Proxy give null", async () => {
+    const getter = {
+      get a(): number {
+        throw new Error("no");
+      },
+    };
+    const { proxy, revoke } = Proxy.revocable({}, {});
+    revoke();
+    expect(canonicalJson(getter)).toBeNull();
+    expect(canonicalJson(proxy)).toBeNull();
+    expect(canonicalJson([proxy])).toBeNull();
+    expect(await detailsHashOf(getter)).toBeNull();
   });
 
   it("bytes: counts the UTF-8 bytes of a canonical text", () => {

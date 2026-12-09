@@ -258,7 +258,7 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | `DPOP_WINDOW_SECONDS` | The window of a proof's `iat`: 60 seconds by default, from 10 to 300. Core's `oauth.dpop.windowSeconds` and `@authtempo/verify` read it. |
 | `FOREIGN_ALGS`, `ForeignAlg` | The algs of a key that a client sends: `EdDSA`, `Ed25519`, `ES256`, `RS256`, and `PS256`. |
 | `isResourceUrl`, `resourceOf` | The rule of an `oauth.resources` entry, and the entry that a request URL falls under. |
-| `canonicalJson` | The canonical JSON text of a value (RFC 8785), or null for a value with no JSON form. Keys sort by UTF-16 code units. The text covers the parsed value, so a repeated key counts once. |
+| `canonicalJson` | The canonical JSON text of a value (RFC 8785), or null for a value with no JSON form. Keys sort by UTF-16 code units. The text covers the parsed value, so a repeated key counts once. For a repeated key, the last value counts, as `JSON.parse` does. |
 | `canonicalBytes` | The UTF-8 bytes of a canonical text. |
 | `detailsHashOf` | The SHA-256 hex of the canonical JSON of the `details` of an agent use, or null. |
 | `receiptRowsHash` | The SHA-256 hex of the canonical JSON of the rows of a receipt page, in the given order. It throws a `TypeError` for rows with no canonical form. |
