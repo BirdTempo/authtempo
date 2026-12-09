@@ -386,7 +386,7 @@ Another key of `agents` is refused. While `agents` is on, a client of `api.oauth
 | `agents.canary.onTrip` | `"end"` \| `"read-only"` \| `"report"` | `"end"` | What a trip does to the grant and each grant below it. `"end"` ends them. `"read-only"` taints them, so it needs `agents.taint`: with `taint: false` the config throws. `"report"` only records the trip. |
 | `agents.taint` | boolean | true | True: a use of content from an untrusted source taints the grant, and a tainted grant refuses each write until the user clears it. |
 | `agents.receipts` | object or `false` | `{ record: "writes", retainDays: 90 }` | The receipts of the use check. `false` writes no receipt. Another key is refused. |
-| `agents.receipts.record` | `"writes"` \| `"all"` | `"writes"` | `"writes"`: a receipt for each use with `effect: "write"`. `"all"`: a receipt for each use. |
+| `agents.receipts.record` | `"writes"` \| `"all"` | `"writes"` | `"writes"`: a receipt for each allowed use with `effect: "write"`, each deny, and each trip. `"all"`: also a receipt for each allowed read. A deny `rate_limited` or `invalid_token` gets no receipt. [Give an agent a narrow grant](/docs/guides/agent-grants/#receipts) gives each rule. |
 | `agents.receipts.retainDays` | number | 90 | An integer from 1 to 3650. The days that the sweep keeps a receipt. A receipt can stay after its grant row goes. |
 
 ## Operator
