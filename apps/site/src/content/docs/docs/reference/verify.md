@@ -134,7 +134,9 @@ The receipt read of core answers a page of receipts of one agent grant and a sig
 | A number that is not one more than the number before it | `{ ok: false, reason: "gap" }` |
 | A row that differs from the rows that the head covers | `{ ok: false, reason: "rows" }` |
 
-- The checks run in the order of the table. The rows hash is `receiptRowsHash` of `@authtempo/core/credentials`, the code that core signs with.
+- The checks run in this order: the JWS form, then `typ`, then the signature. The other rows follow in the order of the table.
+- `ok: true` holds for a page of any grant of the issuer. Compare `grantId`, and `first` and `last`, with the grant and the numbers that you asked for.
+- The rows hash is `receiptRowsHash` of `@authtempo/core/credentials`, the code that core signs with.
 - A page with `head` null has no rows, so it has nothing to check.
 - A key set that does not answer rejects the promise. That is no verdict on the head: try again later.
 - A head proves that core signed these rows of one grant. It does not prove that the page is the last one.

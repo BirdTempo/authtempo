@@ -183,6 +183,27 @@ describe("Verifier.checkReceiptHead (plan 14b Task 10)", () => {
     });
   });
 
+  it("row keys: an extra key answers rows, and another key order does not matter", async () => {
+    const key = await ownKey();
+    const rows = page(1, 5);
+    const head = await headOf(key, rows);
+    const v = verifierOf(key);
+    const extra = rows.map((r) => (r.seq === 3 ? { ...r, extra: "x" } : r));
+    expect(await v.checkReceiptHead({ head, receipts: extra as AgentReceiptJson[] })).toEqual({
+      ok: false,
+      reason: "rows",
+    });
+    const reversed = rows.map(
+      (r) => Object.fromEntries(Object.entries(r).reverse()) as unknown as AgentReceiptJson,
+    );
+    expect(await v.checkReceiptHead({ head, receipts: reversed })).toEqual({
+      ok: true,
+      grantId: G,
+      first: 1,
+      last: 5,
+    });
+  });
+
   it("gap: a page with seq 1, 2, 4 and a head over it answers gap", async () => {
     const key = await ownKey();
     const rows = [receipt(G, 1), receipt(G, 2), receipt(G, 4)];
