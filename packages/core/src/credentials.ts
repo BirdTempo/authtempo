@@ -4,7 +4,17 @@
  * bearer and cookie rule. They are also the compact JWS check on Web
  * Crypto, the DPoP proof check (plan 12e), and the resource rules. A
  * resource server verifies with this code, so no supplier holds the check.
+ * Plan 14b adds canonical JSON (RFC 8785) and the claims of a receipt head,
+ * so core and `@authtempo/verify` hash a receipt page with one source.
  */
+export {
+  canonicalBytes,
+  canonicalJson,
+  detailsHashOf,
+  RECEIPT_HEAD_TYP,
+  type ReceiptHeadClaims,
+  receiptRowsHash,
+} from "./primitives/canonical-json.js";
 export {
   ACCESS_TOKEN_TYPE,
   API_TOKEN_PREFIX,
