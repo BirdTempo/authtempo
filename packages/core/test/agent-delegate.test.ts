@@ -1315,6 +1315,40 @@ describe("the taint at the delegation (plan 14b Task 7, ruling P-R9)", () => {
     });
   });
 
+  it("race, a canary trip before the insert and an end of the tree between the parent read and the copy: the ended child gets no canary mark", async () => {
+    const { h, c, u } = await rootWorld({ agents: { canary: { onTrip: "read-only" } } });
+    const g = await delegated(h, c, u.access_token);
+    const id = gidOf(g);
+    const trip = await tripOf();
+    let tripped = 0;
+    h.hooks.beforeCreate = async (model) => {
+      if (model !== "agentGrant" || tripped++ > 0) return;
+      await tripGrant(h.rival.config, await grantOf(h, id), trip);
+    };
+    // The first update of a grant row after the insert is the copy of the mark (ruling C39).
+    // The end of the tree commits after the parent read and before that update.
+    let ended = 0;
+    h.hooks.beforeUpdate = async (model) => {
+      if (model !== "agentGrant" || tripped === 0 || ended++ > 0) return;
+      await endGrants(h.storage, await grantOf(h, id), {
+        reason: "user",
+        by: "u",
+        at: h.clock.now(),
+      });
+    };
+    const child = await delegated(h, c, g.access_token);
+    delete h.hooks.beforeCreate;
+    delete h.hooks.beforeUpdate;
+    expect([tripped, ended]).toEqual([1, 1]);
+    expect(await grantOf(h, id)).toMatchObject({ taintedBy: "canary", endReason: "user" });
+    expect(await grantOf(h, gidOf(child))).toMatchObject({
+      parentId: id,
+      endReason: "user",
+      taintedAt: null,
+      taintedBy: null,
+    });
+  });
+
   it("race, a taint by a use between the reserve and the insert: the child stays clean (the reserve committed first)", async () => {
     const { h, c, u } = await rootWorld({ agents: { canary: { onTrip: "read-only" } } });
     const g = await delegated(h, c, u.access_token);
