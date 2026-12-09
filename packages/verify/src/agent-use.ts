@@ -146,7 +146,7 @@ export const TOOL_NAME_MAX = 128;
 const REFUSED_RE = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]|(?![‌‍])\p{Cf}/u;
 
 /**
- * The longest `summary` of a use, in characters: a copy of
+ * The longest `summary` of a use, in UTF-16 code units: a copy of
  * `AGENT_SUMMARY_MAX` of core's schema.ts. `test/mcp-agent-a2.test.ts`
  * holds the two equal.
  */

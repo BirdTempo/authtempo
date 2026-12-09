@@ -291,6 +291,19 @@ describe("the tool keys of plan 14b (Task 10)", () => {
       });
     }
   });
+
+  it("the summary counts UTF-16 code units (final review 1, finding 2): 100 emoji build, 101 throw, and the text says so", () => {
+    const emoji = "\u{1F642}";
+    expect(emoji.length).toBe(2);
+    expect(typeof build({ save: { effect: "write", summary: emoji.repeat(100) } })).toBe(
+      "function",
+    );
+    // 101 characters are 202 code units: over the cap of core, so the guard throws at the build.
+    expect(() => build({ save: { effect: "write", summary: emoji.repeat(101) } })).toThrow(
+      `needs summary as 1 to ${AGENT_SUMMARY_MAX} UTF-16 code units`,
+    );
+    expect(agentText(emoji.repeat(101), AGENT_SUMMARY_MAX)).toBe(false);
+  });
 });
 
 describe.each(["core", "verifier"] as const)("the guard of plan 14b with the %s source", (name) => {
@@ -406,12 +419,13 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14b with the %s 
     expect(await factsOf(await route(post(w.agent.token, callBody("export", {}))))).toEqual(
       unknown,
     );
-    // The use check ran for the decoy, with the mark of ruling C7.
+    // The use check ran for the decoy, with the mark of ruling C7 and units 0 (final review 1,
+    // finding 4).
     expect(seen).toEqual([
       {
         tool: "export",
         effect: "read",
-        units: name === "core" ? 1 : "1",
+        units: name === "core" ? 0 : "0",
         canary: name === "core" ? true : "true",
         details: name === "core" ? {} : "{}",
       },
@@ -438,11 +452,12 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14b with the %s 
     );
     expect(seen).toHaveLength(1);
     expect(r.seen).toEqual([]);
-    // Core 0.5.0 spent the unit of the use: it answered allow.
+    // Core 0.5.0 answered allow, and spent no unit: the guard sends units 0 for a decoy (final
+    // review 1, finding 4). Before, this pin held 9.
     const row = await w.server.storage.findOne("agentGrant", [
       { field: "id", op: "eq", value: w.agent.grantId },
     ]);
-    expect(row?.unitsLeft).toBe(9);
+    expect(row?.unitsLeft).toBe(10);
   });
 
   it("decoy: each answer of the use check, and a failed call, give the 403 of an unknown tool", async () => {
@@ -506,5 +521,26 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14b with the %s 
         { field: "grantId", op: "eq", value: w.agent.grantId },
       ]),
     ).toEqual([]);
+  });
+
+  it("0.5.0 row, decoy (final review 1, finding 4): three decoy calls answer the 403 of an unknown tool and spend no unit", async () => {
+    const w = await world(CORE_050_AGENTS);
+    const { source, seen } = source050(name, w);
+    const r = recorder();
+    const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+    for (let i = 0; i < 3; i++)
+      expect(await factsOf(await route(post(w.agent.token, callBody("export", {}))))).toEqual(
+        UNKNOWN_TOOL,
+      );
+    expect(r.seen).toEqual([]);
+    // The guard sends units 0 for a decoy, so core 0.5.0, which reads no canary, spends nothing.
+    expect(seen.map((s) => s.units)).toEqual(name === "core" ? [0, 0, 0] : ["0", "0", "0"]);
+    const row = await w.server.storage.findOne("agentGrant", [
+      { field: "id", op: "eq", value: w.agent.grantId },
+    ]);
+    expect({ unitsLeft: row?.unitsLeft, endedAt: row?.endedAt }).toEqual({
+      unitsLeft: 10,
+      endedAt: null,
+    });
   });
 });

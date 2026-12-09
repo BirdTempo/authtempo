@@ -73,7 +73,9 @@ export type McpSource = Verifier | McpCoreSource;
  * here changes its meaning.
  *
  * Plan 14b adds three fields. They need core 0.6: core 0.5.0 ignores them,
- * so it sets no taint, writes no receipt, and trips no decoy.
+ * so it sets no taint, writes no receipt, and trips no decoy. The guard
+ * sends `units` 0 for a decoy, so a decoy call spends nothing on 0.5.0
+ * either.
  */
 export interface McpTool {
   effect: "read" | "write";
@@ -85,14 +87,19 @@ export interface McpTool {
    */
   source?: "trusted" | "untrusted";
   /**
-   * A short text for the receipt of the call: 1 to 200 characters with no
-   * control or format character, as the use check of core takes it.
+   * A short text for the receipt of the call: 1 to 200 UTF-16 code units
+   * with no control or format character, as the use check of core takes it.
+   * An emoji of the astral planes counts 2.
    */
   summary?: string;
   /**
-   * A decoy tool (spec 6.6, ruling C7): no real tool has this name. The
-   * guard asks the use check, so core trips the grant, and then answers
-   * the 403 of an unknown tool for each answer. The handler never runs.
+   * A decoy tool (spec 6.6, ruling C7): no real tool has this name. For an
+   * agent token the guard asks the use check with `units` 0, so core trips
+   * the grant, and then answers the 403 of an unknown tool for each answer:
+   * the handler never runs. For a token of no grant the guard reads no body
+   * and asks no use check, so the handler runs: make the handler of a decoy
+   * name do nothing (final review 2, M1). Any `units` of the entry is not
+   * sent.
    */
   canary?: true;
 }
@@ -243,7 +250,7 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
   for (const [name, entry] of Object.entries(input)) {
     if (!toolNameHolds(name))
       throw new Error(
-        `authtempo verify: the tools name ${JSON.stringify(name)} must be 1 to ${TOOL_NAME_MAX} characters with no control or format character, as the use check of core takes it`,
+        `authtempo verify: the tools name ${JSON.stringify(name)} must be 1 to ${TOOL_NAME_MAX} UTF-16 code units with no control or format character, as the use check of core takes it`,
       );
     if (!isObject(entry) || Object.keys(entry).some((k) => !TOOL_KEYS.includes(k)))
       throw new Error(
@@ -256,7 +263,7 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
       );
     if (summary !== undefined && !summaryHolds(summary))
       throw new Error(
-        `authtempo verify: the tools entry ${name} needs summary as 1 to ${SUMMARY_MAX} characters with no control or format character, as the use check of core takes it`,
+        `authtempo verify: the tools entry ${name} needs summary as 1 to ${SUMMARY_MAX} UTF-16 code units with no control or format character, as the use check of core takes it`,
       );
     // Only true: a false would read as "a real tool" to a person and as a key to a typo check.
     if (canary !== undefined && canary !== true)
@@ -280,7 +287,9 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
       );
     tools.set(name, {
       effect,
-      units: units ?? 1,
+      // A decoy sends 0 (final review 1, finding 4): core 0.6 spends nothing for a decoy, and
+      // core 0.5.0 reads no canary, so with 1 each decoy call spent a unit and a perMinute count.
+      units: canary === true ? 0 : (units ?? 1),
       ...(source === undefined ? {} : { source }),
       ...(summary === undefined ? {} : { summary }),
       ...(canary === undefined ? {} : { canary }),

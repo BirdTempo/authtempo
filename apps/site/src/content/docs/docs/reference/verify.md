@@ -131,8 +131,8 @@ The receipt read of core answers a page of receipts of one agent grant and a sig
 | A header `typ` that is not `agent-receipts+jwt`, such as an access token | `{ ok: false, reason: "claims" }` |
 | Another `iss`, or a claim of a wrong form | `{ ok: false, reason: "claims" }` |
 | A row of another grant, or a first or a last number that the head does not name (a head of another page) | `{ ok: false, reason: "claims" }` |
-| A number that is not one more than the number before it | `{ ok: false, reason: "gap" }`. On D1 and SQLite a page that core signed can answer it: see [Numbers with no gap](/docs/guides/agent-grants/#numbers-with-no-gap). |
-| A row that differs from the rows that the head covers | `{ ok: false, reason: "rows" }` |
+| A row that differs from the rows that the head covers, such as a removed, added, or changed row | `{ ok: false, reason: "rows" }` |
+| The rows that the head covers, with a number that is not one more than the number before it | `{ ok: false, reason: "gap" }`. Core signed these rows with a hole: the page is authentic but not whole. On D1 and SQLite a failed insert can leave a number with no row: see [Numbers with no gap](/docs/guides/agent-grants/#numbers-with-no-gap). |
 
 - The checks run in this order: the JWS form, then `typ`, then the signature. The other rows follow in the order of the table.
 - `ok: true` holds for a page of any grant of the issuer. Compare `grantId`, and `first` and `last`, with the grant and the numbers that you asked for.

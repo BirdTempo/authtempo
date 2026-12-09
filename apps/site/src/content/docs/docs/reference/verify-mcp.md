@@ -74,12 +74,12 @@ A caller with `agent` not null holds a token of an agent grant. The rules above 
 - The body read has a cap of size and no limit of time. A client that opens a body and sends nothing holds the request until the platform ends it.
 - `tools` is a map of a tool name to `{ effect, units?, source?, summary?, canary? }`. `effect` is `read` or `write`, and `units` is a whole number from 1 to 2147483647, 1 by default.
 - `source` is `"trusted"` (the default) or `"untrusted"`. Give `"untrusted"` to a tool that reads content from outside, such as a web page or a mail. The first allowed use of such a tool marks the grant. A marked grant refuses each write with `grant_tainted` until the user clears the mark.
-- `summary` is a text for the receipt of the call: 1 to 200 characters with no control or format character.
+- `summary` is a text for the receipt of the call: 1 to 200 UTF-16 code units with no control or format character. An emoji such as 🙂 counts 2.
 - `canary: true` makes a decoy: a tool that no real code serves. An agent that calls it trips the grant, and gets the answer of a tool that is not listed. Only `true` is a value; leave the key out for a real tool. The answer of a decoy takes one use check longer than the answer of a name that is not listed. With `onTrip: "report"`, an agent can tell them apart by time.
 - The guard sends the `params.arguments` of the call as `details` when their canonical JSON (RFC 8785) has at most 8192 UTF-8 bytes. Larger arguments go with no `details`, and the use goes on: its receipt then has no `detailsHash`. A call with no `arguments` sends no `details`.
-- Taint, receipts, and canary need core 0.6. Core 0.5.0 reads `token`, `tool`, `effect`, and `units` only and ignores each other field: it marks no grant, writes no receipt, and trips no grant. The guard still never runs a tool with `canary: true` with such a core.
+- Taint, receipts, and canary need core 0.6. Core 0.5.0 reads `token`, `tool`, `effect`, and `units` only and ignores each other field: it marks no grant, writes no receipt, and trips no grant. The guard still never runs a tool with `canary: true` for an agent token with such a core. The guard sends `units` 0 for a decoy, so a decoy call spends no unit there either.
 - A wrong name or entry of `tools` throws at construction, with the name of the entry in the message. So does `tools` with a `Verifier` that has no `agentUse`, or with core's `auth` while `agents` is off.
-- A token of no grant reads no body and asks no use check.
+- A token of no grant reads no body and asks no use check. So for such a token the guard runs the handler of a decoy name. Make the handler of a decoy do nothing.
 
 [Give an agent a narrow grant](/docs/guides/agent-grants/) tells which resource has which check.
 

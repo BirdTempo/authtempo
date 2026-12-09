@@ -90,7 +90,10 @@ export interface AgentGrantNode {
   taintedAt: Date | null;
   /** The tool of the use that set the taint, `"canary"` for a trip, or the parent's value for a child. Null: clean. */
   taintedBy: string | null;
-  /** The count of receipts of the grant: its last receipt number (`seq`). */
+  /**
+   * The last receipt number of the grant (`seq`), not the count of rows that the receipt read
+   * answers: the sweep deletes receipts older than `retainDays`, and their numbers stay taken.
+   */
   receipts: number;
   children: AgentGrantNode[];
 }

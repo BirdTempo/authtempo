@@ -175,7 +175,8 @@ export type OrganizationTokenSummaryJSON = Omit<
  * One agent grant of the tree view (plan 14a Task 11), as JSON holds it:
  * each date is an ISO string. `clientId` is the client that holds the grant.
  * `taintedAt` is null for a clean grant, `taintedBy` names what set the
- * taint, and `receipts` is the count of receipts of the grant (plan 14b).
+ * taint, and `receipts` is the last receipt number of the grant (`seq`, plan
+ * 14b), not the count of rows that the receipt read answers.
  */
 export type AgentGrantNodeJSON = Omit<
   AgentGrantNode,

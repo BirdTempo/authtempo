@@ -222,6 +222,26 @@ describe("Verifier.checkReceiptHead (plan 14b Task 10)", () => {
       ).toEqual({ ok: false, reason: "gap" });
   });
 
+  it("rows before gap (final review 1, finding 1): a row removed from a signed page answers rows; a page that core signed with a hole answers gap", async () => {
+    const key = await ownKey();
+    const v = verifierOf(key);
+    // The head covers rows 1 to 5; the page in transit lost row 3.
+    const rows = page(1, 5);
+    const head = await headOf(key, rows);
+    const removed = rows.filter((r) => r.seq !== 3);
+    expect(await v.checkReceiptHead({ head, receipts: removed })).toEqual({
+      ok: false,
+      reason: "rows",
+    });
+    // Core signs a page as it reads it: a number with no row (a failed insert on D1) is a hole in
+    // the rows that the head covers. The rows hold, so the answer is gap: authentic, not whole.
+    const holed = [receipt(G, 4), receipt(G, 6)];
+    expect(await v.checkReceiptHead({ head: await headOf(key, holed), receipts: holed })).toEqual({
+      ok: false,
+      reason: "gap",
+    });
+  });
+
   it("other grant: a row of grant H under a head of G answers claims", async () => {
     const key = await ownKey();
     const rows = page(1, 5).map((r) => (r.seq === 3 ? { ...r, grantId: H } : r));
