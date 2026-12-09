@@ -586,8 +586,10 @@ export async function sweepAgentGrants(
 /**
  * The most receipts of one run of `sweepAgentReceipts` (plan 14b Task 9). A full page sets
  * `agentReceiptsLeft`. 1000 ids of `ar_` and 26 characters are about 32 000 bytes of JSON: one
- * list of `listChunks` (at most `LIST_MAX`, 2000 values, and 90 000 bytes). Task 12 measures
- * the page on D1 and can change it.
+ * list of `listChunks` (at most `LIST_MAX`, 2000 values, and 90 000 bytes). Measured on D1
+ * 2026-12-09 by Task 12 (head 16cd88421, Apple M5 Max, 18 cores, load 8.30): the read of 1000 of
+ * the widest receipts (a tool of 128 characters, a summary of 200, 5 actors of 80) reads 1000
+ * rows and gives 1 270 001 bytes of JSON; the step sends 2 queries. So 1000 stays.
  */
 export const AGENT_RECEIPT_SWEEP_MAX = 1000;
 
@@ -650,8 +652,11 @@ export async function sweepAgentReceipts(
  *   only, so the calls stay `GONE_USER_CALLS`.
  * - The page is 1000 rows read and their result. Measured on the D1 binding 2026-11-29: 1000
  *   rows with a purpose of 200 characters, an agent name of 80, and user ids of 64 are 792 001
- *   bytes of JSON and 1000 rows read (adapter-d1 agent-sweep-budget.test.ts). No D1 limit of
- *   the result size was found in the repo records; the limit of one row is 2 MB. `LIST_MAX`
+ *   bytes of JSON and 1000 rows read (adapter-d1 agent-sweep-budget.test.ts). Measured again
+ *   2026-12-09 at schema version 21 (plan 14b Task 12, load 17.42): 836 001 bytes for clean
+ *   rows, and 971 001 bytes for tainted rows with a mark (`taintedBy`) of 128 characters. The
+ *   D1 limits page (read 2026-12-09) names no limit of the result size; the limit of one row is
+ *   2 MB. `LIST_MAX`
  *   would allow 2000 rows, but each run reads the whole page also when no user is gone, so
  *   1000 keeps the rows read of one run at 1000.
  */
@@ -746,7 +751,9 @@ export function sweepGoneUserGrants(
  * user ids, and a run reads 1000 rows also when no user is gone. The receipt delete binds one
  * list of at most 1000 receipt ids: `ar_` and 26 characters each, about 32 000 bytes, so one
  * list of `listChunks` (2000 values and 90 000 bytes at most). So one run deletes at most 1000
- * receipts. Task 12 measures the page on D1 and can change it.
+ * receipts. Measured on D1 2026-12-09 by Task 12 (head 16cd88421, Apple M5 Max, 18 cores, load
+ * 8.30): the page of 1000 of the widest receipts reads 1000 rows and gives 1 270 001 bytes of
+ * JSON; the step sends 6 queries, and the worst sweep 37. So 1000 stays.
  */
 export const GONE_RECEIPT_PAGE = 1000;
 

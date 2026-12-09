@@ -23,7 +23,18 @@ import { RECEIPT_TRIES } from "./agent-budget.js";
  * changed no grant row (`tripGrant`). Past the cap, the call writes no
  * receipt and takes no number; the event still counts it. Without it, a flood
  * of denied or decoy calls of one hijacked agent writes one row for each
- * call. A start value: Task 12 measures it on D1 and sets the number.
+ * call.
+ *
+ * The number, set by Task 12 of plan 14b from the D1 counts of 2026-12-09
+ * (head 16cd88421, Apple M5 Max, 18 cores, load 9.58,
+ * adapter-d1/test/agent-receipts-budget.test.ts): 60 stays. A deny with its
+ * receipt sends 12 queries at the use route, 4 more than a deny with none (the
+ * limiter call, and the number and the insert in one transaction); past the
+ * cap it sends 9. One resource server can send 600 uses in a minute
+ * (`AGENT_USE_PER_CLIENT`). So the cap keeps the receipt rows of one grant at
+ * 60 a minute, 3600 an hour, a tenth of that flood, and the denies past it cost
+ * 1 query each. A lower cap loses the evidence of a real burst of denies
+ * sooner; a higher cap grows the rows of one hijacked agent with no gain.
  */
 export const AGENT_DENY_RECEIPTS = { seconds: 60, max: 60 };
 

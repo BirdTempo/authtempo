@@ -70,9 +70,19 @@ export const BUDGET_TRIES = 18;
  * spend with a receipt (`spendUnits` with a step), an append of the receipt
  * of a deny or a trip (`appendReceipt`), and the number of a trip receipt
  * (`tripGrant`). A spend that writes no receipt keeps `BUDGET_TRIES`, so its
- * path does not change. This is a start value: Task 12 of plan 14b measures
- * the D1 worst rows and sets it. A value under 8 needs a ruling (T15-R2 of
- * plan 14a).
+ * path does not change. A value under 8 needs a ruling (T15-R2 of plan 14a).
+ *
+ * Measured on D1 (Miniflare) 2026-12-09 by Task 12 of plan 14b, head
+ * 16cd88421, Apple M5 Max, 18 cores, one-minute load 4.73 to 9.58
+ * (adapter-d1/test/agent-receipts-budget.test.ts): a recorded write that wins
+ * at the 11th try sends 46 queries and 1 fetch, 47 subrequests, as derived. So
+ * 11 stays. One limit: a trip receipt comes after the action and the
+ * transaction of the trip, so its 11 tries do not fit 49 in each worst case.
+ * The decoy tool on a child, each try lost but the last, sends 51 subrequests
+ * with the notice; a canary at introspection, at the use route, or at the token
+ * endpoint by a `private_key_jwt` client sends 52, and its last insert is
+ * subrequest 50. That view counts each statement of a batch; D1 counts one
+ * `db.batch()` as one query.
  *
  * The derivation counts as the comment of `BUDGET_TRIES` does. The D1
  * subrequests of the worst use route call outside the tries: the 13 of plan
@@ -123,7 +133,13 @@ export const RECEIPT_TRIES = 11;
  * So the worst use of this bound is a read deny at 47 port calls and 49
  * subrequests; the worst recorded use is 46 port calls.
  *
- * A start value: Task 12 of plan 14b measures the D1 worst rows and sets it.
+ * Measured on D1 2026-12-09 by Task 12 of plan 14b (head 16cd88421, Apple M5
+ * Max, 18 cores, one-minute load 4.73 to 9.58,
+ * adapter-d1/test/agent-receipts-budget.test.ts): 47, 48, 49, 47, and 49
+ * subrequests for the recorded write that allows, the recorded write that
+ * denies with a receipt, the read deny with a receipt, and the two denies
+ * with no try left. Each is the derived count, so 34 stays.
+ *
  * Before this bound, a read that lost 18 tries and then denied sent 52 to 82
  * queries, and a second full set after a recorded spend sent up to 80: above
  * the 50 of one Workers Free invocation, where a failed undo can leave a
