@@ -83,7 +83,10 @@ describe("GET /openapi.json (plan 11g)", () => {
         ...new Set(coreRoutes(resolveConfig(input)).map((r) => routeKeyOf(r.method, r.path))),
       ].sort();
       expect(keysOf(doc).sort()).toEqual(mounted);
-      const fromOptions = openApiDocument(openApiOptionsFrom(resolveConfig(input))) as Doc;
+      // The document as plain JSON data, the form that the route serves.
+      const fromOptions = JSON.parse(
+        JSON.stringify(openApiDocument(openApiOptionsFrom(resolveConfig(input)))),
+      ) as Doc;
       expect(keysOf(fromOptions).sort()).toEqual(mounted);
       for (const key of ["GET /oauth/grants/receipts", "POST /oauth/grants/clear-taint"]) {
         expect({ key, listed: keysOf(doc).includes(key) }).toEqual({ key, listed });
