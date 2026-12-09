@@ -296,6 +296,9 @@ async function clientWorld(opts: { consent: boolean; life: number; registered?: 
       unitsLeft: null,
       perMinute: null,
       children: parent === null ? 1 : 0,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
       createdAt: NOW,
       updatedAt: NOW,
     });

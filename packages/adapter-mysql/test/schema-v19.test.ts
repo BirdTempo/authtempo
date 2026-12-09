@@ -114,7 +114,10 @@ for (const server of MYSQL_SERVERS) {
       expect(M0007?.statements.at(-1)).toBe(
         "UPDATE `ta_meta` SET `value` = '19' WHERE `key` = 'schema_version'",
       );
-      expect(await columnsOf(db.pool, "ta_agent_grant")).toEqual(AGENT_GRANT_COLUMNS);
+      // Plan 14b adds seq, tainted_at, and tainted_by after children.
+      expect((await columnsOf(db.pool, "ta_agent_grant")).slice(0, -3)).toEqual(
+        AGENT_GRANT_COLUMNS,
+      );
       expect((await columnsOf(db.pool, "ta_oauth_token")).slice(-1)).toEqual([
         col("grant_id", "varchar(64)", true, "ascii"),
       ]);
@@ -162,10 +165,14 @@ for (const server of MYSQL_SERVERS) {
       await d.pool.query(CONSENT_OF_VERSION_18);
       const before = await rowVersionsOf(d.pool, "ta_oauth_token");
       const consentBefore = await rowVersionsOf(d.pool, "ta_oauth_consent");
-      // The runner applies 0007 and the later files (0008 since plan 16a). 0008 changes
-      // ta_session only.
-      expect(await applyMysqlMigrations(d.pool)).toEqual(["0007_schema_v19", "0008_schema_v20"]);
-      expect(await versionOf(d.pool)).toBe("20");
+      // The runner applies 0007 and the later files (0008 since plan 16a, 0009 since plan 14b).
+      // 0008 changes ta_session only. 0009 adds columns to ta_agent_grant, which is empty here.
+      expect(await applyMysqlMigrations(d.pool)).toEqual([
+        "0007_schema_v19",
+        "0008_schema_v20",
+        "0009_schema_v21",
+      ]);
+      expect(await versionOf(d.pool)).toBe("21");
       // The column add of 0007 is INSTANT, so ta_oauth_token gets one row version more. A
       // rebuild sets the count to 0. The key step after it keeps the count.
       expect(await rowVersionsOf(d.pool, "ta_oauth_token")).toBe(before + 1);

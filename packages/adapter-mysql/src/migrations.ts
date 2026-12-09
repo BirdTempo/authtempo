@@ -7,6 +7,7 @@ import * as m0005 from "./migrations/0005_schema_v17.js";
 import * as m0006 from "./migrations/0006_schema_v18.js";
 import * as m0007 from "./migrations/0007_schema_v19.js";
 import * as m0008 from "./migrations/0008_schema_v20.js";
+import * as m0009 from "./migrations/0009_schema_v21.js";
 
 export interface MysqlMigration {
   name: string;
@@ -23,6 +24,7 @@ export const MYSQL_MIGRATIONS: readonly MysqlMigration[] = [
   { name: m0006.name, statements: m0006.statements },
   { name: m0007.name, statements: m0007.statements },
   { name: m0008.name, statements: m0008.statements },
+  { name: m0009.name, statements: m0009.statements },
 ];
 
 /** The runner's own table: one row per statement that ran, by migration name and step. */

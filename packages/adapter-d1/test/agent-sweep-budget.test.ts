@@ -98,6 +98,9 @@ async function seedTree(id: string) {
     unitsTotal: null,
     unitsLeft: null,
     perMinute: null,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: new Date(expiresAt.getTime() - DAY),
     updatedAt: new Date(expiresAt.getTime() - DAY),
   };
@@ -161,8 +164,10 @@ const MEASURED_GONE: [number, number, number, boolean][] = [
 /**
  * The JSON bytes of a page of 1000 rows with the longest texts, and the rows that D1 read.
  * Measured 2026-11-29 on the binding: 792 001 bytes and 1000 rows read.
+ * Measured again 2026-12-09 at schema version 21 (plan 14b Task 2): 836 001 bytes. Each row
+ * has 44 bytes more: seq 0, tainted_at null, and tainted_by null. The rows are clean.
  */
-const MEASURED_PAGE = [792_001, 1000];
+const MEASURED_PAGE = [836_001, 1000];
 
 /**
  * A live grant row of the user `userId`, whose user row an account delete took. With `long`, the
@@ -191,6 +196,9 @@ async function goneGrant(id: string, userId: string, long = false) {
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: NOW,
     updatedAt: NOW,
   });
@@ -312,6 +320,9 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
         unitsLeft: null,
         perMinute: null,
         children,
+        seq: 0,
+        taintedAt: null,
+        taintedBy: null,
         createdAt: NOW,
         updatedAt: NOW,
       });

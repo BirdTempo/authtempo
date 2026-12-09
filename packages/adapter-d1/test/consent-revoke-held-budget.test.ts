@@ -138,6 +138,9 @@ async function seed(held: number) {
       unitsLeft: null,
       perMinute: null,
       children,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
       createdAt: NOW,
       updatedAt: NOW,
     });
