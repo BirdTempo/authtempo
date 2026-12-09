@@ -326,4 +326,25 @@ describe("give an agent a narrow part of a user grant", () => {
     expect((await readReceipts(auth, user.userId, rootId)).receipts).toHaveLength(1);
     expect(h.sent.length - mailsBefore).toBe(2);
   });
+
+  it("names the code of a failed call, and names the off switch only when the feature is off", async () => {
+    const h = harness();
+    const auth = createAgentsAuth(h);
+    const host = await createAgentHost(auth);
+    const user = await userToken(auth, h, host);
+    // An id of no grant: each call fails with its code, while each feature is on. The receipts
+    // read checks the form of the id first.
+    const none = "ag_none";
+    await expect(mintCanary(auth, none)).rejects.toThrow("no canary: not_found");
+    await expect(readReceipts(auth, user.userId, none)).rejects.toThrow(
+      "no receipts: invalid_body",
+    );
+    // The clear answers ok for each string id, so no answer tells which grants exist. An id that
+    // is not a string, as an app in plain JavaScript can pass, is the one failure.
+    await expect(clearAgentTaint(auth, user.userId, none)).resolves.toBeUndefined();
+    const missing = undefined as unknown as string;
+    await expect(clearAgentTaint(auth, user.userId, missing)).rejects.toThrow(
+      "no clear: invalid_body",
+    );
+  });
 });

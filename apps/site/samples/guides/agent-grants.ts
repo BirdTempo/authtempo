@@ -167,14 +167,14 @@ export function mcpRoute(auth: Auth) {
  */
 export async function mintCanary(auth: Auth, grantId: string): Promise<string> {
   const r = await auth.api.agents?.canaries?.create({ grantId, shape: "api-token" });
-  if (!r?.ok) throw new Error(`no canary: ${r?.error ?? "agents.canary is off"}`);
+  if (!r?.ok) throw new Error(`no canary: ${r?.code ?? "agents.canary is off"}`);
   return r.value.value;
 }
 
 /** One page of the receipts of one grant of the person. Pass `next` as `after` for the next page. */
 export async function readReceipts(auth: Auth, userId: string, grantId: string, after?: string) {
   const r = await auth.api.oauth?.receipts?.({ userId, grantId, after });
-  if (!r?.ok) throw new Error(`no receipts: ${r?.error ?? "agents.receipts is off"}`);
+  if (!r?.ok) throw new Error(`no receipts: ${r?.code ?? "agents.receipts is off"}`);
   return r.value;
 }
 
@@ -185,7 +185,7 @@ export async function readReceipts(auth: Auth, userId: string, grantId: string, 
  */
 export async function clearAgentTaint(auth: Auth, userId: string, grantId: string): Promise<void> {
   const r = await auth.api.oauth?.clearTaint?.({ userId, grantId });
-  if (!r?.ok) throw new Error(`no clear: ${r?.error ?? "agents.taint is off"}`);
+  if (!r?.ok) throw new Error(`no clear: ${r?.code ?? "agents.taint is off"}`);
 }
 
 /**
