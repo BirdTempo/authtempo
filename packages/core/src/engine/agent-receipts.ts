@@ -18,12 +18,13 @@ import { RECEIPT_TRIES } from "./agent-budget.js";
 
 /**
  * The window of the limiter family `agents-deny:grant`, keyed by the grant id
- * (rulings C20 and C28 of plan 14b). It bounds the receipts that no row change
- * bounds: a deny receipt (the use check, Task 5) and a tool trip whose action
- * changed no grant row (`tripGrant`). Past the cap, the call writes no
- * receipt and takes no number; the event still counts it. Without it, a flood
- * of denied or decoy calls of one hijacked agent writes one row for each
- * call.
+ * (rulings C20 and C48 of plan 14b). It bounds the deny receipts of the use
+ * check (Task 5) only. Past the cap, a deny writes no receipt and takes no
+ * number; the event still counts it. Without it, a flood of denied calls of
+ * one hijacked agent writes one row for each call. A tool trip whose action
+ * changed no grant row counts on its own family, `agents-trip:grant`, with
+ * `AGENT_TOOL_TRIPS` (engine/agent-trip.ts, ruling C48): so the denies of an
+ * agent cannot use up the cap of its decoy calls.
  *
  * The number, set by Task 12 of plan 14b from the D1 counts of 2026-12-09
  * (head 16cd88421, Apple M5 Max, 18 cores, load 9.58, and again at head

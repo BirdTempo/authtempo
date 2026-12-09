@@ -2,7 +2,7 @@ import { env } from "cloudflare:test";
 import { createAuth } from "@authtempo/core";
 import { TABLES } from "@authtempo/core/sql";
 import { beforeEach, describe, expect, it } from "vitest";
-import { createD1Adapter } from "../src/index.js";
+import { createD1Adapter, createD1Limiter } from "../src/index.js";
 import {
   clientOf as productClient,
   engineOn as productEngine,
@@ -28,7 +28,8 @@ import { countingD1 } from "./d1-counter.js";
 // Ruling C47 (lane FB of the final fix wave, measured 2026-12-09): the step of the gone users
 // deletes the canaries before its transaction, still 7 at the most. The step of the gone receipts
 // sends 6 for its first page and 4 for each later page, while the later pages fit under 50 less
-// the 6 calls of the old grants and the old receipts. The worst sweep sends 49.
+// the 6 calls of the old grants and the old receipts. The bound of a sweep is its call budget,
+// 50: MEASURED_WORST sends 49, and MEASURED_BOUND, with one more statement before the walk, 50.
 
 const BASE = "https://api.example.com";
 const DAY = 86_400_000;
@@ -37,14 +38,15 @@ const NOW = new Date("2026-11-27T00:00:00.000Z");
 /** A view of `db` that counts each statement and keeps its SQL. Query 51 throws. */
 const counting = (db: D1Database) => countingD1(db, 50);
 
-function engine(db: D1Database, agents: boolean) {
+/** `owned`: the D1 limiter of the product on the same view, so its sweep sends one statement. */
+function engine(db: D1Database, agents: boolean, owned = false) {
   return createAuth({
     baseURL: BASE,
     secret: "0123456789abcdef0123456789abcdef",
     trustedOrigins: [],
     storage: createD1Adapter(db),
     clock: { now: () => NOW },
-    limiter: { allow: async () => true },
+    limiter: owned ? createD1Limiter(db) : { allow: async () => true },
     mail: { send: async () => {} },
     oauth: { resources: [`${BASE}/mcp`], scopes: { read: "Read" }, registration: { cimd: false } },
     ...(agents ? {} : { agents: false }),
@@ -59,9 +61,9 @@ function engine(db: D1Database, agents: boolean) {
  * the next step that ran, or to the end. A gone-user step starts with its cursor read, the
  * statement before its page read.
  */
-async function sweep(agents: boolean, callBudget = 50) {
+async function sweep(agents: boolean, callBudget = 50, owned = false) {
   const { db, count } = countingD1(env.DB, callBudget);
-  const swept = await engine(db, agents).api.sweepExpired({ callBudget });
+  const swept = await engine(db, agents, owned).api.sweepExpired({ callBudget });
   const at = (re: RegExp, back = 0) => {
     const i = count.sql.findIndex((s) => re.test(s));
     return i < 0 ? -1 : i - back;
@@ -310,7 +312,9 @@ const MEASURED_OLD_RECEIPTS: [number, number, number, boolean][] = [
 // binding, head 7fc445c22 with the files of the lane, Apple M5 Max, 18 cores, one-minute load
 // 18.33. Each first run had its pin at 0 and failed. The walk of the gone receipts reads more
 // pages while one more page (`GONE_RECEIPT_MORE_CALLS`, 4) and the cursor write fit under 50
-// less the 6 most calls of the old grants and the old receipts: 44.
+// less the 6 most calls of the old grants and the old receipts: 44. This scene sends 49, and it
+// is not the bound: a walk that starts one statement later ends at 44 too, and that sweep sends
+// 50 (MEASURED_BOUND, final re-review M3).
 const MEASURED_WORST = 49;
 
 /**
@@ -322,6 +326,17 @@ const MEASURED_WORST = 49;
  */
 const MEASURED_WORST_STEPS = [7, 18, 4, 2];
 const MEASURED_WORST_GONE_RECEIPTS = 4000;
+
+/**
+ * The bound of the sweep (final re-review M3; lane FZ, measured 2026-12-09 19:48 CST on the
+ * binding, head 226f78ad3 with the files of the lane, Apple M5 Max, 18 cores, one-minute load
+ * 5.67; the first run had the pin at 0 and failed). The walk ends at S + 2 + 4K, where S is the
+ * count at its start and K its pages, and `more` keeps that end at or under 44. The end is 44
+ * when S is 26, 30, 34, and so on. The seed of MEASURED_WORST with the owned D1 limiter: its
+ * sweep is one statement, so S is 18 + 1 + 7 = 26, and K is still 4. So 26 + 18 = 44, then 4 and
+ * 2: 50. Each later step checks its own room against the budget, so no scene sends 51.
+ */
+const MEASURED_BOUND = 50;
 
 /**
  * The step of the gone users for one gone user with 100 grants and 10 canaries each (ruling C47
@@ -704,11 +719,13 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(await rows("ta_agent_receipt")).toBe(0);
   });
 
-  it("the worst agent sweep: each of the four agent steps with a full page stays inside 50 queries", async () => {
-    // A full page of gone users with a refresh row, a canary, and a receipt each; a full page
-    // of the receipts of gone users whose grants went first; old grants with refresh rows; and
-    // a full page of old receipts of a user who stands. That user id sorts after the others, so
-    // the page of the gone receipts holds gone users only.
+  /**
+   * The seed of the worst sweep: a full page of gone users with a refresh row, a canary, and a
+   * receipt each; more pages of the receipts of gone users whose grants went first than one sweep
+   * walks; old grants with refresh rows; and a full page of old receipts of a user who stands.
+   * That user id sorts after the others, so each page of the gone receipts holds gone users only.
+   */
+  async function seedWorst() {
     await seedUser("uz");
     const store = createD1Adapter(env.DB);
     const gone = (i: number) => `ug${String(i).padStart(4, "0")}`.padEnd(64, "x");
@@ -737,7 +754,10 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       "agentReceipt",
       Array.from({ length: 1001 }, (_, i) => receiptRow(`ar_o${i}`, "uz", old, i + 1)),
     );
-    const s = await sweep(true);
+  }
+
+  /** The agent steps and the counts of one sweep of the seed of `seedWorst`. */
+  function expectWorst(s: Awaited<ReturnType<typeof sweep>>) {
     expect([s.gone.length, s.goneReceipts.length, s.step.length, s.receipts.length]).toEqual(
       MEASURED_WORST_STEPS,
     );
@@ -751,8 +771,25 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       agentReceipts: 1000,
       agentReceiptsLeft: true,
     });
+  }
+
+  it("the worst agent sweep: each of the four agent steps with a full page stays inside 50 queries", async () => {
+    await seedWorst();
+    const s = await sweep(true);
+    expectWorst(s);
     // At or under 50: the view refuses query 51, as D1 Free does.
     expect(s.queries).toBe(MEASURED_WORST);
+  });
+
+  it("the bound of the sweep (final re-review M3): one more statement before the walk makes the worst sweep send 50, the call budget", async () => {
+    await seedWorst();
+    // The owned D1 limiter: its sweep is one statement before the agent steps, so the walk starts
+    // at 26, not 25, and ends at 44. The pages and the counts do not change.
+    const s = await sweep(true, 50, true);
+    expectWorst(s);
+    expect(s.swept.limits).toBe(0);
+    // The view refuses query 51, as D1 Free does: 50 is the budget, and no scene sends more.
+    expect(s.queries).toBe(MEASURED_BOUND);
   });
 
   it("C47 (c): one gone user with 100 grants and 10 canaries each: the canary delete comes before the transaction, and the step stays in its calls", async () => {

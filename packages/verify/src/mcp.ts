@@ -74,8 +74,9 @@ export type McpSource = Verifier | McpCoreSource;
  *
  * Plan 14b adds three fields. They need core 0.6: core 0.5.0 ignores them,
  * so it sets no taint, writes no receipt, and trips no decoy. The guard
- * sends `units` 0 for a decoy, so a decoy call spends nothing on 0.5.0
- * either.
+ * sends `units` 0 for a decoy, so a decoy call spends no unit on 0.5.0
+ * either. It still counts one use on the `perMinute` cap of the grant: that
+ * cap counts uses, not units (ruling R16 of plan 14a).
  */
 export interface McpTool {
   effect: "read" | "write";
@@ -288,7 +289,8 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
     tools.set(name, {
       effect,
       // A decoy sends 0 (final review 1, finding 4): core 0.6 spends nothing for a decoy, and
-      // core 0.5.0 reads no canary, so with 1 each decoy call spent a unit and a perMinute count.
+      // core 0.5.0 reads no canary, so with 1 each decoy call spent a unit. With 0 it spends no
+      // unit, but on 0.5.0 it still counts one use on `perMinute` (ruling R16: uses, not units).
       units: canary === true ? 0 : (units ?? 1),
       ...(source === undefined ? {} : { source }),
       ...(summary === undefined ? {} : { summary }),
