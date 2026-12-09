@@ -271,11 +271,7 @@ describe("canonical JSON (RFC 8785) and the receipt head claims (plan 14b Task 1
     for (let i = 0; i < 18; i++) value = [value, value];
     const full = canonicalJson(value);
     expect(canonicalBytes(full ?? "")).toBeGreaterThan(1_000_000);
-    // A deeper value would cost a lot more with no budget.
-    for (let i = 0; i < 4; i++) value = [value, value];
-    const start = performance.now();
     expect(canonicalJson(value, 8192)).toBeNull();
-    expect(performance.now() - start).toBeLessThan(100);
     // The walk reads about 8192 / 12 leaves, and not the million of the full walk.
     let reads = 0;
     let counted: unknown = {
@@ -289,21 +285,41 @@ describe("canonical JSON (RFC 8785) and the receipt head claims (plan 14b Task 1
     expect(reads).toBeLessThan(1000);
   });
 
-  it("cycle: a self-cycle object with 100,000 keys gives null fast", () => {
+  it("cycle: a self-cycle object with 100,000 keys reads each key one time", () => {
+    // "self" sorts last, so the walk reads the 100,000 keys, then meets the cycle.
+    // A walk that has the depth limit only reads them 64 times.
+    let reads = 0;
     const cycle: Record<string, unknown> = {};
-    for (let i = 0; i < 100_000; i++) cycle[`k${i}`] = i;
+    for (let i = 0; i < 100_000; i++) {
+      Object.defineProperty(cycle, `k${i}`, {
+        enumerable: true,
+        get: () => {
+          reads++;
+          return i;
+        },
+      });
+    }
     cycle.self = cycle;
-    const start = performance.now();
     expect(canonicalJson(cycle)).toBeNull();
-    expect(performance.now() - start).toBeLessThan(200);
+    expect(reads).toBe(100_000);
   });
 
-  it("cycle: a cycle through a shared sub-object gives null, not a throw", () => {
-    const shared: unknown[] = [];
+  it("cycle: a cycle through a shared sub-object ends at its first repeat", () => {
+    // Key "a" counts each visit of `shared`; key "b" is the way back to the root.
+    // The first repeat of the root ends the walk, so `shared` is read one time.
+    // The depth limit alone reads it two times.
+    let reads = 0;
+    const shared: Record<string, unknown> = {
+      get a() {
+        reads++;
+        return 1;
+      },
+    };
     let value: unknown = shared;
     for (let i = 0; i < 30; i++) value = [value, value];
-    shared.push(value);
+    shared.b = value;
     expect(canonicalJson(value)).toBeNull();
+    expect(reads).toBe(1);
   });
 
   it("cycle: a value that uses one sub-object two times has a text", () => {
