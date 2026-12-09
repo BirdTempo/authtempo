@@ -150,6 +150,29 @@ async function sweptReceipts(w: W, userId: string, n: number): Promise<void> {
   await w.storage.createMany("agentReceipt", rows);
 }
 
+/**
+ * A canary of `userId` whose grant row is gone, as the mint writes it. `dropOwn` of a failed
+ * delegation, or a mint that races a client delete, leaves such a row (ruling C40).
+ */
+async function orphanCanary(w: W, userId: string): Promise<void> {
+  const now = w.clock.now();
+  await w.storage.create("agentCanary", {
+    id: `ac_${userId}`,
+    grantId: agentGrantId(now),
+    userId,
+    valueHash: `${userId}`.padEnd(64, "0"),
+    shape: "api-token",
+    trippedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+/** The user ids of the canaries that stay, one entry for each row, sorted. */
+async function canaryUsers(w: W): Promise<string[]> {
+  return (await w.storage.findMany("agentCanary", [])).map((r) => r.userId).sort();
+}
+
 /** The user ids of the receipts that stay, one entry for each row, sorted. */
 async function receiptUsers(w: W): Promise<string[]> {
   return (await w.storage.findMany("agentReceipt", [])).map((r) => r.userId).sort();
@@ -231,16 +254,95 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     expect(await receiptUsers(w)).toEqual(Array(5).fill("u_live"));
   });
 
-  it("live and gone users mixed: only the receipts of the gone users go", async () => {
+  it("live and gone users mixed: only the receipts and the canaries of the gone users go; a live user loses nothing", async () => {
     const w = world();
     for (const id of ["u_a", "u_c", "u_e"]) await user(w, id);
-    for (const id of ["u_a", "u_b", "u_c", "u_d", "u_e"]) await sweptReceipts(w, id, 3);
+    for (const id of ["u_a", "u_b", "u_c", "u_d", "u_e"]) {
+      await sweptReceipts(w, id, 3);
+      await orphanCanary(w, id);
+    }
     expect(await sweepExpired(w.config)).toMatchObject({
       goneUserReceipts: 6,
       goneUserReceiptsLeft: false,
     });
     expect(new Set(await receiptUsers(w))).toEqual(new Set(["u_a", "u_c", "u_e"]));
     expect(await receiptUsers(w)).toHaveLength(9);
+    expect(await canaryUsers(w)).toEqual(["u_a", "u_c", "u_e"]);
+  });
+
+  it("C40: an orphan canary of a gone user who still has receipts goes with the receipt step", async () => {
+    const w = world();
+    // The grant row went first, so the grant step cannot find this user.
+    await sweptReceipts(w, "u_gone", 2);
+    await orphanCanary(w, "u_gone");
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserGrants: 0,
+      goneUserReceipts: 2,
+    });
+    expect(await canaryUsers(w)).toEqual([]);
+    expect(await receiptUsers(w)).toEqual([]);
+  });
+
+  it("C40: a gone user with more receipts than one page loses one page in each sweep; the flag stays true until the last page", async () => {
+    const w = world();
+    await sweptReceipts(w, "u_gone", 2 * GONE_RECEIPT_PAGE + 500);
+    const runs: [number, boolean, number][] = [];
+    for (let i = 0; i < 3; i++) {
+      const r = await sweepExpired(w.config);
+      runs.push([r.goneUserReceipts, r.goneUserReceiptsLeft, (await receiptUsers(w)).length]);
+    }
+    expect(runs).toEqual([
+      [GONE_RECEIPT_PAGE, true, GONE_RECEIPT_PAGE + 500],
+      [GONE_RECEIPT_PAGE, true, 500],
+      [500, false, 0],
+    ]);
+  });
+
+  it("C40: a failed receipt delete does not stop the grant step of the next sweep", async () => {
+    const events: { name: string }[] = [];
+    const w = world({ observe: { sink: { write: (batch) => void events.push(...batch) } } });
+    const base = w.storage;
+    // Each delete of a receipt fails, also in a transaction, as D1 at a limit of the statement.
+    const failing: StorageAdapter = {
+      ...base,
+      delete: (model, where) =>
+        model === "agentReceipt"
+          ? Promise.reject(new Error("too many queries"))
+          : base.delete(model, where),
+      transaction: (work) =>
+        base.transaction((tx) =>
+          work({
+            ...tx,
+            delete: (model, where) =>
+              model === "agentReceipt"
+                ? Promise.reject(new Error("too many queries"))
+                : tx.delete(model, where),
+          }),
+        ),
+    };
+    const goneWithReceipts = async (userId: string) => {
+      const g = await w.storage.create("agentGrant", rootRow(w, userId));
+      await w.storage.createMany("agentReceipt", [receiptRow(w, userId, g.id, 1)]);
+    };
+    await goneWithReceipts("u_gone1");
+    expect(await sweepExpired({ ...w.config, storage: failing })).toMatchObject({
+      goneUserGrants: 1,
+      goneUserReceipts: 0,
+      goneUserReceiptsLeft: true,
+    });
+    await goneWithReceipts("u_gone2");
+    expect(await sweepExpired({ ...w.config, storage: failing })).toMatchObject({
+      goneUserGrants: 1,
+      goneUserReceipts: 0,
+      goneUserReceiptsLeft: true,
+    });
+    expect(await w.storage.findMany("agentGrant", [])).toEqual([]);
+    await w.config.observe.flush();
+    expect(events.filter((e) => e.name === "sweep.gone_user_grants_stopped")).toEqual([]);
+    expect(events.filter((e) => e.name === "sweep.gone_user_receipts_stopped")).toHaveLength(2);
+    // With the store well again, the receipts go.
+    expect((await sweepExpired(w.config)).goneUserReceipts).toBe(2);
+    expect(await receiptUsers(w)).toEqual([]);
   });
 
   for (const [name, extra] of [
@@ -259,7 +361,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       expect(await receiptUsers(w)).toEqual(["u_live", "u_live"]);
     });
 
-  it("receipt cursor: 1001 rows, the gone user A owns rows 990 to 1001; the first sweep reads 1000 rows, the second starts after A and ends the round", async () => {
+  it("receipt cursor: 1001 rows, the gone user A owns rows 990 to 1001; the first sweep reads 1000 rows, the second deletes A's last row and ends the round", async () => {
     const w = world();
     await user(w, "u_a");
     // Rows 1 to 989 of the live user u_a, then rows 990 to 1001 of A (u_z), in [userId, id] order.
@@ -282,18 +384,20 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       return out;
     };
     expect(await sweepExpired(w.config)).toMatchObject({
-      goneUserReceipts: 12,
+      goneUserReceipts: 11,
       goneUserReceiptsLeft: true,
     });
     expect(await pageReads()).toEqual([{ after: "", rows: GONE_RECEIPT_PAGE }]);
-    // One delete by userId takes each row of A, also row 1001 past the page (ruling C15).
-    expect(await receiptUsers(w)).toEqual(Array(989).fill("u_a"));
-    expect((await cursors(w))[GONE_RECEIPT_CURSOR]).toBe("u_z");
+    // The delete takes the 11 rows of A in the page (ruling C40). A, the last user of a full
+    // page, can own rows past it, so the cursor stops before A: at u_a.
+    expect(await receiptUsers(w)).toEqual([...Array(989).fill("u_a"), "u_z"]);
+    expect((await cursors(w))[GONE_RECEIPT_CURSOR]).toBe("u_a");
+    // The second sweep starts after u_a, so it reads A's row 1001 and deletes it.
     expect(await sweepExpired(w.config)).toMatchObject({
-      goneUserReceipts: 0,
+      goneUserReceipts: 1,
       goneUserReceiptsLeft: false,
     });
-    expect(await pageReads()).toEqual([{ after: "u_z", rows: 0 }]);
+    expect(await pageReads()).toEqual([{ after: "u_a", rows: 1 }]);
     reads.mockRestore();
     expect(await receiptUsers(w)).toEqual(Array(989).fill("u_a"));
     expect((await cursors(w))[GONE_RECEIPT_CURSOR]).toBe("");
@@ -336,17 +440,21 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
   it(`the calls: a full page of gone users with no cursor row yet sends ${GONE_RECEIPT_CALLS}, an idle step 2`, async () => {
     const w = world();
     for (let i = 0; i <= GONE_RECEIPT_PAGE; i++) await sweptReceipts(w, `u${pad(i)}`, 1);
-    expect(GONE_RECEIPT_CALLS).toBe(5);
+    // Ruling C40: 6, was 5; the step deletes the canaries of the gone users too.
+    expect(GONE_RECEIPT_CALLS).toBe(6);
     expect(await stepCalls(w)).toEqual({
       r: { deleted: GONE_RECEIPT_PAGE, full: true },
       calls: [
         "findOne:verification",
         "findMany:agentReceipt",
         "findMany:user",
+        "delete:agentCanary",
         "delete:agentReceipt",
         "create:verification",
       ],
     });
+    // The last user of the full page is gone, so the cursor stops at the user before it.
+    expect((await cursors(w))[GONE_RECEIPT_CURSOR]).toBe(`u${pad(GONE_RECEIPT_PAGE - 2)}`);
     // The last row, then the end: the cursor goes back to the start.
     expect(await stepCalls(w)).toEqual({
       r: { deleted: 1, full: false },
@@ -354,6 +462,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
         "findOne:verification",
         "findMany:agentReceipt",
         "findMany:user",
+        "delete:agentCanary",
         "delete:agentReceipt",
         "update:verification",
       ],

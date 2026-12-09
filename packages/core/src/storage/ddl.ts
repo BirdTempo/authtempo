@@ -89,7 +89,7 @@ export const MYSQL_STRINGS: Readonly<Record<string, MysqlString>> = {
   "verification.id": ascii(64, ROW_ID),
   "verification.purpose": ascii(
     32,
-    "the VerificationPurpose union (schema.ts); its longest member has 19 characters (password-verify-otp, plan 12i)",
+    "the VerificationPurpose union (schema.ts); its longest member has 25 characters (agent-receipt-user-cursor, plan 14b)",
   ),
   "verification.identifier": {
     length: 2048,

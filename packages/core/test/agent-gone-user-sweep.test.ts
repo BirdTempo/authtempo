@@ -375,18 +375,21 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     };
   }
 
-  it("gone user (C2, C14): the grants, the refresh rows, the canary, and the receipts of a deleted user go; the rows of a live user stay", async () => {
+  it("gone user (C2, C14, C40): the grants, the refresh rows, the canary, and the receipts of a deleted user go in one sweep; the rows of a live user stay", async () => {
     const w = world();
     await user(w, "u_live");
     await agentRows(w, "u_gone");
     await agentRows(w, "u_live");
     const opened = vi.spyOn(w.storage, "transaction");
+    // The grant step takes the grants, the refresh rows, and the canary; the receipt step of
+    // the same sweep takes the 5 receipts (ruling C40).
     expect(await sweepExpired(w.config)).toMatchObject({
       goneUserGrants: 2,
       goneUserGrantsLeft: false,
-      goneUserReceipts: 0,
+      goneUserReceipts: 5,
+      goneUserReceiptsLeft: false,
     });
-    // One transaction of the sweep: the deletes of the gone user.
+    // One transaction of the sweep: the deletes of the grant step. The receipt step opens none.
     expect(opened).toHaveBeenCalledTimes(1);
     opened.mockRestore();
     expect(await agentRowsOf(w)).toEqual({
@@ -410,7 +413,21 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     });
   });
 
-  it("gone user: one transaction; a stop at the receipt delete keeps each row of the user", async () => {
+  it("C40: the grant step deletes no receipt; the receipts of the gone user wait for the receipt step", async () => {
+    const w = world();
+    await agentRows(w, "u_gone");
+    expect(
+      await sweepGoneUserGrants(w.config, w.storage, w.clock.now(), meterOf(w.storage, 0)),
+    ).toEqual({ deleted: 2, full: false });
+    expect(await agentRowsOf(w)).toEqual({
+      grants: [],
+      refresh: [],
+      canaries: [],
+      receipts: Array(5).fill("u_gone"),
+    });
+  });
+
+  it("gone user: one transaction; a stop at the canary delete keeps each row of the user", async () => {
     const w = world();
     await agentRows(w, "u_gone");
     const base = w.storage;
@@ -421,7 +438,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
           work({
             ...tx,
             delete: (model, where) =>
-              model === "agentReceipt"
+              model === "agentCanary"
                 ? Promise.reject(new Error("too many queries"))
                 : tx.delete(model, where),
           }),
@@ -438,7 +455,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     });
   });
 
-  it("the lock order of the transaction (P-R10): oauthToken, agentGrant, agentCanary, agentReceipt", async () => {
+  it("the lock order of the transaction (P-R10): oauthToken, agentGrant, agentCanary", async () => {
     const w = world();
     await agentRows(w, "u_gone");
     const calls: string[] = [];
@@ -448,7 +465,6 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       "delete:oauthToken",
       "delete:agentGrant",
       "delete:agentCanary",
-      "delete:agentReceipt",
     ]);
   });
 
@@ -485,13 +501,13 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
         "delete:oauthToken",
         "delete:agentGrant",
         "delete:agentCanary",
-        "delete:agentReceipt",
         "create:verification",
       ],
     });
-    expect(GONE_USER_CALLS).toBe(8);
+    // Ruling C40: 7, was 8; the receipt delete left this step.
+    expect(GONE_USER_CALLS).toBe(7);
     // The last row, then the end: the cursor goes back to the start.
-    expect((await run()).calls).toHaveLength(8);
+    expect((await run()).calls).toHaveLength(7);
     expect(await run()).toEqual({
       r: { deleted: 0, full: false },
       calls: ["findOne:verification", "findMany:agentGrant"],

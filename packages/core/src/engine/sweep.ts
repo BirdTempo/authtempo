@@ -130,15 +130,17 @@ export interface SweepResult {
    */
   agentReceiptsLeft: boolean;
   /**
-   * Agent receipts of deleted users (ruling C15 of plan 14b), also when their grant rows went
-   * first. The account delete keeps them (ruling C2). With `agents` on or off.
+   * Agent receipts of deleted users (rulings C15 and C40 of plan 14b), also when their grant
+   * rows went first, at most 1000 per sweep. The step also deletes the canaries of those users.
+   * The account delete keeps both (ruling C2). With `agents` on or off.
    */
   goneUserReceipts: number;
   /**
    * The flag of the cursor over the receipt rows, in the form of `goneUserGrantsLeft`: true
-   * while a round of the cursor is open, when the step did not run, or when a storage error
-   * stopped it. To erase the receipts of each user who is gone now, run the sweep until the
-   * flag is false two times.
+   * while a round of the cursor is open, while receipts of a gone user stay past the page, when
+   * the step did not run, or when a storage error stopped it. To erase each user who is gone
+   * now, run the sweep until `goneUserGrantsLeft` and this flag are each false two times
+   * (ruling C40).
    */
   goneUserReceiptsLeft: boolean;
 }
@@ -660,47 +662,41 @@ export const GONE_USER_CURSOR = "agent-user-cursor";
 
 /**
  * The most calls of `sweepGoneUserGrants`: the cursor read, the page read, the user read, the
- * delete of the refresh rows, of the grants, of the canaries, and of the receipts (plan 14b,
- * rulings C2 and C14), and the cursor write. An idle step sends 2: the cursor read and an
- * empty page. Measured on D1 2026-11-29 with a page of 1000
- * (packages/adapter-d1/test/agent-sweep-budget.test.ts): a full page 6, the last row 6, idle 2.
- * Measured again 2026-12-09 with the two deletes of plan 14b: a full page 8, the last row 8,
- * idle 2.
+ * delete of the refresh rows, of the grants, and of the canaries (plan 14b, rulings C14 and
+ * C40), and the cursor write. An idle step sends 2: the cursor read and an empty page. Measured
+ * on D1 2026-11-29 with a page of 1000 (packages/adapter-d1/test/agent-sweep-budget.test.ts): a
+ * full page 6, the last row 6, idle 2. Measured again 2026-12-09 with the canary delete of plan
+ * 14b (ruling C40 took the receipt delete out): a full page 7, the last row 7, idle 2.
  */
-export const GONE_USER_CALLS = 8;
+export const GONE_USER_CALLS = 7;
 
 /**
  * Deletes the agent grants of the users that are gone, with their refresh rows (ruling O-R7
- * of plan 14a), their canaries, and their receipts (plan 14b, rulings C2 and C14). The account
- * delete and the operator delete keep these rows: on D1 their delete was 1 statement too many.
- * No door gives access with such a row: each door reads the user row or the refresh row, and
- * the act deleted both (agent-gone-user.test.ts). This step removes the purpose, the agent
- * name, the tree, and the receipts of the person. It runs with `agents` on or off: an app that
- * had `agents` on keeps rows.
+ * of plan 14a) and their canaries (plan 14b, ruling C14). The account delete and the operator
+ * delete keep these rows: on D1 their delete was 1 statement too many. No door gives access with
+ * such a row: each door reads the user row or the refresh row, and the act deleted both
+ * (agent-gone-user.test.ts). This step removes the purpose, the agent name, and the tree of the
+ * person. It runs with `agents` on or off: an app that had `agents` on keeps rows.
+ *
+ * It deletes no receipt (ruling C40). A user can own millions of receipts, and on D1 a delete in
+ * a transaction sends each row back for the undo. A failed delete then stopped this page at each
+ * later sweep. `sweepGoneUserReceipts` deletes the receipts of a gone user by pages.
  *
  * A cursor walks the rows by `userId`, one page for each sweep, by the index `[userId, id]`.
  * The page reads up to `GONE_USER_PAGE` rows with a `userId` after the cursor, and one read
  * takes their user rows. For each user that is gone, one transaction deletes each refresh row,
- * each grant row, each canary, and each receipt of the user by `userId`, also rows past the
- * page. A tree holds rows of one user only, so no row loses its parent. The order is the lock
- * order of ruling P-R10: `oauthToken`, `agentGrant`, `agentCanary`, `agentReceipt`. The refresh
- * rows of the user go by `userId`, not by `grantId`: the act deleted them, and a delegation
- * that inserts a child after the delete writes one more (its user is the user of the grant).
- * The canaries go by `userId` too (ruling C14). A receipt whose grant row went first is out of
- * reach of this page: `sweepGoneUserReceipts` walks the receipt rows (ruling C15).
- *
- * One narrow case keeps a canary. `dropOwn` (agent-delegate.ts) deletes the grant row of a
- * failed delegation and deletes no canary: no answer named that grant. A mint in the window
- * between its insert and its delete (the grant id comes from the tree view) leaves a canary
- * with no grant row. It never trips: the trip needs the grant row. This step deletes it when it
- * finds a grant row of its user that is gone. A user with no grant row left keeps it: a hash of
- * a value with no grant, and no flow reads it.
+ * each grant row, and each canary of the user by `userId`, also rows past the page. A tree
+ * holds rows of one user only, so no row loses its parent. The order is the lock order of
+ * ruling P-R10: `oauthToken`, `agentGrant`, `agentCanary`. The refresh rows of the user go by
+ * `userId`, not by `grantId`: the act deleted them, and a delegation that inserts a child after
+ * the delete writes one more (its user is the user of the grant). The canaries go by `userId`
+ * too (ruling C14), so a canary whose grant row went first goes while its user has a grant row.
  *
  * The next cursor is the last user of a full page, so the next page starts after each row of
  * that user, and each run moves the cursor past at least one page of rows. A page that is not
  * full reached the end: the cursor goes back to the start, the round ends, and `full` is false.
  * The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go
- * within at most R / 1000 + 1 runs of the step. A sweep with fewer than 8 free calls does not
+ * within at most R / 1000 + 1 runs of the step. A sweep with fewer than 7 free calls does not
  * run the step, and that sweep does not count as a run. The bound holds while the user ids of
  * a page fit one list (64 characters each); a run with a cut list moves the cursor less far.
  *
@@ -730,23 +726,27 @@ export function sweepGoneUserGrants(
         ],
         limit: GONE_USER_PAGE,
       }),
-    removeCalls: 4,
-    remove: (gone) =>
-      storage.transaction(async (tx) => {
+    removeCalls: 3,
+    pageRowsOnly: false,
+    remove: async (gone) => ({
+      deleted: await storage.transaction(async (tx) => {
         await tx.delete("oauthToken", [{ field: "userId", op: "in", value: gone }]);
         const n = await tx.delete("agentGrant", [{ field: "userId", op: "in", value: gone }]);
         await tx.delete("agentCanary", [{ field: "userId", op: "in", value: gone }]);
-        await tx.delete("agentReceipt", [{ field: "userId", op: "in", value: gone }]);
         return n;
       }),
+      complete: true,
+    }),
   });
 }
 
 /**
- * The receipt rows of one page of `sweepGoneUserReceipts` (ruling C15 of plan 14b), with the
- * bounds of `GONE_USER_PAGE`: the user read and the delete bind one list of the user ids, and a
- * run reads 1000 rows also when no user is gone. Task 12 measures the page on D1 and can change
- * it.
+ * The receipt rows of one page of `sweepGoneUserReceipts` (rulings C15 and C40 of plan 14b),
+ * with the bounds of `GONE_USER_PAGE`: the user read and the canary delete bind one list of the
+ * user ids, and a run reads 1000 rows also when no user is gone. The receipt delete binds one
+ * list of at most 1000 receipt ids: `ar_` and 26 characters each, about 32 000 bytes, so one
+ * list of `listChunks` (2000 values and 90 000 bytes at most). So one run deletes at most 1000
+ * receipts. Task 12 measures the page on D1 and can change it.
  */
 export const GONE_RECEIPT_PAGE = 1000;
 
@@ -755,25 +755,34 @@ export const GONE_RECEIPT_CURSOR = "agent-receipt-user-cursor";
 
 /**
  * The most calls of `sweepGoneUserReceipts`: the cursor read, the page read, the user read,
- * the delete of the receipts, and the cursor write. An idle step sends 2: the cursor read and
- * an empty page. Measured on D1 2026-12-09
- * (packages/adapter-d1/test/agent-sweep-budget.test.ts): a full page 5, the last row 5, idle 2.
+ * the delete of the canaries, the delete of the receipts, and the cursor write (ruling C40). An
+ * idle step sends 2: the cursor read and an empty page. Measured on D1 2026-12-09
+ * (packages/adapter-d1/test/agent-sweep-budget.test.ts): a full page 6, the last row 6, idle 2.
  */
-export const GONE_RECEIPT_CALLS = 5;
+export const GONE_RECEIPT_CALLS = 6;
 
 /**
- * Deletes the agent receipts of the users that are gone (ruling C15 of plan 14b). The account
- * delete keeps them (ruling C2), and a receipt outlives its grant row (ruling C4). So the step
- * of `sweepGoneUserGrants` cannot find a user whose grant rows the step of old grants removed
- * first: without this step such receipts stay to `retainDays`, up to ten years. It runs with
- * `agents` on or off.
+ * Deletes the agent receipts and the canaries of the users that are gone (rulings C15 and C40
+ * of plan 14b). The account delete keeps them (ruling C2), and a receipt outlives its grant row
+ * (ruling C4). So the step of `sweepGoneUserGrants` cannot find a user whose grant rows the step
+ * of old grants removed first: without this step such receipts stay to `retainDays`, up to ten
+ * years. It is the only step that deletes the receipts of a gone user. It runs with `agents` on
+ * or off.
  *
  * The walk of `sweepGoneUserGrants` over the receipt rows, by the index `[userId, id]`, with a
  * cursor row of its own (`GONE_RECEIPT_CURSOR`): neither step moves the cursor of the other.
- * For the users that are gone, one delete by `userId` takes each receipt of the user, also rows
- * past the page. One statement, so it needs no transaction. A user who exists never loses a
- * receipt here: the delete names only the users that the user read did not find. A fault
- * before the cursor write leaves the cursor, so the next run reads the same page again.
+ * For the users that are gone, one delete by `userId` takes their canaries, and one delete by
+ * `id` takes the receipts of the page: at most `GONE_RECEIPT_PAGE` rows for each run. No
+ * transaction, so D1 sends no row back for an undo. A user with more receipts than one page
+ * loses one page in each run, and `full` (the flag `goneUserReceiptsLeft`) stays true until the
+ * last page. A user who exists never loses a row here: each delete names only the users that
+ * the user read did not find. A fault before the cursor write leaves the cursor, so the next run
+ * reads the same page again.
+ *
+ * One limit stays (ruling C40). A canary whose grant row is gone, of a gone user with no grant
+ * row and no receipt, stays: no step reads it. `dropOwn` (agent-delegate.ts) of a failed
+ * delegation, or a mint that races a client delete, can leave such a canary. It never trips:
+ * the trip needs the grant row. It holds the hash of a value, and no flow reads it.
  */
 export function sweepGoneUserReceipts(
   config: ResolvedConfig,
@@ -792,22 +801,47 @@ export function sweepGoneUserReceipts(
         ],
         limit: GONE_RECEIPT_PAGE,
       }),
-    removeCalls: 1,
-    remove: (gone) => storage.delete("agentReceipt", [{ field: "userId", op: "in", value: gone }]),
+    removeCalls: 2,
+    pageRowsOnly: true,
+    remove: async (gone, page) => {
+      const goneSet = new Set(gone);
+      // Core makes each receipt id (`ar_` and 26 characters), so the ids of a page fit one list.
+      // Ids past one list wait for the next run: `complete` false keeps the cursor.
+      const lists = listChunks(page.filter((r) => goneSet.has(r.userId)).map((r) => r.id));
+      await storage.delete("agentCanary", [{ field: "userId", op: "in", value: gone }]);
+      const ids = lists[0] ?? [];
+      const deleted =
+        ids.length > 0
+          ? await storage.delete("agentReceipt", [{ field: "id", op: "in", value: ids }])
+          : 0;
+      return { deleted, complete: lists.length <= 1 };
+    },
   });
 }
 
 /**
- * The cursor walk of the two gone-user steps (ruling O-R7 of plan 14a, ruling C15 of plan 14b):
- * the cursor read, the page read (`read`, rows with a `userId` after the cursor), one read of
- * the user rows of the page, `remove` of the users that are gone, and the cursor write. The
- * users of a run are one list of `listChunks`, so each read and delete is one statement. Ids of
- * more bytes than one list holds leave the users past it to the next run, and the cursor stops
- * at the last user of the list. Else the next cursor is the last user of a full page, or the
- * empty text after a page that is not full: the round ends. Answers the count of `remove`, and
- * `full` true while the round is open.
+ * The cursor walk of the two gone-user steps (ruling O-R7 of plan 14a, rulings C15 and C40 of
+ * plan 14b): the cursor read, the page read (`read`, rows with a `userId` after the cursor), one
+ * read of the user rows of the page, `remove` of the users that are gone, and the cursor write.
+ * The users of a run are one list of `listChunks`, so each read and delete is one statement.
+ * Ids of more bytes than one list holds leave the users past it to the next run, and the cursor
+ * stops at the last user of the list. Else the next cursor is the last user of a full page, or
+ * the empty text after a page that is not full: the round ends. Answers the count of `remove`,
+ * and `full` true while the round is open.
+ *
+ * With `pageRowsOnly`, `remove` deletes only the rows of the page. Then a gone last user of a
+ * full page can own rows past the page, so the cursor stops at the user before it, and the next
+ * run reads that user again. Its deleted rows are gone, so each run makes progress. A `remove`
+ * that answers `complete` false keeps the cursor, and `full` is true.
+ *
+ * One limit stays (M2 of the review of Task 9). On D1 and SQLite a transaction has no
+ * isolation. An account delete deletes the user row first in its transaction. When the act then
+ * fails and its undo puts the user row back, a sweep of another invocation that read the users in
+ * that window found the user gone. It deletes the grants, the canaries, and the receipts of a
+ * user who stays. Plan 14a accepted this window for the grant rows (ruling O-R7); the canaries
+ * and the receipts share it.
  */
-async function walkGoneUsers(
+async function walkGoneUsers<R extends { id: string; userId: string }>(
   config: ResolvedConfig,
   storage: StorageAdapter,
   now: Date,
@@ -815,9 +849,10 @@ async function walkGoneUsers(
   walk: {
     cursor: typeof GONE_USER_CURSOR | typeof GONE_RECEIPT_CURSOR;
     page: number;
-    read: (after: string) => Promise<readonly { userId: string }[]>;
+    read: (after: string) => Promise<readonly R[]>;
     removeCalls: number;
-    remove: (gone: string[]) => Promise<number>;
+    pageRowsOnly: boolean;
+    remove: (gone: string[], page: readonly R[]) => Promise<{ deleted: number; complete: boolean }>;
   },
 ): Promise<{ deleted: number; full: boolean }> {
   const cursorRow = await storage.findOne("verification", [
@@ -831,21 +866,28 @@ async function walkGoneUsers(
   const lists = listChunks([...new Set(page.map((r) => r.userId))]);
   const users = lists[0] ?? [];
   const cut = lists.length > 1;
-  const full = cut || page.length >= walk.page;
+  let full = cut || page.length >= walk.page;
   let deleted = 0;
+  let gone: string[] = [];
+  let complete = true;
   if (users.length > 0) {
     const live = new Set(
       (await storage.findMany("user", [{ field: "id", op: "in", value: users }])).map((u) => u.id),
     );
     meter.step(1);
     // Only the users that the read did not find: a user who exists keeps each row.
-    const gone = users.filter((id) => !live.has(id));
+    gone = users.filter((id) => !live.has(id));
     if (gone.length > 0) {
-      deleted = await walk.remove(gone);
+      ({ deleted, complete } = await walk.remove(gone, page));
       meter.step(walk.removeCalls);
     }
   }
-  const next = cut ? (users.at(-1) ?? "") : full ? (page.at(-1)?.userId ?? "") : "";
+  let next = cut ? (users.at(-1) ?? "") : full ? (page.at(-1)?.userId ?? "") : "";
+  if (walk.pageRowsOnly && full && !cut && gone.includes(next)) next = users.at(-2) ?? after;
+  if (!complete) {
+    next = after;
+    full = true;
+  }
   if (next === after) return { deleted, full };
   const write = { data: { userId: next }, expiresAt: new Date(now.getTime() + PENDING_END_MS) };
   if (cursorRow)

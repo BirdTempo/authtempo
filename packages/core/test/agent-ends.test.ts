@@ -2129,7 +2129,7 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
 });
 
 describe("a client delete that D1 stops goes on at each later call (review I2)", () => {
-  it("three calls finish a client of more rows than one call can delete, and each call removes rows", async () => {
+  it("four calls finish a client of more rows than one call can delete, and each later call goes on", async () => {
     const h = await world();
     const c = await clientOf(h, "Mail app");
     const now = h.clock.now();
@@ -2148,9 +2148,7 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     const left = async () =>
       (await h.storage.findMany("agentGrant", [{ field: "rootClientId", op: "eq", value: c.id }]))
         .length;
-    // As D1 Free: each call stops at its 19th storage call, with no undo of what committed.
-    // Plan 14b Task 9 adds the canary delete to each page (4 calls, was 3), so the stop moves
-    // from the 18th call to the 19th: the first call still has room for one page.
+    // As D1 Free: each call stops at its 18th storage call, with no undo of what committed.
     const limited = (): StorageAdapter => {
       let n = 0;
       const wrap = (st: StorageAdapter): StorageAdapter =>
@@ -2164,7 +2162,7 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
             if (key === "statementsSent" || key === "rowsPerInsert") return value.bind(target);
             return (...args: unknown[]) => {
               n++;
-              if (n > 18) throw new Error("D1: too many API requests by single worker invocation");
+              if (n > 17) throw new Error("D1: too many API requests by single worker invocation");
               return (value as (...a: unknown[]) => unknown).apply(target, args);
             };
           },
@@ -2182,10 +2180,12 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
       counts.push(await left());
     }
     expect(answer).toEqual({ ok: false, error: "invalid_client", status: 401 });
-    // Each call removed rows, and the third call finished.
-    expect(counts).toHaveLength(4);
-    for (let i = 1; i < counts.length; i++) expect(counts[i] ?? 0).toBeLessThan(counts[i - 1] ?? 0);
-    expect(counts.at(-1)).toBe(0);
+    // Plan 14b Task 9 (ruling C14) adds the canary delete to each page: 4 calls, was 3. So the
+    // first call ends the trees and deletes the client row, and its 17 calls leave no room for a
+    // page: it removes no row. The second and the third call remove 150 rows each, and the
+    // fourth finds no client and no row. Before, three calls removed rows and finished. No call
+    // leaves a live grant of the client (T10-R1), and each later call goes on.
+    expect(counts).toEqual([300, 300, 150, 0, 0]);
   });
 
   it("T10-R6: a client that holds more subtrees than one call can end: each call ends or removes rows, and later calls finish", async () => {

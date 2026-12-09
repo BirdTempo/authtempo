@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { agentGrantId, childPath } from "../src/engine/agent-grants.js";
+import { listReceipts } from "../src/engine/agent-receipt-list.js";
 import { appendReceipt, type ReceiptDraft } from "../src/engine/agent-receipts.js";
 import {
   AGENT_RECEIPT_SWEEP_CALLS,
@@ -11,6 +12,7 @@ import {
 import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
 import { EVENTS } from "../src/observe/events.js";
 import { newId } from "../src/primitives/ids.js";
+import { decodeJws } from "../src/primitives/jwk.js";
 import { AGENT_RECEIPT_PREFIX, type AgentGrantRow, RECEIPT_RETAIN_DAYS } from "../src/schema.js";
 import { listCalls } from "../src/storage/batch.js";
 import { meterOf } from "../src/storage/meter.js";
@@ -248,8 +250,16 @@ describe("the retention step of the receipts (plan 14b Task 9)", () => {
     await receipts(w, g, 7);
     w.clock.advance(DAY - 30 * MINUTE + 1);
     expect((await sweepExpired(w.config)).agentReceipts).toBe(3);
-    // The first receipt of a page of G is now 4, so the head of that page has `first` 4.
     expect(await seqs(w)).toEqual([4, 5, 6, 7, 8, 9, 10]);
+    // The read of the user (Task 8): the first page starts at 4, and its signed head says so.
+    const page = await listReceipts(w.config, { userId: "u1", grantId: g.id });
+    if (!page.ok) throw new Error(`listReceipts failed: ${page.code}`);
+    expect(page.value.receipts.map((r) => r.seq)).toEqual([4, 5, 6, 7, 8, 9, 10]);
+    expect(decodeJws(page.value.head ?? "")?.payload).toMatchObject({
+      gid: g.id,
+      first: 4,
+      seq: 10,
+    });
   });
 
   it("C4: a receipt outlives its grant row; the grant step takes the grant, and the receipt waits for its days", async () => {

@@ -16,6 +16,9 @@ import { countingD1 } from "./d1-counter.js";
 // most (the canary delete), the step of the gone users 8 (the canary and receipt deletes), the
 // step of the gone receipts 2 idle and 5 at the most, and the step of old receipts 1 idle and 2
 // at the most. A sweep with a full page in each of the four sends 37.
+// Ruling C40 (fix round 1 of Task 9, measured 2026-12-09): the step of the gone users sends 7 at
+// the most (no receipt delete), and the step of the gone receipts 6 (a canary delete, and a
+// receipt delete by the ids of one page). The sweep with four full pages still sends 37.
 
 const BASE = "https://api.example.com";
 const DAY = 86_400_000;
@@ -181,9 +184,12 @@ const MEASURED_HELD: [number, number, number][] = [
 // Ruling I1A-R1 (2026-11-29): the page is 1000 rows, was 100. The calls do not change.
 // Measured again 2026-12-09 (plan 14b Task 9): the step sends 8, with the canary and receipt
 // deletes, and each sweep 3 more for the idle receipt steps.
+// Ruling C40 (measured 2026-12-09): the step sends 7, with no receipt delete, so a sweep with a
+// full page sends 29 (18 of the other steps, 7, 2 idle of the gone receipts, 1 idle of the old
+// grants, and 1 idle of the old receipts).
 const MEASURED_GONE: [number, number, number, boolean][] = [
-  [30, 8, 1000, true],
-  [30, 8, 1, false],
+  [29, 7, 1000, true],
+  [29, 7, 1, false],
   [24, 2, 0, false],
 ];
 
@@ -259,10 +265,14 @@ function receiptRow(id: string, userId: string, createdAt: Date, seq = 1, grantI
 }
 
 /** The queries, the queries of the step, the count, and the flag of each sweep of the gone receipts case. */
-// Measured 2026-12-09 on the binding (plan 14b Task 9).
+// Measured 2026-12-09 on the binding (plan 14b Task 9): 27, 27, and 24, with a step of 5.
+// Ruling C40 (measured 2026-12-09): the step sends 6 (the canary delete by `userId`, and the
+// receipt delete by the ids of the page), so a sweep with a full page sends 28 (22 of the other
+// steps and 6). The last user of the first page is gone, so the cursor stops before it, and the
+// second sweep reads the last row.
 const MEASURED_GONE_RECEIPTS: [number, number, number, boolean][] = [
-  [27, 5, 1000, true],
-  [27, 5, 1, false],
+  [28, 6, 1000, true],
+  [28, 6, 1, false],
   [24, 2, 0, false],
 ];
 
@@ -278,6 +288,7 @@ const MEASURED_OLD_RECEIPTS: [number, number, number, boolean][] = [
 /**
  * The queries of a sweep with a full page in each of the four agent steps: 8, 5, 4, and 2
  * queries. Measured 2026-12-09 on the binding (plan 14b Task 9): 37, at or under 50.
+ * Ruling C40 (measured 2026-12-09): 7, 6, 4, and 2 queries: still 37.
  */
 const MEASURED_WORST = 37;
 
@@ -452,8 +463,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(on.swept).toMatchObject({ goneUserGrants: 0, goneUserGrantsLeft: false });
   });
 
-  // The core guard trusts `GONE_USER_CALLS` (8, engine/sweep.ts), which core does not export.
-  it("O-R7: a full page of gone users sends 8 queries, and the next sweeps take the rest", async () => {
+  // The core guard trusts `GONE_USER_CALLS` (7, engine/sweep.ts), which core does not export.
+  it("O-R7: a full page of gone users sends 7 queries, and the next sweeps take the rest", async () => {
     // 1001 users that an account delete took, each with one grant row, and one refresh row that
     // a delegation wrote after the delete. No user row stands, and no cursor row exists yet. A
     // page is 1000 rows (`GONE_USER_PAGE`, ruling I1A-R1). Each user id has 64 characters, the
@@ -493,7 +504,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     }
     // Measured 2026-11-29 on the binding: the first sweep reads a full page, deletes it, and
     // creates the cursor (6); the second takes the last row and moves the cursor back to the
-    // start (6); the third is idle (2). Plan 14b Task 9 adds the canary and receipt deletes (8).
+    // start (6); the third is idle (2). Plan 14b Task 9 adds the canary delete (7, ruling C40).
     expect(runs).toEqual(MEASURED_GONE);
     expect(await rows("ta_agent_grant")).toBe(0);
     expect(await rows("ta_oauth_token")).toBe(0);
@@ -533,8 +544,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(off.swept).toMatchObject({ agentReceipts: 0, agentReceiptsLeft: false });
   });
 
-  // The core guard trusts `GONE_RECEIPT_CALLS` (5, engine/sweep.ts).
-  it("C15: a full page of the receipts of gone users sends 5 queries, and the next sweeps take the rest", async () => {
+  // The core guard trusts `GONE_RECEIPT_CALLS` (6, engine/sweep.ts).
+  it("C15: a full page of the receipts of gone users sends 6 queries, and the next sweeps take the rest", async () => {
     // 1001 users that an account delete took, whose grant rows the step of old grants removed
     // first (ruling C4), each with one receipt. User ids of 64 characters, the MySQL width.
     const userOf = (i: number) => `ur${String(i).padStart(4, "0")}`.padEnd(64, "x");
@@ -553,8 +564,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       ]);
       expect(s.queries).toBeLessThanOrEqual(50);
     }
-    // The first sweep reads a full page, deletes it, and creates the cursor (5); the second
-    // takes the last row and moves the cursor back to the start (5); the third is idle (2).
+    // The first sweep reads a full page, deletes it, and creates the cursor (6); the second
+    // takes the last row and moves the cursor back to the start (6); the third is idle (2).
     expect(runs).toEqual(MEASURED_GONE_RECEIPTS);
     expect(await rows("ta_agent_receipt")).toBe(0);
   });
@@ -611,7 +622,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     );
     const s = await sweep(true);
     expect([s.gone.length, s.goneReceipts.length, s.step.length, s.receipts.length]).toEqual([
-      8, 5, 4, 2,
+      7, 6, 4, 2,
     ]);
     // The page of the gone users holds the 6 rows of u1, who stands, and 994 gone rows.
     expect(s.swept).toMatchObject({
