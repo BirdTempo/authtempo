@@ -1,5 +1,64 @@
 # @authtempo/core
 
+## 0.6.0
+
+### Minor Changes
+
+- d232de0: Breaking: `AgentGrantNode` and `OAuthGrantSummary.agents` gain the required fields `taintedAt`, `taintedBy`, and `receipts`. A test double of a grant summary needs them.
+  
+  A child of a tainted agent grant starts tainted. It gets the time of its delegation and the `taintedBy` of its parent, and no `agents.taint` event fires for it. The reserve of the delegation reads the taint of the parent in its one update. So a taint that commits during the delegation reaches the child, or the child came first.
+  
+  `POST /oauth/grants/clear-taint` with `{ grantId }` clears the taint of one grant of the signed-in person. It needs a fresh session. A grant below it keeps its own taint. A grant of another user, a clean grant, and an unknown id answer the same `{ ok: true }` and change nothing. `api.oauth.clearTaint` does the same in process and applies no fresh rule: call `api.session.requireFresh` first. Both exist while `agents.taint` is on, and a clear emits `agents.taint` with `change: "clear"`.
+  
+  The tree view of `GET /oauth/grants` shows `taintedAt`, `taintedBy`, and `receipts`, the last receipt number of the grant. `taintedAt` is ISO text in the JSON and a `Date` in process.
+- 13ccdba: Agent grants get receipts, canaries, and taint.
+  
+  Breaking: the type `UseDenyReason` gains `grant_tainted` and `canary`. A `switch` over the deny reasons with no default fails its type check.
+  
+  Breaking: the field `endReason` of `AgentGrantNode` and of `AgentGrantRow` gains the reason `canary`. A `switch` over it with no default fails its type check.
+  
+  The use check runs the rules `live`, `canary`, `taint`, `rate`, and `budget`, in this order. It has two new deny reasons: `grant_tainted` and `canary`. The use route `POST /oauth/agents/use` takes the form fields `source`, `summary`, `details` (JSON text), and `canary` (the text `true`). A wrong field answers 400 `invalid_request`.
+  
+  Receipts: while `agents.receipts` is on, core writes numbered receipts of the tool calls that it decides. With `record: "writes"` it writes one for each allowed write, each deny, and each trip. With `record: "all"` it also writes one for each allowed read. A deny `rate_limited` or `invalid_token` gets no receipt. The number and the receipt commit in one transaction, so each receipt of a grant has the next number. The retention sweep removes the oldest numbers after `retainDays`. On D1 and SQLite a failed insert can leave a number with no row, when another use takes the next number before the undo. A trip can stand with no receipt, and a fault that loses a receipt emits `agents.receipt_failed`. A receipt holds the hash of `details`, never the value.
+  
+  `GET /oauth/grants/receipts` and `api.oauth.receipts` read the receipts of one grant of the person, by pages. Each page with rows has a signed head, a JWS under the `jwtMint` key. An empty page has `head` null. `checkReceiptHead` of a `@authtempo/verify` verifier checks a head against its page.
+  
+  Taint: while `agents.taint` is on, an allowed use with `source: "untrusted"` taints a clean grant. A tainted grant denies each write with `grant_tainted` until the person clears the taint.
+  
+  Canaries: `api.agents.canaries.create({ grantId, shape })` mints a trap value of a live grant, in the form of an API token or an access token. The value shows once. `auth.caller`, `api.tokens.current`, the token endpoint, introspection, the use route, and userinfo look a failed value up as a canary. Each answers a canary as an unknown value. A use with `canary: true`, a call of a decoy tool, trips the grant too. `agents.canary.onTrip` ends the grant and each grant below it (`"end"`), taints them (`"read-only"`), or only records the trip (`"report"`). A trip writes a receipt while `agents.receipts` is on, runs `hooks.agents.tripped`, and sends the notice `agent_tripped`. A decoy call sends the notice only when it changed a grant. A decoy call that changed no grant passes the trip cap below: past it, the call writes no receipt and runs no hook. No mail goes to a deleted user, and none while `account.notices` is false. A later use of a tripped canary emits the event only. The action of a trip and the mark of its canary are two writes, the action first. A fault of the mark leaves the action done and no mark, so the next use of the value signals.
+  
+  New events: `agents.canary_tripped`, `agents.taint`, and the fault events `agents.receipt_failed` and `agents.trip_failed`. Two new limiter families bound the rows of one grant. `agents-deny:grant` bounds the receipts of the denies, and `agents-trip:grant` bounds the decoy calls that change no grant. So the denies of an agent cannot use up the cap of its decoy calls. Past a cap, a call answers the same and writes no receipt. A fault of the limiter `agents-deny:grant` writes no receipt and emits `agents.receipt_failed`, and the deny keeps its reason.
+  
+  With `oauth` on and no `agents` key, a deployment of 0.5.0 gets these changes with no config change:
+  
+  - The routes `GET /oauth/grants/receipts` and `POST /oauth/grants/clear-taint`.
+  - A receipt row, and an update of the receipt number of the grant, for each allowed write and each deny of the use check. A deny `rate_limited` or `invalid_token`, and a deny past the cap `agents-deny:grant`, write none.
+  - One more query for each failed credential of a canary form at `auth.caller`, `api.tokens.current`, the token endpoint, introspection, the use route, and userinfo. A canary form is a `tk_` value, or a JWS with `typ: "at+jwt"` and a kid of core's id form.
+  - The taint, on by default. A grant gets it only from a resource server that sends `source: "untrusted"`. Then each write of that grant answers deny `grant_tainted`.
+  - The new sweep steps of the receipts and the canaries.
+  
+  `agents.canary: false` turns the canary lookup and the trips off, so a failed credential costs no extra query. `agents.taint: false` turns the taint and its clear route off. `agents.receipts: false` turns the receipts and their read route off. The sweep steps of the receipts still run.
+- 70bac44: A canary trip sends at most 5 mails to one user in one hour. The new limiter family `agents-trip:user` (`AGENT_TRIP_NOTICES`) counts the trip mails of one user. Past the cap a trip sends no mail; the action, the receipt, the event, and `hooks.agents.tripped` stay the same.
+  
+  Each step of a trip after its commit runs alone. A step can be the second run of the action, the receipt, the hook, the user read, or the mail. A fault of one step emits its fault event, and the steps after it still run. A trip no longer rejects after its commit.
+- 6b6a94f: `OpenApiOptions` gains the optional key `routes`, the keys of the mounted routes. The OpenAPI document that a deployment serves now lists only the routes that it mounts. So a sub-key such as `agents.receipts: false` removes the operation of that route from the document. `openApiOptionsFrom` passes the key too. The reference document passes no `routes` and does not change. This is not a breaking change: the key is optional.
+- 16cd884: Breaking: `SweepResult` gains the required keys `agentReceipts`, `agentReceiptsLeft`, `goneUserReceipts`, and `goneUserReceiptsLeft`. A test double of `SweepResult` needs them.
+  
+  The sweep removes the receipts and the canaries of the agent grants. The `sweep` event gets the same four fields.
+  
+  The new step of old receipts deletes the receipts older than `agents.receipts.retainDays`, at most 1000 in one sweep, oldest first. With `agents.receipts` false it keeps the default of 90 days. It runs while `agents` is on. A receipt stays after its grant row goes, so the user can read it to its retain days.
+  
+  The new step of the receipts of deleted users walks the receipt rows by user id from a cursor of its own. For each user that is gone, it deletes the canaries of the user and the receipts of the page. It reads page after page of 1000 receipt rows while its calls fit, so a larger `callBudget` walks more rows. It leaves the calls of the steps of old grants and old receipts. After a page whose last user exists, the cursor moves past that user. A fault in a later page keeps the count of the pages before it, sets `goneUserReceiptsLeft`, and writes the cursor of the last whole page. The new keys `goneUserReceipts` and `goneUserReceiptsLeft` give its count and its flag. It runs with `agents` on or off. One verification row of the new purpose `agent-receipt-user-cursor` holds its cursor.
+  
+  The step of the grants of deleted users also deletes the canaries of those users, before its transaction and with no transaction. It now starts only while 7 calls fit (6 before). The step of old grants and the client delete also delete the canaries of their grants. So the step of old grants needs 4 calls (3 before). Each D1 sweep with room sends 2 or 3 more idle queries.
+  
+  To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` is false two times. Then run it until `goneUserReceiptsLeft` is false two times. Count only the falses of `goneUserReceiptsLeft` that come after the second false of `goneUserGrantsLeft`. A trip can write a receipt of a deleted user while a grant row of that user stays, so the order matters. The runbook "Delete an account" gives the rows that one sweep walks and what to do when a flag stays true. A canary of a deleted user with no grant row and no receipt stays. It never trips: a reader that finds it finds no grant. A storage fault of a new step writes `sweep.gone_user_receipts_stopped` or `sweep.agent_receipts_stopped`.
+- f4ab267: Breaking: schema version 21 adds two tables and three columns of `agentGrant`. An own storage adapter needs the migration of version 21.
+  
+  The new tables are `agentReceipt`, the receipts of the agent use check, and `agentCanary`, the canaries of an agent grant. Each has a `userId`, so the D1 undo of a user create checks them. The account delete keeps their rows, and the sweep removes them. `agentGrant` gets `seq` (the last receipt number, 0 after the migration), `taintedAt`, and `taintedBy` (both null: clean). The conformance suite holds the new rows. `SCHEMA_VERSION` is 21, and each adapter refuses a database at version 20.
+  
+  The config key `agents` gets `canary`, `taint`, and `receipts`, with the defaults `{ onTrip: "end" }`, true, and `{ record: "writes", retainDays: 90 }`. `onTrip: "read-only"` with `taint: false` is a config error. `hooks.agents.tripped` is a new hook point. `UseInput` gets the optional `source`, `summary`, `details`, and `canary`.
+
 ## 0.5.0
 
 ### Minor Changes
