@@ -53,9 +53,11 @@ const SETS_FORMAT = '{{.Label "authtempo.worktree"}}\t{{.Label "com.docker.compo
  */
 const LONG_TEST_MS = 20_000;
 /**
- * The limit of one docker call of that test. A hung docker then fails with a
- * line that names the call, before LONG_TEST_MS ends the test with no cause.
- * Two slow calls at this limit still end inside LONG_TEST_MS.
+ * The limit of one docker call of that test, the read of the sets too.
+ * Vitest checks LONG_TEST_MS only after a sync call returns, so it cannot stop
+ * a hung call: this limit does, with a line that names the call. The test
+ * makes 6 sync calls, so the worst run ends after 6 x 8 s = 48 s. LONG_TEST_MS
+ * fails a run whose calls each end but are slow in sum.
  */
 const DOCKER_CALL_MS = 8_000;
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-servers-")));
@@ -69,6 +71,8 @@ writeFileSync(
     "#!/bin/sh",
     'if [ -d "$HOME/.cache/authtempo/test-slots.json.lock" ]; then s=held; else s=free; fi',
     'echo "$s $*" >> "$FAKE_DOCKER_LOG"',
+    // A docker that hangs: the sleep takes the place of the shell, so a kill ends it.
+    'if [ -n "$FAKE_DOCKER_SLEEP" ]; then exec sleep "$FAKE_DOCKER_SLEEP"; fi',
     'if [ "$1" = compose ] && [ -n "$FAKE_DOCKER_GATE" ]; then',
     '  case " $* " in',
     '    *" $FAKE_DOCKER_GATE_ON "*)',
@@ -433,6 +437,30 @@ describe("the test-servers command", () => {
     expect(run.docker).not.toMatch(/^\w+ compose /m);
   });
 
+  it("ends a read of the sets that docker does not answer in its time, and names the call", () => {
+    // setsUp runs in this process, so the fake goes on the PATH of this process for the call.
+    const home = newHome();
+    const fake = {
+      PATH: `${BIN}:${process.env.PATH ?? ""}`,
+      FAKE_DOCKER_LOG: join(home, "docker.log"),
+      // Longer than the limit below, and short, so a read with no limit ends too.
+      FAKE_DOCKER_SLEEP: "3",
+    };
+    const saved = Object.fromEntries(Object.keys(fake).map((k) => [k, process.env[k]]));
+    Object.assign(process.env, fake);
+    try {
+      const t0 = performance.now();
+      expect(() => setsUp(500)).toThrow(
+        "docker ps failed, so no slot is taken: docker ps -a --filter label=authtempo.worktree did not end in 500 ms",
+      );
+      expect(performance.now() - t0).toBeLessThan(2_500);
+    } finally {
+      for (const [k, v] of Object.entries(saved))
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+    }
+  });
+
   // The fake docker answers only SETS_FORMAT. This test holds that format
   // against real docker. It makes two containers and starts none of them.
   it("lists the sets under their worktree labels in a real docker read", {
@@ -484,7 +512,9 @@ describe("the test-servers command", () => {
         );
         expect(create.status, create.error?.message ?? create.stderr).toBe(0);
       });
-      const mine = setsUp().filter((s) => s.worktree.startsWith(join(temp, "real-read-")));
+      const mine = setsUp(DOCKER_CALL_MS).filter((s) =>
+        s.worktree.startsWith(join(temp, "real-read-")),
+      );
       expect(mine.sort((a, b) => a.slot - b.slot)).toEqual(sets);
     } finally {
       spawnSync("docker", ["rm", "-f", ...names], { timeout: DOCKER_CALL_MS });
