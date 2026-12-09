@@ -315,7 +315,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 
 - The action commits first. Then the trip writes a receipt with the `decision` `trip`, emits `agents.canary_tripped`, and runs `hooks.agents.tripped`.
 - The receipt needs `agents.receipts`. A trip can stand with no receipt: a failed receipt never undoes the action.
-- Then the person gets the notice `agent_tripped`, unless `account.notices` is false. A decoy call sends it only when its action changed a grant.
+- Then the person gets the notice `agent_tripped`, unless `account.notices` is false. A decoy call sends it only when its action changed a grant. Past `AGENT_TRIP_NOTICES` of the person, no notice goes.
 - A trip of a canary value marks the canary. A later use of the value emits `agents.canary_tripped` only. It writes nothing and sends no mail.
 - A decoy call has no mark, so each call trips again. A decoy call whose action changed no grant passes `agents-deny:grant` first.
 - Inside that cap it writes the receipt and runs the hook, with no mail. Past the cap it emits `agents.canary_tripped` only.
@@ -343,6 +343,9 @@ A reader looks a value up as a canary only after the real check fails. Five read
 - A canary of a grant that ended still trips. It writes the receipt, runs the hook, and sends the notice, and it changes no grant.
 - Two parallel mints can each pass `AGENT_CANARIES_MAX` by one. The count is a read before the insert.
 - A canary of a deleted user can trip until the sweep deletes it. The trip does the action, the receipt, the event, and the hook, and sends no mail.
+- The signal of a trip goes at most one time. The process can stop, or the answer of the commit can get lost, between the commit and the signal. Then the hook, the receipt, and the notice do not follow, and a later use of the value is a repeat.
+- In that case the grant is ended all the same, and the tree view shows the end reason `canary`.
+- `hooks.agents.tripped` runs at each trip that signals, with no cap. The trip mail has a cap for each user, `AGENT_TRIP_NOTICES` (see [Limits](/docs/reference/limits/)). Past the cap a trip sends no mail and does all the rest.
 
 ## A new verify and an older core
 
@@ -429,6 +432,7 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - The tries of a reserve of units at a delegation, and of a spend at the use check. A lost race on the last try answers `rate_limited`.
 - The tries of a spend or a receipt that writes a receipt, `RECEIPT_TRIES`, and the query budget of the tries of one use, `USE_TRY_QUERIES`.
 - The receipts of the denies and the decoy calls of one grant in one window, in the row of `agents-deny:grant` (`AGENT_DENY_RECEIPTS`).
+- The trip mails of one person in one window, in the row of `agents-trip:user` (`AGENT_TRIP_NOTICES`).
 - The canaries of one grant, `AGENT_CANARIES_MAX`, and the receipts of one page of the receipt read, `AGENT_RECEIPT_PAGE_MAX`.
 - The receipts that one sweep deletes: `AGENT_RECEIPT_SWEEP_MAX` past `retainDays`, and `GONE_RECEIPT_PAGE` of deleted users.
 

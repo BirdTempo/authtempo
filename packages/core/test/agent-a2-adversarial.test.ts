@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AuthConfig, MailMessage } from "../src/config.js";
 import { agentGrantId } from "../src/engine/agent-grants.js";
 import { AGENT_DENY_RECEIPTS } from "../src/engine/agent-receipts.js";
+import { AGENT_TRIP_NOTICES } from "../src/engine/agent-trip.js";
 import { AGENT_USE_PER_CLIENT } from "../src/engine/agent-use.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
@@ -397,6 +398,33 @@ describe("a decoy flood (plan 14b Task 14, C28)", () => {
     expect(w.mail.filter((m) => m.text.includes(NOTICE))).toEqual([]);
     expect(await eventsOf(h, "agents.canary_tripped", from)).toHaveLength(100);
     expect(await grantOf(h, gid)).toMatchObject({ endedAt: null, taintedAt: null, seq: cap });
+  });
+});
+
+describe("a loop of trips of one user (plan 14b, ruling C44)", () => {
+  it("a client delegates a new grant and a decoy call ends it, 7 times: 7 ends, 7 hook calls, and AGENT_TRIP_NOTICES.max mails", async () => {
+    const w = await a2World();
+    const { h } = w;
+    expect(AGENT_TRIP_NOTICES).toEqual({ seconds: 3600, max: 5 });
+    const from = (await h.events()).length;
+    const gids: string[] = [];
+    for (let i = 0; i < 7; i++) {
+      const { t, gid } = await rootOf(w);
+      gids.push(gid);
+      expect(
+        await decided(
+          await use(w, t.access_token, { tool: "export", effect: "read", canary: "true" }),
+        ),
+      ).toEqual({ status: 200, body: { decision: "deny", reason: "canary" } });
+    }
+    for (const gid of gids) expect(await grantOf(h, gid)).toMatchObject({ endReason: "canary" });
+    expect(w.hooks).toHaveLength(7);
+    expect(w.mail.filter((m) => m.text.includes(NOTICE))).toHaveLength(AGENT_TRIP_NOTICES.max);
+    expect(await eventsOf(h, "agents.canary_tripped", from)).toHaveLength(7);
+    expect(await eventsOf(h, "limit.hit", from)).toMatchObject([
+      { family: "agents-trip:user" },
+      { family: "agents-trip:user" },
+    ]);
   });
 });
 
@@ -807,7 +835,10 @@ function arm(w: A2, f: (typeof FAULTS)[number]): { fired: () => number; off: () 
 
 describe("a fault in the canary lookup or the trip at each reader (plan 14b Task 14, C35)", () => {
   it("each fault at each reader: the answer bytes of an unknown value, auth.caller resolves, and a fault before the commit leaves the canary to trip again", async () => {
-    const w = await a2World();
+    // Each of the about 120 trips here is of one user. The trip mail cap of that user (ruling
+    // C44) would stop the user read and the mail after 5 trips, so the faults at those steps
+    // would not fire. A wider window keeps each step in reach.
+    const w = await a2World({ limits: { windows: { "agents-trip:user": { max: 1000 } } } });
     const { h } = w;
     const readers = httpReaders(w);
     for (const f of FAULTS) {

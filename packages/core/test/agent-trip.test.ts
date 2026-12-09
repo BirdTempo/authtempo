@@ -6,7 +6,12 @@ import {
   insertReceipt,
   type ReceiptDraft,
 } from "../src/engine/agent-receipts.js";
-import { TRIP_RECEIPT_TRIES, type Trip, tripGrant } from "../src/engine/agent-trip.js";
+import {
+  AGENT_TRIP_NOTICES,
+  TRIP_RECEIPT_TRIES,
+  type Trip,
+  tripGrant,
+} from "../src/engine/agent-trip.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
 import { newId } from "../src/primitives/ids.js";
@@ -870,5 +875,148 @@ describe("the bound of a tool trip (ruling C28)", () => {
     expect(w.mail).toHaveLength(1);
     expect(w.hooks).toHaveLength(2);
     expect((await receiptsOf(w, g.id)).map((r) => r.seq)).toEqual([1, 2]);
+  });
+});
+
+/** A canary of the shape "api-token" of `grant`, as the mint writes it. */
+async function canaryFor(w: Pick<ReceiptWorld, "mem" | "clock">, grant: AgentGrantRow) {
+  const now = w.clock.now();
+  return w.mem.create("agentCanary", {
+    id: AGENT_CANARY_PREFIX + newId(now),
+    grantId: grant.id,
+    userId: grant.userId,
+    // The hash of a value that the test makes at run time. No test holds a canary value.
+    valueHash: await sha256Hex(`tk_${newId(now)}`),
+    shape: "api-token",
+    trippedAt: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+/** The user `id` with the address `email`. */
+async function userOf(w: Pick<ReceiptWorld, "mem" | "clock">, id: string, email: string) {
+  const now = w.clock.now();
+  await w.mem.create("user", {
+    id,
+    email: recordAddress(email),
+    emailVerified: true,
+    name: null,
+    image: null,
+    bannedAt: null,
+    banReason: null,
+    banUntil: null,
+    username: null,
+    displayUsername: null,
+    phone: null,
+    isAnonymous: false,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+/** `n` new root grants of `u_ada`, each with one canary. */
+async function rootsWithCanaries(w: TripWorld, n: number) {
+  const out: { g: AgentGrantRow; k: AgentCanaryRow }[] = [];
+  for (let i = 0; i < n; i++) {
+    const g = await seedRoot(w);
+    out.push({ g, k: await canaryFor(w, g) });
+  }
+  return out;
+}
+
+// Ruling C44 (Task 14, I2): the notice of a trip has a bound for each user, the limiter family
+// agents-trip:user keyed by the user id (AGENT_TRIP_NOTICES). Past it a trip sends no mail; the
+// action, the receipt, the event, and the hook do not change.
+describe("the bound of the trip notices of one user (ruling C44)", () => {
+  it("six first trips of six canaries of one user in one hour: 5 mails, 6 hook calls, 6 receipts, and 6 events", async () => {
+    expect(AGENT_TRIP_NOTICES).toEqual({ seconds: 3600, max: 5 });
+    const w = tripWorld();
+    await scene(w);
+    const roots = await rootsWithCanaries(w, 6);
+    for (const { g, k } of roots) {
+      expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: true, action: "end" });
+      w.clock.advance(60_000);
+    }
+    expect(w.mail).toHaveLength(AGENT_TRIP_NOTICES.max);
+    expect(w.hooks).toHaveLength(6);
+    for (const { g } of roots)
+      expect((await receiptsOf(w, g.id)).map((r) => r.decision)).toEqual(["trip"]);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(6);
+    expect(await w.events("limit.hit")).toMatchObject([{ family: "agents-trip:user" }]);
+    for (const { g } of roots)
+      expect(await grantRow(w, g.id)).toMatchObject({ endReason: "canary" });
+    // A new window: the next trip mails again.
+    w.clock.advance(AGENT_TRIP_NOTICES.seconds * 1000);
+    const [next] = await rootsWithCanaries(w, 1);
+    if (!next) throw new Error("no root");
+    await tripGrant(w.config, next.g, viaCaller(next.k));
+    expect(w.mail).toHaveLength(AGENT_TRIP_NOTICES.max + 1);
+  });
+
+  it("another user is not affected: the mail of a trip of bob goes after ada used each of hers", async () => {
+    const w = tripWorld();
+    await scene(w);
+    for (const { g, k } of await rootsWithCanaries(w, 6))
+      await tripGrant(w.config, g, viaCaller(k));
+    expect(w.mail).toHaveLength(AGENT_TRIP_NOTICES.max);
+    await userOf(w, "u_bob", "bob@example.com");
+    const g = await seedRoot(w, { userId: "u_bob" });
+    expect(await tripGrant(w.config, g, viaCaller(await canaryFor(w, g)))).toEqual({
+      signal: true,
+      action: "end",
+    });
+    expect(w.mail.map((m) => m.to).slice(-1)).toEqual(["bob@example.com"]);
+    expect(w.mail).toHaveLength(AGENT_TRIP_NOTICES.max + 1);
+  });
+
+  it("notices off: the trip calls no limiter; notices on: one call, on the key of the user", async () => {
+    for (const notices of [false, true]) {
+      const keys: string[] = [];
+      const w = tripWorld({
+        extra: {
+          ...(notices ? {} : { account: { notices: false } }),
+          limiter: {
+            allow: async (key: string) => {
+              keys.push(key);
+              return true;
+            },
+          },
+        },
+      });
+      const { g, k } = await scene(w);
+      expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: true, action: "end" });
+      expect({ notices, keys }).toEqual({
+        notices,
+        keys: notices ? ["agents-trip:user:u_ada"] : [],
+      });
+      expect(w.mail).toHaveLength(notices ? 1 : 0);
+      expect(w.hooks).toHaveLength(1);
+    }
+  });
+
+  it("a limiter that throws: no mail, one agents.trip_failed, and the trip stands", async () => {
+    const w = tripWorld({
+      extra: {
+        limiter: {
+          allow: async () => {
+            throw new StoreFaultError();
+          },
+        },
+      },
+    });
+    const { g, c, k } = await scene(w);
+    const trip = viaCaller(k);
+    await expect(tripGrant(w.config, g, trip)).resolves.toEqual({ signal: true, action: "end" });
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject(endedBy(w.clock.now()));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    expect((await receiptsOf(w, g.id)).map((r) => r.decision)).toEqual(["trip"]);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(1);
+    expect(w.hooks).toEqual([hookOf(g, trip, "end", w.clock.now())]);
+    expect(w.mail).toEqual([]);
+    expect(await w.events("agents.trip_failed")).toMatchObject([
+      { rowId: k.id, errorName: "StoreFaultError" },
+    ]);
   });
 });

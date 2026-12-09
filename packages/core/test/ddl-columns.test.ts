@@ -275,8 +275,10 @@ describe("the column map (plan 12g)", () => {
     // grant id (agents-deny:grant).
     // Plan 14b Task 5 (ruling C20) adds 1: the deny receipts of one grant at the use check, on
     // the same family and key.
-    expect(sites.length).toBe(128);
+    // Plan 14b ruling C44 adds 1: the trip mails of one user, keyed by the user id.
+    expect(sites.length).toBe(129);
     expect(sites).toContain('engine/agent-trip.ts "agents-deny:grant" row.id');
+    expect(sites).toContain('engine/agent-trip.ts "agents-trip:user" userId');
     expect(sites).toContain('engine/agent-use.ts "agents-deny:grant" row.id');
     expect(sites).toContain('engine/social.ts "social-callback:ip" ipKey(ip)');
     expect(sites).toContain('engine/user-invite.ts "user-invite-confirm:ip" ipKey(input.ip)');

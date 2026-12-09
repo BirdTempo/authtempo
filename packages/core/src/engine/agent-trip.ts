@@ -75,11 +75,27 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  * subrequests with the insert at 47, and the decoy trip 48 with the insert at 46. So the undo of
  * a failed insert fits, and the user read and the notice end at 49 or before.
  *
+ * Ruling C44 adds the limiter `agents-trip:user` before the user read: one more query. Measured
+ * on D1 2026-12-09 (lane 14b-fix, same machine) with 10 tries: the credential trip sent 50, past
+ * the bound. One try fewer takes 3 queries off, so 9: the credential trip sends 47 with the
+ * insert at 44, and the decoy trip 46 with the insert at 43. With 10 the insert stays at 47, but
+ * the whole trip does not fit. The test of the measure is the same file.
+ *
  * With no try left the trip stands with no receipt and emits `agents.receipt_failed` (rulings
  * C27 and C33). The rivals of a trip receipt are few: after an `"end"` no spend takes a number,
  * so only deny receipts of other calls race it, and `agents-deny:grant` bounds them.
  */
-export const TRIP_RECEIPT_TRIES = 10;
+export const TRIP_RECEIPT_TRIES = 9;
+
+/**
+ * The window of the limiter family `agents-trip:user`, keyed by the user id (ruling C44 of plan
+ * 14b): at most 5 trip mails to one user in one hour. A client with the refresh token of the user
+ * can make a grant, call a decoy tool, and so end the grant, in a loop. Without this bound each
+ * loop sent one mail, and only the limits of the token route bounded the loop. Past the cap a
+ * trip sends no mail. The action, the receipt, the event, and the hook do not change, so the
+ * events and the tree view still show each trip. The hook is code of the app and has no bound.
+ */
+export const AGENT_TRIP_NOTICES = { seconds: 3600, max: 5 };
 
 /** The event of each trip: also of a trip that does not signal (ruling P-R1). No `shape` for a tool (ruling C22). */
 function emitTripped(config: ResolvedConfig, trip: Trip, action: CanaryTripAction): void {
@@ -135,7 +151,9 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  * of the grant (`AGENT_DENY_RECEIPTS`): inside the cap it signals with no
  * notice; past the cap it emits the event only. A credential trip passes no
  * limiter: its mark bounds it. A throw of the hook writes one line and does
- * not change the answer. The notice reads the user once; a user that the
+ * not change the answer. The notice first passes the limiter
+ * `agents-trip:user` of the user (`AGENT_TRIP_NOTICES`, ruling C44): past
+ * the cap no mail goes. It then reads the user once; a user that the
  * account delete removed gets no mail (ruling C24), and
  * `account.notices: false` sends none.
  *
@@ -279,18 +297,25 @@ async function alone<T>(
 }
 
 /**
- * The notice `agent_tripped`, after one read of the user. No user row, no mail (ruling C24). A
- * throw of the read goes to `readFailed` (ruling C42); `sendNotice` emits `notice.mail_failed`.
+ * The notice `agent_tripped`. First the limiter `agents-trip:user` of the user (ruling C44): past
+ * its cap, no mail and no user read. Then one read of the user: no user row, no mail (ruling
+ * C24). A throw of the limiter or of the read sends no mail and goes to `failed` (ruling C42);
+ * `sendNotice` emits `notice.mail_failed`.
  */
 async function noticeOf(
   config: ResolvedConfig,
   userId: string,
-  readFailed: (e: unknown) => void,
+  failed: (e: unknown) => void,
 ): Promise<void> {
   if (config.account.notices === null) return;
+  const allowed = await alone(
+    () => limit(config, "agents-trip:user", userId, AGENT_TRIP_NOTICES),
+    failed,
+  );
+  if (allowed !== true) return;
   const user = await alone(
     () => config.storage.findOne("user", [{ field: "id", op: "eq", value: userId }]),
-    readFailed,
+    failed,
   );
   if (!user) return;
   await alone(

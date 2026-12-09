@@ -126,21 +126,22 @@ const MEASURED = {
   },
   /**
    * The decoy tool on the leaf of a tree of 3. "end" and "read-only" change rows: the action,
-   * `actorsOf`, the receipt, the user read, and the mail `fetch`. "report" changes no row: the
-   * limiter `agents-deny:grant` first, and no mail (ruling C28).
+   * `actorsOf`, the receipt, the limiter `agents-trip:user` (ruling C44, +1, measured
+   * 2026-12-09 in lane 14b-fix), the user read, and the mail `fetch`. "report" changes no row:
+   * the limiter `agents-deny:grant` first, and no mail (ruling C28).
    */
   decoy: {
     end: {
-      queries: 16,
+      queries: 17,
       fetches: [MAIL_API],
-      list: [...ROUTE_HEAD, ...DECOY_END, USER],
-      subrequests: 17,
+      list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
+      subrequests: 18,
     },
     "read-only": {
-      queries: 16,
+      queries: 17,
       fetches: [MAIL_API],
-      list: [...ROUTE_HEAD, ...DECOY_END, USER],
-      subrequests: 17,
+      list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
+      subrequests: 18,
     },
     report: {
       queries: 13,
@@ -187,24 +188,29 @@ const MEASURED = {
       list: [...WORST_HEAD, LIMIT, ...READ_LOST(18)],
     },
   },
-  /** A credential trip at each reader, a tree of 3: [queries, subrequests with the mail fetch]. */
+  /**
+   * A credential trip at each reader, a tree of 3: [queries, subrequests with the mail fetch].
+   * Each is 1 more than at Task 12: the limiter `agents-trip:user` before the user read (ruling
+   * C44, measured 2026-12-09 in lane 14b-fix).
+   */
   trips: {
-    "api-token caller": [15, 16],
-    "api-token tokensCurrent": [15, 16],
-    "api-token token": [16, 17],
-    "api-token introspect": [17, 18],
-    "api-token use": [17, 18],
-    "api-token userinfo": [14, 15],
-    "access-token caller": [15, 16],
-    "access-token token": [17, 18],
-    "access-token introspect": [18, 19],
-    "access-token use": [18, 19],
-    "access-token userinfo": [15, 16],
+    "api-token caller": [16, 17],
+    "api-token tokensCurrent": [16, 17],
+    "api-token token": [17, 18],
+    "api-token introspect": [18, 19],
+    "api-token use": [18, 19],
+    "api-token userinfo": [15, 16],
+    "access-token caller": [16, 17],
+    "access-token token": [18, 19],
+    "access-token introspect": [19, 20],
+    "access-token use": [19, 20],
+    "access-token userinfo": [16, 17],
   },
   /**
    * The trip of an access token canary at introspection: the head of introspection, the key,
    * the canary by its hash, its grant, the canary again by id (`tripGrant`, P-R1), the end and
-   * the mark in one transaction, the second end (R18), `actorsOf`, the receipt, the user.
+   * the mark in one transaction, the second end (R18), `actorsOf`, the receipt, the limiter of
+   * the trip mails (C44), the user.
    */
   tripList: [
     LIMIT,
@@ -220,6 +226,7 @@ const MEASURED = {
     UPDATE,
     GRANT,
     ...WON,
+    LIMIT,
     USER,
   ],
   /**
@@ -777,8 +784,9 @@ const tripWorstList = (head: string[]) => [
   ...TX_UPDATE,
   UPDATE,
   GRANT,
-  ...LOST(9),
+  ...LOST(8),
   ...WON,
+  LIMIT,
   USER,
 ];
 const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_client"];
@@ -791,35 +799,39 @@ const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_clie
  * Max, 18 cores, one-minute load 14.21 at the start): each credential trip sends 47 queries and
  * 2 fetches, 49 subrequests, the insert at 47; the decoy trip 46 queries and 2 fetches, 48, the
  * insert at 46. The bound above holds the 49 and the 47; this pin holds the lists.
+ *
+ * Ruling C44 adds the limiter `agents-trip:user` before the user read. With TRIP_RECEIPT_TRIES
+ * 10 each credential trip sent 50 subrequests (measured 2026-12-09, lane 14b-fix, same machine),
+ * past the bound. With 9 (one try fewer, 3 queries fewer) the pins below hold.
  */
 const MEASURED_TRIP_WORST = {
   decoy: {
-    tries: 10,
-    queries: 46,
-    subrequests: 48,
-    insertAt: 46,
-    list: [...WORST_HEAD, ...TX_UPDATE, UPDATE, GRANT, ...LOST(9), ...WON, USER],
+    tries: 9,
+    queries: 44,
+    subrequests: 46,
+    insertAt: 43,
+    list: [...WORST_HEAD, ...TX_UPDATE, UPDATE, GRANT, ...LOST(8), ...WON, LIMIT, USER],
   },
   introspect: {
-    tries: 10,
-    queries: 47,
-    subrequests: 49,
-    insertAt: 47,
+    tries: 9,
+    queries: 45,
+    subrequests: 47,
+    insertAt: 44,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
   },
   use: {
-    tries: 10,
-    queries: 47,
-    subrequests: 49,
-    insertAt: 47,
+    tries: 9,
+    queries: 45,
+    subrequests: 47,
+    insertAt: 44,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
   },
   // The proof jti of DPoP takes the place of the client limit.
   token: {
-    tries: 10,
-    queries: 47,
-    subrequests: 49,
-    insertAt: 47,
+    tries: 9,
+    queries: 45,
+    subrequests: 47,
+    insertAt: 44,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
   },
 };

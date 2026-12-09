@@ -909,10 +909,11 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
       // The trip receipt: actorsOf, then one append try.
       "findMany:agentGrant",
       ...WON,
-      // The notice reads the user.
+      // The notice passes the limiter of the trip mails of the user (ruling C44), then reads the user.
+      "limit:agents-trip:user",
       "findOne:user",
     ]);
-    expect(r.calls.length).toBe(18);
+    expect(r.calls.length).toBe(19);
     expect((await receiptsOf(w.h, w.gid)).map((x) => [x.seq, x.decision, x.reason])).toEqual([
       [1, "trip", "end"],
     ]);
