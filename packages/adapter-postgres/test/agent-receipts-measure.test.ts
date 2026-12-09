@@ -12,7 +12,9 @@ import { freshDatabase } from "./db.js";
 // One engine serves each call, as a long-lived Node server does.
 //
 // It also holds the promise "receipt numbers have no gap" on Postgres under parallel writes:
-// 50 recorded writes at one time on one grant take the numbers 1 to 50, each with its row.
+// 50 recorded writes at one time on one grant take the numbers 1 to N with no gap, each with its
+// row, where N is the count of allows. A write that loses each try answers `rate_limited` and
+// takes no number (review M12).
 //
 // Measured 2026-12-09 17:22 (UTC+8), head 16cd88421 with this task's files, Apple M5 Max, 18
 // cores, Postgres of test-servers.mjs in a local container, one-minute load 10.49 at the start
@@ -212,7 +214,7 @@ describe("the receipts of the use check on Postgres (plan 14b Task 12)", () => {
     );
   }, 120_000);
 
-  it("50 recorded writes at one time on one grant take the numbers 1 to 50 with no gap", async () => {
+  it("50 recorded writes at one time on one grant take the numbers 1 to N with no gap, where N is the count of allows", async () => {
     const { auth, use, seqs } = await world();
     const answers = await Promise.all(
       Array.from({ length: 50 }, async () => (await auth.handle(use("write"))).json()),

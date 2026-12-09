@@ -50,7 +50,10 @@ import {
 // `(batch) (batch)`.
 //
 // Measured 2026-12-09 on Miniflare, head 16cd88421 with the files of this task, Apple M5 Max,
-// 18 cores. The one-minute load of each run is in the comment of its pin.
+// 18 cores. The one-minute load of each run is in the comment of its pin. Measured again in the
+// fix round after the review: 2026-12-09 18:22 (UTC+8), head 70bac441a with the files of the
+// round (rulings C42 and C44 in the code), the same machine, one-minute load 13.30. Each pin of
+// this file holds at that head; a pin that moved names the round beside it.
 
 const SCHEMA = "SELECT ta_meta";
 const LIMIT = "INSERT ta_limit";
@@ -118,6 +121,12 @@ const MEASURED = {
     untrusted: { queries: 9, fetches: [], list: [...ROUTE_HEAD, UPDATE] },
     // +4: the limiter `agents-deny:grant`, then `appendReceipt` (no `actorsOf` for a root).
     taintedDeny: { queries: 12, fetches: [], list: [...ROUTE_HEAD, LIMIT, ...WON] },
+    // Review M1 (measured 2026-12-09 18:22 (UTC+8), head 70bac441a with the fix round, load
+    // 13.30): a recorded write with units and no perMinute, the spend and the receipt in one
+    // transaction. The read of such a grant sends 9 (plan 14a, MEASURED_ROUTE.units).
+    writeUnits: { queries: 11, fetches: [], list: [...ROUTE_HEAD, ...WON] },
+    // Review M2 (the same run): a deny of a child grant also reads `actorsOf`, so +5, not +4.
+    taintedDenyChild: { queries: 13, fetches: [], list: [...ROUTE_HEAD, LIMIT, GRANT, ...WON] },
   },
   /** The 61st deny in 60 s: the deny with no receipt (8) and the limiter call. */
   pastCap: {
@@ -464,6 +473,25 @@ describe("the use route with receipts and taint on D1 (plan 14b Task 12)", () =>
       expect((await receiptsOf(gidOf(token))).map((x) => x.reason)).toEqual(["grant_tainted"]);
       out.taintedDeny = summary(r.count);
     }
+    // Review M1: a recorded write of a root with units and no perMinute (a read of it sends 9).
+    {
+      const w = await plainWorld();
+      const [t] = await chain(w, 1, () => ({ budget: '{"units":10}' }));
+      const r = await useCall(w, t?.access_token ?? "", { effect: "write" });
+      expect(r.body).toEqual({ decision: "allow" });
+      out.writeUnits = summary(r.count);
+    }
+    // Review M2: a write of a tainted child grant: the deny limiter, `actorsOf`, then the receipt.
+    {
+      const w = await plainWorld();
+      const [, child] = await chain(w, 2);
+      const token = child?.access_token ?? "";
+      await w.setup.handle(await useForm(w.rs, token, { source: "untrusted" }));
+      const r = await useCall(w, token, { effect: "write" });
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_tainted" });
+      expect((await receiptsOf(gidOf(token))).map((x) => x.reason)).toEqual(["grant_tainted"]);
+      out.taintedDenyChild = summary(r.count);
+    }
     console.log(`MEASURED route ${JSON.stringify(out)}`);
     expect(out).toEqual(MEASURED.route);
   });
@@ -751,6 +779,8 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
       const all = { n: 0 };
       const lost = await worstTrip(kind, () => true, all);
       expect((await receiptsOf(lost.gid)).every((x) => x.decision === "deny")).toBe(true);
+      // Review M4: the run where each try loses has the same bound (the plan row "busy").
+      expect(subrequests(lost.count)).toBeLessThanOrEqual(49);
       // Each try lost but the last: the receipt is written at its last allowed try.
       const r = await worstTrip(kind, (n) => n < all.n - 1, { n: 0 });
       expect((await receiptsOf(r.gid)).at(-1)).toMatchObject({ decision: "trip", reason: "end" });
@@ -758,6 +788,10 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
       const insertAt = listOf(r.count).indexOf(RECEIPT) + 1 + 1;
       out[kind] = {
         tries: all.n,
+        lost: { queries: lost.count.queries, subrequests: subrequests(lost.count) },
+        // D1's own count: one `db.batch()` is one query (D1 limits page, read 2026-12-09).
+        d1Count:
+          subrequests(r.count) - listOf(r.count).filter((s) => s === TX_UPDATE[0]).length / 2,
         queries: r.count.queries,
         subrequests: subrequests(r.count),
         insertAt,
@@ -803,10 +837,18 @@ const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_clie
  * Ruling C44 adds the limiter `agents-trip:user` before the user read. With TRIP_RECEIPT_TRIES
  * 10 each credential trip sent 50 subrequests (measured 2026-12-09, lane 14b-fix, same machine),
  * past the bound. With 9 (one try fewer, 3 queries fewer) the pins below hold.
+ *
+ * Fix round after the review (measured again 2026-12-09 18:22 (UTC+8), head 70bac441a with the
+ * files of the round, Apple M5 Max, 18 cores, one-minute load 13.30): the counts below. Review
+ * M4: the run where each try loses sends the same as the run that wins at the last try (9 lost
+ * tries of 3 against 8 lost and 1 won). `d1Count` is D1's own count, one `db.batch()` as one
+ * query (D1 limits page, read 2026-12-09): 36 for each.
  */
 const MEASURED_TRIP_WORST = {
   decoy: {
     tries: 9,
+    lost: { queries: 44, subrequests: 46 },
+    d1Count: 36,
     queries: 44,
     subrequests: 46,
     insertAt: 43,
@@ -814,6 +856,8 @@ const MEASURED_TRIP_WORST = {
   },
   introspect: {
     tries: 9,
+    lost: { queries: 45, subrequests: 47 },
+    d1Count: 36,
     queries: 45,
     subrequests: 47,
     insertAt: 44,
@@ -821,6 +865,8 @@ const MEASURED_TRIP_WORST = {
   },
   use: {
     tries: 9,
+    lost: { queries: 45, subrequests: 47 },
+    d1Count: 36,
     queries: 45,
     subrequests: 47,
     insertAt: 44,
@@ -829,6 +875,8 @@ const MEASURED_TRIP_WORST = {
   // The proof jti of DPoP takes the place of the client limit.
   token: {
     tries: 9,
+    lost: { queries: 45, subrequests: 47 },
+    d1Count: 36,
     queries: 45,
     subrequests: 47,
     insertAt: 44,
