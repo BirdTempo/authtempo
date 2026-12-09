@@ -180,6 +180,24 @@ async function receiptUsers(w: W): Promise<string[]> {
 
 const pad = (i: number) => String(i).padStart(4, "0");
 
+/** The statements that the store sent so far. */
+const sent = (w: W) => w.storage.statementsSent?.() ?? 0;
+
+/**
+ * For each of two sweeps of 50 calls over 8 pages of receipts of one gone user: the receipts it
+ * deleted, its flag, and its statements on the memory store. Measured 2026-12-09 by lane FB of
+ * the final fix wave (ruling C47). The steps before the walk send 19. The walk may use 50 less the
+ * 6 most calls of the old grants and the old receipts: 44, so F = 25 free calls, and
+ * 1 + floor((25 - 6) / 4) = 5 pages. The first sweep: 19, the cursor read, 5 pages of 4, and 1
+ * each for the two idle later steps: 42. The cursor stays at the start: the one user is gone and
+ * owns rows past each page. The second sweep: 19, 1, 3 pages of 4, the empty page that ends the
+ * round, and 2: 35.
+ */
+const MEASURED_DEFAULT_RUNS: [number, boolean, number][] = [
+  [5000, true, 42],
+  [3000, false, 35],
+];
+
 /** A view of `store` that records each data call as `method:model`, inside a transaction too. */
 function countedStore(store: StorageAdapter, calls: string[]): StorageAdapter {
   const out = { ...store } as Record<string, unknown>;
@@ -283,18 +301,20 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     expect(await receiptUsers(w)).toEqual([]);
   });
 
-  it("C40: a gone user with more receipts than one page loses one page in each sweep; the flag stays true until the last page", async () => {
+  it("C40, C47: a gone user with more receipts than one sweep walks loses them over several sweeps; the flag stays true until the last page", {
+    timeout: 30_000,
+  }, async () => {
     const w = world();
-    await sweptReceipts(w, "u_gone", 2 * GONE_RECEIPT_PAGE + 500);
+    await sweptReceipts(w, "u_gone", 7 * GONE_RECEIPT_PAGE + 500);
     const runs: [number, boolean, number][] = [];
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 2; i++) {
       const r = await sweepExpired(w.config);
       runs.push([r.goneUserReceipts, r.goneUserReceiptsLeft, (await receiptUsers(w)).length]);
     }
+    // A sweep of 50 calls walks 5 pages here (MEASURED_DEFAULT_RUNS).
     expect(runs).toEqual([
-      [GONE_RECEIPT_PAGE, true, GONE_RECEIPT_PAGE + 500],
-      [GONE_RECEIPT_PAGE, true, 500],
-      [500, false, 0],
+      [5 * GONE_RECEIPT_PAGE, true, 2 * GONE_RECEIPT_PAGE + 500],
+      [2 * GONE_RECEIPT_PAGE + 500, false, 0],
     ]);
   });
 
@@ -361,7 +381,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       expect(await receiptUsers(w)).toEqual(["u_live", "u_live"]);
     });
 
-  it("receipt cursor: 1001 rows, the gone user A owns rows 990 to 1001; the first sweep reads 1000 rows, the second deletes A's last row and ends the round", async () => {
+  it("receipt cursor: 1001 rows, the gone user A owns rows 990 to 1001; one page of the step reads 1000 rows, the next deletes A's last row and ends the round", async () => {
     const w = world();
     await user(w, "u_a");
     // Rows 1 to 989 of the live user u_a, then rows 990 to 1001 of A (u_z), in [userId, id] order.
@@ -383,34 +403,52 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       reads.mockClear();
       return out;
     };
-    expect(await sweepExpired(w.config)).toMatchObject({
-      goneUserReceipts: 11,
-      goneUserReceiptsLeft: true,
-    });
+    // One page for each run: the step alone, with no limit of calls.
+    const step = () =>
+      sweepGoneUserReceipts(w.config, w.storage, w.clock.now(), meterOf(w.storage, 0));
+    expect(await step()).toEqual({ deleted: 11, full: true });
     expect(await pageReads()).toEqual([{ after: "", rows: GONE_RECEIPT_PAGE }]);
     // The delete takes the 11 rows of A in the page (ruling C40). A, the last user of a full
     // page, can own rows past it, so the cursor stops before A: at u_a.
     expect(await receiptUsers(w)).toEqual([...Array(989).fill("u_a"), "u_z"]);
     expect((await cursors(w))[GONE_RECEIPT_CURSOR]).toBe("u_a");
-    // The second sweep starts after u_a, so it reads A's row 1001 and deletes it.
-    expect(await sweepExpired(w.config)).toMatchObject({
-      goneUserReceipts: 1,
-      goneUserReceiptsLeft: false,
-    });
+    // The second run starts after u_a, so it reads A's row 1001 and deletes it.
+    expect(await step()).toEqual({ deleted: 1, full: false });
     expect(await pageReads()).toEqual([{ after: "u_a", rows: 1 }]);
     reads.mockRestore();
     expect(await receiptUsers(w)).toEqual(Array(989).fill("u_a"));
     expect((await cursors(w))[GONE_RECEIPT_CURSOR]).toBe("");
   });
 
-  it("two cursors: both gone-user steps in one sweep keep two cursor rows, and neither moves the other", async () => {
+  it("C47: a sweep reads both pages of that case in one run, and the cursor ends at the start", async () => {
     const w = world();
-    // 1001 grant rows of gone users fill the page of the grant step. 1001 receipts of one live
-    // user fill the page of the receipt step.
+    await user(w, "u_a");
+    await sweptReceipts(w, "u_a", 989);
+    await sweptReceipts(w, "u_z", 12);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserReceipts: 12,
+      goneUserReceiptsLeft: false,
+    });
+    expect(await receiptUsers(w)).toEqual(Array(989).fill("u_a"));
+    // The cursor of the run went from the start back to the start, so no row was written.
+    expect(await cursors(w)).toEqual({});
+  });
+
+  it("two cursors: both gone-user steps in one sweep keep two cursor rows, and neither moves the other", {
+    timeout: 30_000,
+  }, async () => {
+    const w = world();
+    // 1001 grant rows of gone users fill the page of the grant step. 12 live users with one page
+    // of receipts each: more pages than the receipt step walks in one sweep after a full page
+    // of the grant step. A page with no gone user sends 2 statements: the walk reads 7 (the
+    // meter of the memory store, measured in the run of lane FB).
     for (let i = 0; i <= GONE_RECEIPT_PAGE; i++)
       await w.storage.create("agentGrant", rootRow(w, `ug${pad(i)}`));
-    await user(w, "ur_live");
-    await sweptReceipts(w, "ur_live", GONE_RECEIPT_PAGE + 1);
+    const live = Array.from({ length: 12 }, (_, i) => `ur_${String.fromCharCode(97 + i)}`);
+    for (const id of live) {
+      await user(w, id);
+      await sweptReceipts(w, id, GONE_RECEIPT_PAGE);
+    }
     expect(await sweepExpired(w.config)).toMatchObject({
       goneUserGrants: GONE_RECEIPT_PAGE,
       goneUserGrantsLeft: true,
@@ -419,7 +457,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     });
     expect(await cursors(w)).toEqual({
       [GONE_USER_CURSOR]: `ug${pad(GONE_RECEIPT_PAGE - 1)}`,
-      [GONE_RECEIPT_CURSOR]: "ur_live",
+      [GONE_RECEIPT_CURSOR]: "ur_g",
     });
     expect(
       await w.storage.findMany("verification", [
@@ -434,7 +472,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       goneUserReceiptsLeft: false,
     });
     expect(await cursors(w)).toEqual({ [GONE_USER_CURSOR]: "", [GONE_RECEIPT_CURSOR]: "" });
-    expect(await receiptUsers(w)).toHaveLength(GONE_RECEIPT_PAGE + 1);
+    expect(await receiptUsers(w)).toHaveLength(12 * GONE_RECEIPT_PAGE);
   });
 
   it(`the calls: a full page of gone users with no cursor row yet sends ${GONE_RECEIPT_CALLS}, an idle step 2`, async () => {
@@ -550,6 +588,126 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       goneUserReceipts: 1,
       goneUserReceiptsLeft: false,
     });
+  });
+
+  it("C47 (a): a larger callBudget walks more pages: 4500 receipts of a gone user go in one sweep of 1000 calls", async () => {
+    const w = world();
+    await sweptReceipts(w, "u_gone", 4 * GONE_RECEIPT_PAGE + 500);
+    const r = await sweepExpired(w.config, { callBudget: 1000 });
+    expect([r.goneUserReceipts, r.goneUserReceiptsLeft]).toEqual([
+      4 * GONE_RECEIPT_PAGE + 500,
+      false,
+    ]);
+    expect(await receiptUsers(w)).toEqual([]);
+  });
+
+  it("C47 (a): at the default budget the step walks the pages that fit, and the sweep stays inside 50 statements", {
+    timeout: 30_000,
+  }, async () => {
+    const w = world();
+    await sweptReceipts(w, "u_gone", 8 * GONE_RECEIPT_PAGE);
+    const runs: [number, boolean, number][] = [];
+    for (let i = 0; i < 2; i++) {
+      const before = sent(w);
+      const r = await sweepExpired(w.config);
+      runs.push([r.goneUserReceipts, r.goneUserReceiptsLeft, sent(w) - before]);
+    }
+    for (const [, , statements] of runs) expect(statements).toBeLessThanOrEqual(50);
+    expect(runs).toEqual(MEASURED_DEFAULT_RUNS);
+  });
+
+  it("C47 (a): the walk leaves the calls of the old grants and the old receipts, so both steps still run", {
+    timeout: 30_000,
+  }, async () => {
+    const w = world();
+    // A live user with a grant of one hour and one receipt of it, both old after 91 days.
+    await user(w, "u_live");
+    const g = await w.storage.create("agentGrant", rootRow(w, "u_live"));
+    expect(await appendReceipt(w.config, g, TRIP)).toBe("written");
+    w.clock.advance(91 * DAY);
+    // A backlog of 8 pages of receipts of a gone user: more than one sweep of 50 walks.
+    await sweptReceipts(w, "u_gone", 8 * GONE_RECEIPT_PAGE);
+    const before = sent(w);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserReceiptsLeft: true,
+      agentGrants: 1,
+      agentReceipts: 1,
+    });
+    expect(sent(w) - before).toBeLessThanOrEqual(50);
+  });
+
+  it("C47 (b): a page whose last user exists moves the cursor past that user, so the rest of the user's rows cost no page", async () => {
+    const w = world();
+    await user(w, "u_a");
+    await sweptReceipts(w, "u_a", 2 * GONE_RECEIPT_PAGE + 500);
+    await sweptReceipts(w, "u_z", 3);
+    const reads = vi.spyOn(w.storage, "findMany");
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserReceipts: 3,
+      goneUserReceiptsLeft: false,
+    });
+    // Two page reads: the first 1000 rows of u_a, then the rows after u_a, which are those of u_z.
+    const pages = reads.mock.calls
+      .filter(
+        ([m, wh]) => m === "agentReceipt" && (wh as { field: string }[])[0]?.field === "userId",
+      )
+      .map(([, wh]) => (wh as { value: unknown }[])[0]?.value);
+    reads.mockRestore();
+    expect(pages).toEqual(["", "u_a"]);
+    expect(await receiptUsers(w)).toHaveLength(2 * GONE_RECEIPT_PAGE + 500);
+  });
+
+  it("C47: a live user in a later page of the walk keeps each receipt and canary", async () => {
+    const w = world();
+    for (const id of ["u_b", "u_d"]) await user(w, id);
+    await sweptReceipts(w, "u_a", GONE_RECEIPT_PAGE + 200);
+    await sweptReceipts(w, "u_b", GONE_RECEIPT_PAGE + 500);
+    await sweptReceipts(w, "u_c", 700);
+    await sweptReceipts(w, "u_d", 10);
+    for (const id of ["u_a", "u_b", "u_c", "u_d"]) await orphanCanary(w, id);
+    expect(await sweepExpired(w.config, { callBudget: 1000 })).toMatchObject({
+      goneUserReceipts: GONE_RECEIPT_PAGE + 900,
+      goneUserReceiptsLeft: false,
+    });
+    const left = await receiptUsers(w);
+    expect([
+      left.filter((u) => u === "u_b").length,
+      left.filter((u) => u === "u_d").length,
+    ]).toEqual([GONE_RECEIPT_PAGE + 500, 10]);
+    expect(left).toHaveLength(GONE_RECEIPT_PAGE + 510);
+    expect(await canaryUsers(w)).toEqual(["u_b", "u_d"]);
+  });
+
+  it("C47: a fault in a later page keeps the count of the pages before it, writes the event, and keeps the cursor at the last whole page", async () => {
+    const events: { name: string }[] = [];
+    const w = world({ observe: { sink: { write: (batch) => void events.push(...batch) } } });
+    await user(w, "u_b");
+    // Page 1: 999 rows of the gone u_a and 1 row of the live u_b. Page 2: the 5 rows of u_c.
+    await sweptReceipts(w, "u_a", GONE_RECEIPT_PAGE - 1);
+    await sweptReceipts(w, "u_b", 1);
+    await sweptReceipts(w, "u_c", 5);
+    const base = w.storage;
+    let deletes = 0;
+    const failing: StorageAdapter = {
+      ...base,
+      delete: (model, where) =>
+        model === "agentReceipt" && ++deletes === 2
+          ? Promise.reject(new Error("too many queries"))
+          : base.delete(model, where),
+    };
+    expect(await sweepExpired({ ...w.config, storage: failing })).toMatchObject({
+      goneUserReceipts: GONE_RECEIPT_PAGE - 1,
+      goneUserReceiptsLeft: true,
+    });
+    await w.config.observe.flush();
+    expect(events.filter((e) => e.name === "sweep.gone_user_receipts_stopped")).toHaveLength(1);
+    expect((await cursors(w))[GONE_RECEIPT_CURSOR]).toBe("u_b");
+    expect(await receiptUsers(w)).toEqual(["u_b", ...Array(5).fill("u_c")]);
+    expect(await sweepExpired(w.config)).toMatchObject({
+      goneUserReceipts: 5,
+      goneUserReceiptsLeft: false,
+    });
+    expect(await receiptUsers(w)).toEqual(["u_b"]);
   });
 
   it("keys: SWEEP_KEYS holds goneUserReceipts and goneUserReceiptsLeft; the sweep event has a count and a flag", () => {

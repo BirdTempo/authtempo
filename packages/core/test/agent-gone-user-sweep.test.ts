@@ -427,25 +427,24 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     });
   });
 
-  it("gone user: one transaction; a stop at the canary delete keeps each row of the user", async () => {
+  it("C47 (c): a stop at the canary delete keeps each row of the user; a stop in the transaction keeps the grants and the refresh rows", async () => {
     const w = world();
     await agentRows(w, "u_gone");
     const base = w.storage;
-    const failing: StorageAdapter = {
-      ...base,
-      transaction: (work) =>
-        base.transaction((tx) =>
-          work({
-            ...tx,
-            delete: (model, where) =>
-              model === "agentCanary"
-                ? Promise.reject(new Error("too many queries"))
-                : tx.delete(model, where),
-          }),
-        ),
+    const failAt = (model: "agentCanary" | "agentGrant"): StorageAdapter => {
+      const fail =
+        (s: StorageAdapter): StorageAdapter["delete"] =>
+        (m, where) =>
+          m === model ? Promise.reject(new Error("too many queries")) : s.delete(m, where);
+      return {
+        ...base,
+        delete: fail(base),
+        transaction: (work) => base.transaction((tx) => work({ ...tx, delete: fail(tx) })),
+      };
     };
+    const atCanary = failAt("agentCanary");
     await expect(
-      sweepGoneUserGrants(w.config, failing, w.clock.now(), meterOf(failing, 0)),
+      sweepGoneUserGrants(w.config, atCanary, w.clock.now(), meterOf(atCanary, 0)),
     ).rejects.toThrow("too many queries");
     expect(await agentRowsOf(w)).toEqual({
       grants: ["u_gone", "u_gone"],
@@ -453,19 +452,82 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       canaries: ["u_gone"],
       receipts: Array(5).fill("u_gone"),
     });
+    // The canary delete commits on its own; the undo of the transaction keeps the other rows.
+    const inTransaction = failAt("agentGrant");
+    await expect(
+      sweepGoneUserGrants(w.config, inTransaction, w.clock.now(), meterOf(inTransaction, 0)),
+    ).rejects.toThrow("too many queries");
+    expect(await agentRowsOf(w)).toEqual({
+      grants: ["u_gone", "u_gone"],
+      refresh: ["u_gone"],
+      canaries: [],
+      receipts: Array(5).fill("u_gone"),
+    });
+    // The cursor stayed, so the next run reads the same page and takes the rest.
+    expect(await sweepGoneUserGrants(w.config, base, w.clock.now(), meterOf(base, 0))).toEqual({
+      deleted: 2,
+      full: false,
+    });
+    expect(await agentRowsOf(w)).toMatchObject({ grants: [], refresh: [], canaries: [] });
   });
 
-  it("the lock order of the transaction (P-R10): oauthToken, agentGrant, agentCanary", async () => {
+  it("C47 (c): the canary delete runs before the transaction, with no transaction; the transaction holds oauthToken, then agentGrant (P-R10)", async () => {
     const w = world();
     await agentRows(w, "u_gone");
     const calls: string[] = [];
-    const store = countedStore(w.storage, calls);
+    const counted = countedStore(w.storage, calls);
+    const store: StorageAdapter = {
+      ...counted,
+      transaction: async (work) => {
+        calls.push("transaction");
+        const out = await counted.transaction(work);
+        calls.push("commit");
+        return out;
+      },
+    };
     await sweepGoneUserGrants(w.config, store, w.clock.now(), meterOf(store, 0));
-    expect(calls.filter((c) => c.startsWith("delete:"))).toEqual([
+    expect(calls.filter((c) => c.startsWith("delete:") || !c.includes(":"))).toEqual([
+      "delete:agentCanary",
+      "transaction",
       "delete:oauthToken",
       "delete:agentGrant",
-      "delete:agentCanary",
+      "commit",
     ]);
+  });
+
+  it("C47 (c): a gone user with 100 grants and 10 canaries each loses each row in one run; a live user keeps each canary", async () => {
+    const w = world();
+    await user(w, "u_live");
+    const canaries = async (g: AgentGrantRow) => {
+      const now = w.clock.now();
+      for (let k = 0; k < 10; k++)
+        await w.storage.create("agentCanary", {
+          id: `ac_${g.id}_${k}`,
+          grantId: g.id,
+          userId: g.userId,
+          valueHash: await sha256Hex(`${g.id} ${k}`),
+          shape: "api-token",
+          trippedAt: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+    };
+    for (const [userId, n] of [
+      ["u_gone", 100],
+      ["u_live", 2],
+    ] as const)
+      for (let i = 0; i < n; i++) {
+        const g = grant(w, `ag_${userId}_${pad(i)}`, userId);
+        await seed(w, [g]);
+        await canaries(g);
+      }
+    expect(
+      await sweepGoneUserGrants(w.config, w.storage, w.clock.now(), meterOf(w.storage, 0)),
+    ).toEqual({ deleted: 100, full: false });
+    expect(await grantUsers(w)).toEqual(["u_live", "u_live"]);
+    expect((await w.storage.findMany("agentCanary", [])).map((r) => r.userId)).toEqual(
+      Array(20).fill("u_live"),
+    );
   });
 
   it(`the calls: a full page of gone users with no cursor row yet sends ${GONE_USER_CALLS}, an idle step 2`, async () => {
@@ -498,9 +560,10 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
         "findOne:verification",
         "findMany:agentGrant",
         "findMany:user",
+        // Ruling C47 (c): the canary delete comes before the transaction.
+        "delete:agentCanary",
         "delete:oauthToken",
         "delete:agentGrant",
-        "delete:agentCanary",
         "create:verification",
       ],
     });

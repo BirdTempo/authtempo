@@ -1392,9 +1392,9 @@ const SITES: Record<string, readonly string[] | string> = {
   // Plan 14a ruling O-R7: the rows of users that are gone. Their rows are of no kind of
   // user-hold.ts: the user row is gone, and no flow holds it. Plan 14b Task 9 adds their
   // canaries (rulings C14, P-R10). Their receipts go in the receipt step, with no transaction
-  // (ruling C40).
+  // (ruling C40). Ruling C47 (c): the canaries go before the transaction, with no transaction.
   "sweep sweepGoneUserGrants":
-    "no kind: the refresh rows of the users that are gone, their grant rows, then their canaries",
+    "no kind: the refresh rows of the users that are gone, then their grant rows",
   // Plan 14a Task 10 (ruling T10-R2): an idle client row, then the fixed end of its grants.
   "sweep sweepClients": "no kind: the delete of an idle client row, then the end of its grants",
   // Ruling 78 of plan 12d: the rows of the solo organizations of an account delete. The test
@@ -1869,17 +1869,16 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
     expect(w.outOfOrder()).toEqual([]);
   });
 
-  it("the sweep of the gone users: the refresh rows, the grants, then the canaries; the receipts with no transaction", async () => {
+  it("the sweep of the gone users: the refresh rows, then the grants; the canaries and the receipts with no transaction", async () => {
     const w = agentWorld();
     await agentRows(w.store, "ag_gone", "u_gone", "cl_C", new Date(Date.now() + DAY));
-    // Ruling C40: the receipt step deletes the receipt outside each transaction.
+    // Ruling C40: the receipt step deletes the receipt outside each transaction. Ruling C47
+    // (c): the grant step deletes the canaries before its transaction.
     expect(await w.auth.api.sweepExpired()).toMatchObject({
       goneUserGrants: 1,
       goneUserReceipts: 1,
     });
-    expect(w.agentTxs()).toEqual([
-      ["delete oauthToken", "delete agentGrant", "delete agentCanary"],
-    ]);
+    expect(w.agentTxs()).toEqual([["delete oauthToken", "delete agentGrant"]]);
     expect(w.outOfOrder()).toEqual([]);
   });
 
