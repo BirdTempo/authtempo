@@ -109,6 +109,9 @@ async function rootGrant(storage: StorageAdapter, userId: string, clientId: stri
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: at,
     updatedAt: at,
   });

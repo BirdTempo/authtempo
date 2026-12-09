@@ -2365,6 +2365,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
         "core's sign-in page has no method with magicLink: false; set handoff.signInPage or turn on passkey",
       );
   }
+  const agents = resolveAgents(input.agents, oauthOn);
   return {
     basePath,
     baseURL,
@@ -2419,7 +2420,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       },
       input.agents !== false,
     ),
-    agents: resolveAgents(input.agents, oauthOn),
+    agents,
     operator: resolveOperator(input.operator, organizations?.platformRole ?? null),
     sso,
     scim: resolveScim(input.scim, organizations),
@@ -2434,6 +2435,8 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       input.anonymous !== undefined && input.anonymous !== false,
       // The rule of `resolveAgents` above: on while oauth is on, unless agents is false.
       oauthOn && input.agents !== false,
+      // No trip runs a hook while the canary is off (ruling R10).
+      agents?.canary !== null && agents !== null,
     ),
     account: resolveAccount(input.account),
     username: resolveUsername(input.username, organizations?.reservedSlugs ?? null),
@@ -4038,7 +4041,7 @@ function resolveCanary(input: unknown): ResolvedAgents["canary"] {
   const given: unknown = input === undefined ? {} : input;
   if (!isPlainObject(given)) throw new ConfigError("agents.canary must be an object or false");
   refuseOtherKeys("agents.canary", given, CANARY_KEYS);
-  const onTrip = given.onTrip ?? "end";
+  const onTrip = given.onTrip === undefined ? "end" : given.onTrip;
   if (!(CANARY_TRIP_ACTIONS as readonly unknown[]).includes(onTrip))
     throw new ConfigError('agents.canary.onTrip must be "end", "read-only", or "report"');
   return { onTrip: onTrip as CanaryTripAction };
@@ -4050,12 +4053,12 @@ function resolveReceipts(input: unknown): ResolvedAgents["receipts"] {
   const given: unknown = input === undefined ? {} : input;
   if (!isPlainObject(given)) throw new ConfigError("agents.receipts must be an object or false");
   refuseOtherKeys("agents.receipts", given, RECEIPTS_KEYS);
-  const record = given.record ?? "writes";
+  const record = given.record === undefined ? "writes" : given.record;
   if (!(RECEIPT_RECORDS as readonly unknown[]).includes(record))
     throw new ConfigError('agents.receipts.record must be "writes" or "all"');
   const path = "agents.receipts.retainDays";
   const { min, max } = RECEIPT_RETAIN_DAYS;
-  const days = given.retainDays ?? RECEIPT_RETAIN_DAYS.default;
+  const days = given.retainDays === undefined ? RECEIPT_RETAIN_DAYS.default : given.retainDays;
   if (typeof days !== "number")
     throw new ConfigError(`${path} must be an integer from ${min} to ${max}`);
   return { record: record as ReceiptRecord, retainDays: integerIn(path, days, min, max) };
@@ -4096,7 +4099,7 @@ function resolveAgents(
   const budget = given.budget ?? true;
   if (typeof budget !== "boolean") throw new ConfigError("agents.budget must be true or false");
   const canary = resolveCanary(given.canary);
-  const taint = given.taint ?? true;
+  const taint = given.taint === undefined ? true : given.taint;
   if (typeof taint !== "boolean") throw new ConfigError("agents.taint must be true or false");
   // Ruling C9: the action "read-only" is the taint of spec 6.7, so it needs the taint on.
   if (canary?.onTrip === "read-only" && !taint)
@@ -4311,6 +4314,7 @@ function resolveHooks(
   scimOn: boolean,
   anonymousOn: boolean,
   agentsOn: boolean,
+  canaryOn: boolean,
 ): ResolvedHooks {
   if (input === undefined)
     return {
@@ -4389,6 +4393,8 @@ function resolveHooks(
   ) as unknown as AgentsHooks;
   if (Object.keys(agents).length > 0 && !agentsOn)
     throw new ConfigError("hooks.agents needs agents: the hooks would never run");
+  if (Object.keys(agents).length > 0 && !canaryOn)
+    throw new ConfigError("hooks.agents needs agents.canary: the hooks would never run");
   return { organization, session, user, identity, operator, sso, scim, anonymous, request, agents };
 }
 

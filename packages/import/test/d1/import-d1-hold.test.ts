@@ -1324,6 +1324,9 @@ describe("the D1 queries of one record", () => {
       unitsLeft: null,
       perMinute: null,
       children: 0,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
       createdAt: at,
       updatedAt: at,
     });

@@ -200,8 +200,9 @@ const SCIM_GROUP_CALLS = 2;
  * (rulings C2 and C14 of plan 14b). Each delete costs 1 statement here, as
  * the grant delete did. The sweep removes them: a canary of a gone user
  * goes with its grant rows, and a receipt by its own step. Before the
- * sweep no door reads them for a gone user: the receipt read needs the
- * user's session, and a trip sends no mail to a gone user (ruling C24).
+ * sweep no door gives access with them for a gone user: the receipt read
+ * needs the user's session, and a trip answers as an unknown value and
+ * sends no mail (ruling C24).
  */
 const LAST_MODELS = USER_CHILD_MODELS.filter(
   (m) =>

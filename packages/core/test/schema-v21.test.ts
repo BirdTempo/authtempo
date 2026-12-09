@@ -311,7 +311,14 @@ describe("schema version 21 (plan 14b)", () => {
     [{ canary: true }, "agents.canary must be an object or false"],
     [{ canary: null }, "agents.canary must be an object or false"],
     [{ canary: { action: "end" } }, "agents.canary.action is not an option; core has onTrip"],
+    [{ canary: { onTrip: null } }, 'agents.canary.onTrip must be "end", "read-only", or "report"'],
     [{ taint: "yes" }, "agents.taint must be true or false"],
+    [{ taint: null }, "agents.taint must be true or false"],
+    [{ receipts: { record: null } }, 'agents.receipts.record must be "writes" or "all"'],
+    [
+      { receipts: { retainDays: null } },
+      "agents.receipts.retainDays must be an integer from 1 to 3650",
+    ],
     [{ receipts: true }, "agents.receipts must be an object or false"],
     [{ receipts: { record: "reads" } }, 'agents.receipts.record must be "writes" or "all"'],
     [
@@ -396,6 +403,12 @@ describe("schema version 21 (plan 14b)", () => {
     expect(make).toThrow("hooks.agents needs agents: the hooks would never run");
   });
 
+  it("hook group: hooks.agents with agents.canary false throws a ConfigError (ruling R10)", () => {
+    const make = () => configOf({ agents: { canary: false }, hooks: { agents: { tripped() {} } } });
+    expect(make).toThrow(ConfigError);
+    expect(make).toThrow("hooks.agents needs agents.canary: the hooks would never run");
+  });
+
   it("hook events: hooks.agents.tripped maps to agents.canary_tripped", () => {
     expect(HOOK_EVENTS["agents.tripped"]).toBe("agents.canary_tripped");
   });
@@ -409,8 +422,12 @@ describe("schema version 21 (plan 14b)", () => {
       ip: null,
       userAgent: null,
     });
-    expect(mail.text.split("\n")[0]).toBe(
-      "A canary of an agent grant of your account was used. The app's canary rule acted on that grant.",
+    expect(mail.text).toBe(
+      [
+        "A canary of an agent grant of your account was used. The app's canary rule acted on that grant.",
+        `Time: ${AT.toISOString()}.`,
+        "Open the agent grants of your account to see what the rule did.",
+      ].join("\n"),
     );
   });
 

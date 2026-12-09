@@ -451,6 +451,9 @@ describe("the use check in process (plan 14a Task 9)", () => {
     // to the list, and no rule gives them yet. Task 5 adds their rules and their rows here, and
     // empties `later`: this exception exists only between the two tasks.
     const later: readonly string[] = ["grant_tainted", "canary"];
+    // Task 5 adds the two rules to the order. Then this test fails until `later` is empty.
+    expect(USE_RULE_ORDER).not.toContain("canary");
+    expect(USE_RULE_ORDER).not.toContain("taint");
     expect(new Set(seen.map((a) => a.reason).filter((r) => r !== undefined))).toEqual(
       new Set(USE_DENY_REASONS.filter((r) => !later.includes(r))),
     );

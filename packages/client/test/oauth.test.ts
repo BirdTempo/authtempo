@@ -126,6 +126,9 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       unitsLeft: 5,
       perMinute: null,
       children: 0,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
       createdAt: now,
       updatedAt: now,
     });

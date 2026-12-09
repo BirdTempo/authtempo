@@ -168,6 +168,9 @@ export function defaultNoticeMail(input: NoticeMailInput): MailMessage {
   // So these two notices name the support path (owner decision 2).
   if (input.event === "email_changed" || input.event === "account_deleted")
     lines.push(`If you did not make this change, contact the support of ${input.appName} at once.`);
+  else if (input.event === "agent_tripped")
+    // A trip is not an act of the user, so the advice of a credential change does not fit.
+    lines.push("Open the agent grants of your account to see what the rule did.");
   else lines.push("If this was not you, reset your password and end your other sessions.");
   return { to: input.email, subject, text: lines.join("\n") };
 }
