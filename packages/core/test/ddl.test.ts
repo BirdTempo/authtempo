@@ -101,8 +101,9 @@ describe("schemaDdl (plan 12g)", () => {
     // the index of user on isAnonymous and createdAt (ruling 25 H1).
     // Version 17 (plan 13a) adds 3 models with 5 named keys. Version 18 (plan 13b) adds the
     // audit index on organizationId and id, and 3 indexes on expiryNoticeAt. Version 19 (plan
-    // 14a) adds agentGrant with 8 named keys, and the index of oauthToken on grantId.
-    expect(want).toHaveLength(85);
+    // 14a) adds agentGrant with 8 named keys, and the index of oauthToken on grantId. Version 21
+    // (plan 14b) adds agentReceipt and agentCanary, each with 1 unique key and 2 indexes.
+    expect(want).toHaveLength(91);
     for (const d of DIALECTS) {
       const have = ddlKeys(d);
       expect({ dialect: d.name, keys: have }).toEqual({ dialect: d.name, keys: want });
@@ -139,13 +140,13 @@ describe("schemaDdl (plan 12g)", () => {
 
   it("ends with the version row", () => {
     expect(schemaDdl(SQLITE).at(-1)).toBe(
-      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '20')",
+      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '21')",
     );
     expect(schemaDdl(POSTGRES).at(-1)).toBe(
-      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '20')",
+      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '21')",
     );
     expect(schemaDdl(MYSQL).at(-1)).toBe(
-      "INSERT INTO `ta_meta` (`key`, `value`) VALUES ('schema_version', '20')",
+      "INSERT INTO `ta_meta` (`key`, `value`) VALUES ('schema_version', '21')",
     );
   });
 

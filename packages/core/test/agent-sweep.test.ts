@@ -1,9 +1,15 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { childPath } from "../src/engine/agent-grants.js";
-import { AGENT_SWEEP_MAX, sweepAgentGrants, sweepExpired } from "../src/engine/sweep.js";
+import {
+  AGENT_SWEEP_CALLS,
+  AGENT_SWEEP_MAX,
+  sweepAgentGrants,
+  sweepExpired,
+} from "../src/engine/sweep.js";
 import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
 import { EVENTS } from "../src/observe/events.js";
+import { sha256Hex } from "../src/primitives/crypto.js";
 import { AGENT_GRANT_KEEP_DAYS, type AgentGrantRow } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import type { StorageAdapter } from "../src/storage/port.js";
@@ -65,6 +71,9 @@ function grant(
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: times.createdAt,
     updatedAt: endedAt ?? times.createdAt,
     ...over,
@@ -195,6 +204,104 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     });
     expect(await grantIds(w.storage)).toEqual(["ag_kept"]);
     expect(await refreshIds(w.storage)).toEqual(["rt_consent", "rt_kept"]);
+  });
+
+  /**
+   * The canary of `g` and the receipts 1 to `n` of `g`, all in the life of `g`, as the mint and
+   * `insertReceipt` write them (plan 14b). The grant row holds `seq` `n`.
+   */
+  async function canaryAndReceipts(storage: StorageAdapter, g: AgentGrantRow, n: number) {
+    const at = new Date(g.createdAt.getTime() + 60_000);
+    await storage.create("agentCanary", {
+      id: `ac_${g.id}`,
+      grantId: g.id,
+      userId: g.userId,
+      valueHash: await sha256Hex(`canary of ${g.id}`),
+      shape: "access-token",
+      trippedAt: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    for (let seq = 1; seq <= n; seq++)
+      await storage.create("agentReceipt", {
+        id: `ar_${g.id}_${seq}`,
+        grantId: g.id,
+        seq,
+        rootId: g.rootId,
+        userId: g.userId,
+        clientId: g.clientId,
+        actors: [g.agentName],
+        tool: "export",
+        effect: "write",
+        source: "trusted",
+        units: 0,
+        detailsHash: null,
+        summary: null,
+        decision: "allow",
+        reason: null,
+        approvalId: null,
+        createdAt: at,
+        updatedAt: at,
+      });
+    await storage.update("agentGrant", [{ field: "id", op: "eq", value: g.id }], { seq: n });
+  }
+
+  it("old grant (C4, C14): a grant 30 days and 1 ms past its expiry goes with its canary; its 2 receipts stay", async () => {
+    const w = world();
+    const now = w.clock.now();
+    const old = expiringAt("ag_old", ago(now, KEEP + 1));
+    const kept = expiringAt("ag_kept", ago(now, KEEP));
+    await seed(w.storage, [old, kept]);
+    await canaryAndReceipts(w.storage, old, 2);
+    await canaryAndReceipts(w.storage, kept, 1);
+    expect(await sweepExpired(w.config)).toMatchObject({ agentGrants: 1, agentReceipts: 0 });
+    expect(await grantIds(w.storage)).toEqual(["ag_kept"]);
+    expect((await w.storage.findMany("agentCanary", [])).map((r) => r.grantId)).toEqual([
+      "ag_kept",
+    ]);
+    expect((await w.storage.findMany("agentReceipt", [])).map((r) => r.id).sort()).toEqual([
+      "ar_ag_kept_1",
+      "ar_ag_old_1",
+      "ar_ag_old_2",
+    ]);
+  });
+
+  it("the step alone: 4 calls, and the lock order of P-R10 in its transaction", async () => {
+    const w = world();
+    const now = w.clock.now();
+    const old = expiringAt("ag_old", ago(now, KEEP + 1));
+    await seed(w.storage, [old]);
+    await refresh(w.storage, "rt_old", old, now);
+    await canaryAndReceipts(w.storage, old, 1);
+    expect(AGENT_SWEEP_CALLS).toBe(4);
+    const calls: string[] = [];
+    const methods = ["findMany", "delete"] as const;
+    const record = (store: StorageAdapter, inTx: boolean): StorageAdapter => {
+      const out = { ...store } as Record<string, unknown>;
+      for (const method of methods) {
+        const original = store[method] as (...a: unknown[]) => unknown;
+        out[method] = (...args: unknown[]) => {
+          calls.push(`${inTx ? "tx." : ""}${method}:${String(args[0])}`);
+          return original.apply(store, args);
+        };
+      }
+      out.transaction = (work: (tx: StorageAdapter) => Promise<unknown>) =>
+        store.transaction((tx) => work(record(tx, true)));
+      return out as unknown as StorageAdapter;
+    };
+    const store = record(w.storage, false);
+    expect(await sweepAgentGrants(store, now, meterOf(store, 0))).toEqual({
+      deleted: 1,
+      full: false,
+    });
+    expect(calls).toEqual([
+      "findMany:agentGrant",
+      "tx.delete:oauthToken",
+      "tx.delete:agentGrant",
+      "tx.delete:agentCanary",
+    ]);
+    expect(await w.storage.findMany("agentCanary", [])).toEqual([]);
+    expect(await w.storage.findMany("agentReceipt", [])).toHaveLength(1);
   });
 
   it("old end: an ended row goes 30 days after its expiry, not after its end", async () => {
@@ -513,7 +620,8 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
       reads.mockRestore();
     }
     for (const p of passes) expect(p.calls).toBeLessThanOrEqual(50);
-    // The first sweep leaves fewer calls than the 3 of the step: no read of agentGrant.
+    // The first sweep leaves fewer calls than the 4 of the step (3 before plan 14b Task 9): no
+    // read of agentGrant.
     expect(passes[0]).toMatchObject({ agentGrants: 0, left: true, read: false });
     expect(passes.at(-1)).toMatchObject({ agentGrants: 1, left: false });
     expect(await grantIds(w.storage)).toEqual([]);
@@ -526,7 +634,13 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     // (ruling T13-R4, apps/demo/test/node/no-secret.test.ts).
     expect(new Set(Object.values(SWEEP_KEYS))).toEqual(new Set([true]));
     // Ruling O-R7 adds the flag of the step of the gone users.
-    expect(Object.keys(SWEEP_FLAG_KEYS)).toEqual(["agentGrantsLeft", "goneUserGrantsLeft"]);
+    // Plan 14b Task 9 adds the flags of the receipt steps.
+    expect(Object.keys(SWEEP_FLAG_KEYS)).toEqual([
+      "agentGrantsLeft",
+      "goneUserGrantsLeft",
+      "agentReceiptsLeft",
+      "goneUserReceiptsLeft",
+    ]);
     expect(EVENTS.sweep.fields).toMatchObject({
       agentGrants: { kind: "count" },
       agentGrantsLeft: { kind: "flag" },

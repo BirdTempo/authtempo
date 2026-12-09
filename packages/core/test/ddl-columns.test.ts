@@ -164,8 +164,9 @@ describe("the column map (plan 12g)", () => {
     // 81 of version 13, 22 of the six models of version 14 (plan 12d), and
     // the username and the phone of version 15 (plan 12i), and 8 of the three
     // models of version 17 (plan 13a), and operatorAudit.organizationId of version 18 (plan 13b),
-    // and 7 of agentGrant and oauthToken.grantId of version 19 (plan 14a).
-    expect(keyed.size).toBe(122);
+    // and 7 of agentGrant and oauthToken.grantId of version 19 (plan 14a), and 7 of
+    // agentReceipt and agentCanary of version 21 (plan 14b).
+    expect(keyed.size).toBe(129);
   });
 
   it("keeps each MySQL key under the InnoDB limit", () => {
@@ -270,7 +271,16 @@ describe("the column map (plan 12g)", () => {
     // Plan 13a Task 9 adds 1: the loads of the setup page, keyed by IP.
     // Plan 14a Task 9 adds 3: the use route by IP and by client, and the
     // per_minute cap of one agent grant, keyed by the grant id.
-    expect(sites.length).toBe(126);
+    // Plan 14b Task 4 (ruling C28) adds 1: the tool trip receipts of one grant, keyed by the
+    // grant id (agents-deny:grant).
+    // Plan 14b Task 5 (ruling C20) adds 1: the deny receipts of one grant at the use check, on
+    // the same family and key.
+    // Plan 14b ruling C44 adds 1: the trip mails of one user, keyed by the user id.
+    expect(sites.length).toBe(129);
+    // Ruling C48 moves the site of the trip to its own family, with no new site.
+    expect(sites).toContain('engine/agent-trip.ts "agents-trip:grant" row.id');
+    expect(sites).toContain('engine/agent-trip.ts "agents-trip:user" userId');
+    expect(sites).toContain('engine/agent-use.ts "agents-deny:grant" row.id');
     expect(sites).toContain('engine/social.ts "social-callback:ip" ipKey(ip)');
     expect(sites).toContain('engine/user-invite.ts "user-invite-confirm:ip" ipKey(input.ip)');
     expect(sites).toContain('http/routes/operator.ts "operator-create:actor" actorSubject(actor)');

@@ -10,7 +10,7 @@ import {
   type OrganizationHooks,
   type StorageAdapter,
 } from "@authtempo/core";
-import { TABLES, USER_CHILD_MODELS } from "@authtempo/core/sql";
+import { D1_BOUND_PARAMS, TABLES, USER_CHILD_MODELS } from "@authtempo/core/sql";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createD1Adapter } from "../src/index.js";
 
@@ -338,6 +338,42 @@ describe("the D1 undo of a user that a child row names (plan 8b)", () => {
         unitsLeft: null,
         perMinute: null,
         children: 0,
+        seq: 0,
+        taintedAt: null,
+        taintedBy: null,
+        createdAt: t0,
+        updatedAt: t0,
+      }),
+    // Plan 14b Task 2: a receipt and a canary name the user, so each holds the user row too.
+    agentReceipt: (db) =>
+      db.create("agentReceipt", {
+        id: "ar_c1",
+        grantId: "ag_c1",
+        seq: 1,
+        rootId: "ag_c1",
+        userId: "u1",
+        clientId: "cl_x",
+        actors: ["Agent"],
+        tool: "send_mail",
+        effect: "write",
+        source: "trusted",
+        units: 1,
+        detailsHash: null,
+        summary: null,
+        decision: "allow",
+        reason: null,
+        approvalId: null,
+        createdAt: t0,
+        updatedAt: t0,
+      }),
+    agentCanary: (db) =>
+      db.create("agentCanary", {
+        id: "ac_c1",
+        grantId: "ag_c1",
+        userId: "u1",
+        valueHash: "0".repeat(64),
+        shape: "api-token",
+        trippedAt: null,
         createdAt: t0,
         updatedAt: t0,
       }),
@@ -386,6 +422,86 @@ describe("the D1 undo of a user that a child row names (plan 8b)", () => {
     ).rejects.toThrow("boom");
     expect(await db.findOne("user", byId("u1"))).toBeNull();
     expect(await db.findOne("session", byId("c1"))).toBeNull();
+  });
+});
+
+/** A D1 binding that logs the text and the bound values of each statement that it binds. */
+function logged(db: D1Database, log: { sql: string; params: unknown[] }[]): D1Database {
+  const RAW = Symbol("raw");
+  const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement =>
+    new Proxy(s, {
+      get(target, key) {
+        if (key === RAW) return target;
+        if (key === "bind")
+          return (...values: unknown[]) => {
+            log.push({ sql, params: values });
+            return wrap(target.bind(...values), sql);
+          };
+        const value = Reflect.get(target, key);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+  return new Proxy(db, {
+    get(target, key) {
+      if (key === "prepare") return (sql: string) => wrap(target.prepare(sql), sql);
+      if (key === "batch")
+        return (statements: D1PreparedStatement[]) =>
+          target.batch(
+            statements.map((s) => (s as unknown as Record<symbol, D1PreparedStatement>)[RAW] ?? s),
+          );
+      const value = Reflect.get(target, key);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * Plan 14b Task 2 (ruling C14): schema version 21 adds two user child tables. The undo of a
+ * user create gets one NOT EXISTS term for each, and it stays one statement. Each term binds
+ * the user id once (`whileNoChildRow` in core's `sql.ts`), so the bound values grow by 2. A D1
+ * query takes at most 100 bound values (D1_BOUND_PARAMS).
+ */
+describe("the D1 undo statement of a user create at schema version 21 (plan 14b)", () => {
+  const undoOf = async (emailVerified: boolean) => {
+    const log: { sql: string; params: unknown[] }[] = [];
+    const db = createD1Adapter(logged(env.DB, log));
+    await expect(
+      db.transaction(async (tx) => {
+        await tx.create("user", user("u1", emailVerified));
+        throw new Error("boom");
+      }),
+    ).rejects.toThrow("boom");
+    // The statements after the insert of the user: the undo only.
+    const at = log.findIndex((s) => s.sql.startsWith("INSERT INTO ta_user "));
+    return log.slice(at + 1);
+  };
+
+  it("sends one delete with 20 NOT EXISTS terms and 21 bound values for a verified user", async () => {
+    const undo = await undoOf(true);
+    expect(undo).toHaveLength(1);
+    const [only] = undo;
+    expect(only?.sql.startsWith("DELETE FROM ta_user WHERE id = ?")).toBe(true);
+    // 18 terms at schema version 20, and 2 more at 21.
+    expect(only?.sql.split(" AND NOT EXISTS (").length).toBe(21);
+    expect(only?.sql).toContain(
+      " AND NOT EXISTS (SELECT 1 FROM ta_agent_receipt WHERE user_id = ?)",
+    );
+    expect(only?.sql).toContain(
+      " AND NOT EXISTS (SELECT 1 FROM ta_agent_canary WHERE user_id = ?)",
+    );
+    // The id, then the user id once for each term: 19 at schema version 20.
+    expect(only?.params).toHaveLength(21);
+    expect(only?.params).toEqual(Array(21).fill("u1"));
+    expect(only?.params.length).toBeLessThan(D1_BOUND_PARAMS);
+  });
+
+  it("sends one delete with 22 bound values for an unverified user", async () => {
+    const undo = await undoOf(false);
+    expect(undo).toHaveLength(1);
+    expect(undo[0]?.sql.split(" AND NOT EXISTS (").length).toBe(21);
+    // The id, emailVerified false, and the 20 terms: 20 at schema version 20.
+    expect(undo[0]?.params).toHaveLength(22);
+    expect(undo[0]?.params.length).toBeLessThan(D1_BOUND_PARAMS);
   });
 });
 

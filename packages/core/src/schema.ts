@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 20;
+export const SCHEMA_VERSION = 21;
 
 export interface BaseRow {
   id: string;
@@ -220,6 +220,12 @@ export type VerificationPurpose =
    * 3650 days from its last write.
    */
   | "agent-user-cursor"
+  /**
+   * The cursor of the sweep step of the agent receipts of deleted users
+   * (ruling C15 of plan 14b), in the form of `agent-user-cursor`: one row,
+   * whose id, identifier, and purpose are this text. The data is { userId }.
+   */
+  | "agent-receipt-user-cursor"
   /**
    * One SAML AuthnRequest that core sent (plan 12d). The ACS spends it
    * once, so one Response opens at most one session.
@@ -589,6 +595,8 @@ export const AGENT_END_REASONS = [
   "operator",
   "reset",
   "reuse",
+  // Plan 14b: a canary trip with `onTrip: "end"`.
+  "canary",
 ] as const;
 export type AgentEndReason = (typeof AGENT_END_REASONS)[number];
 /**
@@ -632,14 +640,76 @@ export const AGENT_TOOL_MAX = 128;
 /** The effects of one tool call at the use check (plan 14a, ruling R10). */
 export const USE_EFFECTS = ["read", "write"] as const;
 export type UseEffect = (typeof USE_EFFECTS)[number];
-/** The reasons of a deny at the use check (plan 14a, ruling R13 adds `invalid_token`). */
+/**
+ * The reasons of a deny at the use check (plan 14a, ruling R13 adds `invalid_token`). Plan 14b
+ * adds `grant_tainted` (a write on a tainted grant) and `canary` (a decoy tool, ruling C7).
+ * `@authtempo/verify` holds a copy (`AGENT_DENY_REASONS`), and a test holds the two lists equal.
+ */
 export const USE_DENY_REASONS = [
   "invalid_token",
   "grant_ended",
   "budget_exhausted",
   "rate_limited",
+  "grant_tainted",
+  "canary",
 ] as const;
 export type UseDenyReason = (typeof USE_DENY_REASONS)[number];
+
+/** The prefix of a receipt id: `ar_` and the id of `newId` (plan 14b). */
+export const AGENT_RECEIPT_PREFIX = "ar_";
+/** The prefix of a canary id: `ac_` and the id of `newId` (plan 14b). */
+export const AGENT_CANARY_PREFIX = "ac_";
+/** The `tool` of the receipt of a credential trip, and the `taintedBy` of a trip (plan 14b). */
+export const AGENT_CANARY_MARK = "canary";
+/** The sources of the content of one tool call (spec 6.7). Default `"trusted"`. */
+export const USE_SOURCES = ["trusted", "untrusted"] as const;
+export type UseSource = (typeof USE_SOURCES)[number];
+/** The forms of a canary value: an API token or an access token (spec 6.6). */
+export const CANARY_SHAPES = ["api-token", "access-token"] as const;
+export type CanaryShape = (typeof CANARY_SHAPES)[number];
+/** What a trip does to the grant and each grant below it (`agents.canary.onTrip`). */
+export const CANARY_TRIP_ACTIONS = ["end", "read-only", "report"] as const;
+export type CanaryTripAction = (typeof CANARY_TRIP_ACTIONS)[number];
+/** How a trip came: a canary credential, or a decoy tool through the use check. */
+export const CANARY_VIAS = ["credential", "tool"] as const;
+export type CanaryVia = (typeof CANARY_VIAS)[number];
+/**
+ * The readers that look a failed value up as a canary: `auth.caller` and `api.tokens.current`,
+ * the token endpoint, introspection, the use route (contract section 5), and
+ * `GET /oauth/userinfo` (ruling C37).
+ */
+export const CANARY_READERS = ["caller", "token", "introspect", "use", "userinfo"] as const;
+export type CanaryReader = (typeof CANARY_READERS)[number];
+/** The uses that get a receipt (`agents.receipts.record`): the writes only, or each use. */
+export const RECEIPT_RECORDS = ["writes", "all"] as const;
+export type ReceiptRecord = (typeof RECEIPT_RECORDS)[number];
+/** The decision of a receipt. Plan 14c adds `"wait"`. */
+export const RECEIPT_DECISIONS = ["allow", "deny", "trip"] as const;
+export type ReceiptDecision = (typeof RECEIPT_DECISIONS)[number];
+/** The longest `summary` of a use, in characters. The text rule of `purpose` applies. */
+export const AGENT_SUMMARY_MAX = 200;
+/** The most UTF-8 bytes of the canonical JSON of the `details` of a use. Core stores the hash only. */
+export const AGENT_DETAILS_MAX_BYTES = 8192;
+/** The bounds and the default of `agents.receipts.retainDays`. */
+export const RECEIPT_RETAIN_DAYS = { min: 1, max: 3650, default: 90 } as const;
+/**
+ * The most receipts of one page of the receipt read. Measured on D1 2026-12-09 by Task 12 of plan
+ * 14b (head 16cd88421, Apple M5 Max, 18 cores, load 9.58; again at head 70bac441a with the fix
+ * round, load 13.30): a page of 100 receipts with a summary of 200 characters and 5 actors of 80
+ * sends 6 queries, reads 107 rows (101 receipts), and answers 100 570 bytes. So 100 stays: the
+ * answer stays near 100 KB, and the read near 100 rows.
+ */
+export const AGENT_RECEIPT_PAGE_MAX = 100;
+/**
+ * The most canaries of one grant. Set by Task 12 of plan 14b (D1, 2026-12-09, head 16cd88421,
+ * Apple M5 Max, 18 cores, load 17.42; again at head 70bac441a with the fix round, load 9.22): a
+ * lookup reads one row by the unique hash, so the count of canaries does not change a reader's
+ * cost. A full page of the step of old grants (100 grants) with 10 canaries each still sends 4
+ * queries; its canary delete binds one list of 100 grant ids. So 10 stays: enough trap values
+ * for the places of one agent, and about 1000 canary rows in one D1 transaction of a sweep page.
+ * The cap is a read before the insert, so parallel mints can each pass it by one.
+ */
+export const AGENT_CANARIES_MAX = 10;
 
 /**
  * One agent grant (plan 14a): a part of a user's OAuth access that a client
@@ -681,6 +751,73 @@ export interface AgentGrantRow extends BaseRow {
   perMinute: number | null;
   /** The count of the delegations of this grant. It never goes down. */
   children: number;
+  /**
+   * The last receipt number of the grant (plan 14b). 0: no receipt. The one update of a use
+   * that writes a receipt moves it by 1, so the numbers have no gap.
+   */
+  seq: number;
+  /**
+   * Set once by the first use with `source: "untrusted"`, by a trip with `onTrip: "read-only"`,
+   * or at the delegation from a tainted parent. Null: clean. A tainted grant refuses writes.
+   */
+  taintedAt: Date | null;
+  /** The tool of the use that set the taint, `AGENT_CANARY_MARK` for a trip, or the parent's value. Null: clean. */
+  taintedBy: string | null;
+}
+
+/**
+ * One receipt of an agent tool call that core decided (plan 14b, spec 6.9). Core never
+ * updates a receipt row. A receipt can outlive its grant row, so the read authorizes by
+ * `userId` (ruling C4).
+ */
+export interface AgentReceiptRow extends BaseRow {
+  grantId: string;
+  /** From 1, unique with `grantId`: the `seq` of the grant after the use. */
+  seq: number;
+  rootId: string;
+  userId: string;
+  /** The client that holds the grant. */
+  clientId: string;
+  /** The agent names from the root to this grant. */
+  actors: string[];
+  /** The tool name, or `AGENT_CANARY_MARK` for a trip of a credential. */
+  tool: string;
+  /** Null for a trip of a credential. */
+  effect: UseEffect | null;
+  /** Null for a trip of a credential. */
+  source: UseSource | null;
+  /** 0 for a deny and a trip. */
+  units: number;
+  /** SHA-256 hex of the canonical JSON of `details`. Null: no `details`. */
+  detailsHash: string | null;
+  summary: string | null;
+  decision: ReceiptDecision;
+  /** The deny reason, the action of a trip, or null for an allow. */
+  reason: UseDenyReason | CanaryTripAction | null;
+  /** Always null in plan 14b (ruling C11). Plan 14c writes it. */
+  approvalId: string | null;
+}
+
+/**
+ * One receipt as the receipt read answers it, and as the hash of a signed head reads it
+ * (plan 14b, Tasks 1, 8, and 10). No `userId`, and `createdAt` as ISO text.
+ */
+export type AgentReceiptJson = Omit<AgentReceiptRow, "userId" | "createdAt" | "updatedAt"> & {
+  createdAt: string;
+};
+
+/**
+ * One canary of an agent grant (plan 14b, spec 6.6, ruling C14). Core keeps the SHA-256 of
+ * the value, never the value. It lives as long as its grant row.
+ */
+export interface AgentCanaryRow extends BaseRow {
+  grantId: string;
+  userId: string;
+  /** SHA-256 hex of the value. Unique. */
+  valueHash: string;
+  shape: CanaryShape;
+  /** The first trip. A later trip does not change it. Null: no trip. */
+  trippedAt: Date | null;
 }
 
 /**
@@ -1175,6 +1312,8 @@ export interface Models {
   ssoTestRun: SsoTestRunRow;
   ssoSetupSession: SsoSetupSessionRow;
   agentGrant: AgentGrantRow;
+  agentReceipt: AgentReceiptRow;
+  agentCanary: AgentCanaryRow;
 }
 
 export type ModelName = keyof Models;
@@ -1848,6 +1987,11 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
       unitsLeft: { type: "integer", nullable: true },
       perMinute: { type: "integer", nullable: true },
       children: { type: "integer" },
+      // Schema version 21 (plan 14b): the receipt number and the taint. The migration fills
+      // seq 0 and leaves the taint null. No index: each read of them reads the row by id.
+      seq: { type: "integer" },
+      taintedAt: { type: "date", nullable: true },
+      taintedBy: { type: "string", nullable: true },
     },
     // One path per grant: the path is the key of a subtree.
     unique: [["path"]],
@@ -1875,5 +2019,49 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
       ["rootClientId"],
       ["expiresAt"],
     ],
+  },
+  // One receipt of an agent tool call (plan 14b). Its userId field makes it a user child
+  // model. The account delete keeps it, and the sweep removes it (ruling C2).
+  agentReceipt: {
+    fields: {
+      ...base,
+      grantId: { type: "string" },
+      seq: { type: "integer" },
+      rootId: { type: "string" },
+      userId: { type: "string" },
+      clientId: { type: "string" },
+      actors: { type: "json" },
+      tool: { type: "string" },
+      effect: { type: "string", nullable: true },
+      source: { type: "string", nullable: true },
+      units: { type: "integer" },
+      detailsHash: { type: "string", nullable: true },
+      summary: { type: "string", nullable: true },
+      decision: { type: "string" },
+      reason: { type: "string", nullable: true },
+      approvalId: { type: "string", nullable: true },
+    },
+    // grantId and seq: the numbers of one grant have no gap and no twin. The key also serves
+    // the receipt read of one grant in seq order.
+    unique: [["grantId", "seq"]],
+    // userId and id: the sweep of a gone user (ruling C15). createdAt: the retention sweep.
+    indexes: [["userId", "id"], ["createdAt"]],
+  },
+  // One canary of an agent grant (plan 14b, ruling C14). Its userId field makes it a user
+  // child model. The account delete keeps it, and the sweep removes it.
+  agentCanary: {
+    fields: {
+      ...base,
+      grantId: { type: "string" },
+      userId: { type: "string" },
+      valueHash: { type: "string" },
+      shape: { type: "string" },
+      trippedAt: { type: "date", nullable: true },
+    },
+    // valueHash: the lookup of a failed credential.
+    unique: [["valueHash"]],
+    // grantId: the count of the mint and the delete with the grant rows. userId: the sweep of
+    // a gone user.
+    indexes: [["grantId"], ["userId"]],
   },
 };

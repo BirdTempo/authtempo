@@ -6,8 +6,20 @@
  * For an agent token, the `tools` option asks the use check at each tool call (plan 14a).
  */
 import type { UseAnswer } from "@authtempo/core";
-import { isResourceUrl, readBearer, readDpopToken } from "@authtempo/core/credentials";
-import { readUseAnswer, TOOL_NAME_MAX, toolNameHolds } from "./agent-use.js";
+import {
+  canonicalJson,
+  isResourceUrl,
+  readBearer,
+  readDpopToken,
+} from "@authtempo/core/credentials";
+import {
+  AGENT_DETAILS_MAX_BYTES,
+  readUseAnswer,
+  SUMMARY_MAX,
+  summaryHolds,
+  TOOL_NAME_MAX,
+  toolNameHolds,
+} from "./agent-use.js";
 import { cappedBytes } from "./fetch.js";
 import {
   bearerChallenge,
@@ -59,10 +71,38 @@ export type McpSource = Verifier | McpCoreSource;
  * `units` that the use check counts. `units` is a whole number from 1 to
  * 2147483647, default 1. Plans 14b and 14c add optional fields; no field
  * here changes its meaning.
+ *
+ * Plan 14b adds three fields. They need core 0.6: core 0.5.0 ignores them,
+ * so it sets no taint, writes no receipt, and trips no decoy. The guard
+ * sends `units` 0 for a decoy, so a decoy call spends no unit on 0.5.0
+ * either. It still counts one use on the `perMinute` cap of the grant: that
+ * cap counts uses, not units (ruling R16 of plan 14a).
  */
 export interface McpTool {
   effect: "read" | "write";
   units?: number;
+  /**
+   * Where the content that the tool reads comes from (spec 6.7). Default
+   * `"trusted"`. A use with `"untrusted"` marks the grant, and a marked
+   * grant refuses each write until the user clears the mark.
+   */
+  source?: "trusted" | "untrusted";
+  /**
+   * A short text for the receipt of the call: 1 to 200 UTF-16 code units
+   * with no control or format character, as the use check of core takes it.
+   * An emoji of the astral planes counts 2.
+   */
+  summary?: string;
+  /**
+   * A decoy tool (spec 6.6, ruling C7): no real tool has this name. For an
+   * agent token the guard asks the use check with `units` 0, so core trips
+   * the grant, and then answers the 403 of an unknown tool for each answer:
+   * the handler never runs. For a token of no grant the guard reads no body
+   * and asks no use check, so the handler runs: make the handler of a decoy
+   * name do nothing (final review 2, M1). Any `units` of the entry is not
+   * sent.
+   */
+  canary?: true;
 }
 
 /**
@@ -75,7 +115,7 @@ export const AGENT_BODY_MAX_BYTES = 1_048_576;
 /** The top of `units`: core's `COUNT_MAX` of the use check. */
 const UNITS_MAX = 2_147_483_647;
 /** The keys of a `McpTool`. A key of no meaning throws, so a typo such as `unit` is not a silent default. */
-const TOOL_KEYS: readonly string[] = ["effect", "units"];
+const TOOL_KEYS: readonly string[] = ["effect", "units", "source", "summary", "canary"];
 
 /** The reasons of the 403 of the guard itself; the use check adds its own reasons. */
 type GuardReason = "tool_not_listed" | "unreadable_request";
@@ -188,16 +228,21 @@ async function callerOf(source: McpSource, request: Request): Promise<Called | n
   return "failed";
 }
 
-/** A checked `tools` entry: `units` is set. */
+/** A checked `tools` entry: `units` is set. The fields of plan 14b are present only when set. */
 interface ToolRule {
   effect: "read" | "write";
   units: number;
+  source?: "trusted" | "untrusted";
+  summary?: string;
+  canary?: true;
 }
 
 /**
  * The `tools` option as a Map, so a name such as `toString`, `__proto__`,
  * or `constructor` finds only an own entry of the option. Throws for a
- * wrong name or entry: units 0, below 0, or a fraction among them.
+ * wrong name or entry: units 0, below 0, or a fraction among them; a
+ * `source` that is not `"trusted"` or `"untrusted"`; a `summary` that core
+ * refuses; a `canary` that is not `true`. Each message names the entry.
  */
 function toolsOf(input: unknown): Map<string, ToolRule> {
   if (!isObject(input))
@@ -206,11 +251,26 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
   for (const [name, entry] of Object.entries(input)) {
     if (!toolNameHolds(name))
       throw new Error(
-        `authtempo verify: the tools name ${JSON.stringify(name)} must be 1 to ${TOOL_NAME_MAX} characters with no control or format character, as the use check of core takes it`,
+        `authtempo verify: the tools name ${JSON.stringify(name)} must be 1 to ${TOOL_NAME_MAX} UTF-16 code units with no control or format character, as the use check of core takes it`,
       );
     if (!isObject(entry) || Object.keys(entry).some((k) => !TOOL_KEYS.includes(k)))
-      throw new Error(`authtempo verify: the tools entry ${name} takes effect and units only`);
-    const { effect, units } = entry;
+      throw new Error(
+        `authtempo verify: the tools entry ${name} takes effect, units, source, summary, and canary only`,
+      );
+    const { effect, units, source, summary, canary } = entry;
+    if (source !== undefined && source !== "trusted" && source !== "untrusted")
+      throw new Error(
+        `authtempo verify: the tools entry ${name} needs source "trusted" or "untrusted"`,
+      );
+    if (summary !== undefined && !summaryHolds(summary))
+      throw new Error(
+        `authtempo verify: the tools entry ${name} needs summary as 1 to ${SUMMARY_MAX} UTF-16 code units with no control or format character, as the use check of core takes it`,
+      );
+    // Only true: a false would read as "a real tool" to a person and as a key to a typo check.
+    if (canary !== undefined && canary !== true)
+      throw new Error(
+        `authtempo verify: the tools entry ${name} takes canary true only; leave it out for a real tool`,
+      );
     if (effect !== "read" && effect !== "write")
       throw new Error(`authtempo verify: the tools entry ${name} needs effect "read" or "write"`);
     // Units 0 would make a tool that the budget never counts, so it needs no entry.
@@ -226,7 +286,16 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
       throw new Error(
         `authtempo verify: the tools entry ${name} needs units as a whole number from 1 to ${UNITS_MAX}`,
       );
-    tools.set(name, { effect, units: units ?? 1 });
+    tools.set(name, {
+      effect,
+      // A decoy sends 0 (final review 1, finding 4): core 0.6 spends nothing for a decoy, and
+      // core 0.5.0 reads no canary, so with 1 each decoy call spent a unit. With 0 it spends no
+      // unit, but on 0.5.0 it still counts one use on `perMinute` (ruling R16: uses, not units).
+      units: canary === true ? 0 : (units ?? 1),
+      ...(source === undefined ? {} : { source }),
+      ...(summary === undefined ? {} : { summary }),
+      ...(canary === undefined ? {} : { canary }),
+    });
   }
   return tools;
 }
@@ -305,9 +374,11 @@ function hasDuplicateKey(text: string): boolean {
  * "Messages"), and the body of a POST is a single JSON-RPC request or
  * notification ("Streamable HTTP", "Sending Messages" item 4), so it is
  * never a batch. A tool call has `method` `tools/call` and the tool in
- * `params.name` ("Tools", "Calling Tools").
+ * `params.name` ("Tools", "Calling Tools"), and its arguments in
+ * `params.arguments`. `args` is that value as parsed, or undefined when
+ * `params` has no own key `arguments`.
  */
-function readMessage(bytes: Uint8Array): { method: string; name: unknown } | null {
+function readMessage(bytes: Uint8Array): { method: string; name: unknown; args: unknown } | null {
   let text: string;
   let value: unknown;
   try {
@@ -318,7 +389,12 @@ function readMessage(bytes: Uint8Array): { method: string; name: unknown } | nul
     return null;
   }
   if (!isObject(value) || typeof value.method !== "string" || hasDuplicateKey(text)) return null;
-  return { method: value.method, name: isObject(value.params) ? value.params.name : undefined };
+  const params = isObject(value.params) ? value.params : null;
+  return {
+    method: value.method,
+    name: params?.name,
+    args: params !== null && Object.hasOwn(params, "arguments") ? params.arguments : undefined,
+  };
 }
 
 /**
@@ -430,7 +506,11 @@ function agentDenied(reason: GuardReason | (UseAnswer & { decision: "deny" })["r
  * 4. A `method` other than `tools/call`: the handler runs, with the same body.
  * 5. A `params.name` that is not a key of `tools`: 403, reason `tool_not_listed`.
  * 6. The use check decides: allow runs the handler with the same body, deny
- *    is 403 with its reason, and a failed call is 503.
+ *    is 403 with its reason, and a failed call is 503. A deny `canary` is the
+ *    403 of rule 5 (ruling C7).
+ * 7. A tool with `canary: true` (plan 14b, P-R3): the use check runs, and
+ *    then each answer and a failed call give the 403 of rule 5. The handler
+ *    never runs.
  * The guard reads the body one time and gives the handler a new request
  * with the same bytes. A token of no grant takes the path of before: no
  * body read and no use check.
@@ -498,23 +578,34 @@ export function requireMcpAuth(
    * The use check of one tool call: the answer, or "failed" for a call that
    * got no decision. Core takes the caller that `auth.caller` answered, and
    * the use route takes the token only (ruling R12): the proof was checked.
+   *
+   * `args` is the `params.arguments` of the call, or undefined for none. It
+   * goes as `details` only when its canonical JSON has at most
+   * `AGENT_DETAILS_MAX_BYTES` bytes (P-R4). Else no `details` go, and the
+   * use goes on with no `detailsHash`. Each call walks `args` one time
+   * (ruling C26): here for core in process, which then gets the value, and
+   * in `agentUseCall` for the use route, which then gets the text.
    */
   const askUse = async (
     request: Request,
     raw: unknown,
     tool: string,
     rule: ToolRule,
+    args: unknown,
   ): Promise<UseAnswer | "failed"> => {
     try {
       if (verifier) {
         const token = readDpopToken(request) ?? readBearer(request);
         if (token === null || !verifier.agentUse) return "failed";
-        const r = await verifier.agentUse({ token, tool, ...rule });
+        const details = args === undefined ? {} : { details: args };
+        const r = await verifier.agentUse({ token, tool, ...rule, ...details });
         return r.ok ? readUseAnswer(r.value) : "failed";
       }
       const agents = (source as McpCoreSource).api?.agents;
       if (!agents) return "failed";
-      const r: unknown = await agents.use({ caller: raw, tool, ...rule });
+      const fits = args !== undefined && canonicalJson(args, AGENT_DETAILS_MAX_BYTES) !== null;
+      const details = fits ? { details: args } : {};
+      const r: unknown = await agents.use({ caller: raw, tool, ...rule, ...details });
       // Core answers a Result. A failed Result (such as invalid_body) is a failed call.
       if (!isObject(r) || r.ok !== true) return "failed";
       return readUseAnswer(r.value);
@@ -550,10 +641,18 @@ export function requireMcpAuth(
     const rule = typeof message.name === "string" ? tools.get(message.name) : undefined;
     if (typeof message.name !== "string" || rule === undefined)
       return agentDenied("tool_not_listed");
-    const answer = await askUse(request, raw, message.name, rule);
+    const answer = await askUse(request, raw, message.name, rule, message.args);
+    // A decoy (P-R3, ruling C7): the use check ran, so core trips the grant. Each answer,
+    // an allow of core 0.5.0 and a failed call too, gives the 403 of a tool that is not
+    // listed. So the agent cannot tell a decoy from a name of no tool, and the handler
+    // never runs the decoy.
+    if (rule.canary === true) return agentDenied("tool_not_listed");
     // No decision: 503, as for a source that did not answer. Never the handler.
     if (answer === "failed") return new Response(null, { status: 503 });
-    return answer.decision === "allow" ? same : agentDenied(answer.reason);
+    if (answer.decision === "allow") return same;
+    // Core answers `canary` only for a call with `canary: true`. A core that answers it for
+    // another tool gets the same 403, so the reason never tells the agent of a trap.
+    return agentDenied(answer.reason === "canary" ? "tool_not_listed" : answer.reason);
   };
 
   return async (request) => {

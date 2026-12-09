@@ -244,10 +244,13 @@ describe("the anonymous sweep on the Better Auth tables on D1", () => {
     const swept = await shim(c.db).tempo.api.sweepExpired();
     // The ready check of the new storage (4) and the steps of the sweep. Plan 14a ruling O-R7
     // (run of 2026-11-29): the step of the agent grants of deleted users sends 2 idle queries,
-    // 26 to 28.
+    // 26 to 28. Plan 14b, rulings C15 and C47 (run of 2026-12-09 19:28 CST, head 7fc445c22 with
+    // the files of lane FB, Apple M5 Max, 18 cores, load 16.03): the step of the receipts of
+    // deleted users sends 2 idle queries, the cursor read and an empty page, 28 to 30. `agents`
+    // is off here, so the step of old receipts does not run. Its page walk adds no idle query.
     expect({ anonymousUsers: swept.anonymousUsers, queries: c.count.queries }).toEqual({
       anonymousUsers: 3,
-      queries: 28,
+      queries: 30,
     });
     expect(c.count.queries).toBeLessThanOrEqual(50);
     expect(await anonymousCount()).toBe(1);

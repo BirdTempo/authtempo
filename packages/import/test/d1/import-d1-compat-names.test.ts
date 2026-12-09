@@ -13,6 +13,7 @@ import {
   compatMigration0015Sql,
   compatMigration0016Sql,
   compatMigration0017Sql,
+  compatMigration0018Sql,
   resolveNames,
 } from "@authtempo/compat-better-auth";
 import { expect, it } from "vitest";
@@ -115,6 +116,8 @@ await env.DB.batch(
     env.DB.prepare(s),
   ),
 );
+// 0018 names ta_ tables only, so its text is the same for every naming (plan 14b).
+await env.DB.batch(statements(compatMigration0018Sql("sqlite")).map((s) => env.DB.prepare(s)));
 
 const count = async (table: string) =>
   (await env.DB.prepare(`SELECT count(*) AS n FROM "${table}"`).first<number>("n")) ?? -1;

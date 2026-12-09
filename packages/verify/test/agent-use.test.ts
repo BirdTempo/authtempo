@@ -1,6 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { USE_DENY_REASONS } from "../../core/src/schema.js";
-import { AGENT_DENY_REASONS, USE_ANSWER_MAX_BYTES } from "../src/agent-use.js";
+import {
+  AGENT_DETAILS_MAX_BYTES as CORE_DETAILS_MAX_BYTES,
+  USE_DENY_REASONS,
+} from "../../core/src/schema.js";
+import {
+  AGENT_DENY_REASONS,
+  AGENT_DETAILS_MAX_BYTES,
+  readUseAnswer,
+  USE_ANSWER_MAX_BYTES,
+} from "../src/agent-use.js";
 import { VERIFY_CALLS } from "../src/calls.js";
 import { createVerifier } from "../src/index.js";
 import {
@@ -285,5 +293,87 @@ describe("Verifier.agentUse (plan 14a Task 12)", () => {
 
   it("the deny reasons of this package equal the reasons of core", () => {
     expect([...AGENT_DENY_REASONS]).toEqual([...USE_DENY_REASONS]);
+  });
+});
+
+describe("Verifier.agentUse, the fields of plan 14b (Task 10)", () => {
+  /** A use route that records each form and answers allow, so the core of this tree does not decide. */
+  async function recording() {
+    const { server, agent, rs } = await world();
+    const forms: URLSearchParams[] = [];
+    const allow = answering(server, () => Response.json({ decision: "allow" }));
+    const fetch: Server["fetch"] = async (input, init) => {
+      const r = new Request(input, init);
+      if (r.url === `${ISSUER}/oauth/agents/use`)
+        forms.push(new URLSearchParams(await r.clone().text()));
+      return allow(input, init);
+    };
+    return { agent, forms, v: verifierOf(server, rs, fetch) };
+  }
+
+  it("wire: source, summary, details as canonical JSON, and canary=true go as form fields", async () => {
+    const { agent, forms, v } = await recording();
+    const answer = await v.agentUse?.({
+      token: agent.token,
+      tool: "fetch",
+      effect: "read",
+      source: "untrusted",
+      summary: "fetch a page",
+      details: { url: "https://a.test", a: [1, "\u0000"] },
+      canary: true,
+    });
+    expect(answer).toEqual({ ok: true, value: { decision: "allow" } });
+    expect(forms.map((f) => [...f])).toEqual([
+      [
+        ["token", agent.token],
+        ["tool", "fetch"],
+        ["effect", "read"],
+        ["source", "untrusted"],
+        ["summary", "fetch a page"],
+        ["details", '{"a":[1,"\\u0000"],"url":"https://a.test"}'],
+        ["canary", "true"],
+      ],
+    ]);
+  });
+
+  it("wire: details above AGENT_DETAILS_MAX_BYTES, or with no JSON form, send no details field (P-R4)", async () => {
+    const { agent, forms, v } = await recording();
+    expect(AGENT_DETAILS_MAX_BYTES).toBe(CORE_DETAILS_MAX_BYTES);
+    const at = { t: "a".repeat(AGENT_DETAILS_MAX_BYTES - '{"t":""}'.length) };
+    const over = { t: `${at.t}a` };
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    for (const details of [over, cycle, undefined, () => 1])
+      await v.agentUse?.({ token: agent.token, tool: "save", effect: "write", details });
+    await v.agentUse?.({ token: agent.token, tool: "save", effect: "write", details: at });
+    expect(forms.map((f) => [...f.keys()])).toEqual([
+      ["token", "tool", "effect"],
+      ["token", "tool", "effect"],
+      ["token", "tool", "effect"],
+      ["token", "tool", "effect"],
+      ["token", "tool", "effect", "details"],
+    ]);
+    expect(forms[4]?.get("details")).toBe(JSON.stringify(at));
+  });
+
+  it("old reasons: a reason of no release, such as approval_denied, reads as deny invalid_token (T12-R2)", () => {
+    for (const reason of ["approval_denied", "approval_needed", "tainted", "Canary"])
+      expect(readUseAnswer({ decision: "deny", reason })).toEqual({
+        decision: "deny",
+        reason: "invalid_token",
+      });
+    expect(readUseAnswer({ decision: "deny", reason: "grant_tainted" })).toEqual({
+      decision: "deny",
+      reason: "grant_tainted",
+    });
+    expect(readUseAnswer({ decision: "deny", reason: "canary" })).toEqual({
+      decision: "deny",
+      reason: "canary",
+    });
+  });
+
+  it("list: AGENT_DENY_REASONS equals core's list, with the two reasons of plan 14b at the end", () => {
+    expect([...AGENT_DENY_REASONS]).toEqual([...USE_DENY_REASONS]);
+    expect(AGENT_DENY_REASONS.slice(-2)).toEqual(["grant_tainted", "canary"]);
   });
 });

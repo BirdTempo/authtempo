@@ -70,10 +70,17 @@ before the real run.
 Run the import again at any time: a second run of the same export writes
 nothing, and a user that exists by its import id is never written again
 without `--repair`. A run after an account delete makes the same user id
-again. The delete leaves the agent grants of the user to the sweep, so the
-import first reads them by that id, 1 query for each new user. When a row
-exists, 2 more queries delete the grants and their refresh rows, so an old
-grant never returns with the new user. Some re-runs can list a user as `partial`, with the
+again. The delete leaves the agent grants, canaries, and receipts of the
+user to the sweep, so the import first reads each of the three by that id:
+3 queries for each new user. The canary read and the receipt read add 2 to
+each new user: on D1 a new unverified user with a password takes 16 queries
+(14 before), and a new verified user 10 (8 before), measured 2026-12-09.
+When a grant row exists, 2 more queries delete the grants and their refresh
+rows. When a canary exists, 1 more query deletes the canaries. When a
+receipt exists, the import deletes the receipts in pages of 1000 with no
+transaction, then plans the record again; on D1 a deleted user with a grant,
+a canary, and 3 receipts took 22 queries. So no old grant, canary, or
+receipt returns with the new user. Some re-runs can list a user as `partial`, with the
 missing row kinds, and the CLI then exits 1. These are a re-run after a
 claim, after another change in the app, with a newer export, or with other
 options. Check each such user in the app before any repair. Then run the

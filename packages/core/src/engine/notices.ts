@@ -30,7 +30,9 @@ export type NoticeEvent =
   // plan 13a: the notices of an organization's SSO setup, to each owner.
   | SetupNoticeEvent
   // plan 13b: a SAML certificate, a SCIM token, or a setup link ends soon. To each owner.
-  | "sso_expiring";
+  | "sso_expiring"
+  // plan 14b: a canary of an agent grant of the user tripped (spec 6.6).
+  | "agent_tripped";
 
 /**
  * The notices of plan 13a. They tell an owner about the organization, not
@@ -84,6 +86,8 @@ const WHAT: Readonly<
   account_deleted: "Your account was deleted.",
   username_changed: "The username of your account was changed.",
   phone_changed: "The phone number of your account was changed.",
+  agent_tripped:
+    "A canary of an agent grant of your account was used. The app's canary rule acted on that grant.",
 };
 
 /** The name of each row of the expiry notice. */
@@ -164,6 +168,9 @@ export function defaultNoticeMail(input: NoticeMailInput): MailMessage {
   // So these two notices name the support path (owner decision 2).
   if (input.event === "email_changed" || input.event === "account_deleted")
     lines.push(`If you did not make this change, contact the support of ${input.appName} at once.`);
+  else if (input.event === "agent_tripped")
+    // A trip is not an act of the user, so the advice of a credential change does not fit.
+    lines.push("Open the agent grants of your account to see what the rule did.");
   else lines.push("If this was not you, reset your password and end your other sessions.");
   return { to: input.email, subject, text: lines.join("\n") };
 }

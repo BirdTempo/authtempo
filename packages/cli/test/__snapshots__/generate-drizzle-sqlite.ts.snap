@@ -1,4 +1,4 @@
-// authtempo schema version 20, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
+// authtempo schema version 21, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
 // This file is for reads. A write through the ORM skips the engine's guards: the claim rule, the conditional consume, and the undo of a user create.
 // Keep this file out of the schema glob of drizzle.config.ts, so drizzle-kit generate writes no migration for it.
 // Set tablesFilter in drizzle.config.ts to the table patterns of the app, so drizzle-kit push and pull leave the ta_ tables alone.
@@ -788,6 +788,9 @@ export const taAgentGrant = sqliteTable(
     unitsLeft: integer("units_left"),
     perMinute: integer("per_minute"),
     children: integer("children").notNull(),
+    seq: integer("seq").notNull(),
+    taintedAt: integer("tainted_at", { mode: "timestamp_ms" }),
+    taintedBy: text("tainted_by"),
   },
   (t) => [
     uniqueIndex("ux_ta_agent_grant__path").on(t.path),
@@ -798,5 +801,53 @@ export const taAgentGrant = sqliteTable(
     index("ix_ta_agent_grant__client_id__user_id").on(t.clientId, t.userId),
     index("ix_ta_agent_grant__root_client_id").on(t.rootClientId),
     index("ix_ta_agent_grant__expires_at").on(t.expiresAt),
+  ],
+);
+
+export const taAgentReceipt = sqliteTable(
+  "ta_agent_receipt",
+  {
+    id: text("id").primaryKey(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    grantId: text("grant_id").notNull(),
+    seq: integer("seq").notNull(),
+    rootId: text("root_id").notNull(),
+    userId: text("user_id").notNull(),
+    clientId: text("client_id").notNull(),
+    actors: text("actors", { mode: "json" }).notNull(),
+    tool: text("tool").notNull(),
+    effect: text("effect"),
+    source: text("source"),
+    units: integer("units").notNull(),
+    detailsHash: text("details_hash"), // hash
+    summary: text("summary"),
+    decision: text("decision").notNull(),
+    reason: text("reason"),
+    approvalId: text("approval_id"),
+  },
+  (t) => [
+    uniqueIndex("ux_ta_agent_receipt__grant_id__seq").on(t.grantId, t.seq),
+    index("ix_ta_agent_receipt__user_id__id").on(t.userId, t.id),
+    index("ix_ta_agent_receipt__created_at").on(t.createdAt),
+  ],
+);
+
+export const taAgentCanary = sqliteTable(
+  "ta_agent_canary",
+  {
+    id: text("id").primaryKey(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    grantId: text("grant_id").notNull(),
+    userId: text("user_id").notNull(),
+    valueHash: text("value_hash").notNull(), // hash
+    shape: text("shape").notNull(),
+    trippedAt: integer("tripped_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("ux_ta_agent_canary__value_hash").on(t.valueHash),
+    index("ix_ta_agent_canary__grant_id").on(t.grantId),
+    index("ix_ta_agent_canary__user_id").on(t.userId),
   ],
 );

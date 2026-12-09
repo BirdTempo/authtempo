@@ -149,10 +149,12 @@ describe("the sweep of the setup rows on D1 (plan 13a, ruling R33)", () => {
     // row has no notice date, so the read finds no row.
     // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users
     // sends 2 idle queries in each sweep: 20, 26, and 28 become 22, 28, and 30.
+    // Plan 14b Task 9 (run of 2026-12-09 on the binding): the step of the receipts of deleted
+    // users sends 2 idle queries in each sweep: 22, 28, and 30 become 24, 30, and 32.
     expect({ off: off.queries, idle: idle.queries, full: full.queries }).toEqual({
-      off: 22,
-      idle: 28,
-      full: 30,
+      off: 24,
+      idle: 30,
+      full: 32,
     });
     expect(full.queries - idle.queries).toBe(2);
     expect(full.queries).toBeLessThan(50);

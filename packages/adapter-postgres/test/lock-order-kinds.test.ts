@@ -1301,7 +1301,17 @@ const SITES: Record<string, readonly string[] | string> = {
   "oauth-client-store deleteClient": "no kind: oauth rows only",
   // Plan 14a Task 10 (review I2): one page of the tree delete of a client in each transaction,
   // after the commit of the client row and the end. Refresh rows, then grant rows (CR16).
-  "agent-grants deleteTreesOf": "no kind: the refresh rows of one page, then its grants",
+  // Plan 14b Task 9: the canaries of the page go after its grants (ruling P-R10). The test "the
+  // lock order of the agent rows" below checks the order.
+  "agent-grants deleteTreesOf":
+    "no kind: the refresh rows of one page, then its grants, then their canaries",
+  // Plan 14b Task 4: the grant writes, in the lock order of ruling P-R10 (oauthToken,
+  // agentGrant, agentCanary, agentReceipt). Their rows are of no kind of user-hold.ts.
+  "agent-budget spendStep":
+    "no kind: the one update of the grant row (units, seq, taint), then its receipt row",
+  "agent-receipts appendReceipt": "no kind: the update of the grant's seq, then its receipt row",
+  // Ruling C45 of plan 14b removes the transaction of the trip (agent-trip tripGrant): its action
+  // and its mark are two writes, and its receipt goes through appendReceipt.
   "oauth-clients refreshCimdRow": "no kind: oauth rows only",
   "oauth-grants revokeGrant": "no kind: oauth rows only",
   "organization-tokens mintOrganizationToken": ["an organization token create"],
@@ -1376,9 +1386,13 @@ const SITES: Record<string, readonly string[] | string> = {
   "sweep sweepLinks": "no kind: oauth logout rows only",
   "sweep sweepExpired": "one kind: ended session rows",
   // Plan 14a Task 13: the old agent grants. Their rows are of no kind of user-hold.ts.
-  "sweep sweepAgentGrants": "no kind: the refresh rows of old agent grants, then the grant rows",
+  // Plan 14b Task 9 adds the canaries of the grants after the grant rows (ruling P-R10).
+  "sweep sweepAgentGrants":
+    "no kind: the refresh rows of old agent grants, then the grant rows, then their canaries",
   // Plan 14a ruling O-R7: the rows of users that are gone. Their rows are of no kind of
-  // user-hold.ts: the user row is gone, and no flow holds it.
+  // user-hold.ts: the user row is gone, and no flow holds it. Plan 14b Task 9 adds their
+  // canaries (rulings C14, P-R10). Their receipts go in the receipt step, with no transaction
+  // (ruling C40). Ruling C47 (c): the canaries go before the transaction, with no transaction.
   "sweep sweepGoneUserGrants":
     "no kind: the refresh rows of the users that are gone, then their grant rows",
   // Plan 14a Task 10 (ruling T10-R2): an idle client row, then the fixed end of its grants.
@@ -1535,8 +1549,11 @@ describe("the transaction sites of the engine (ruling 51 of plan 12k)", () => {
     // Plan 14a Task 10 adds the tree delete of a client, one page in each transaction
     // (agent-grants deleteTreesOf), and the end of the grants of an idle client
     // (sweepClients): 102 (2026-11-27). Ruling O-R7 adds the sweep of the grants of users
-    // that are gone (sweepGoneUserGrants): 103 (2026-11-29).
-    expect(found.length).toBe(103);
+    // that are gone (sweepGoneUserGrants): 103 (2026-11-29). Plan 14b Task 4 adds the spend
+    // with a receipt (spendStep), the receipt of a deny or a trip (appendReceipt), and the trip
+    // (tripGrant): 106 (2026-12-09). Ruling C45 of plan 14b removes the transaction of the trip
+    // (tripGrant): 105 (2026-12-09).
+    expect(found.length).toBe(105);
     expect([...found].sort()).toEqual(Object.keys(SITES).sort());
     for (const [key, pin] of Object.entries(SITES))
       if (typeof pin !== "string") {
@@ -1663,5 +1680,236 @@ describe("the lock order of user-hold.ts in each flow (ruling 49 of plan 12k)", 
       "transaction 1: update user after delete member",
       "transaction 1: lock session after delete member",
     ]);
+  });
+});
+
+/**
+ * The lock order of the agent rows (ruling P-R10 of plan 14b, which extends CR16 of plan 14a):
+ * in each transaction, `oauthToken`, `agentGrant`, `agentCanary`, then `agentReceipt`. These
+ * models are of no kind of user-hold.ts, so the check above cannot see them. A wrapper records
+ * each create, update, and delete of these models in each transaction, in order. Plan 14b Task
+ * 9 adds the canary and receipt deletes of three sites: the sweep of old grants, the sweep of
+ * the gone users, and the page of a client delete.
+ */
+describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
+  const ORDER = ["oauthToken", "agentGrant", "agentCanary", "agentReceipt"] as const;
+  const DAY = 86_400_000;
+
+  function agentWorld() {
+    const txs: string[][] = [];
+    const adapter = createPostgresAdapter(db.sql);
+    const note = (steps: string[], model: ModelName, verb: string) => {
+      if ((ORDER as readonly string[]).includes(model)) steps.push(`${verb} ${model}`);
+    };
+    const wrap = (tx: StorageAdapter, steps: string[]): StorageAdapter => ({
+      ...tx,
+      create: ((model: ModelName, data: never) => {
+        note(steps, model, "create");
+        return tx.create(model, data);
+      }) as typeof tx.create,
+      update: ((model: ModelName, where: never, data: never) => {
+        note(steps, model, "update");
+        return tx.update(model, where, data);
+      }) as typeof tx.update,
+      delete: ((model: ModelName, where: never) => {
+        note(steps, model, "delete");
+        return tx.delete(model, where);
+      }) as typeof tx.delete,
+      transaction: ((fn: (inner: StorageAdapter) => Promise<unknown>) =>
+        tx.transaction((inner) => fn(wrap(inner, steps)))) as typeof tx.transaction,
+    });
+    const storage: StorageAdapter = {
+      ...adapter,
+      transaction: ((fn: (tx: StorageAdapter) => Promise<unknown>) =>
+        adapter.transaction((tx) => {
+          const steps: string[] = [];
+          txs.push(steps);
+          return fn(wrap(tx, steps));
+        })) as typeof adapter.transaction,
+    };
+    const auth = createAuth({
+      baseURL: API,
+      secret: "0123456789abcdef0123456789abcdef",
+      trustedOrigins: [],
+      storage,
+      limiter: OPEN,
+      mail: { send: async () => {} },
+      oauth: { resources: [`${API}/mcp`], scopes: { read: "Read" }, registration: { cimd: false } },
+    });
+    /** The steps of each transaction that wrote an agent row. */
+    const agentTxs = () => txs.filter((steps) => steps.length > 0);
+    /** Each step that comes after a later model of ORDER in its transaction. */
+    const outOfOrder = () =>
+      agentTxs().flatMap((steps, i) => {
+        let most = -1;
+        const found: string[] = [];
+        for (const step of steps) {
+          const at = ORDER.indexOf(step.split(" ")[1] as (typeof ORDER)[number]);
+          if (at < most) found.push(`transaction ${i + 1}: ${step} after ${ORDER[most]}`);
+          most = Math.max(most, at);
+        }
+        return found;
+      });
+    return { auth, store: adapter, storage, txs, agentTxs, outOfOrder };
+  }
+
+  /** A root grant of `userId` under `clientId`, its refresh row, a canary, and a receipt. */
+  async function agentRows(
+    store: StorageAdapter,
+    id: string,
+    userId: string,
+    clientId: string,
+    expiresAt: Date,
+  ) {
+    const at = new Date(expiresAt.getTime() - DAY);
+    await store.create("agentGrant", {
+      id,
+      rootId: id,
+      parentId: null,
+      path: `${id}/`,
+      depth: 1,
+      userId,
+      clientId,
+      rootClientId: clientId,
+      agentName: "sorter",
+      purpose: "sort mail",
+      scopes: ["read"],
+      resource: `${API}/mcp`,
+      expiresAt,
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: 0,
+      seq: 1,
+      taintedAt: null,
+      taintedBy: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await store.create("oauthToken", {
+      id: `rt_${id}`,
+      tokenHash: `r-${id}`,
+      familyId: `f-${id}`,
+      userId,
+      clientId,
+      scopes: ["read"],
+      resource: `${API}/mcp`,
+      expiresAt,
+      usedAt: null,
+      parentId: null,
+      dpopJkt: null,
+      grantId: id,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await store.create("agentCanary", {
+      id: `ac_${id}`,
+      grantId: id,
+      userId,
+      valueHash: `${id}`.padEnd(64, "0"),
+      shape: "api-token",
+      trippedAt: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    await store.create("agentReceipt", {
+      id: `ar_${id}`,
+      grantId: id,
+      seq: 1,
+      rootId: id,
+      userId,
+      clientId,
+      actors: ["sorter"],
+      tool: "canary",
+      effect: null,
+      source: null,
+      units: 0,
+      detailsHash: null,
+      summary: null,
+      decision: "trip",
+      reason: "report",
+      approvalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+  }
+
+  async function userRow(store: StorageAdapter, id: string) {
+    const now = new Date();
+    await store.create("user", {
+      id,
+      email: `${id}@example.com`,
+      emailVerified: true,
+      name: null,
+      image: null,
+      bannedAt: null,
+      banReason: null,
+      banUntil: null,
+      username: null,
+      displayUsername: null,
+      phone: null,
+      isAnonymous: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  it("the sweep of old grants: the refresh rows, the grants, then the canaries; no receipt", async () => {
+    const w = agentWorld();
+    await userRow(w.store, "u1");
+    await agentRows(w.store, "ag_old", "u1", "cl_C", new Date(Date.now() - 31 * DAY));
+    expect(await w.auth.api.sweepExpired()).toMatchObject({ agentGrants: 1 });
+    expect(w.agentTxs()).toEqual([
+      ["delete oauthToken", "delete agentGrant", "delete agentCanary"],
+    ]);
+    expect(w.outOfOrder()).toEqual([]);
+  });
+
+  it("the sweep of the gone users: the refresh rows, then the grants; the canaries and the receipts with no transaction", async () => {
+    const w = agentWorld();
+    await agentRows(w.store, "ag_gone", "u_gone", "cl_C", new Date(Date.now() + DAY));
+    // Ruling C40: the receipt step deletes the receipt outside each transaction. Ruling C47
+    // (c): the grant step deletes the canaries before its transaction.
+    expect(await w.auth.api.sweepExpired()).toMatchObject({
+      goneUserGrants: 1,
+      goneUserReceipts: 1,
+    });
+    expect(w.agentTxs()).toEqual([["delete oauthToken", "delete agentGrant"]]);
+    expect(w.outOfOrder()).toEqual([]);
+  });
+
+  it("the client delete: each page deletes the refresh rows, the grants, then the canaries", async () => {
+    const w = agentWorld();
+    await userRow(w.store, "u1");
+    const made = await w.auth.api.oauth?.clients.create({
+      name: "Mail app",
+      authMethod: "none",
+      redirectUris: ["https://client.example.com/cb"],
+    });
+    if (!made?.ok) throw new Error("the client create failed");
+    const clientId = made.value.client.id;
+    await agentRows(w.store, "ag_c", "u1", clientId, new Date(Date.now() + DAY));
+    w.txs.length = 0;
+    expect((await w.auth.api.oauth?.clients.delete({ clientId }))?.ok).toBe(true);
+    expect(w.agentTxs()).toContainEqual([
+      "delete oauthToken",
+      "delete agentGrant",
+      "delete agentCanary",
+    ]);
+    expect(w.outOfOrder()).toEqual([]);
+  });
+
+  it("names each step out of order", async () => {
+    const w = agentWorld();
+    const none = { field: "id", op: "eq", value: "none" } as const;
+    await w.storage.transaction(async (tx) => {
+      await tx.delete("agentReceipt", [none]);
+      await tx.delete("agentGrant", [none]);
+    });
+    expect(w.outOfOrder()).toEqual(["transaction 1: delete agentGrant after agentReceipt"]);
   });
 });

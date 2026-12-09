@@ -27,8 +27,14 @@ const SESSION_OF_VERSION_19 =
 
 describe("schema version 20 on D1 (plan 16a)", () => {
   it("adds client to ta_session as its last column on a fresh database", async () => {
-    // test/setup.ts applies every shipped file to env.DB.
-    expect(await version(env.DB)).toBe("20");
+    // test/setup.ts applies every shipped file to env.DB. The 0020 file writes version 20
+    // (plan 14b moves the version on to 21).
+    const m0020 = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0020_"));
+    expect(
+      m0020?.queries.some((q) =>
+        q.includes("UPDATE ta_meta SET value = '20' WHERE key = 'schema_version'"),
+      ),
+    ).toBe(true);
     expect((await columns(env.DB, "ta_session")).at(-1)).toEqual(CLIENT);
   });
 
@@ -51,6 +57,8 @@ describe("schema version 20 on D1 (plan 16a)", () => {
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS.slice(0, i0020 + 1));
     expect(await version(env.STAGED)).toBe("20");
     expect((await columns(env.STAGED, "ta_session")).at(-1)).toEqual(CLIENT);
+    // The gate asks for the current version, so the later files go on first (0021 since plan 14b).
+    await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS);
     // No fill: the row of version 19 reads null.
     const db = createD1Adapter(env.STAGED);
     expect(await db.findOne("session", [{ field: "id", op: "eq", value: "s19" }])).toEqual({

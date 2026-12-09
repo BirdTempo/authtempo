@@ -112,7 +112,9 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 13b Task 0 adds GET /organizations/audit.
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
     // Plan 14a Task 9 adds POST /oauth/agents/use.
-    expect(keys.length).toBe(225);
+    // Plan 14b Task 8 adds GET /oauth/grants/receipts.
+    // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
+    expect(keys.length).toBe(227);
     const firstSeen = [...new Set(ROUTES.map((r) => r.path.replace(/:([A-Za-z]+)/g, "{$1}")))];
     expect(Object.keys(doc.paths)).toEqual(firstSeen);
   });
@@ -223,8 +225,9 @@ describe("openApiDocument (plan 11g)", () => {
     // Task 3 adds the body of the invitation confirm: 120. Plan 12f2 Task 5
     // adds the body of the operator create: 121. Plan 13a Task 0 adds the
     // seven bodies of the enterprise setup: 128. Plan 14a Task 9 adds the
-    // form of the use route: 129.
-    expect(bodies.length).toBe(129);
+    // form of the use route: 129. Plan 14b Task 7 adds the body of the
+    // clear of a taint: 130.
+    expect(bodies.length).toBe(130);
   });
 
   it("gives the operator route its own scheme and the default off", () => {
@@ -532,7 +535,9 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 13b Task 0 adds the answer and the query of GET /organizations/audit.
     // POST /sessions/revoke-all adds one JSON answer.
     // Plan 14a Task 9 adds the answer and the form of POST /oauth/agents/use.
-    expect([answers, bodies, queries]).toEqual([173, 129, 41]);
+    // Plan 14b Task 8 adds the answer and the query of GET /oauth/grants/receipts.
+    // Plan 14b Task 7 adds the answer and the body of POST /oauth/grants/clear-taint.
+    expect([answers, bodies, queries]).toEqual([175, 130, 42]);
   });
 
   it("lists the not_found of the related origins document, which it answers on another host (final fix wave item 29)", () => {

@@ -33,7 +33,9 @@ const PINS = {
 // and checks the rest of a client that goes before its grant reads, so it sends its idle read.
 // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users sends
 // 2 idle queries before the anonymous step: 30. The anonymous step keeps its page.
-const SWEEP_PINS = { queries: 30, anonymousUsers: 100 };
+// Plan 14b Task 9 (run of 2026-12-09): the step of the receipts of deleted users sends 2 idle
+// queries before the anonymous step: 32. The anonymous step keeps its page.
+const SWEEP_PINS = { queries: 32, anonymousUsers: 100 };
 // The rows that one read of the anonymous step may take on D1. That is an
 // index entry and a row for each of the 50 users of a page (ANONYMOUS_PAGE).
 // It adds the one index entry that ends the range. The run of 2026-10-25

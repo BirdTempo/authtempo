@@ -42,13 +42,32 @@ Do the steps in this order. Each step names what happens when you skip it.
    - The row has the action `user_delete`. It holds the organization ids that went, and no address.
 9. Remove the data of the user in your own app.
    - Core deletes its own rows only. `user.afterDelete` runs after the commit, so your app can remove its rows there.
+10. Read the flags `goneUserGrantsLeft` and `goneUserReceiptsLeft` after each sweep.
+    - Read them in the value that `auth.api.sweepExpired()` returns, or in the fields of the `sweep` event.
+    - No CLI command runs a sweep. Your scheduled handler runs it.
+    - The agent grants, canaries, and receipts of the user stay until the sweep deletes them.
+11. Run the sweep until `goneUserGrantsLeft` is false two times.
+    - Then the grants, the refresh rows, and the canaries of the user are gone.
+    - One false is not enough. A user who went behind the cursor waits for the next round.
+12. Then run the sweep until `goneUserReceiptsLeft` is false two times. Count only the falses after step 11.
+    - Then the receipts of the user are gone.
+    - While a grant row of the user stays, a canary trip or an in-process use can write a receipt.
+    - A false that you count before step 11 can miss such a receipt.
+    - That receipt then stays until `agents.receipts.retainDays` ends, 90 days by default.
+13. When a flag stays true for more sweeps than [the bound](#the-bound-of-the-erase), do the steps of [When a flag stays true](#when-a-flag-stays-true).
+    - Else the rows of the user can stay until their retention ends.
 
 ## What goes and what stays
 
 The delete runs one transaction with its audit row. A refusal writes nothing and leaves no audit row.
 
 - The user row and every row of the user go: the identities, the passkeys, the tokens, and the second factor.
-- The agent grants of the user stay until the sweep deletes them (`goneUserGrants`), so the delete fits the 50 queries of D1 Free. No route accepts such a grant in the meantime: the user row and the refresh rows are gone. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not run the step, and that sweep does not count as a run. A grant row holds the agent name and the purpose that the app gave. To erase each user who is gone now, run the sweep until the flag `goneUserGrantsLeft` is false two times.
+- The agent grants, the canaries, and the receipts of the user stay until the sweep deletes them. So the delete fits the 50 queries of D1 Free. No route accepts such a grant in the meantime: the user row and the refresh rows are gone. A grant row holds the agent name and the purpose that the app gave. A receipt holds the tool calls of the agent.
+- The step `goneUserGrants` deletes the canaries of the user first, with no transaction. Then it deletes the grants and their refresh rows in one transaction.
+- The step `goneUserReceipts` deletes the receipts and the canaries of the user, also when the grant rows went first.
+- To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` is false two times. Then run it until `goneUserReceiptsLeft` is false two times (steps 11 and 12).
+- A canary of the user with no grant row and no receipt stays. Such a canary never trips: a reader that finds it finds no grant and answers as for an unknown value.
+- On D1 and SQLite, a delete that fails and is undone can lose the grants, canaries, and receipts of the user. This happens only when a sweep reads the users in that window.
 - After the commit, the mailed links of the user go too, the invitation link of an operator create among them.
 - Each organization where the user is the only member goes with the account. Its teams, invitations, tokens, roles, SCIM rows, and SSO setup links and setup sessions go at the next sweep. Until then a setup link of the organization opens nothing, and its setup sessions open no route.
 - The act ends a page of the sessions. The sweep ends the rest with the reason `account_deleted`.
@@ -58,6 +77,40 @@ The delete runs one transaction with its audit row. A refusal writes nothing and
 - To erase them, run this statement in `user.afterDelete`: `UPDATE ta_operator_audit SET ip = NULL, user_agent = NULL WHERE actor_kind = 'user' AND actor_id = ?`. That hook runs after the commit of each delete, the self delete too. An example on D1, with your database binding as `db`: `hooks: { user: { afterDelete: async ({ user }) => { await db.prepare("UPDATE ta_operator_audit SET ip = NULL, user_agent = NULL WHERE actor_kind = 'user' AND actor_id = ?").bind(user.id).run(); } } }`. The rows stay, so the owner still sees each act, with no IP and no user agent.
 - The statement clears each row where the user is the actor. For a former platform operator, that includes the rows of each operator act of the user. The rows stay, but their IP and user agent go. To keep them, do not run the statement for a user who was a platform operator.
 - The controls of the self delete do not apply: `account.delete`, `account.deleteConfirm`, and the fresh rule of the person.
+
+## The bound of the erase
+
+Each number comes from a constant of core. [Limits](/docs/reference/limits/#the-counts-in-rows) has a row for each constant.
+
+- A free call is a call of the sweep budget that the earlier steps left. The budget is `callBudget`, 50 by default.
+- The step `goneUserGrants` reads 1000 grant rows in each run (`GONE_USER_PAGE`). It starts only while 7 calls are free (`GONE_USER_CALLS`).
+- With R grant rows in the table, a round of `goneUserGrants` takes at most R / 1000 + 1 runs. A sweep that skips the step is not a run.
+- The step `goneUserReceipts` reads pages of 1000 receipt rows (`GONE_RECEIPT_PAGE`). It starts only while 6 calls are free (`GONE_RECEIPT_CALLS`).
+- Each later page in the same sweep costs at most 4 calls (`GONE_RECEIPT_MORE_CALLS`). A page with no deleted user costs 2.
+- While `agents` is on, the step leaves 6 calls for `agentGrants` and `agentReceipts`. So old rows still go during a long erase.
+- Let F be the free calls at the start of `goneUserReceipts`, less those 6 while `agents` is on. One sweep then reads at least 1 + (F - 6) / 4 pages, rounded down.
+- On D1, a sweep of 50 calls with no other work reads 5 pages: 5000 receipt rows (measured 2026-12-09).
+- With R receipt rows in the table and P pages in each sweep, a round of `goneUserReceipts` takes at most R / (1000 × P) + 1 sweeps.
+- An example with 1000000 receipt rows and 5 pages in each sweep: a round takes at most 201 sweeps. That is about 8.4 days with an hourly sweep.
+- Two falses of a flag can take up to two rounds. The same example then takes up to 17 days with an hourly sweep.
+- With a sweep every 5 minutes, the same round takes about 17 hours.
+
+## When a flag stays true
+
+A flag that stays true for more sweeps than the bound has one of three causes. Find the cause in this order.
+
+1. Look in your events for `sweep.gone_user_grants_stopped` and `sweep.gone_user_receipts_stopped`.
+   - Their log lines are `authtempo: the sweep gone user grants step stopped` and `authtempo: the sweep gone user receipts step stopped`.
+   - A repeated fault event means that a storage error stops the step at each run. Its `errorClass` names the error.
+   - Fix the storage error first. While it repeats, the flag stays true and the rows stay.
+2. Read the counts of the earlier steps in the same `sweep` event: `oauthLogouts`, `oauthSessionLinks`, `pendingSessions`, and `ssoDomains`.
+   - A backlog there can use the calls of each sweep. Then the agent steps do not start.
+   - Run the sweep more often until the backlog is gone, or raise `callBudget`.
+3. Else the table is large. Run the sweep more often, such as every 5 minutes.
+   - A sweep every 5 minutes runs 12 times as often as an hourly sweep.
+   - Where your platform allows more queries, raise `callBudget`. D1 Paid allows 1000 queries in one invocation.
+   - A larger `callBudget` gives `goneUserReceipts` more pages in each sweep.
+   - `goneUserGrants` reads one page in each run. A larger `callBudget` helps it only when the step did not start.
 
 ## The limits
 

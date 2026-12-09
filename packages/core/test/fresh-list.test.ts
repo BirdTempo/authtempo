@@ -17,6 +17,14 @@ import { SCIM_APP, scimAuth, scimToken } from "./scim/helpers.js";
 
 const DAY = 86_400_000;
 const EMAIL = "ada@example.com";
+
+/**
+ * Fresh routes of core whose client call comes in a later task. The test fails
+ * while any client call reaches a pending route, so the task that adds the call
+ * and its README line removes the entry. Plan 14b Task 11 removed
+ * POST /oauth/grants/clear-taint: the client call `oauth.clearTaint` reaches it.
+ */
+const CLIENT_CALL_PENDING: ReadonlySet<string> = new Set<string>([]);
 const credential = { id: "x", response: { clientDataJSON: "x" } };
 
 /**
@@ -252,13 +260,20 @@ describe("the routes that answer session_not_fresh and the client README list", 
     // sso.connections, and scim.tokens. Plan 12i Task 2 adds username.set,
     // and Task 5 phone.add, phone.verifyAdd, and phone.remove.
     // POST /sessions/revoke-all adds sessions.revokeAll.
-    expect(listed).toHaveLength(31);
+    // Plan 14b Task 11 adds oauth.clearTaint.
+    expect(listed).toHaveLength(32);
     const ops = (name: string) =>
       calls.filter((c) => c.operation === name || c.operation.startsWith(`${name}.`));
     // A listed call with no fresh route: the README promises a rule that the code lacks.
     expect(listed.filter((name) => !ops(name).some((c) => fresh.includes(c.path)))).toEqual([]);
     // A fresh route that no listed call reaches: the code has a rule that the README omits.
     const reached = new Set(listed.flatMap((name) => ops(name).map((c) => c.path)));
-    expect(fresh.filter((p) => !reached.has(p))).toEqual([]);
+    expect(fresh.filter((p) => !reached.has(p) && !CLIENT_CALL_PENDING.has(p))).toEqual([]);
+    // A pending route that any client call reaches, listed or not: remove it from
+    // CLIENT_CALL_PENDING. Else the entry stays and hides a fresh route that the
+    // README omits (review I1 of plan 14b Task 7).
+    expect([...CLIENT_CALL_PENDING].filter((p) => calls.some((c) => c.path === p))).toEqual([]);
+    // Each pending route is a fresh route, so the exemption hides no other gap.
+    expect([...CLIENT_CALL_PENDING].filter((p) => !fresh.includes(p))).toEqual([]);
   });
 });

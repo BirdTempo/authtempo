@@ -514,7 +514,9 @@ const ACCOUNT_DELETE_GROUPS = 120;
 // Plan 14a, ruling O-R7 (run of 2026-11-29 on the binding, load 6 to 8 on 18 CPUs): the step of
 // the agent grants of deleted users sends 2 idle queries in each sweep, so the sweeps are 30,
 // 30, and 43. The act stays 38.
-const MEASURED_ACCOUNT_DELETE = { accountDelete: 38, sweeps: [30, 30, 43] };
+// Plan 14b Task 9 (run of 2026-12-09 on the binding): the step of the receipts of deleted users
+// sends 2 idle queries in each sweep, so the sweeps are 32, 32, and 45. The act stays 38.
+const MEASURED_ACCOUNT_DELETE = { accountDelete: 38, sweeps: [32, 32, 45] };
 const GROUPS = 500;
 
 /**

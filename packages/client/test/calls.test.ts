@@ -66,7 +66,8 @@ describe("the call table of the client (plan 11d)", () => {
     // Plan 13a Task 11 adds the five setup link calls and the seven setup session calls.
     // Plan 13b Task 7 adds the organization audit list. The export calls the same row.
     // sessions.revokeAll adds one call.
-    expect(CLIENT_CALLS).toHaveLength(145);
+    // Plan 14b Task 11 adds oauth.receipts and oauth.clearTaint.
+    expect(CLIENT_CALLS).toHaveLength(147);
   });
 
   it("calls exactly the routes of its table when every operation runs once", async () => {
@@ -174,6 +175,8 @@ describe("the call table of the client (plan 11d)", () => {
     await c.jwt.token();
     await c.oauth.grants();
     await c.oauth.revoke({ clientId: "cl" });
+    await c.oauth.receipts({ grantId: "ag_X" });
+    await c.oauth.clearTaint({ grantId: "ag_X" });
     await c.totp.setup({ password: "p" });
     await c.totp.setup({ emailCode: "123456" });
     await c.totp.enable({ code: "1" });
@@ -263,7 +266,8 @@ describe("the call table of the client (plan 11d)", () => {
     // Task 15 adds six compared rows and three that are not.
     // Plan 13a Task 11 adds twelve compared rows. Plan 13b Task 7 adds the audit list.
     // sessions.revokeAll adds one compared row.
-    expect(COMPARED).toHaveLength(135);
+    // Plan 14b Task 11 adds oauth.receipts and oauth.clearTaint.
+    expect(COMPARED).toHaveLength(137);
     expect(NOT_COMPARED).toHaveLength(10);
     for (const row of NOT_COMPARED) expect(row.reason.length, row.operation).toBeGreaterThan(0);
     // A body row is a compared row.
@@ -272,7 +276,8 @@ describe("the call table of the client (plan 11d)", () => {
     // Plan 12l moves the two SSO connection writes to QUERY_AND_BODY_AS_INPUT.
     // Plan 13a Task 11 adds six: revoke, activate, open, domains add and verify, connection.
     // Plan 14a Task 11 takes out oauth.revoke: its input is a union of two forms.
-    expect(BODY_AS_INPUT).toHaveLength(72);
+    // Plan 14b Task 11 adds oauth.clearTaint.
+    expect(BODY_AS_INPUT).toHaveLength(73);
     for (const op of BODY_AS_INPUT) expect(COMPARED, op).toContain(op);
     // A row that sends its id in the query is a compared row and no body row (plan 12l).
     // The two SSO connection writes and the mint of a setup link are these rows.

@@ -82,6 +82,19 @@ export interface AgentGrantNode {
   endReason: AgentEndReason | null;
   /** The units at the start, the units left, and the most uses in one minute (null: no cap). */
   budget: { units: number; left: number; perMinute: number | null } | null;
+  /**
+   * When the grant became tainted, or null for a clean grant (plan 14b Task 7,
+   * ruling C16: a `Date`, as `endedAt`; the JSON of the route holds ISO text).
+   * A tainted grant refuses writes until the user clears it.
+   */
+  taintedAt: Date | null;
+  /** The tool of the use that set the taint, `"canary"` for a trip, or the parent's value for a child. Null: clean. */
+  taintedBy: string | null;
+  /**
+   * The last receipt number of the grant (`seq`), not the count of rows that the receipt read
+   * answers: the sweep deletes receipts older than `retainDays`, and their numbers stay taken.
+   */
+  receipts: number;
   children: AgentGrantNode[];
 }
 
@@ -252,6 +265,9 @@ function nodeOf(row: AgentGrantRow, names: ReadonlyMap<string, string | null>): 
       row.unitsTotal === null || row.unitsLeft === null
         ? null
         : { units: row.unitsTotal, left: row.unitsLeft, perMinute: row.perMinute },
+    taintedAt: row.taintedAt,
+    taintedBy: row.taintedBy,
+    receipts: row.seq,
     children: [],
   };
 }
@@ -285,7 +301,7 @@ export async function revokeUserGrant(
 }
 
 /** The form of a grant id: `ag_` and an id of `newId` (`agentGrantId`). */
-const GRANT_ID_RE = new RegExp(`^${AGENT_GRANT_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`);
+export const GRANT_ID_RE = new RegExp(`^${AGENT_GRANT_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`);
 
 /**
  * Ends one agent grant of the user and each grant below it, with the reason
@@ -327,6 +343,54 @@ export async function revokeAgentGrant(
     const count = await end();
     if (count > 0) config.observe.emit({ name: "agents.end", reason: "user", count });
   }
+  return ok({ ok: true });
+}
+
+/**
+ * Clears the taint of one agent grant of the user (plan 14b Task 7, ruling
+ * P-R7): `taintedAt` and `taintedBy` go back to null, and the grant can write
+ * again. Only this grant: a child keeps its own mark, and the user clears it
+ * alone. `api.oauth.clearTaint` and `POST /oauth/grants/clear-taint` call it.
+ *
+ * It applies no fresh rule (ruling C19): the route checks it, and an app that
+ * calls the in-process api calls `api.session.requireFresh` first.
+ *
+ * The answer is `{ ok: true }` for each string: a tainted grant of the user,
+ * a clean grant, a grant of another user, an unknown id, and an id of another
+ * form. So no answer tells which grants exist. An id of another form reads
+ * nothing, as at `revokeAgentGrant`. Else one read by id. An unknown grant, a
+ * clean grant, and a grant of another user then write nothing: they cost the
+ * one read. A tainted grant of the user gets one update, with `where` on
+ * `id`, `userId`, and `taintedAt` not null: the `userId` term stays as a
+ * second guard for a parallel change, and the `taintedAt` term emits no event
+ * for a grant that a parallel clear cleared first. A changed row emits
+ * `agents.taint` with `change: "clear"`. A user id or a grant id that is not
+ * a string is a fault of the caller: `invalid_body`, with no read.
+ */
+export async function clearTaint(
+  config: ResolvedConfig,
+  input: { userId: string; grantId: string },
+): Promise<Result<{ ok: true }>> {
+  if (typeof input?.userId !== "string" || typeof input.grantId !== "string")
+    return fail("invalid_body");
+  if (!GRANT_ID_RE.test(input.grantId)) return ok({ ok: true });
+  const row = await config.storage.findOne("agentGrant", [
+    { field: "id", op: "eq", value: input.grantId },
+  ]);
+  // A row of another user returns here, as at `revokeAgentGrant`: the calls of the
+  // port for it equal those for an unknown id, so no call count tells that it exists.
+  if (row === null || row.userId !== input.userId || row.taintedAt === null)
+    return ok({ ok: true });
+  const n = await config.storage.update(
+    "agentGrant",
+    [
+      { field: "id", op: "eq", value: input.grantId },
+      { field: "userId", op: "eq", value: input.userId },
+      { field: "taintedAt", op: "ne", value: null },
+    ],
+    { taintedAt: null, taintedBy: null },
+  );
+  if (n > 0) config.observe.emit({ name: "agents.taint", change: "clear" });
   return ok({ ok: true });
 }
 

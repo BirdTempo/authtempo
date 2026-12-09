@@ -122,8 +122,17 @@ const START_LIST: readonly string[] = [
   "authtempo: the sweep agent grants step stopped",
   // Plan 14a ruling O-R7: the step of the agent grants of deleted users of the sweep.
   "authtempo: the sweep gone user grants step stopped",
+  // Plan 14b Task 9: the steps of the receipts of deleted users and of the old receipts.
+  "authtempo: the sweep gone user receipts step stopped",
+  "authtempo: the sweep agent receipts step stopped",
   // Plan 16a Task 5: a passkey key algorithm outside `passkey.algorithms`.
   "authtempo: passkey algorithm refused",
+  // Plan 14b Task 4 (ruling C27): the receipt of a canary trip after the commit of its action.
+  // Task 5 (ruling C33): each receipt that a fault lost, so the text names no trip.
+  "authtempo: an agent receipt was not written",
+  // Plan 14b Task 6 (ruling C35): the canary lookup of a reader, or its trip, threw. Review N2
+  // of Task 4: the text names a trip too, as a fault after the commit of a trip is no lookup.
+  "authtempo: a canary lookup or a trip failed",
 ];
 
 /** Field names that can hold a secret, a credential, or free text (spec 31 item 8). */
@@ -153,9 +162,12 @@ describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
     // plan 12i (Task 14: 1, Task 5: 3, Task 6: 1, Task 7: 1, Task 10: 1), and 1 + 1 of
     // plan 12f2 (Task 4: 1, Task 2: 1). Plan 12o Task 3 adds 1. Plan 13b Task 0 adds 1.
     // Plan 13b Task 9 adds 1. Plan 14a Task 13 adds 1. Plan 14a ruling O-R7 adds 1.
-    // Plan 16a Task 5 adds 1.
-    expect(START_LIST).toHaveLength(77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1);
-    expect(texts).toHaveLength(77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1);
+    // Plan 16a Task 5 adds 1. Plan 14b Task 4 (ruling C27) adds 1. Plan 14b Task 6 (C35) adds 1.
+    // Plan 14b Task 9 adds 2.
+    expect(START_LIST).toHaveLength(
+      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2,
+    );
+    expect(texts).toHaveLength(77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2);
     expect(new Set(texts)).toEqual(new Set(START_LIST));
   });
 

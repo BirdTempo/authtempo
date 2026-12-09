@@ -132,6 +132,11 @@ export const ANONYMOUS_ROWS: Readonly<Record<string, string>> = {
   scimUser: "A SCIM user links by address, and an anonymous user has none.",
   agentGrant:
     "An agent grant comes from an OAuth grant, and provedAccount refuses a grant in process.",
+  // Plan 14b: each row hangs on an agent grant of the user, so the guard of agentGrant holds.
+  agentReceipt:
+    "A receipt comes from a use of an agent grant, and an anonymous user has no agent grant (see agentGrant).",
+  agentCanary:
+    "A canary comes from a mint on an agent grant, and an anonymous user has no agent grant (see agentGrant).",
 };
 
 // Per hour, per IP (spec 32 item 8): each sign-in writes a user row.

@@ -44,7 +44,9 @@ const PASSWORD = "correct horse battery";
 // the agent trees also with no `oauth`, 2 queries in its transaction and 1 after: 43 (40 before).
 // Plan 14a, ruling O-R7 (run of 2026-11-29): the sweep sends 44, was 42. The step of the agent
 // grants of deleted users sends 2 idle queries. The acts do not change.
-const PINS = { link: 29, sweep: 44, reset: 43, confirm: 27 };
+// Plan 14b Task 9 (run of 2026-12-09): the sweep sends 46. The step of the receipts of deleted
+// users sends 2 idle queries. The acts do not change.
+const PINS = { link: 29, sweep: 46, reset: 43, confirm: 27 };
 
 /** A view of `db` that counts each statement, and each statement of a batch. Query 51 throws. */
 function counting(db: D1Database) {

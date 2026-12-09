@@ -57,7 +57,7 @@ export function runMysqlSuites(server: MysqlServer): void {
   /**
    * A database at the version before SCHEMA_VERSION: the ping must throw
    * schema_mismatch there (plan 12h Task 8). It holds every MySQL file but
-   * the last, the file of SCHEMA_VERSION (0008_schema_v20 since plan 16a).
+   * the last, the file of SCHEMA_VERSION (0009_schema_v21 since plan 14b).
    * An app has such a database before it runs the new file.
    */
   const oldStore = async () => {

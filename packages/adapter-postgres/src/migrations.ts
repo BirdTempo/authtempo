@@ -19,6 +19,7 @@ import * as m0017 from "./migrations/0017_schema_v17.js";
 import * as m0018 from "./migrations/0018_schema_v18.js";
 import * as m0019 from "./migrations/0019_schema_v19.js";
 import * as m0020 from "./migrations/0020_schema_v20.js";
+import * as m0021 from "./migrations/0021_schema_v21.js";
 
 export interface Migration {
   name: string;
@@ -47,6 +48,7 @@ export const MIGRATIONS: readonly Migration[] = [
   { name: m0018.name, sql: m0018.sql },
   { name: m0019.name, sql: m0019.sql },
   { name: m0020.name, sql: m0020.sql },
+  { name: m0021.name, sql: m0021.sql },
 ];
 
 const TABLE = "ta_migrations";

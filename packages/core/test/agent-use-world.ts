@@ -1,7 +1,9 @@
 import type { AuthConfig } from "../src/config.js";
 import { endGrants } from "../src/engine/agent-grants.js";
+import type { UseInput } from "../src/engine/agent-use.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
+import type { Caller } from "../src/engine/tokens.js";
 import { createMemoryLimiter } from "../src/limiter/memory.js";
 import type { LimiterPort, LimitWindow } from "../src/limiter/port.js";
 import type { AuthEvent } from "../src/observe/port.js";
@@ -323,3 +325,30 @@ export async function answerOf(res: Response) {
 /** The `agents.use` events of a list. */
 export const useEvents = (events: readonly AuthEvent[]) =>
   events.filter((e) => e.name === "agents.use");
+
+/** The oauth caller of the agent token `token`, as `auth.caller` answers it. */
+export async function callerOf(h: World, token: string): Promise<Caller> {
+  const caller = await h.auth.caller(atResource(token));
+  if (caller?.kind !== "oauth" || caller.agent === null) throw new Error("no agent caller");
+  return caller;
+}
+
+/** One call of `auth.api.agents.use` with `input` over a read of the tool "search". */
+export function apiUse(
+  h: World,
+  caller: unknown,
+  input: Partial<Record<keyof UseInput, unknown>> = {},
+) {
+  const agents = h.auth.api.agents;
+  if (!agents) throw new Error("agents is off");
+  return agents.use({ caller, tool: "search", effect: "read", ...input } as UseInput & {
+    caller: Caller;
+  });
+}
+
+/** The receipts of the grant `grantId`, in `seq` order. */
+export function receiptsOf(h: { storage: StorageAdapter }, grantId: string) {
+  return h.storage.findMany("agentReceipt", [{ field: "grantId", op: "eq", value: grantId }], {
+    sort: { field: "seq", dir: "asc" },
+  });
+}

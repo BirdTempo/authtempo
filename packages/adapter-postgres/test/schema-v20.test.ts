@@ -42,7 +42,10 @@ describe("schema version 20 on Postgres (plan 16a)", () => {
     const { a, close } = await freshSchema();
     try {
       for (const m of MIGRATIONS) await a.unsafe(m.sql);
-      expect(await versionOf(a)).toBe("20");
+      // The later files move the version on (0021 since plan 14b), so read what 0020 writes.
+      expect(MIGRATIONS.find((m) => m.name === "0020_schema_v20")?.sql).toContain(
+        "UPDATE ta_meta SET value = '20' WHERE key = 'schema_version'",
+      );
       expect((await columnsOf(a, "ta_session")).at(-1)).toEqual(CLIENT);
     } finally {
       await close();
@@ -68,6 +71,8 @@ describe("schema version 20 on Postgres (plan 16a)", () => {
       await a.unsafe(MIGRATIONS[i0020]?.sql ?? "");
       expect(await versionOf(a)).toBe("20");
       expect((await columnsOf(a, "ta_session")).at(-1)).toEqual(CLIENT);
+      // The gate asks for the current version, so the later files go on first (0021 since plan 14b).
+      for (const m of MIGRATIONS.slice(i0020 + 1)) await a.unsafe(m.sql);
       // No fill: the row of version 19 reads null. A new adapter reads the version again.
       expect(
         await createPostgresAdapter(a).findOne("session", [

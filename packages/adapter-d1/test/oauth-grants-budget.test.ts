@@ -152,6 +152,9 @@ async function tree(userId: string, clientId: string, holder?: { id: string; k: 
       unitsLeft: null,
       perMinute: null,
       children: parentId === null ? 1 : 0,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
       createdAt: NOW,
       updatedAt: NOW,
     });

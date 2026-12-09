@@ -64,6 +64,10 @@ function grantRow(id: string, path: string): AgentGrantRow {
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    // Schema version 21 (plan 14b): no receipt, and clean.
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
   };
 }
 
@@ -80,12 +84,14 @@ describe("schema version 19 (plan 14a)", () => {
     expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(19);
   });
 
-  it("model: agentGrant has the 23 fields of the contract, one unique key, and seven indexes", () => {
+  it("model: agentGrant has the 23 fields of the contract first, one unique key, and seven indexes", () => {
     const string = { type: "string" };
     const nullString = { type: "string", nullable: true };
     const integer = { type: "integer" };
     const nullInteger = { type: "integer", nullable: true };
-    expect(schema.agentGrant.fields).toEqual({
+    // Plan 14b adds three fields after these: test/schema-v21.test.ts pins them.
+    const first = Object.fromEntries(Object.entries(schema.agentGrant.fields).slice(0, 23));
+    expect(first).toEqual({
       id: string,
       createdAt: { type: "date" },
       updatedAt: { type: "date" },
@@ -110,7 +116,7 @@ describe("schema version 19 (plan 14a)", () => {
       perMinute: nullInteger,
       children: integer,
     });
-    expect(Object.keys(schema.agentGrant.fields)).toHaveLength(23);
+    expect(Object.keys(first)).toHaveLength(23);
     expect(schema.agentGrant.unique).toEqual([["path"]]);
     expect(schema.agentGrant.indexes).toEqual([
       ["rootId"],
@@ -157,7 +163,8 @@ describe("schema version 19 (plan 14a)", () => {
     expect(AGENT_GRANT_KEEP_DAYS).toBe(30);
     expect(AGENT_TREE_LIST_MAX).toBe(200);
     expect([AGENT_PURPOSE_MAX, AGENT_NAME_MAX, AGENT_TOOL_MAX]).toEqual([200, 80, 128]);
-    expect([...AGENT_END_REASONS]).toEqual([
+    // Plan 14b appends to both lists: test/schema-v21.test.ts pins the new ends.
+    expect(AGENT_END_REASONS.slice(0, 8)).toEqual([
       "holder",
       "user",
       "consent",
@@ -168,7 +175,7 @@ describe("schema version 19 (plan 14a)", () => {
       "reuse",
     ]);
     expect([...USE_EFFECTS]).toEqual(["read", "write"]);
-    expect([...USE_DENY_REASONS]).toEqual([
+    expect(USE_DENY_REASONS.slice(0, 4)).toEqual([
       "invalid_token",
       "grant_ended",
       "budget_exhausted",
@@ -182,7 +189,8 @@ describe("schema version 19 (plan 14a)", () => {
   });
 
   it("default: oauth on and no agents resolves the defaults", () => {
-    expect(agentsOf({})).toEqual({
+    // Plan 14b adds three keys: test/schema-v21.test.ts pins their defaults.
+    expect(agentsOf({})).toMatchObject({
       accessTtlMinutes: 5,
       maxDepth: 3,
       maxLifeHours: 24,
@@ -215,16 +223,15 @@ describe("schema version 19 (plan 14a)", () => {
     expect(make).toThrow("agents must be an object or false");
   });
 
-  it.each(["canary", "taint", "approval", "receipts"])(
-    "later key: agents.%s throws the key message",
-    (key) => {
-      const make = () => agentsOf({ agents: { [key]: {} } });
-      expect(make).toThrow(ConfigError);
-      expect(make).toThrow(
-        `agents.${key} is not an option; core has accessTtlMinutes, maxDepth, maxLifeHours, dpop, and budget`,
-      );
-    },
-  );
+  // Plan 14b makes canary, taint, and receipts keys. The key approval waits for plan 14c, and
+  // test/schema-v21.test.ts pins its whole message (ruling C10).
+  it.each(["approval"])("later key: agents.%s throws the key message", (key) => {
+    const make = () => agentsOf({ agents: { [key]: {} } });
+    expect(make).toThrow(ConfigError);
+    expect(make).toThrow(
+      `agents.${key} is not an option; core has accessTtlMinutes, maxDepth, maxLifeHours, dpop, budget`,
+    );
+  });
 
   it.each([
     ["accessTtlMinutes", 0, "agents.accessTtlMinutes must be an integer from 1 to 15"],
@@ -256,8 +263,15 @@ describe("schema version 19 (plan 14a)", () => {
 
   it("ranges: each bound of the ranges resolves", () => {
     const low = { accessTtlMinutes: 1, maxDepth: 1, maxLifeHours: 1, dpop: "required" as const };
-    expect(agentsOf({ agents: { ...low, budget: false } })).toEqual({ ...low, budget: false });
+    expect(agentsOf({ agents: { ...low, budget: false } })).toMatchObject({
+      ...low,
+      budget: false,
+    });
     const high = { accessTtlMinutes: 15, maxDepth: 5, maxLifeHours: 720 };
-    expect(agentsOf({ agents: high })).toEqual({ ...high, dpop: "when-offered", budget: true });
+    expect(agentsOf({ agents: high })).toMatchObject({
+      ...high,
+      dpop: "when-offered",
+      budget: true,
+    });
   });
 });

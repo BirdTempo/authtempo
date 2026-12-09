@@ -126,9 +126,10 @@ const MEDIA = { json: "application/json", form: "application/x-www-form-urlencod
 
 /**
  * The OpenAPI 3.1 document of a deployment (plan 11g, spec 25). It has one
- * operation per entry of `ROUTES` whose feature is in `options.features`. The
+ * operation per entry of `ROUTES` whose feature is in `options.features`, and
+ * whose key is in `options.routes` when that key is set. The
  * operations follow the order of `ROUTES`, grouped by path: a GET and a POST of
- * one path share one path item. The same input gives the same bytes. The six
+ * one path share one path item. The same input gives the same bytes. The
  * keys of `options` are the whole input: no config, so no secret, reaches the
  * document.
  */
@@ -161,6 +162,10 @@ export function openApiDocument(options: OpenApiOptions): OpenApiDoc {
   for (const entry of ROUTES as readonly RouteEntry[]) {
     if (!options.features.has(entry.feature)) continue;
     const key = `${entry.method} ${entry.path}` as RouteKey;
+    // A route that a sub-key turns off, as a route of a feature that is off (plan 14b, final
+    // review 5 M2): the receipt read with `agents.receipts` false, the clear with `agents.taint`
+    // false.
+    if (options.routes !== undefined && !options.routes.has(key)) continue;
     const contract: RouteContract = ROUTE_CONTRACT[key];
     // Plan 14a Task 14: the feature `agents` owns the parts of the token exchange.
     const partOf = (schema: z.ZodType, io: "input" | "output"): object =>

@@ -27,6 +27,7 @@ import {
   grantOf,
   IP,
   made,
+  receiptsOf,
   resourceServer,
   usePost,
   userToken,
@@ -583,7 +584,9 @@ describe("the use check: units, the expiry instant, and the route form", () => {
     const r = await callsOf(h, () => useOf(h, later));
     h.meter.limits = false;
     expect(r.value).toEqual({ ok: true, value: deny("grant_ended") });
-    expect(r.calls.filter((x) => x.startsWith("limit:"))).toEqual([]);
+    // No use counted: the rate limiter did not run. The deny receipt passes its own limiter
+    // first (plan 14b ruling C20).
+    expect(r.calls.filter((x) => x.startsWith("limit:"))).toEqual(["limit:agents-deny:grant"]);
     expect((await grantOf(h, gid)).unitsLeft).toBe(7);
   });
 
@@ -1234,10 +1237,15 @@ describe("races at the spend of a use (memory, a race hook)", () => {
       useAt(h, rs, useForm(t.access_token)),
     ]);
     h.meter.before = undefined;
-    expect(arrived()).toBe(2);
+    // The spend of each use, and the update of `seq` of the deny receipt of budget_exhausted
+    // (plan 14b Task 5: a deny other than invalid_token and rate_limited has a receipt).
+    expect(arrived()).toBe(3);
     expect(answers.map((a) => a.body)).toContainEqual(ALLOW);
     expect(answers.map((a) => a.body)).toContainEqual(deny("budget_exhausted"));
     expect((await grantOf(h, gidOf(t.access_token))).unitsLeft).toBe(0);
+    expect(
+      (await receiptsOf(h, gidOf(t.access_token))).map((r) => [r.seq, r.decision, r.reason]),
+    ).toEqual([[1, "deny", "budget_exhausted"]]);
   });
 
   it("an end or a delete of the grant between the resolve and the spend: deny grant_ended, and no unit moved", async () => {
@@ -1305,7 +1313,9 @@ describe("the use route fields, the tokens it takes, and the caller of the api",
     const r = await callsOf(h, () => useOf(h, caller));
     h.meter.limits = false;
     expect(r.value).toEqual({ ok: true, value: deny("grant_ended") });
-    expect(r.calls.filter((x) => x.startsWith("limit:"))).toEqual([]);
+    // No use counted: the rate limiter did not run. The deny receipt passes its own limiter
+    // first (plan 14b ruling C20).
+    expect(r.calls.filter((x) => x.startsWith("limit:"))).toEqual(["limit:agents-deny:grant"]);
   });
 
   it("a missing or empty token, a wrong tool, and a wrong effect answer 400; a plain token, a client token, and a token outside the resources of I deny invalid_token", async () => {

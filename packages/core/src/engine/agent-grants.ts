@@ -15,8 +15,9 @@ export type { AgentEndReason };
 /**
  * The most rows of one page of `deleteTreesPage` and of one read of
  * `endGrantsOfClient`: 50, as `IN_CHUNK`. A page of 50 ids is one `in` list
- * on each store, and a page of a tree costs 3 D1 statements, so one D1 call
- * deletes about 500 rows after the fixed steps of a client delete.
+ * on each store, and a page of a tree costs 4 D1 statements (3 before the
+ * canary delete of plan 14b), so one D1 call deletes 50 rows for each 4
+ * statements that stay after the fixed steps of a client delete.
  */
 export const AGENT_DELETE_PAGE = IN_CHUNK;
 
@@ -59,6 +60,33 @@ export function endGrants(
       { field: "endedAt", op: "eq", value: null },
     ],
     { endedAt: end.at, endReason: end.reason, endedBy: end.by, updatedAt: end.at },
+  );
+}
+
+/**
+ * Taints the grant at `at.path` and each live grant below it, in one update,
+ * as `endGrants` ends them (plan 14b). The term `taintedAt` eq null keeps the
+ * first mark of each row (spec 6.7 item 1). The term `endedAt` eq null skips
+ * an ended row, as `endGrants` does: a trip of a grant that ended changes no
+ * grant (final review 3, M2). Answers the count of rows that this call
+ * marked. A trip with `onTrip: "read-only"` calls it with the mark
+ * `AGENT_CANARY_MARK`. Each caller runs it again after its action (ruling
+ * R18).
+ */
+export function taintGrants(
+  storage: StorageAdapter,
+  at: { rootId: string; path: string },
+  mark: { at: Date; by: string },
+): Promise<number> {
+  return storage.update(
+    "agentGrant",
+    [
+      { field: "rootId", op: "eq", value: at.rootId },
+      { field: "path", op: "startsWith", value: at.path },
+      { field: "taintedAt", op: "eq", value: null },
+      { field: "endedAt", op: "eq", value: null },
+    ],
+    { taintedAt: mark.at, taintedBy: mark.by, updatedAt: mark.at },
   );
 }
 
@@ -261,8 +289,10 @@ export async function deleteTreesOf(
 /**
  * One page of `deleteTreesOf`, in the caller's transaction: at most
  * `AGENT_DELETE_PAGE` rows. The refresh rows of the page go first, then its
- * grants: the lock order of plan 14a is `oauthToken` before `agentGrant` in
- * each transaction (CR16). Answers the count of grant rows, 0 when none is left.
+ * grants, then the canaries of its grants (plan 14b, ruling C14): the lock
+ * order of ruling P-R10 is `oauthToken`, `agentGrant`, `agentCanary`,
+ * `agentReceipt` in each transaction. The receipts stay for the user to
+ * `retainDays` (ruling C4). Answers the count of grant rows, 0 when none is left.
  *
  * First the rows of the trees of the consent of the client, by the index
  * `[rootClientId]`: each row of such a tree has it, also a root that another
@@ -270,10 +300,10 @@ export async function deleteTreesOf(
  * client holds in a tree of another root client (the prefix `clientId` of
  * the index `[clientId, userId]`): its
  * rows by `rootId` and `path`, the deepest first, so the top goes last and a
- * later page still finds it. The D1 statements: 3 for a page of a tree (the
- * read and 2 deletes), 5 for a page of a subtree (the empty read by
- * `rootClientId`, the top read, the subtree read, and 2 deletes), and 2 at
- * the end. So N rows of trees cost 3 * ceil(N / 50) + 2 in all.
+ * later page still finds it. The D1 statements: 4 for a page of a tree (the
+ * read and 3 deletes), 6 for a page of a subtree (the empty read by
+ * `rootClientId`, the top read, the subtree read, and 3 deletes), and 2 at
+ * the end. So N rows of trees cost 4 * ceil(N / 50) + 2 in all.
  */
 export async function deleteTreesPage(
   tx: StorageAdapter,
@@ -308,5 +338,6 @@ export async function deleteTreesPage(
   const ids = rows.map((r) => r.id);
   await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: ids }]);
   await tx.delete("agentGrant", [{ field: "id", op: "in", value: ids }]);
+  await tx.delete("agentCanary", [{ field: "grantId", op: "in", value: ids }]);
   return rows.length;
 }

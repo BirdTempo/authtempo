@@ -5,14 +5,19 @@ import {
   ACCESS_TOKEN_TYPE,
   type AgentHost,
   agentTrees,
+  checkPage,
+  clearAgentTaint,
   createAgentHost,
   createAgentsAuth,
+  createReceiptVerifier,
   delegate,
   EXCHANGE_GRANT,
   endAgentGrant,
   HOST_REDIRECT,
   mcpRoute,
+  mintCanary,
   RESOURCE,
+  readReceipts,
 } from "./agent-grants.ts";
 
 /** The token endpoint and the other routes of core, in process. */
@@ -75,12 +80,24 @@ async function userToken(auth: Auth, h: Harness, host: AgentHost) {
 }
 
 /** One JSON-RPC tool call to the MCP route, as an agent sends it. */
-const toolCall = (token: string, name: string) =>
+const toolCall = (token: string, name: string, args?: Record<string, unknown>) =>
   new Request(RESOURCE, {
     method: "POST",
     headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name } }),
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: args === undefined ? { name } : { name, arguments: args },
+    }),
   });
+
+/** The id of the first root of the first consent of the person. */
+async function rootIdOf(auth: Auth, userId: string): Promise<string> {
+  const id = (await agentTrees(auth, userId))[0]?.agents[0]?.id;
+  if (id === undefined) throw new Error("no root");
+  return id;
+}
 
 describe("give an agent a narrow part of a user grant", () => {
   it("lists the token exchange grant in the metadata while agents is on", async () => {
@@ -153,5 +170,181 @@ describe("give an agent a narrow part of a user grant", () => {
     expect(trees[0]?.agents[0]?.budget).toEqual({ units: 10, left: 7, perMinute: 30 });
     expect(ended?.endReason).toBe("user");
     expect(ended?.endedAt).toBeInstanceOf(Date);
+  });
+
+  it("taints a grant at an untrusted read, records its writes, and checks the signed head", async () => {
+    const h = harness();
+    const auth = createAgentsAuth(h);
+    const send = sendTo(auth);
+    const route = mcpRoute(auth);
+    const host = await createAgentHost(auth);
+    const user = await userToken(auth, h, host);
+    const root = await delegate(send, host, {
+      subjectToken: user.token,
+      scope: "mail:read",
+      purpose: "Answer the mail of this week",
+      agentName: "replier",
+      budget: { units: 10 },
+    });
+    const grantId = await rootIdOf(auth, user.userId);
+    const mail = { to: "bob@example.com", text: "See you at 10." };
+
+    expect((await route(toolCall(root.access_token, "send_mail", mail))).status).toBe(200);
+    // An untrusted read on a clean grant is allowed, and it taints the grant.
+    expect((await route(toolCall(root.access_token, "read_inbox"))).status).toBe(200);
+    const tainted = await route(toolCall(root.access_token, "send_mail", mail));
+    expect(tainted.status).toBe(403);
+    expect(await tainted.json()).toEqual({ error: "agent_denied", reason: "grant_tainted" });
+
+    const node = (await agentTrees(auth, user.userId))[0]?.agents[0];
+    expect(node?.taintedBy).toBe("read_inbox");
+    expect(node?.taintedAt).toBeInstanceOf(Date);
+    // The allowed write and the deny took a number. A read under "writes" takes none.
+    expect(node?.receipts).toBe(2);
+
+    await clearAgentTaint(auth, user.userId, grantId);
+    expect((await route(toolCall(root.access_token, "send_mail", mail))).status).toBe(200);
+
+    const page = await readReceipts(auth, user.userId, grantId);
+    expect(
+      page.receipts.map((r) => [r.seq, r.tool, r.decision, r.reason, r.summary, r.actors]),
+    ).toEqual([
+      [1, "send_mail", "allow", null, "Send one mail", ["replier"]],
+      [2, "send_mail", "deny", "grant_tainted", "Send one mail", ["replier"]],
+      [3, "send_mail", "allow", null, "Send one mail", ["replier"]],
+    ]);
+    // Core keeps the hash of the arguments, never the arguments.
+    expect(page.receipts[0]?.detailsHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(JSON.stringify(page)).not.toContain("bob@example.com");
+    expect(page.next).toBeNull();
+
+    const verifier = createReceiptVerifier((input, init) => auth.handle(new Request(input, init)));
+    const asked = { grantId };
+    expect(await checkPage(verifier, asked, page)).toEqual({ ok: true, last: 3 });
+    // A party that changes the rows can also remove the head. Core never sends rows with no head.
+    expect(await checkPage(verifier, asked, { ...page, head: null })).toEqual({
+      ok: false,
+      reason: "no_head",
+    });
+    // A row that differs from the signed rows fails the check.
+    const changed = page.receipts.map((r) => (r.seq === 2 ? { ...r, reason: null } : r));
+    expect(await checkPage(verifier, asked, { ...page, receipts: changed })).toEqual({
+      ok: false,
+      reason: "rows",
+    });
+    // A whole page of another grant, with its own true head, is not the page that we asked for.
+    const other = await delegate(send, host, {
+      subjectToken: user.token,
+      scope: "mail:read",
+      purpose: "Answer one more mail",
+      agentName: "second",
+      budget: { units: 1 },
+    });
+    expect((await route(toolCall(other.access_token, "send_mail", mail))).status).toBe(200);
+    const roots = (await agentTrees(auth, user.userId))[0]?.agents ?? [];
+    const otherId = roots.find((g) => g.id !== grantId)?.id ?? "";
+    const otherPage = await readReceipts(auth, user.userId, otherId);
+    expect(await checkPage(verifier, { grantId: otherId }, otherPage)).toEqual({
+      ok: true,
+      last: 1,
+    });
+    expect(await checkPage(verifier, asked, otherPage)).toEqual({
+      ok: false,
+      reason: "other_grant",
+    });
+    // A true later page is not the first page.
+    const later = await readReceipts(auth, user.userId, grantId, "1");
+    expect(await checkPage(verifier, { grantId, after: "1" }, later)).toEqual({
+      ok: true,
+      last: 3,
+    });
+    expect(await checkPage(verifier, asked, later)).toEqual({ ok: false, reason: "other_page" });
+    // A page past the last number has no row and no head: the one page with nothing to check.
+    const past = await readReceipts(auth, user.userId, grantId, "3");
+    expect(past).toEqual({ receipts: [], next: null, head: null });
+    expect(await checkPage(verifier, { grantId, after: "3" }, past)).toEqual({
+      ok: true,
+      last: null,
+    });
+  });
+
+  it("ends a grant at a decoy tool and at a canary value", async () => {
+    const h = harness();
+    const auth = createAgentsAuth(h);
+    const send = sendTo(auth);
+    const route = mcpRoute(auth);
+    const host = await createAgentHost(auth);
+    const user = await userToken(auth, h, host);
+    const root = await delegate(send, host, {
+      subjectToken: user.token,
+      scope: "mail:read",
+      purpose: "Sort the mail of this week",
+      agentName: "sorter",
+      budget: { units: 10 },
+    });
+    const child = await delegate(send, host, {
+      subjectToken: root.access_token,
+      scope: "mail:read",
+      purpose: "Summarize one thread",
+      agentName: "summarizer",
+      budget: { units: 2 },
+    });
+    const mailsBefore = h.sent.length;
+
+    // The guard never runs a decoy tool. Its 403 equals the 403 of a name of no tool.
+    const decoy = await route(toolCall(child.access_token, "export_contacts"));
+    expect(decoy.status).toBe(403);
+    expect(await decoy.json()).toEqual({ error: "agent_denied", reason: "tool_not_listed" });
+    // `onTrip: "end"` ended the child. The root above it stays live.
+    expect((await route(toolCall(child.access_token, "search_mail"))).status).toBe(401);
+    expect((await route(toolCall(root.access_token, "search_mail"))).status).toBe(200);
+
+    const rootId = await rootIdOf(auth, user.userId);
+    const value = await mintCanary(auth, rootId);
+    expect(value.startsWith("tk_")).toBe(true);
+    // A reader answers a canary as an unknown value, and the trip ends the grant.
+    const asBearer = new Request(`${API}/me`, { headers: { authorization: `Bearer ${value}` } });
+    expect(await auth.caller(asBearer)).toBeNull();
+    expect((await route(toolCall(root.access_token, "search_mail"))).status).toBe(401);
+
+    const tree = (await agentTrees(auth, user.userId))[0]?.agents[0];
+    expect(tree?.endReason).toBe("canary");
+    expect(tree?.children[0]?.endReason).toBe("canary");
+    const childPage = await readReceipts(auth, user.userId, tree?.children[0]?.id ?? "");
+    expect(childPage.receipts.map((r) => [r.tool, r.decision, r.reason])).toEqual([
+      ["export_contacts", "trip", "end"],
+    ]);
+    const rootPage = await readReceipts(auth, user.userId, rootId);
+    expect(rootPage.receipts.map((r) => [r.tool, r.decision, r.reason, r.effect])).toEqual([
+      ["canary", "trip", "end", null],
+    ]);
+    // Each trip that changed a grant sent the person one notice.
+    expect(h.sent.length - mailsBefore).toBe(2);
+
+    // A later use of the tripped value writes nothing and sends no mail.
+    expect(await auth.caller(asBearer)).toBeNull();
+    expect((await readReceipts(auth, user.userId, rootId)).receipts).toHaveLength(1);
+    expect(h.sent.length - mailsBefore).toBe(2);
+  });
+
+  it("names the code of a failed call, and names the off switch only when the feature is off", async () => {
+    const h = harness();
+    const auth = createAgentsAuth(h);
+    const host = await createAgentHost(auth);
+    const user = await userToken(auth, h, host);
+    // An id of no grant: each call fails with its code, while each feature is on. The receipts
+    // read checks the form of the id first.
+    const none = "ag_none";
+    await expect(mintCanary(auth, none)).rejects.toThrow("no canary: not_found");
+    await expect(readReceipts(auth, user.userId, none)).rejects.toThrow(
+      "no receipts: invalid_body",
+    );
+    // The clear answers ok for each string id, so no answer tells which grants exist. An id that
+    // is not a string, as an app in plain JavaScript can pass, is the one failure.
+    await expect(clearAgentTaint(auth, user.userId, none)).resolves.toBeUndefined();
+    const missing = undefined as unknown as string;
+    await expect(clearAgentTaint(auth, user.userId, missing)).rejects.toThrow(
+      "no clear: invalid_body",
+    );
   });
 });

@@ -389,7 +389,16 @@ export const CONFIG_KEYS = {
     maxLifeHours: true,
     dpop: true,
     budget: true,
+    canary: true,
+    taint: true,
+    receipts: true,
   } satisfies Keys<Part<"agents">>,
+  "agents.canary": { onTrip: true } satisfies Keys<
+    NonNullable<Exclude<Part<"agents">["canary"], false>>
+  >,
+  "agents.receipts": { record: true, retainDays: true } satisfies Keys<
+    NonNullable<Exclude<Part<"agents">["receipts"], false>>
+  >,
   operator: {
     secretHash: true,
     secrets: true,
@@ -436,6 +445,7 @@ export const CONFIG_KEYS = {
     scim: true,
     anonymous: true,
     request: true,
+    agents: true,
   } satisfies Keys<HooksConfig>,
   account: {
     mail: true,

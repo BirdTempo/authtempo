@@ -64,16 +64,22 @@ A caller with `agent` not null holds a token of an agent grant. The rules above 
 | A `method` that reads as `tools/call` only after a Unicode normalization, a case change, or a trim | 403 `unreadable_request`. |
 | A `method` other than `tools/call` | The handler runs with the same body, and the guard asks no use check. |
 | A `tools/call` whose `params.name` is not a key of `tools` | 403 `tool_not_listed`. |
-| A `tools/call` of a listed tool | The use check decides, with the `effect` and the `units` of the entry. An allow runs the handler with the same body. |
-| A deny of the use check | 403 with its reason. |
+| A `tools/call` of a listed tool | The use check decides, with the `effect`, `units`, `source`, `summary`, and `canary` of the entry, and the arguments of the call as `details`. An allow runs the handler with the same body. |
+| A `tools/call` of a tool with `canary: true` | The use check runs, so core trips the grant. Then 403 `tool_not_listed` for each answer, an allow and a failed call too. The handler never runs for an agent token. A token of no grant reads no body, so the handler runs: make it answer a decoy name as an unknown tool, and do nothing. |
+| A deny of the use check | 403 with its reason. A deny `grant_tainted` gives that reason. A deny `canary` gives `tool_not_listed`, as for a tool that is not listed. |
 | A use check that gives no decision | 503 with no body. |
 
 - Each 403 of this table has the body `{"error":"agent_denied","reason":"<reason>"}`, `content-type: application/json`, and `cache-control: no-store`. It has no `WWW-Authenticate` header: a scope challenge makes a client start a new authorization, and that does not help.
 - Only `tools/call` asks the use check. A handler that runs a tool under another method name runs it with no check of the `tools` map.
 - The body read has a cap of size and no limit of time. A client that opens a body and sends nothing holds the request until the platform ends it.
-- `tools` is a map of a tool name to `{ effect, units? }`. `effect` is `read` or `write`, and `units` is a whole number from 1 to 2147483647, 1 by default.
-- A wrong name or entry of `tools` throws at construction. So does `tools` with a `Verifier` that has no `agentUse`, or with core's `auth` while `agents` is off.
-- A token of no grant reads no body and asks no use check.
+- `tools` is a map of a tool name to `{ effect, units?, source?, summary?, canary? }`. `effect` is `read` or `write`, and `units` is a whole number from 1 to 2147483647, 1 by default.
+- `source` is `"trusted"` (the default) or `"untrusted"`. Give `"untrusted"` to a tool that reads content from outside, such as a web page or a mail. The first allowed use of such a tool marks the grant. A marked grant refuses each write with `grant_tainted` until the user clears the mark.
+- `summary` is a text for the receipt of the call: 1 to 200 UTF-16 code units with no control or format character. An emoji such as 🙂 counts 2.
+- `canary: true` makes a decoy: a tool that no real code serves. An agent that calls it trips the grant, and gets the answer of a tool that is not listed. Only `true` is a value; leave the key out for a real tool. The answer of a decoy takes one use check longer than the answer of a name that is not listed. With `onTrip: "report"`, an agent can tell them apart by time.
+- The guard sends the `params.arguments` of the call as `details` when their canonical JSON (RFC 8785) has at most 8192 UTF-8 bytes. Larger arguments go with no `details`, and the use goes on: its receipt then has no `detailsHash`. A call with no `arguments` sends no `details`.
+- Taint, receipts, and canary need core 0.6. Core 0.5.0 reads `token`, `tool`, `effect`, and `units` only and ignores each other field: it marks no grant, writes no receipt, and trips no grant. The guard still never runs a tool with `canary: true` for an agent token with such a core. The guard sends `units` 0 for a decoy, so a decoy call spends no unit there either. There it still counts one use on the `per_minute` of the grant, because that cap counts uses, not units.
+- A wrong name or entry of `tools` throws at construction, with the name of the entry in the message. So does `tools` with a `Verifier` that has no `agentUse`, or with core's `auth` while `agents` is off.
+- A token of no grant reads no body and asks no use check. So for such a token the guard runs the handler of a decoy name. Make the handler of a decoy do nothing.
 
 [Give an agent a narrow grant](/docs/guides/agent-grants/) tells which resource has which check.
 

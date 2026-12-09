@@ -103,9 +103,10 @@ describe("schema version 13 on D1 (plan 12k)", () => {
 
   it("names every model of the schema", async () => {
     const models = Object.keys(schema) as (keyof typeof schema)[];
-    // 27 models to version 13; plan 12d adds six, plan 13a adds three, and plan 14a Task 1
-    // adds agentGrant (measured 37).
-    expect(models).toHaveLength(37);
+    // 27 models to version 13; plan 12d adds six, plan 13a adds three, plan 14a Task 1 adds
+    // agentGrant (measured 37), and plan 14b Task 2 adds agentReceipt and agentCanary
+    // (measured 39).
+    expect(models).toHaveLength(39);
     const tables = (
       await env.DB.prepare(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'ta_%'",

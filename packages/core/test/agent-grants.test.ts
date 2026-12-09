@@ -55,6 +55,9 @@ function grant(
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: now,
     updatedAt: now,
     ...over,
@@ -541,7 +544,14 @@ describe("deleteTreesOf", () => {
 
     // Each transaction deletes its refresh rows before its grants (CR16). A page of trees
     // costs 3 statements, a page of a held subtree 4, and the end 2 (plan 14a T10-R1 I2).
-    const tree = ["findMany:agentGrant", "delete:oauthToken", "delete:agentGrant"];
+    // Plan 14b Task 9 (ruling C14): each page deletes the canaries of its grants last (P-R10),
+    // so a page of trees costs 4 statements and a page of a held subtree 5.
+    const tree = [
+      "findMany:agentGrant",
+      "delete:oauthToken",
+      "delete:agentGrant",
+      "delete:agentCanary",
+    ];
     expect(steps(calls)).toEqual([
       "transaction",
       ...tree,
@@ -553,6 +563,7 @@ describe("deleteTreesOf", () => {
       "findMany:agentGrant",
       "delete:oauthToken",
       "delete:agentGrant",
+      "delete:agentCanary",
       "transaction",
       "findMany:agentGrant",
       "findMany:agentGrant",

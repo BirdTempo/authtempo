@@ -92,7 +92,8 @@ describe("schema version 19 on D1 (plan 14a)", () => {
         q.includes("UPDATE ta_meta SET value = '19' WHERE key = 'schema_version'"),
       ),
     ).toBe(true);
-    expect(await columns(env.DB, "ta_agent_grant")).toEqual(AGENT_GRANT_COLUMNS);
+    // Plan 14b adds seq, tainted_at, and tainted_by after children.
+    expect((await columns(env.DB, "ta_agent_grant")).slice(0, -3)).toEqual(AGENT_GRANT_COLUMNS);
     expect(await indexes(env.DB, "ta_agent_grant")).toEqual(AGENT_GRANT_INDEXES);
     expect((await columns(env.DB, "ta_oauth_token")).slice(-1)).toEqual([
       col("grant_id", "TEXT", 0),
@@ -120,7 +121,8 @@ describe("schema version 19 on D1 (plan 14a)", () => {
     await env.STAGED.prepare(CONSENT_OF_VERSION_18).run();
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS.slice(0, i0019 + 1));
     expect(await version(env.STAGED)).toBe("19");
-    // The gate asks for the current version, so the later files go on first (0020 since plan 16a).
+    // The gate asks for the current version, so the later files go on first (0020 since plan 16a,
+    // 0021 since plan 14b).
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS);
     const db = createD1Adapter(env.STAGED);
     expect(await db.findOne("oauthToken", [{ field: "id", op: "eq", value: "r18" }])).toEqual({

@@ -33,13 +33,14 @@ for (const { title, tables, casing } of CASES) {
       await pg.sql.unsafe(
         `INSERT INTO ${n.table("session")} (${c("id")}, ${c("expiresAt")}, ${c("token")}, ${c("createdAt")}, ${c("updatedAt")}, ${c("userId")}) VALUES ('s16', '2100-01-01T00:00:00Z', 'h-s16', now(), now(), 'u16')`,
       );
-      expect(await s.migrate()).toEqual(["0017_compat_schema_v20"]);
+      // The runner applies 0017, then 0018 of plan 14b, which names ta_ tables only.
+      expect(await s.migrate()).toEqual(["0017_compat_schema_v20", "0018_compat_schema_v21"]);
       const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
         "SELECT key, value FROM ta_meta ORDER BY key",
       );
       expect([...meta]).toEqual([
-        { key: "compat_better_auth", value: "17" },
-        { key: "schema_version", value: "20" },
+        { key: "compat_better_auth", value: "18" },
+        { key: "schema_version", value: "21" },
       ]);
       const column = await pg.sql.unsafe<
         { is_nullable: string; data_type: string; column_default: string | null }[]

@@ -68,6 +68,7 @@ import { checkFonts } from "./check-fonts.ts";
 import { checkFrontmatter, pageUrl } from "./check-frontmatter.ts";
 import { checkGuidePages } from "./check-guide-pages.ts";
 import { checkIcons } from "./check-icons.ts";
+import { checkLimitConstants, coreConstants } from "./check-limit-constants.ts";
 import { checkLimits, DYNAMIC_LIMITS } from "./check-limits.ts";
 import { checkLinks } from "./check-links.ts";
 import { checkLlms } from "./check-llms.ts";
@@ -344,6 +345,12 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         limitWindows(coreSources(), DYNAMIC_LIMITS),
         Object.keys(LIMITS_FROM_SETTINGS),
       ),
+  },
+  // Plan 14b Task 12, review I2: each row of the limits page that names a constant states its value.
+  {
+    name: "check-limit-constants",
+    run: () =>
+      checkLimitConstants(distPageOrEmpty("/docs/reference/limits/"), coreConstants(coreSources())),
   },
   {
     name: "check-config",

@@ -109,6 +109,9 @@ async function rootGrant(storage: StorageAdapter, userId: string, clientId: stri
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: at,
     updatedAt: at,
   });
@@ -217,7 +220,94 @@ describe("a second import of a deleted user before the sweep (ruling I1A-R4)", (
     expect(listed?.ok && listed.value.map((g) => g.agents)).toEqual([[]]);
   });
 
-  it("a common record sends 1 more read, and a record of a user with no grant row deletes nothing", async () => {
+  it("C46: a deleted user with a grant, 1 canary, and 3 receipts: the re-import leaves no row of the old account, and the new user reads no old receipt", async () => {
+    const w = world();
+    const s = await deletedWithAgentRows(w);
+    expect(await oldRows(w, s.userId)).toEqual({ grants: 1, canaries: 1, receipts: 3 });
+    // The same export again, before the sweep: the same id, and a new user row.
+    w.move(60_000);
+    expect((await run(w)).created.user).toBe(1);
+    expect(await oldRows(w, s.userId)).toEqual({ grants: 0, canaries: 0, receipts: 0 });
+    // The new user reads the grant of the old account and gets the empty page.
+    const read = await w.auth.api.oauth?.receipts?.({ userId: s.userId, grantId: s.grantId });
+    expect(read).toEqual({ ok: true, value: { receipts: [], next: null, head: null } });
+    // The canary value of the old account is an unknown value now.
+    expect(await w.storage.findMany("agentCanary", [])).toEqual([]);
+  });
+
+  it("C46: receipts with no grant row (the step of old grants went first): the re-import deletes them", async () => {
+    const w = world();
+    const s = await deletedWithAgentRows(w, { oldGrantsFirst: true });
+    expect(await oldRows(w, s.userId)).toEqual({ grants: 0, canaries: 0, receipts: 3 });
+    w.move(60_000);
+    expect((await run(w)).created.user).toBe(1);
+    expect(await oldRows(w, s.userId)).toEqual({ grants: 0, canaries: 0, receipts: 0 });
+  });
+
+  it("C46: a canary with no grant row and no receipt (the rest of a failed delegation): the re-import deletes it", async () => {
+    const w = world();
+    expect((await run(w)).created.user).toBe(1);
+    const userId = await importId("user", "supabase", "u1");
+    await deleteAccount(w);
+    // `dropOwn` of a failed delegation leaves such a canary (ruling C40).
+    await w.storage.create("agentCanary", {
+      id: "ac_orphan",
+      grantId: `ag_${newId(w.now())}`,
+      userId,
+      valueHash: "0".repeat(64),
+      shape: "api-token",
+      trippedAt: null,
+      createdAt: w.now(),
+      updatedAt: w.now(),
+    });
+    w.move(60_000);
+    expect((await run(w)).created.user).toBe(1);
+    expect(await oldRows(w, userId)).toEqual({ grants: 0, canaries: 0, receipts: 0 });
+  });
+
+  it("C46: the receipt delete outside the transaction stops at a user row of the id, and deletes no receipt of a user who exists", async () => {
+    const w = world();
+    const s = await deletedWithAgentRows(w, { oldGrantsFirst: true });
+    // Another run of the same export writes the user row while this run is between its
+    // transaction and its receipt delete. The transaction reads through the store itself, so
+    // the first user read of this view is the check of `clearReceipts`: the row comes before it.
+    let made = false;
+    const view: StorageAdapter = {
+      ...w.storage,
+      findOne: (async (...args: Parameters<StorageAdapter["findOne"]>) => {
+        if (!made && args[0] === "user") {
+          made = true;
+          await w.storage.create("user", {
+            id: s.userId,
+            email: "u1@example.com",
+            emailVerified: true,
+            name: null,
+            image: null,
+            bannedAt: null,
+            banReason: null,
+            banUntil: null,
+            username: null,
+            displayUsername: null,
+            phone: null,
+            isAnonymous: false,
+            createdAt: w.now(),
+            updatedAt: w.now(),
+          });
+        }
+        return w.storage.findOne(...args);
+      }) as StorageAdapter["findOne"],
+    };
+    const report = await importUsers(view, source(), { formats: ["bcrypt"], now: w.now });
+    expect(made).toBe(true);
+    // The second plan finds the user row of the other run, which has no row of its own yet.
+    expect(report.created.user).toBe(0);
+    expect(report.partial).toEqual([
+      { kind: "user", sourceId: "u1", missing: ["identity:email", "password"] },
+    ]);
+    expect(await oldRows(w, s.userId)).toEqual({ grants: 0, canaries: 0, receipts: 3 });
+  });
+
+  it("a common record sends 3 more reads, and a record of a user with no agent row deletes nothing", async () => {
     const db = createMemoryAdapter();
     const calls: string[] = [];
     const view: StorageAdapter = {
@@ -239,8 +329,76 @@ describe("a second import of a deleted user before the sweep (ruling I1A-R4)", (
         ),
     };
     await importUsers(view, listSource([user("u1")]), { formats: [], now: () => AT });
-    expect(calls.filter((c) => c.endsWith(" agentGrant") || c.endsWith(" oauthToken"))).toEqual([
-      "findMany agentGrant",
-    ]);
+    expect(
+      calls.filter((c) => / (agentGrant|oauthToken|agentCanary|agentReceipt)$/.test(c)),
+    ).toEqual(["findMany agentGrant", "findMany agentCanary", "findMany agentReceipt"]);
   });
 });
+
+/** The rows of the old account of `userId` that stay, by model. */
+async function oldRows(w: World, userId: string) {
+  const n = async (model: "agentGrant" | "agentCanary" | "agentReceipt") =>
+    (await w.storage.findMany(model, [{ field: "userId", op: "eq", value: userId }])).length;
+  return {
+    grants: await n("agentGrant"),
+    canaries: await n("agentCanary"),
+    receipts: await n("agentReceipt"),
+  };
+}
+
+/** The person signs in and deletes the account. The act keeps the agent rows (rulings O-R7, C2). */
+async function deleteAccount(w: World) {
+  const pw = w.auth.api.password;
+  if (!pw) throw new Error("no password api");
+  const signed = await pw.signIn({
+    email: "u1@example.com",
+    password: "allmine",
+    ip: null,
+    userAgent: null,
+  });
+  if (!signed.ok || !("token" in signed.value)) throw new Error("the sign-in failed");
+  const session = await w.auth.api.getSession(signed.value.token);
+  if (!session) throw new Error("no session");
+  expect(await w.auth.api.user.delete({ session, ip: null, userAgent: null })).toEqual({
+    ok: true,
+    value: { ok: true },
+  });
+}
+
+/**
+ * An imported user with a root grant, 1 canary of the grant (`api.agents.canaries.create`), and
+ * 3 receipts of 3 allowed writes (`api.agents.use`), who then deletes the account. With
+ * `oldGrantsFirst`, the grant expires first, and a sweep 30 days later takes the grant row and its
+ * canary while the user exists (the step of old grants); the receipts stay (ruling C4).
+ */
+async function deletedWithAgentRows(w: World, opts: { oldGrantsFirst?: boolean } = {}) {
+  expect((await run(w)).created.user).toBe(1);
+  const userId = await importId("user", "supabase", "u1");
+  const c = await client(w);
+  await consent(w.storage, userId, c.id, w.now());
+  const grantId = await rootGrant(w.storage, userId, c.id, w.now());
+  const agents = w.auth.api.agents;
+  if (!agents?.canaries) throw new Error("agents.canary is off");
+  expect((await agents.canaries.create({ grantId, shape: "api-token" })).ok).toBe(true);
+  const caller = {
+    kind: "oauth",
+    user: { id: userId },
+    clientId: c.id,
+    resource: RESOURCE,
+    scopes: ["read"],
+    expiresAt: new Date(w.now().getTime() + 5 * 60_000),
+    agent: { grantId, purpose: "sort mail" },
+  };
+  for (let i = 0; i < 3; i++)
+    expect(
+      await agents.use({ caller, tool: "send", effect: "write" } as Parameters<
+        typeof agents.use
+      >[0]),
+    ).toEqual({ ok: true, value: { decision: "allow" } });
+  if (opts.oldGrantsFirst) {
+    w.move(24 * HOUR + 30 * 24 * HOUR + 1);
+    expect(await w.auth.api.sweepExpired()).toMatchObject({ agentGrants: 1 });
+  }
+  await deleteAccount(w);
+  return { userId, grantId };
+}

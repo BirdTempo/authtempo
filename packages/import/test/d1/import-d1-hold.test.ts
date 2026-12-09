@@ -1244,7 +1244,16 @@ describe("the D1 queries of one record", () => {
   // agent grants of its id first, 1 query: 13, 14, and 7 became 14, 15, and 8. A repair writes
   // no user row, so it stays 16. A re-import of a deleted user with a grant row left for the
   // sweep sends the 2 deletes more: `again`.
-  const PINS = { password: 14, google: 15, repair: 16, verified: 8, again: 10 };
+  // Ruling C46 of plan 14b (measured 2026-12-09 19:09 CST on the binding, head 7fc445c22 with the
+  // files of lane FB, Apple M5 Max, 18 cores, one-minute load 19.52): a new user also reads the
+  // canaries and the receipts of its id, 2 queries: 14, 15, 8, and 10 became 16, 17, 10, and 12.
+  // A repair writes no user row, so it stays 16. `reused` (22): a re-import of a deleted verified
+  // user with a grant row, 1 canary, and 3 receipts left for the sweep. The schema read (1). The
+  // first transaction (9): 3 plan reads, the grant read and its 2 deletes, the canary read and
+  // its delete, and the receipt read; it writes no user row. The receipt delete outside it (3):
+  // the user read, the page read, and one delete. The second transaction (9): the 3 plan reads,
+  // the 3 reads of the agent rows, the user, the identity, and the password.
+  const PINS = { password: 16, google: 17, repair: 16, verified: 10, again: 12, reused: 22 };
 
   it("sends the pinned count for a new unverified user with a password", async () => {
     const { db, count } = counting(env.DB);
@@ -1297,40 +1306,7 @@ describe("the D1 queries of one record", () => {
     const record = () => [user("he", { password: { hash: BCRYPT } })];
     await importUsers(createD1Adapter(env.DB), listSource(record()), { formats: ["bcrypt"] });
     const store = createD1Adapter(env.DB);
-    const [made] = await store.findMany("user", [
-      { field: "email", op: "eq", value: "he@example.com" },
-    ]);
-    if (!made) throw new Error("no user");
-    const at = new Date();
-    await store.create("agentGrant", {
-      id: "ag_he",
-      rootId: "ag_he",
-      parentId: null,
-      path: "ag_he/",
-      depth: 1,
-      userId: made.id,
-      clientId: "cl_C",
-      rootClientId: "cl_C",
-      agentName: "sorter",
-      purpose: "sort mail",
-      scopes: ["read"],
-      resource: `${BASE}/mcp`,
-      expiresAt: new Date(at.getTime() + 3_600_000),
-      endedAt: null,
-      endReason: null,
-      endedBy: null,
-      dpopJkt: null,
-      unitsTotal: null,
-      unitsLeft: null,
-      perMinute: null,
-      children: 0,
-      createdAt: at,
-      updatedAt: at,
-    });
-    // The account delete took the user row and kept the grant row (ruling O-R7).
-    await env.DB.prepare("DELETE FROM ta_password WHERE user_id = ?").bind(made.id).run();
-    await env.DB.prepare("DELETE FROM ta_identity WHERE user_id = ?").bind(made.id).run();
-    await env.DB.prepare("DELETE FROM ta_user WHERE id = ?").bind(made.id).run();
+    await deletedWithRows("he@example.com", "ag_he", { canary: false, receipts: 0 });
     const { db, count } = counting(env.DB);
     const r = await importUsers(createD1Adapter(db), listSource(record()), { formats: ["bcrypt"] });
     expect(r.created.user).toBe(1);
@@ -1339,4 +1315,145 @@ describe("the D1 queries of one record", () => {
       [],
     );
   });
+
+  it("C46: sends the pinned count for a re-import of a deleted user with a grant, 1 canary, and 3 receipts, and no row of the old account stays", async () => {
+    const record = () => [user("hf", { password: { hash: BCRYPT } })];
+    await importUsers(createD1Adapter(env.DB), listSource(record()), { formats: ["bcrypt"] });
+    const id = await deletedWithRows("hf@example.com", "ag_hf", { canary: true, receipts: 3 });
+    expect(await agentRowsOf(id)).toEqual({ grants: 1, canaries: 1, receipts: 3 });
+    const { db, count } = counting(env.DB);
+    const r = await importUsers(createD1Adapter(db), listSource(record()), { formats: ["bcrypt"] });
+    expect(r.created.user).toBe(1);
+    expect(count.queries).toBe(PINS.reused);
+    expect(await agentRowsOf(id)).toEqual({ grants: 0, canaries: 0, receipts: 0 });
+  });
 });
+
+describe("the undo of a failed re-import of a deleted user on D1 (ruling C46)", () => {
+  it("deletes the new user row when a later statement fails, and a second run writes the user", async () => {
+    // A verified user with a password: after the user insert come the email identity and the
+    // password. The identity insert fails once, as a D1 error does. The undo of the user create
+    // deletes the user row only while no row of a user child table holds the id: the leftover
+    // canary and receipts of the old account made that check false, and the user row stayed.
+    const record = () => [user("hg", { password: { hash: BCRYPT } })];
+    await importUsers(createD1Adapter(env.DB), listSource(record()), { formats: ["bcrypt"] });
+    const id = await deletedWithRows("hg@example.com", "ag_hg", { canary: true, receipts: 3 });
+    let thrown = false;
+    const throwing = view(env.DB, async (sql) => {
+      if (!thrown && IDENTITY_INSERT.test(sql)) {
+        thrown = true;
+        throw new Error("D1_ERROR: a network error");
+      }
+    });
+    await expect(
+      importUsers(createD1Adapter(throwing), listSource(record()), { formats: ["bcrypt"] }),
+    ).rejects.toThrow("D1_ERROR");
+    expect(thrown).toBe(true);
+    const userRow = () =>
+      env.DB.prepare("SELECT id FROM ta_user WHERE id = ?").bind(id).first<{ id: string }>();
+    expect(await userRow()).toBeNull();
+    expect(await agentRowsOf(id)).toEqual({ grants: 0, canaries: 0, receipts: 0 });
+    const again = await importUsers(createD1Adapter(env.DB), listSource(record()), {
+      formats: ["bcrypt"],
+    });
+    expect(again.created.user).toBe(1);
+    expect(await userRow()).toEqual({ id });
+  });
+});
+
+/** The agent rows of `userId` that stay, by model. */
+async function agentRowsOf(userId: string) {
+  const n = async (table: string) =>
+    (
+      await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table} WHERE user_id = ?`)
+        .bind(userId)
+        .first<{ n: number }>()
+    )?.n ?? 0;
+  return {
+    grants: await n("ta_agent_grant"),
+    canaries: await n("ta_agent_canary"),
+    receipts: await n("ta_agent_receipt"),
+  };
+}
+
+/**
+ * The imported user of `email` gets a root grant `grantId`, and with the options 1 canary of the
+ * grant and `receipts` receipts of it, as `mintCanary` and `insertReceipt` write them. Then the
+ * account delete takes the user row and its rows and keeps the agent rows for the sweep
+ * (rulings O-R7, C2, and C14). Answers the user id.
+ */
+async function deletedWithRows(
+  email: string,
+  grantId: string,
+  opts: { canary: boolean; receipts: number },
+): Promise<string> {
+  const store = createD1Adapter(env.DB);
+  const [made] = await store.findMany("user", [{ field: "email", op: "eq", value: email }]);
+  if (!made) throw new Error("no user");
+  const at = new Date();
+  await store.create("agentGrant", {
+    id: grantId,
+    rootId: grantId,
+    parentId: null,
+    path: `${grantId}/`,
+    depth: 1,
+    userId: made.id,
+    clientId: "cl_C",
+    rootClientId: "cl_C",
+    agentName: "sorter",
+    purpose: "sort mail",
+    scopes: ["read"],
+    resource: `${BASE}/mcp`,
+    expiresAt: new Date(at.getTime() + 3_600_000),
+    endedAt: null,
+    endReason: null,
+    endedBy: null,
+    dpopJkt: null,
+    unitsTotal: null,
+    unitsLeft: null,
+    perMinute: null,
+    children: 0,
+    seq: opts.receipts,
+    taintedAt: null,
+    taintedBy: null,
+    createdAt: at,
+    updatedAt: at,
+  });
+  if (opts.canary)
+    await store.create("agentCanary", {
+      id: `ac_${grantId}`,
+      grantId,
+      userId: made.id,
+      valueHash: grantId.padEnd(64, "h"),
+      shape: "api-token",
+      trippedAt: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+  for (let seq = 1; seq <= opts.receipts; seq++)
+    await store.create("agentReceipt", {
+      id: `ar_${grantId}_${seq}`,
+      grantId,
+      seq,
+      rootId: grantId,
+      userId: made.id,
+      clientId: "cl_C",
+      actors: ["sorter"],
+      tool: "send",
+      effect: "write",
+      source: "trusted",
+      units: 1,
+      detailsHash: null,
+      summary: null,
+      decision: "allow",
+      reason: null,
+      approvalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+  // The account delete took the user row and kept the agent rows (rulings O-R7 and C2).
+  await env.DB.prepare("DELETE FROM ta_password WHERE user_id = ?").bind(made.id).run();
+  await env.DB.prepare("DELETE FROM ta_identity WHERE user_id = ?").bind(made.id).run();
+  await env.DB.prepare("DELETE FROM ta_user WHERE id = ?").bind(made.id).run();
+  return made.id;
+}

@@ -708,7 +708,9 @@ describe.each(["core", "verifier"] as const)(
         if (!call) throw new Error("no use call");
         expect(call.headers.get("dpop")).toBeNull();
         const form = new URLSearchParams(await call.text());
-        expect([...form.keys()]).toEqual(["token", "tool", "effect", "units"]);
+        // Plan 14b: the call has `arguments: {}`, so `details` goes as its canonical JSON.
+        expect([...form.keys()]).toEqual(["token", "tool", "effect", "units", "details"]);
+        expect(form.get("details")).toBe("{}");
         expect(form.get("token")).toBe(bound.token);
       }
     });

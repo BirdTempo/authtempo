@@ -17,6 +17,12 @@ import {
   confirmAccountDelete,
   startAccountDelete,
 } from "./engine/account-delete.js";
+import { mintCanary } from "./engine/agent-canary.js";
+import {
+  listReceipts,
+  type ReceiptPage,
+  type ReceiptPageInput,
+} from "./engine/agent-receipt-list.js";
 import { type UseAnswer, type UseInput, useOfCaller } from "./engine/agent-use.js";
 import {
   type AnonymousDelete,
@@ -88,7 +94,12 @@ import {
   rotateClientSecret,
   updateClient,
 } from "./engine/oauth-client-store.js";
-import { listGrants, type OAuthGrantSummary, revokeUserGrant } from "./engine/oauth-grants.js";
+import {
+  clearTaint,
+  listGrants,
+  type OAuthGrantSummary,
+  revokeUserGrant,
+} from "./engine/oauth-grants.js";
 import { deliverLogouts } from "./engine/oauth-logout.js";
 import type { OAuthResult } from "./engine/oauth-result.js";
 import { checkActor } from "./engine/operator/guards.js";
@@ -339,7 +350,7 @@ import type { HandleOptions, ObserveStats } from "./observe/port.js";
 import type { PublicJwk } from "./primitives/jwk.js";
 import type { PasskeyHint } from "./primitives/passkey-hints.js";
 import { fail, ok, type Result } from "./result.js";
-import type { ScimScope, SessionRow, UserRow } from "./schema.js";
+import type { CanaryShape, ScimScope, SessionRow, UserRow } from "./schema.js";
 import type {
   PublicKeyCredentialCreationOptionsJSON,
   PublicKeyCredentialRequestOptionsJSON,
@@ -625,6 +636,25 @@ export interface OAuthApi {
       | { userId: string; clientId: string; grantId?: undefined }
       | { userId: string; grantId: string; clientId?: undefined },
   ): Promise<Result<{ ok: true }>>;
+  /**
+   * One page of the receipts of one agent grant of the user (plan 14b Task
+   * 8), in `seq` order, at most 100 rows. Present while `agents.receipts` is
+   * on. `after` is the `next` of the page before, default `"0"`. The read
+   * authorizes by the user of each receipt, so a receipt stays readable after
+   * the sweep deletes its grant. A grant of another user answers as a grant
+   * with no receipt: no row, `next` null, `head` null. `head` is a JWS under
+   * the `jwtMint` key that covers the page; `checkReceiptHead` of
+   * `@authtempo/verify` checks it. A page with no row has `head` null.
+   */
+  receipts?(input: ReceiptPageInput): Promise<Result<ReceiptPage>>;
+  /**
+   * Clears the taint of one agent grant of the user (plan 14b Task 7). A
+   * child keeps its own mark. Present while `agents.taint` is on. Applies no
+   * fresh rule: call `api.session.requireFresh` first (ruling C19). A grant
+   * id of another user, a clean grant, or an unknown one answers
+   * `{ ok: true }` and changes nothing.
+   */
+  clearTaint?: (input: { userId: string; grantId: string }) => Promise<Result<{ ok: true }>>;
   /** The clients of the provider (plan 12e). In process only: no route answers them. */
   clients: OAuthClientsApi;
 }
@@ -642,10 +672,44 @@ export interface AgentsApi {
    * answer is allow, or deny with a reason. A caller with no `agent`, a
    * caller of another kind, and a wrong field fail with `invalid_body`.
    * `tool` is 1 to 128 UTF-16 units with no control character. `units` is a
-   * whole number from 0 to 2147483647, default 1. A failed storage call
-   * rejects: treat it as a deny.
+   * whole number from 0 to 2147483647, default 1. `source` is `"trusted"`
+   * (default) or `"untrusted"`. `summary` is 1 to 200 UTF-16 code units, with
+   * the rule of `tool`. `details` is a JSON value whose canonical JSON has at
+   * most 8192 UTF-8 bytes; core stores its SHA-256 only. `canary` is absent
+   * or `true`. A failed storage call rejects: treat it as a deny.
+   *
+   * The rules, in order: `live`, `canary` (a decoy tool: the trip of
+   * `agents.canary.onTrip`, then deny `canary`), `taint` (a write on a
+   * tainted grant: deny `grant_tainted`), `rate`, and `budget`. An allowed
+   * use with `source: "untrusted"` taints a clean grant while `agents.taint`
+   * is on. A deny writes a receipt, except `invalid_token` and
+   * `rate_limited`, and past the cap of `agents-deny:grant`. An allow writes
+   * one under `agents.receipts.record`: each use with `"all"`, a write with
+   * `"writes"`.
    */
   use(input: UseInput & { caller: Caller }): Promise<Result<UseAnswer>>;
+  /**
+   * The canaries of a grant (plan 14b, spec 6.6). Present while
+   * `agents.canary` is not false. In process only: no route answers it.
+   */
+  canaries?: AgentCanariesApi;
+}
+
+/** `auth.api.agents.canaries` (plan 14b, ruling P-R8). */
+export interface AgentCanariesApi {
+  /**
+   * A new canary of the live grant `grantId`: a value in the form of
+   * `shape`, an API token or an access token that verifies under no key. The
+   * value shows once: core keeps its SHA-256 only. An unknown, ended, or
+   * expired grant answers `not_found`. A grant with `AGENT_CANARIES_MAX`
+   * canaries answers `conflict`; the count is a read, so two parallel calls
+   * can each pass it by one. Another shape answers `invalid_body`. A reader
+   * that gets the value ends or marks the grant by `agents.canary.onTrip`.
+   */
+  create(input: {
+    grantId: string;
+    shape: CanaryShape;
+  }): Promise<Result<{ id: string; value: string }>>;
 }
 
 /**
@@ -1900,6 +1964,13 @@ export function createAuth(input: AuthConfig): Auth {
             oauth: {
               grants: (i) => listGrants(config, i),
               revoke: (i) => revokeUserGrant(config, i),
+              ...(config.agents?.receipts
+                ? { receipts: (i: ReceiptPageInput) => listReceipts(config, i) }
+                : {}),
+              // Plan 14b Task 7: while `agents.taint` is on, as the route.
+              ...(config.agents?.taint
+                ? { clearTaint: (i: { userId: string; grantId: string }) => clearTaint(config, i) }
+                : {}),
               clients: {
                 create: (i) => createClient(config, i),
                 get: (i) => getClient(config, i),
@@ -1912,7 +1983,14 @@ export function createAuth(input: AuthConfig): Auth {
           }
         : {}),
       ...(config.agents
-        ? { agents: { use: (i) => useOfCaller(config, i) } satisfies AgentsApi }
+        ? {
+            agents: {
+              use: (i) => useOfCaller(config, i),
+              ...(config.agents.canary !== null
+                ? { canaries: { create: (i) => mintCanary(config, i) } }
+                : {}),
+            } satisfies AgentsApi,
+          }
         : {}),
     },
     errors: ERRORS,

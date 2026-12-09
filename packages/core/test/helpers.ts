@@ -242,6 +242,7 @@ export function noVerifyHooks(via: UserVerifyVia): VerifySteps {
         scim: {},
         anonymous: {},
         request: {},
+        agents: {},
       },
       observe: DEFAULT_OBSERVE,
       clock: systemClock,

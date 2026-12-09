@@ -397,6 +397,9 @@ async function seedGrant(
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -1006,6 +1009,67 @@ describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
     expect(await s.h.ends()).toMatchObject([
       { reason: "operator", count: 3 },
       { reason: "operator", count: 1 },
+    ]);
+  });
+
+  it("client delete (C14): a client with 2 trees and 3 canaries; the grants and the 3 canaries go, and the canary of the D root stays", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    // A canary row as the mint writes it (plan 14b Task 6): the grant, its user, and the hash.
+    const canary = async (grantId: string) => {
+      const row = await grantOf(s.h.storage, grantId);
+      const now = s.h.clock.now();
+      await s.h.storage.create("agentCanary", {
+        id: `ac_${grantId}`,
+        grantId,
+        userId: row.userId,
+        valueHash: await sha256Hex(randomBase64Url(32)),
+        shape: "api-token",
+        trippedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    };
+    // The trees of C: the tree of U (a root and a child) and the root of V.
+    for (const t of [g.cRoot, g.cKid, g.vRoot]) await canary(gidOf(t));
+    await canary(gidOf(g.dRoot));
+    await FLOWS["client delete"]?.(s.h, s);
+    expect((await s.h.storage.findMany("agentGrant", [])).map((r) => r.id)).toEqual([
+      gidOf(g.dRoot),
+    ]);
+    expect((await s.h.storage.findMany("agentCanary", [])).map((r) => r.grantId)).toEqual([
+      gidOf(g.dRoot),
+    ]);
+    // The lock order of P-R10: no grant row and no refresh row after a canary row.
+    for (const [i, steps] of s.h.meter.txs.entries()) {
+      const first = steps.findIndex((x) => x.endsWith(":agentCanary"));
+      if (first < 0) continue;
+      expect(
+        steps.slice(first).filter((x) => /:(oauthToken|agentGrant)$/.test(x)),
+        `transaction ${i + 1}`,
+      ).toEqual([]);
+    }
+    expect(s.h.meter.txs.some((steps) => steps.includes("delete:agentCanary"))).toBe(true);
+  });
+
+  it("client delete (C14): a canary of the subtree that C holds below the D root goes with it", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    const now = s.h.clock.now();
+    for (const id of [g.held.id, gidOf(g.dRoot)])
+      await s.h.storage.create("agentCanary", {
+        id: `ac_${id}`,
+        grantId: id,
+        userId: s.u.user.id,
+        valueHash: await sha256Hex(randomBase64Url(32)),
+        shape: "access-token",
+        trippedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+    await FLOWS["client delete"]?.(s.h, s);
+    expect((await s.h.storage.findMany("agentCanary", [])).map((r) => r.grantId)).toEqual([
+      gidOf(g.dRoot),
     ]);
   });
 
@@ -2065,7 +2129,7 @@ describe("a client sweep and a code reuse end the grants (rulings T10-R2 and T10
 });
 
 describe("a client delete that D1 stops goes on at each later call (review I2)", () => {
-  it("three calls finish a client of more rows than one call can delete, and each call removes rows", async () => {
+  it("four calls finish a client of more rows than one call can delete, and each later call goes on", async () => {
     const h = await world();
     const c = await clientOf(h, "Mail app");
     const now = h.clock.now();
@@ -2116,10 +2180,12 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
       counts.push(await left());
     }
     expect(answer).toEqual({ ok: false, error: "invalid_client", status: 401 });
-    // Each call removed rows, and the third call finished.
-    expect(counts).toHaveLength(4);
-    for (let i = 1; i < counts.length; i++) expect(counts[i] ?? 0).toBeLessThan(counts[i - 1] ?? 0);
-    expect(counts.at(-1)).toBe(0);
+    // Plan 14b Task 9 (ruling C14) adds the canary delete to each page: 4 calls, was 3. So the
+    // first call ends the trees and deletes the client row, and its 17 calls leave no room for a
+    // page: it removes no row. The second and the third call remove 150 rows each, and the
+    // fourth finds no client and no row. Before, three calls removed rows and finished. No call
+    // leaves a live grant of the client (T10-R1), and each later call goes on.
+    expect(counts).toEqual([300, 300, 150, 0, 0]);
   });
 
   it("T10-R6: a client that holds more subtrees than one call can end: each call ends or removes rows, and later calls finish", async () => {

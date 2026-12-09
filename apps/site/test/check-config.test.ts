@@ -10,7 +10,7 @@ const table = (keys: string[]) =>
  * read it, so the title cannot drift from the pin (plan 12n). The comments in
  * that test name the keys of each addend.
  */
-const KEYS = 255 + 12 + 4 + 5 + 1 + 5 + 2 + 1 + 4 + 2 + 4 + 3 + 3 + 1 + 3 + 3 + 1 + 6 + 4;
+const KEYS = 255 + 12 + 4 + 5 + 1 + 5 + 2 + 1 + 4 + 2 + 4 + 3 + 3 + 1 + 3 + 3 + 1 + 6 + 4 + 7;
 
 describe("checkConfig", () => {
   it(`lists ${KEYS} keys, the nested ones by their path`, () => {
@@ -63,7 +63,12 @@ describe("checkConfig", () => {
     // Plan 14a Task 0 adds agents and its five keys.
     // Plan 16a Task 0 adds passkey.algorithms, handoff.clients, handoff.redirects,
     // and handoff.browserSession.
+    // Plan 14b Task 0 adds agents.canary, agents.canary.onTrip, agents.taint,
+    // agents.receipts, agents.receipts.record, agents.receipts.retainDays, and hooks.agents.
     expect(keys.length).toBe(KEYS);
+    expect(keys).toContain("agents.canary.onTrip");
+    expect(keys).toContain("agents.receipts.retainDays");
+    expect(keys).toContain("hooks.agents");
     expect(keys).toContain("passkey.algorithms");
     expect(keys).toContain("handoff.clients");
     expect(keys).toContain("handoff.redirects");

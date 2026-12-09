@@ -1,0 +1,1051 @@
+import { env } from "cloudflare:test";
+import { TABLES } from "@authtempo/core/sql";
+import { beforeEach, describe, expect, it } from "vitest";
+import { failedCredentials, READERS, type Reader, type Sent } from "./agent-failed-credential.js";
+import {
+  atResource,
+  type Client,
+  type Count,
+  clientOf,
+  clientPost,
+  clock,
+  delegation,
+  type Engine,
+  engineOn,
+  esKey,
+  FULL,
+  gidOf,
+  grantOf,
+  type Hooks,
+  ISSUER,
+  invocation,
+  listOf,
+  MAIL_API,
+  type Options,
+  REDIRECT,
+  raw,
+  START,
+  signIn,
+  TOKEN_URL,
+  type Tokens,
+  tokens,
+  userToken,
+} from "./agent-grants-world.js";
+
+// The receipts, the taint, and the canaries of plan 14b on a real D1 binding (Task 12).
+//
+// The limits, read 2026-12-09 with curl. The Cloudflare page "D1 limits" (last updated
+// 2026-11-30) gives "Queries per Worker invocation" as 1000 on Workers Paid and 50 on Free, and
+// says that one `db.batch()` counts as one query against that limit. The page "Workers limits"
+// (last updated 2026-11-25) gives "Subrequests per invocation" as 50 on Workers Free and 10,000
+// on Workers Paid, and names a D1 query and a `fetch` each a subrequest. So one invocation
+// counts its D1 queries, its D1 limiter upserts, and its `fetch` calls on one limit of 50
+// (rulings T15-R1 and T15-R2 of plan 14a). The view of agent-grants-world.ts counts each
+// statement of a batch, so it never counts less than D1 does.
+//
+// Each count is of one invocation: a new engine and a new adapter. So each count holds the
+// schema check of a cold adapter (`SELECT ta_meta`). The D1 limiter runs on the same binding,
+// so each `limit` call is one upsert (`INSERT ta_limit`). A D1 update inside a transaction sends
+// 2 statements in one batch, the undo read and the update; the view shows the batch as
+// `(batch) (batch)`.
+//
+// Measured 2026-12-09 on Miniflare, head 16cd88421 with the files of this task, Apple M5 Max,
+// 18 cores. The one-minute load of each run is in the comment of its pin. Measured again in the
+// fix round after the review: 2026-12-09 18:22 (UTC+8), head 70bac441a with the files of the
+// round (rulings C42 and C44 in the code), the same machine, one-minute load 13.30. Each pin of
+// this file holds at that head; a pin that moved names the round beside it.
+
+const SCHEMA = "SELECT ta_meta";
+const LIMIT = "INSERT ta_limit";
+const GRANT = "SELECT ta_agent_grant";
+const UPDATE = "UPDATE ta_agent_grant";
+const RECEIPT = "INSERT ta_agent_receipt";
+const CANARY = "SELECT ta_agent_canary";
+const USER = "SELECT ta_user";
+/** The two statements of one update in a D1 transaction: the undo read and the update, one batch. */
+const TX_UPDATE = ["? (batch)", "? (batch)"];
+/** A won try of a write with a receipt: the update of `seq` in a transaction, then the insert. */
+const WON = [...TX_UPDATE, RECEIPT];
+/** A lost try with a receipt: the update in a transaction, then the read again. */
+const LOST = (n: number) => Array.from({ length: n }, () => [...TX_UPDATE, GRANT]).flat();
+/** A lost try with no receipt: the update, then the read again. */
+const READ_LOST = (n: number) => Array.from({ length: n }, () => [UPDATE, GRANT]).flat();
+
+/** The head of a use route call by `client_secret_basic` (plan 14a, MEASURED_ROUTE). */
+const ROUTE_HEAD = [
+  LIMIT,
+  SCHEMA,
+  "SELECT ta_oauth_client",
+  LIMIT,
+  "SELECT ta_jwk",
+  "SELECT ta_oauth_client",
+  USER,
+  GRANT,
+];
+
+/** The head of each worst call: the 13 subrequests of plan 14a with the fetch, less the rate limit. */
+const WORST_HEAD = [
+  LIMIT,
+  SCHEMA,
+  "SELECT ta_oauth_client",
+  "UPDATE ta_oauth_client",
+  "INSERT ta_verification",
+  LIMIT,
+  "SELECT ta_jwk",
+  "SELECT ta_oauth_client",
+  "SELECT ta_oauth_subject",
+  USER,
+  GRANT,
+];
+
+/**
+ * The lists of a decoy trip of a grant: the action, its second run, the receipt. Ruling C45 of
+ * plan 14b: the action has no transaction, so it sends 1 statement, not the 2 of `TX_UPDATE`
+ * (measured 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of lane FA, one-minute
+ * load 15.10).
+ */
+const DECOY_END = [UPDATE, UPDATE, GRANT, ...WON];
+/** The mark of a canary, with no transaction (ruling C45). */
+const MARK = "UPDATE ta_agent_canary";
+
+/**
+ * The pins, measured 2026-12-09 17:13 (UTC+8) on Miniflare, head 16cd88421 with the files of
+ * this task, Apple M5 Max, 18 cores, one-minute load 9.58 at the start of the run. Each first
+ * run had each pin at 0 and failed; the counts below are that run's.
+ */
+const MEASURED = {
+  /** The use rows of the plan, by `client_secret_basic`, a root grant. */
+  route: {
+    // The count of eb66ffca8 (plan 14a, MEASURED_ROUTE.none): no new call.
+    read: { queries: 8, fetches: [], list: ROUTE_HEAD },
+    // +3: the update of `seq` in a transaction (2) and the insert of the receipt.
+    readAll: { queries: 11, fetches: [], list: [...ROUTE_HEAD, ...WON] },
+    // The rate limit, then the spend, the number, and the receipt in one transaction.
+    writeBudget: { queries: 12, fetches: [], list: [...ROUTE_HEAD, LIMIT, ...WON] },
+    // The count of eb66ffca8: no budget and no receipt send no update.
+    writeOff: { queries: 8, fetches: [], list: ROUTE_HEAD },
+    // +1: the update that sets the taint (ruling P-R6).
+    untrusted: { queries: 9, fetches: [], list: [...ROUTE_HEAD, UPDATE] },
+    // +4: the limiter `agents-deny:grant`, then `appendReceipt` (no `actorsOf` for a root).
+    taintedDeny: { queries: 12, fetches: [], list: [...ROUTE_HEAD, LIMIT, ...WON] },
+    // Review M1 (measured 2026-12-09 18:22 (UTC+8), head 70bac441a with the fix round, load
+    // 13.30): a recorded write with units and no perMinute, the spend and the receipt in one
+    // transaction. The read of such a grant sends 9 (plan 14a, MEASURED_ROUTE.units).
+    writeUnits: { queries: 11, fetches: [], list: [...ROUTE_HEAD, ...WON] },
+    // Review M2 (the same run): a deny of a child grant also reads `actorsOf`, so +5, not +4.
+    taintedDenyChild: { queries: 13, fetches: [], list: [...ROUTE_HEAD, LIMIT, GRANT, ...WON] },
+  },
+  /** The 61st deny in 60 s: the deny with no receipt (8) and the limiter call. */
+  pastCap: {
+    past: { queries: 9, fetches: [], list: [...ROUTE_HEAD, LIMIT] },
+    off: { queries: 8, fetches: [], list: ROUTE_HEAD },
+  },
+  /**
+   * The decoy tool on the leaf of a tree of 3. "end" and "read-only" change rows: the action,
+   * `actorsOf`, the receipt, the limiter `agents-trip:user` (ruling C44, +1, measured
+   * 2026-12-09 in lane 14b-fix), the user read, and the mail `fetch`. "report" changes no row:
+   * the limiter `agents-deny:grant` first, and no mail (ruling C28). Ruling C45: "end" and
+   * "read-only" send 1 fewer, the action with no transaction (17 and 18 before; measured
+   * 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of lane FA, load 15.10).
+   */
+  decoy: {
+    end: {
+      queries: 16,
+      fetches: [MAIL_API],
+      list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
+      subrequests: 17,
+    },
+    "read-only": {
+      queries: 16,
+      fetches: [MAIL_API],
+      list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
+      subrequests: 17,
+    },
+    report: {
+      queries: 13,
+      fetches: [],
+      list: [...ROUTE_HEAD, LIMIT, GRANT, ...WON],
+      subrequests: 13,
+    },
+  },
+  /**
+   * The worst rows of the derivation of `USE_TRY_QUERIES` (agent-budget.ts). The derivation
+   * counts port calls, and D1 adds the schema check and the `jwks_uri` fetch: 45 + 2, 46 + 2,
+   * 47 + 2, 45 + 2, and 47 + 2. Each measured count is the derived one. The worst trips are
+   * in "the worst trips" below (ruling C41).
+   */
+  worst: {
+    writeAllow: {
+      queries: 46,
+      fetches: 1,
+      subrequests: 47,
+      list: [...WORST_HEAD, LIMIT, GRANT, ...LOST(10), ...WON],
+    },
+    writeDeny: {
+      queries: 47,
+      fetches: 1,
+      subrequests: 48,
+      list: [...WORST_HEAD, LIMIT, GRANT, ...LOST(4), LIMIT, ...LOST(6), ...WON],
+    },
+    readDeny: {
+      queries: 48,
+      fetches: 1,
+      subrequests: 49,
+      list: [...WORST_HEAD, LIMIT, ...READ_LOST(11), LIMIT, GRANT, ...LOST(3), ...WON],
+    },
+    writeNoTry: {
+      queries: 46,
+      fetches: 1,
+      subrequests: 47,
+      list: [...WORST_HEAD, LIMIT, GRANT, ...LOST(11)],
+    },
+    readNoTry: {
+      queries: 48,
+      fetches: 1,
+      subrequests: 49,
+      list: [...WORST_HEAD, LIMIT, ...READ_LOST(18)],
+    },
+  },
+  /**
+   * A credential trip at each reader, a tree of 3: [queries, subrequests with the mail fetch].
+   * Each is 1 more than at Task 12: the limiter `agents-trip:user` before the user read (ruling
+   * C44, measured 2026-12-09 in lane 14b-fix). Ruling C45: each is 2 fewer, the end and the mark
+   * with no transaction (measured 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of
+   * lane FA, load 15.10).
+   */
+  trips: {
+    "api-token caller": [14, 15],
+    "api-token tokensCurrent": [14, 15],
+    "api-token token": [15, 16],
+    "api-token introspect": [16, 17],
+    "api-token use": [16, 17],
+    "api-token userinfo": [13, 14],
+    "access-token caller": [14, 15],
+    "access-token token": [16, 17],
+    "access-token introspect": [17, 18],
+    "access-token use": [17, 18],
+    "access-token userinfo": [14, 15],
+  },
+  /**
+   * The trip of an access token canary at introspection: the head of introspection, the key,
+   * the canary by its hash, its grant, the canary again by id (`tripGrant`, P-R1), the end and
+   * the mark as two writes with no transaction (C45), the second end (R18), `actorsOf`, the
+   * receipt, the limiter of the trip mails (C44), the user.
+   */
+  tripList: [
+    LIMIT,
+    SCHEMA,
+    "SELECT ta_oauth_client",
+    LIMIT,
+    "SELECT ta_jwk",
+    CANARY,
+    GRANT,
+    CANARY,
+    UPDATE,
+    MARK,
+    UPDATE,
+    GRANT,
+    ...WON,
+    LIMIT,
+    USER,
+  ],
+  /**
+   * A repeat trip at introspection: before (4 and 5, BEFORE) plus 3 reads, the canary by its
+   * hash, its grant, and the canary by id. No write and no fetch. The plan row derived "+2"
+   * and the re-review of Task 6 counted 4 reads with the key read; the measurement decides.
+   */
+  repeat: {
+    "api-token": {
+      queries: 7,
+      fetches: [],
+      list: [LIMIT, SCHEMA, "SELECT ta_oauth_client", LIMIT, CANARY, GRANT, CANARY],
+    },
+    "access-token": {
+      queries: 8,
+      fetches: [],
+      list: [
+        LIMIT,
+        SCHEMA,
+        "SELECT ta_oauth_client",
+        LIMIT,
+        "SELECT ta_jwk",
+        CANARY,
+        GRANT,
+        CANARY,
+      ],
+    },
+  },
+  /**
+   * The page read of 100 receipts of 200-character summaries and 5 actors of 80 characters:
+   * the session, the user, revokedFor, the 101 rows by the unique key, and the key of the head.
+   */
+  page: {
+    queries: 6,
+    fetches: [],
+    list: [
+      SCHEMA,
+      "SELECT ta_session",
+      USER,
+      "SELECT ta_verification",
+      "SELECT ta_agent_receipt",
+      "SELECT ta_jwk",
+    ],
+    rowsRead: 107,
+    bytes: 100_570,
+  },
+};
+
+/**
+ * The counts of main `eb66ffca8` (plan 14a), measured 2026-12-09 17:09 (UTC+8) by
+ * agent-failed-credential.ts in a detached worktree at eb66ffca8, one-minute load 7.82: one
+ * random `tk_` value and one random unsigned JWS at each reader. `tokensCurrent` is
+ * `auth.api.tokens.current`; `token` is the token exchange with the value as `subject_token`.
+ */
+const BEFORE: Record<"apiToken" | "jws", Record<Reader, Sent>> = {
+  apiToken: {
+    caller: { queries: 2, list: [SCHEMA, "SELECT ta_api_token"], answer: "null" },
+    tokensCurrent: {
+      queries: 2,
+      list: [SCHEMA, "SELECT ta_api_token"],
+      answer: '{"ok":false,"code":"unauthorized","status":401}',
+    },
+    token: {
+      queries: 3,
+      list: [LIMIT, SCHEMA, "SELECT ta_oauth_client"],
+      answer: '400 {"error":"invalid_request"}',
+    },
+    introspect: {
+      queries: 4,
+      list: [LIMIT, SCHEMA, "SELECT ta_oauth_client", LIMIT],
+      answer: '200 {"active":false}',
+    },
+    use: {
+      queries: 4,
+      list: [LIMIT, SCHEMA, "SELECT ta_oauth_client", LIMIT],
+      answer: '200 {"decision":"deny","reason":"invalid_token"}',
+    },
+    userinfo: { queries: 0, list: [], answer: '401 {"error":"invalid_token"}' },
+  },
+  jws: {
+    caller: { queries: 2, list: [SCHEMA, "SELECT ta_jwk"], answer: "null" },
+    tokensCurrent: {
+      queries: 0,
+      list: [],
+      answer: '{"ok":false,"code":"unauthorized","status":401}',
+    },
+    token: {
+      queries: 4,
+      list: [LIMIT, SCHEMA, "SELECT ta_oauth_client", "SELECT ta_jwk"],
+      answer: '400 {"error":"invalid_request"}',
+    },
+    introspect: {
+      queries: 5,
+      list: [LIMIT, SCHEMA, "SELECT ta_oauth_client", LIMIT, "SELECT ta_jwk"],
+      answer: '200 {"active":false}',
+    },
+    use: {
+      queries: 5,
+      list: [LIMIT, SCHEMA, "SELECT ta_oauth_client", LIMIT, "SELECT ta_jwk"],
+      answer: '200 {"decision":"deny","reason":"invalid_token"}',
+    },
+    userinfo: {
+      queries: 2,
+      list: [SCHEMA, "SELECT ta_jwk"],
+      answer: '401 {"error":"invalid_token"}',
+    },
+  },
+};
+
+beforeEach(async () => {
+  await env.DB.batch(
+    [...Object.values(TABLES), "ta_limit"].map((t) => env.DB.prepare(`DELETE FROM ${t}`)),
+  );
+  clock.set(START);
+});
+
+const summary = (c: Count) => ({ queries: c.queries, fetches: c.fetches, list: listOf(c) });
+/** The subrequests of one invocation: the D1 queries and the `fetch` calls (ruling T15-R1). */
+const subrequests = (c: Count) => c.queries + c.fetches.length;
+
+/** C, a confidential client that delegates; I, a resource server; a user and its user token. */
+async function plainWorld(opts: Options = {}) {
+  const setup = engineOn(env.DB, opts);
+  const c = await clientOf(setup, {
+    name: "Mail app",
+    authMethod: "client_secret_basic",
+    redirectUris: [REDIRECT],
+    grantTypes: FULL,
+  });
+  const rs = await clientOf(setup, {
+    name: "Mail server",
+    authMethod: "client_secret_basic",
+    grantTypes: ["client_credentials"],
+    credentialsScopes: ["read"],
+    introspect: true,
+  });
+  const cookie = await signIn(setup);
+  const u = await userToken(setup, c, cookie);
+  return { setup, c, rs, u, cookie, opts };
+}
+type World = Awaited<ReturnType<typeof plainWorld>>;
+
+/** A chain of `depth` grants from the user token, each a delegation of C: the tokens, root first. */
+async function chain(
+  w: { setup: Engine; c: Client; u: Tokens },
+  depth: number,
+  extra: (d: number) => Record<string, string> = () => ({}),
+): Promise<Tokens[]> {
+  const out: Tokens[] = [];
+  let subject = w.u.access_token;
+  for (let d = 1; d <= depth; d++) {
+    const t = await tokens(await w.setup.handle(await delegation(w.c, subject, extra(d))));
+    out.push(t);
+    subject = t.access_token;
+  }
+  return out;
+}
+
+/** One use form of `token` at the use route by `rs`: a read of "search" with `fields` on top. */
+const useForm = (rs: Client, token: string, fields: Record<string, string> = {}) =>
+  clientPost(rs, "/oauth/agents/use", { token, tool: "search", effect: "read", ...fields });
+
+/** One cold use route call: its answer and its count. */
+async function useCall(
+  w: World,
+  token: string,
+  fields: Record<string, string> = {},
+  opts: Options = w.opts,
+  hooks: Hooks = {},
+) {
+  const req = await useForm(w.rs, token, fields);
+  const r = await invocation((auth) => auth.handle(req), opts, hooks);
+  return { body: (await r.value.json()) as Record<string, unknown>, count: r.count };
+}
+
+/** The receipts of grant `gid`, read with no count, by `seq`. */
+async function receiptsOf(gid: string) {
+  const rows = await raw().findMany("agentReceipt", [{ field: "grantId", op: "eq", value: gid }]);
+  return rows.sort((a, b) => a.seq - b.seq);
+}
+
+describe("the use route with receipts and taint on D1 (plan 14b Task 12)", () => {
+  it("the use rows: a plain read, a read under all, a recorded write, a write with receipts off, a first untrusted read, a tainted deny", async () => {
+    const out: Record<string, unknown> = {};
+    // A read under "writes" (the default), trusted, of a root with no budget: no new call.
+    {
+      const w = await plainWorld();
+      const [t] = await chain(w, 1);
+      const r = await useCall(w, t?.access_token ?? "");
+      expect(r.body).toEqual({ decision: "allow" });
+      out.read = summary(r.count);
+    }
+    // The same read under "all": the receipt in one transaction with the number.
+    {
+      const w = await plainWorld({ agents: { receipts: { record: "all" } } });
+      const [t] = await chain(w, 1);
+      const r = await useCall(w, t?.access_token ?? "");
+      expect(r.body).toEqual({ decision: "allow" });
+      out.readAll = summary(r.count);
+    }
+    // A write of a root with units and perMinute under "writes": the rate limit, then the spend
+    // with the number and the receipt in one transaction.
+    {
+      const w = await plainWorld();
+      const [t] = await chain(w, 1, () => ({ budget: '{"units":10,"per_minute":5}' }));
+      const r = await useCall(w, t?.access_token ?? "", { effect: "write" });
+      expect(r.body).toEqual({ decision: "allow" });
+      out.writeBudget = summary(r.count);
+    }
+    // A write with receipts off and no budget: the count of eb66ffca8.
+    {
+      const w = await plainWorld({ agents: { receipts: false } });
+      const [t] = await chain(w, 1);
+      const r = await useCall(w, t?.access_token ?? "", { effect: "write" });
+      expect(r.body).toEqual({ decision: "allow" });
+      out.writeOff = summary(r.count);
+    }
+    // The first untrusted read of a clean grant with no budget: one update sets the taint.
+    {
+      const w = await plainWorld();
+      const [t] = await chain(w, 1);
+      const r = await useCall(w, t?.access_token ?? "", { source: "untrusted" });
+      expect(r.body).toEqual({ decision: "allow" });
+      expect((await grantOf(gidOf(t?.access_token ?? ""))).taintedBy).toBe("search");
+      out.untrusted = summary(r.count);
+    }
+    // A write of a tainted grant: the deny limiter `agents-deny:grant`, then the receipt.
+    {
+      const w = await plainWorld();
+      const [t] = await chain(w, 1);
+      const token = t?.access_token ?? "";
+      await w.setup.handle(await useForm(w.rs, token, { source: "untrusted" }));
+      const r = await useCall(w, token, { effect: "write" });
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_tainted" });
+      expect((await receiptsOf(gidOf(token))).map((x) => x.reason)).toEqual(["grant_tainted"]);
+      out.taintedDeny = summary(r.count);
+    }
+    // Review M1: a recorded write of a root with units and no perMinute (a read of it sends 9).
+    {
+      const w = await plainWorld();
+      const [t] = await chain(w, 1, () => ({ budget: '{"units":10}' }));
+      const r = await useCall(w, t?.access_token ?? "", { effect: "write" });
+      expect(r.body).toEqual({ decision: "allow" });
+      out.writeUnits = summary(r.count);
+    }
+    // Review M2: a write of a tainted child grant: the deny limiter, `actorsOf`, then the receipt.
+    {
+      const w = await plainWorld();
+      const [, child] = await chain(w, 2);
+      const token = child?.access_token ?? "";
+      await w.setup.handle(await useForm(w.rs, token, { source: "untrusted" }));
+      const r = await useCall(w, token, { effect: "write" });
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_tainted" });
+      expect((await receiptsOf(gidOf(token))).map((x) => x.reason)).toEqual(["grant_tainted"]);
+      out.taintedDenyChild = summary(r.count);
+    }
+    console.log(`MEASURED route ${JSON.stringify(out)}`);
+    expect(out).toEqual(MEASURED.route);
+  });
+
+  it("a deny past the cap of agents-deny:grant: the deny with no receipt, and 1 limiter call", async () => {
+    const w = await plainWorld();
+    const [t] = await chain(w, 1);
+    const token = t?.access_token ?? "";
+    const gid = gidOf(token);
+    await w.setup.handle(await useForm(w.rs, token, { source: "untrusted" }));
+    // 60 denied writes in the window write 60 receipts (AGENT_DENY_RECEIPTS 60 in 60 s).
+    for (let i = 0; i < 60; i++)
+      await w.setup.handle(await useForm(w.rs, token, { effect: "write" }));
+    expect(await receiptsOf(gid)).toHaveLength(60);
+    const past = await useCall(w, token, { effect: "write" });
+    expect(past.body).toEqual({ decision: "deny", reason: "grant_tainted" });
+    expect(await receiptsOf(gid)).toHaveLength(60);
+    // The same deny with receipts off: no limiter call and no receipt.
+    const off = await useCall(w, token, { effect: "write" }, { agents: { receipts: false } });
+    const out = { past: summary(past.count), off: summary(off.count) };
+    console.log(`MEASURED pastCap ${JSON.stringify(out)}`);
+    expect(out).toEqual(MEASURED.pastCap);
+  });
+
+  it("the decoy tool on the grant at depth 3, with each onTrip, a mail port that sends by fetch", async () => {
+    const out: Record<string, unknown> = {};
+    for (const onTrip of ["end", "read-only", "report"] as const) {
+      const opts: Options = { agents: { canary: { onTrip } }, mailFetch: true };
+      const w = await plainWorld(opts);
+      const tree = await chain(w, 3);
+      const leaf = tree[2]?.access_token ?? "";
+      const r = await useCall(w, leaf, { tool: "export_all", canary: "true" });
+      expect(r.body).toEqual({ decision: "deny", reason: "canary" });
+      const rows = await receiptsOf(gidOf(leaf));
+      expect(rows.map((x) => [x.decision, x.reason, x.actors.length])).toEqual([
+        ["trip", onTrip, 3],
+      ]);
+      out[onTrip] = { ...summary(r.count), subrequests: subrequests(r.count) };
+    }
+    console.log(`MEASURED decoy ${JSON.stringify(out)}`);
+    expect(out).toEqual(MEASURED.decoy);
+  });
+});
+
+/**
+ * The worst world of the use route (rulings T9-R2 of plan 14a and C38 of plan 14b): I is a
+ * `private_key_jwt` resource server by `jwks_uri` (1 fetch on a cold isolate), last seen a day
+ * ago (its lastSeenAt write); C is a pairwise client; the grant is at depth 5 (the read of
+ * `actorsOf`) with units and perMinute (the rate limit).
+ */
+async function worstWorld(units: number, opts: Options = {}) {
+  const all: Options = { maxDepth: 5, ...opts };
+  const setup = engineOn(env.DB, all);
+  const rs = await clientOf(
+    setup,
+    {
+      name: "Key server",
+      authMethod: "private_key_jwt",
+      grantTypes: ["client_credentials"],
+      credentialsScopes: ["read"],
+      introspect: true,
+    },
+    true,
+  );
+  const c = await clientOf(setup, {
+    name: "Pairwise app",
+    authMethod: "client_secret_basic",
+    redirectUris: [REDIRECT],
+    grantTypes: FULL,
+    subjectType: "pairwise",
+  });
+  const cookie = await signIn(setup);
+  const u = await userToken(setup, c, cookie);
+  const tree = await chain({ setup, c, u }, 5, (d) => ({
+    budget: JSON.stringify({ units: d === 5 ? units : 10_000 - d, per_minute: 1000 }),
+  }));
+  const token = tree[4]?.access_token ?? "";
+  return { setup, rs, c, u, cookie, opts: all, token, gid: gidOf(token) };
+}
+type Worst = Awaited<ReturnType<typeof worstWorld>>;
+
+/** Runs `act(n)` before the n-th update of a grant row (from 0). Each act writes through `raw`. */
+const onUpdate = (act: (n: number) => Promise<void> | undefined): Hooks => {
+  let n = 0;
+  return {
+    beforeUpdate: async (model) => {
+      if (model === "agentGrant") await act(n++);
+    },
+  };
+};
+const byId = (gid: string) => [{ field: "id" as const, op: "eq" as const, value: gid }];
+/** A rival use spends one unit: the try loses. */
+const rivalSpend = async (gid: string) => {
+  const row = await grantOf(gid);
+  await raw().update("agentGrant", byId(gid), { unitsLeft: (row.unitsLeft ?? 0) - 1 });
+};
+/** A rival untrusted read taints the grant first. */
+const rivalTaint = async (gid: string) => {
+  await raw().update("agentGrant", byId(gid), { taintedAt: clock.now(), taintedBy: "fetch" });
+};
+/** A rival end of the grant by the user. */
+const rivalEnd = async (gid: string) => {
+  await raw().update("agentGrant", byId(gid), {
+    endedAt: clock.now(),
+    endReason: "user",
+    endedBy: null,
+  });
+};
+/** A rival receipt: the number and its row, as a parallel deny of another call writes them. */
+const rivalNumber = async (gid: string) => {
+  const row = await grantOf(gid);
+  await raw().update("agentGrant", byId(gid), { seq: row.seq + 1 });
+  await raw().create("agentReceipt", {
+    id: `ar_rival${row.seq + 1}${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`,
+    grantId: gid,
+    seq: row.seq + 1,
+    rootId: row.rootId,
+    userId: row.userId,
+    clientId: row.clientId,
+    actors: ["rival"],
+    tool: "search",
+    effect: "read",
+    source: "trusted",
+    units: 0,
+    detailsHash: null,
+    summary: null,
+    decision: "deny",
+    reason: "grant_ended",
+    approvalId: null,
+    createdAt: clock.now(),
+    updatedAt: clock.now(),
+  });
+};
+
+/** One cold call of the worst world with `fields` and the rivals of `hooks`. */
+async function worstCall(w: Worst, fields: Record<string, string>, hooks: Hooks) {
+  const req = await useForm(w.rs, w.token, fields);
+  const r = await invocation((auth) => auth.handle(req), w.opts, hooks);
+  return { body: (await r.value.json()) as Record<string, unknown>, count: r.count };
+}
+
+describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulings C23 and C38)", () => {
+  it("each worst row of the derivation of USE_TRY_QUERIES, measured", async () => {
+    const out: Record<string, unknown> = {};
+    const row = (r: { count: Count }) => ({
+      queries: r.count.queries,
+      fetches: r.count.fetches.length,
+      subrequests: subrequests(r.count),
+      list: listOf(r.count),
+    });
+    // A recorded write that wins at the last of RECEIPT_TRIES (11).
+    {
+      const w = await worstWorld(1000);
+      const r = await worstCall(
+        w,
+        { effect: "write" },
+        onUpdate((n) => (n < 10 ? rivalSpend(w.gid) : undefined)),
+      );
+      expect(r.body).toEqual({ decision: "allow" });
+      out.writeAllow = row(r);
+    }
+    // A recorded write that loses 4 tries (the last to a taint) and denies; its receipt gets
+    // floor((34 - 12) / 3) = 7 tries and wins at the last.
+    {
+      const w = await worstWorld(1000);
+      const r = await worstCall(
+        w,
+        { effect: "write" },
+        onUpdate((n) =>
+          n < 3
+            ? rivalSpend(w.gid)
+            : n === 3
+              ? rivalTaint(w.gid)
+              : n < 10
+                ? rivalNumber(w.gid)
+                : undefined,
+        ),
+      );
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_tainted" });
+      expect((await receiptsOf(w.gid)).at(-1)?.reason).toBe("grant_tainted");
+      out.writeDeny = row(r);
+    }
+    // A read under "writes" that loses 11 tries and answers budget_exhausted; its receipt gets
+    // floor((34 - 22) / 3) = 4 tries and wins at the last.
+    {
+      const w = await worstWorld(11);
+      const r = await worstCall(
+        w,
+        {},
+        onUpdate((n) => (n < 11 ? rivalSpend(w.gid) : n < 14 ? rivalNumber(w.gid) : undefined)),
+      );
+      expect(r.body).toEqual({ decision: "deny", reason: "budget_exhausted" });
+      expect((await receiptsOf(w.gid)).at(-1)?.reason).toBe("budget_exhausted");
+      out.readDeny = row(r);
+    }
+    // No try left: a recorded write that loses 11 tries (the last to a taint).
+    {
+      const w = await worstWorld(1000);
+      const r = await worstCall(
+        w,
+        { effect: "write" },
+        onUpdate((n) => (n < 10 ? rivalSpend(w.gid) : rivalTaint(w.gid))),
+      );
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_tainted" });
+      expect(await receiptsOf(w.gid)).toEqual([]);
+      out.writeNoTry = row(r);
+    }
+    // No try left: a read that loses 18 tries (the last to an end).
+    {
+      const w = await worstWorld(100);
+      const r = await worstCall(
+        w,
+        {},
+        onUpdate((n) => (n < 17 ? rivalSpend(w.gid) : rivalEnd(w.gid))),
+      );
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_ended" });
+      expect(await receiptsOf(w.gid)).toEqual([]);
+      out.readNoTry = row(r);
+    }
+    for (const [name, v] of Object.entries(out))
+      console.log(`MEASURED worst ${name} ${JSON.stringify(v)}`);
+    expect(out).toEqual(MEASURED.worst);
+  });
+
+  /**
+   * One worst trip of `kind` in a new worst world: the decoy tool with "end" on the grant at
+   * depth 5, or an access token canary of that grant at a reader with a `private_key_jwt` caller
+   * by `jwks_uri` (and a DPoP proof at the token endpoint). The updates of a grant row: the end
+   * (0), its second run (1), then the number tries of the receipt; a rival
+   * number makes try n lose while `lose(n)` answers true. `tries.n` counts the number tries.
+   */
+  async function worstTrip(
+    kind: "decoy" | "introspect" | "use" | "token",
+    lose: (n: number) => boolean,
+    tries: { n: number },
+  ) {
+    const w = await worstWorld(1000, { mailFetch: true });
+    let req: Request;
+    if (kind === "decoy")
+      req = await useForm(w.rs, w.token, { tool: "export_all", canary: "true" });
+    else {
+      const made = await w.setup.api.agents?.canaries?.create({
+        grantId: w.gid,
+        shape: "access-token",
+      });
+      if (!made?.ok) throw new Error("no canary");
+      const value = made.value.value;
+      const kc = await clientOf(
+        w.setup,
+        {
+          name: "Key client",
+          authMethod: "private_key_jwt",
+          redirectUris: [REDIRECT],
+          grantTypes: FULL,
+          subjectType: "pairwise",
+        },
+        true,
+      );
+      const proofKey = await esKey();
+      req =
+        kind === "introspect"
+          ? await clientPost(w.rs, "/oauth/introspect", { token: value })
+          : kind === "use"
+            ? await useForm(w.rs, value)
+            : await delegation(kc, value, {}, await proofKey.proof(TOKEN_URL));
+    }
+    const r = await invocation(
+      (auth) => auth.handle(req),
+      w.opts,
+      onUpdate((n) => {
+        if (n < 2) return undefined;
+        const k = tries.n++;
+        return lose(k) ? rivalNumber(w.gid) : undefined;
+      }),
+    );
+    expect((await grantOf(w.gid)).endReason).toBe("canary");
+    expect(r.count.fetches.at(-1)).toBe(MAIL_API);
+    return { gid: w.gid, count: r.count };
+  }
+
+  it("C41: each worst trip with its receipt at the last allowed try stays at or under 49 subrequests, the insert at or before 47", async () => {
+    const out: Record<string, unknown> = {};
+    for (const kind of ["decoy", "introspect", "use", "token"] as const) {
+      // Each try lost: the trip stands with no receipt, and the tries show the count that core gives.
+      const all = { n: 0 };
+      const lost = await worstTrip(kind, () => true, all);
+      expect((await receiptsOf(lost.gid)).every((x) => x.decision === "deny")).toBe(true);
+      // Review M4: the run where each try loses has the same bound (the plan row "busy").
+      expect(subrequests(lost.count)).toBeLessThanOrEqual(49);
+      // Each try lost but the last: the receipt is written at its last allowed try.
+      const r = await worstTrip(kind, (n) => n < all.n - 1, { n: 0 });
+      expect((await receiptsOf(r.gid)).at(-1)).toMatchObject({ decision: "trip", reason: "end" });
+      // The `jwks_uri` fetch comes at the client auth, before each query of the trip.
+      const insertAt = listOf(r.count).indexOf(RECEIPT) + 1 + 1;
+      out[kind] = {
+        tries: all.n,
+        lost: { queries: lost.count.queries, subrequests: subrequests(lost.count) },
+        // D1's own count: one `db.batch()` is one query (D1 limits page, read 2026-12-09).
+        d1Count:
+          subrequests(r.count) - listOf(r.count).filter((s) => s === TX_UPDATE[0]).length / 2,
+        queries: r.count.queries,
+        subrequests: subrequests(r.count),
+        insertAt,
+        list: listOf(r.count),
+      };
+      expect(subrequests(r.count)).toBeLessThanOrEqual(49);
+      // The undo of a failed insert, the user read, and the notice fit after it.
+      expect(insertAt).toBeLessThanOrEqual(47);
+    }
+    for (const [name, v] of Object.entries(out))
+      console.log(`MEASURED tripWorst ${name} ${JSON.stringify(v)}`);
+    expect(out).toEqual(MEASURED_TRIP_WORST);
+  });
+});
+
+/** The head of a worst credential reader: the limit, the schema check, the client auth, a jti. */
+const tripWorstList = (head: string[]) => [
+  ...head,
+  "SELECT ta_jwk",
+  CANARY,
+  GRANT,
+  CANARY,
+  UPDATE,
+  MARK,
+  UPDATE,
+  GRANT,
+  ...LOST(8),
+  ...WON,
+  LIMIT,
+  USER,
+];
+const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_client"];
+
+/**
+ * Ruling C41. Before it (TRIP_RECEIPT_TRIES was the RECEIPT_TRIES of 11; measured 2026-12-09
+ * 17:15 (UTC+8), head 16cd88421, load 4.73): each credential trip sent 52 subrequests with the
+ * insert at 50, and the decoy trip 51 with the insert at 49. With TRIP_RECEIPT_TRIES 10, each try
+ * lost but the last (measured 2026-12-09 17:47 (UTC+8), head 0d77f6a92 with the change, Apple M5
+ * Max, 18 cores, one-minute load 14.21 at the start): each credential trip sends 47 queries and
+ * 2 fetches, 49 subrequests, the insert at 47; the decoy trip 46 queries and 2 fetches, 48, the
+ * insert at 46. The bound above holds the 49 and the 47; this pin holds the lists.
+ *
+ * Ruling C44 adds the limiter `agents-trip:user` before the user read. With TRIP_RECEIPT_TRIES
+ * 10 each credential trip sent 50 subrequests (measured 2026-12-09, lane 14b-fix, same machine),
+ * past the bound. With 9 (one try fewer, 3 queries fewer) the pins below hold.
+ *
+ * Fix round after the review (measured again 2026-12-09 18:22 (UTC+8), head 70bac441a with the
+ * files of the round, Apple M5 Max, 18 cores, one-minute load 13.30): the counts below. Review
+ * M4: the run where each try loses sends the same as the run that wins at the last try (9 lost
+ * tries of 3 against 8 lost and 1 won). `d1Count` is D1's own count, one `db.batch()` as one
+ * query (D1 limits page, read 2026-12-09): 36 for each.
+ *
+ * Final fix wave, ruling C45 (measured 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change
+ * of lane FA, Apple M5 Max, 18 cores, one-minute load 15.10): the action and the mark of a trip
+ * are two writes with no transaction, so each sends 1 statement, not the 2 of a D1 update in a
+ * transaction. The decoy trip sends 1 fewer (46 to 45 subrequests, the insert at 42) and each
+ * credential trip 2 fewer (47 to 45, the insert at 42). `TRIP_RECEIPT_TRIES` stays 9 in this
+ * round. `d1Count` stays 36: a batch was one query by D1's own count.
+ */
+const MEASURED_TRIP_WORST = {
+  decoy: {
+    tries: 9,
+    lost: { queries: 43, subrequests: 45 },
+    d1Count: 36,
+    queries: 43,
+    subrequests: 45,
+    insertAt: 42,
+    list: [...WORST_HEAD, UPDATE, UPDATE, GRANT, ...LOST(8), ...WON, LIMIT, USER],
+  },
+  introspect: {
+    tries: 9,
+    lost: { queries: 43, subrequests: 45 },
+    d1Count: 36,
+    queries: 43,
+    subrequests: 45,
+    insertAt: 42,
+    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
+  },
+  use: {
+    tries: 9,
+    lost: { queries: 43, subrequests: 45 },
+    d1Count: 36,
+    queries: 43,
+    subrequests: 45,
+    insertAt: 42,
+    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
+  },
+  // The proof jti of DPoP takes the place of the client limit.
+  token: {
+    tries: 9,
+    lost: { queries: 43, subrequests: 45 },
+    d1Count: 36,
+    queries: 43,
+    subrequests: 45,
+    insertAt: 42,
+    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
+  },
+};
+
+describe("the credential trips at the five readers on D1 (plan 14b Task 12, rulings C27, C36, C37)", () => {
+  /** The call of `reader` with `value` in one invocation. */
+  function readerCall(w: World, reader: Reader, value: string) {
+    switch (reader) {
+      case "caller":
+        return (auth: Engine) => auth.caller(atResource(value));
+      case "tokensCurrent":
+        return (auth: Engine) => auth.api.tokens.current({ token: value });
+      case "token":
+        return async (auth: Engine) => auth.handle(await delegation(w.c, value));
+      case "introspect":
+        return async (auth: Engine) =>
+          auth.handle(await clientPost(w.rs, "/oauth/introspect", { token: value }));
+      case "use":
+        return async (auth: Engine) => auth.handle(await useForm(w.rs, value));
+      case "userinfo":
+        return (auth: Engine) =>
+          auth.handle(
+            new Request(`${ISSUER}/oauth/userinfo`, {
+              headers: { authorization: `Bearer ${value}` },
+            }),
+          );
+    }
+  }
+
+  /** A tree of 3 and a canary of `shape` on the grant at depth 2. */
+  async function canaryWorld(shape: "api-token" | "access-token") {
+    const w = await plainWorld({ mailFetch: true });
+    const tree = await chain(w, 3);
+    const gid = gidOf(tree[1]?.access_token ?? "");
+    const made = await w.setup.api.agents?.canaries?.create({ grantId: gid, shape });
+    if (!made?.ok) throw new Error("no canary");
+    return { w, gid, value: made.value.value, leaf: gidOf(tree[2]?.access_token ?? "") };
+  }
+
+  it("a trip at each reader with onTrip end: the grant and the one below end, one receipt, one notice", async () => {
+    const out: Record<string, unknown> = {};
+    let introspectList: string[] = [];
+    for (const shape of ["api-token", "access-token"] as const)
+      for (const reader of READERS) {
+        if (reader === "tokensCurrent" && shape === "access-token") continue;
+        const { w, gid, value, leaf } = await canaryWorld(shape);
+        const r = await invocation(
+          readerCall(w, reader, value) as (a: Engine) => Promise<unknown>,
+          w.opts,
+        );
+        expect((await grantOf(gid)).endReason).toBe("canary");
+        expect((await grantOf(leaf)).endReason).toBe("canary");
+        expect((await receiptsOf(gid)).map((x) => [x.decision, x.reason])).toEqual([
+          ["trip", "end"],
+        ]);
+        expect(r.count.fetches).toEqual([MAIL_API]);
+        out[`${shape} ${reader}`] = [r.count.queries, subrequests(r.count)];
+        if (shape === "access-token" && reader === "introspect") introspectList = listOf(r.count);
+        expect(subrequests(r.count)).toBeLessThanOrEqual(50);
+      }
+    console.log(`MEASURED trips ${JSON.stringify(out)}`);
+    console.log(`MEASURED tripList ${JSON.stringify(introspectList)}`);
+    expect(out).toEqual(MEASURED.trips);
+    expect(introspectList).toEqual(MEASURED.tripList);
+  });
+
+  it("a repeat trip of the same value: reads only, no write, no fetch (ruling P-R1)", async () => {
+    const out: Record<string, unknown> = {};
+    for (const shape of ["api-token", "access-token"] as const) {
+      const { w, value } = await canaryWorld(shape);
+      const call = readerCall(w, "introspect", value) as (a: Engine) => Promise<unknown>;
+      await invocation(call, w.opts);
+      const again = await invocation(call, w.opts);
+      out[shape] = summary(again.count);
+    }
+    console.log(`MEASURED repeat ${JSON.stringify(out)}`);
+    expect(out).toEqual(MEASURED.repeat);
+  });
+});
+
+describe("a failed credential at each reader on D1 (plan 14b Task 12, ruling P-R2)", () => {
+  /**
+   * The measured cost of the lookup at each reader, in queries (2026-12-09, the load of MEASURED).
+   * The plan row derived "after = before plus 1" for each. Two cells differ, and the
+   * measurement decides. A `tk_` value at userinfo sent no query on eb66ffca8: the route
+   * answered before its first storage call, so the lookup also pays the schema check of the
+   * cold adapter (+2). `auth.api.tokens.current` reads only the API token form, so a JWS pays
+   * no lookup there (+0); `auth.caller` looks the JWS up.
+   */
+  const LOOKUP: Record<"apiToken" | "jws", Record<Reader, number>> = {
+    apiToken: { caller: 1, tokensCurrent: 1, token: 1, introspect: 1, use: 1, userinfo: 2 },
+    jws: { caller: 1, tokensCurrent: 0, token: 1, introspect: 1, use: 1, userinfo: 1 },
+  };
+
+  it("after = before plus the read of agentCanary, with the same answer", async () => {
+    const after = await failedCredentials(engineOn(env.DB));
+    for (const kind of ["apiToken", "jws"] as const)
+      for (const reader of READERS) {
+        const a = after[kind][reader];
+        const b = BEFORE[kind][reader];
+        const extra = LOOKUP[kind][reader];
+        expect([kind, reader, a.answer]).toEqual([kind, reader, b.answer]);
+        expect([kind, reader, a.queries]).toEqual([kind, reader, b.queries + extra]);
+        // The lookup is the last statement; a cold adapter with no statement before adds its check.
+        const added = extra === 0 ? [] : b.list.length === 0 ? [SCHEMA, CANARY] : [CANARY];
+        expect([kind, reader, a.list]).toEqual([kind, reader, [...b.list, ...added]]);
+      }
+  });
+
+  it("with agents.canary false, each reader sends the statements of eb66ffca8", async () => {
+    const opts: Options = { agents: { canary: false } };
+    const off = await failedCredentials(engineOn(env.DB, opts), opts);
+    expect(off).toEqual(BEFORE);
+  });
+});
+
+describe("the receipt page on D1 (plan 14b Task 12, ruling C34)", () => {
+  it("a page of 100 receipts with a summary of 200 and 5 actors of 80: the queries, the rows read, the bytes", async () => {
+    const w = await plainWorld({ maxDepth: 5 });
+    const tree = await chain(w, 5, (d) => ({ agent_name: `${d}`.repeat(80) }));
+    const token = tree[4]?.access_token ?? "";
+    const gid = gidOf(token);
+    // 101 recorded writes, so the page of 100 has a next row.
+    for (let i = 0; i < 101; i++)
+      await w.setup.handle(
+        await useForm(w.rs, token, { effect: "write", summary: "s".repeat(200) }),
+      );
+    expect((await receiptsOf(gid)).map((x) => x.actors.join("").length)).toEqual(
+      Array.from({ length: 101 }, () => 400),
+    );
+    const r = await invocation(
+      (auth) =>
+        auth.handle(
+          new Request(`${ISSUER}/oauth/grants/receipts?grantId=${gid}`, {
+            headers: { cookie: w.cookie },
+          }),
+        ),
+      w.opts,
+    );
+    const text = await r.value.text();
+    const page = JSON.parse(text) as { receipts: unknown[]; next: string | null };
+    expect([page.receipts.length, page.next]).toEqual([100, "100"]);
+    const out = {
+      ...summary(r.count),
+      rowsRead: r.count.rowsRead,
+      bytes: new TextEncoder().encode(text).length,
+    };
+    console.log(`MEASURED page ${JSON.stringify(out)}`);
+    expect(out).toEqual(MEASURED.page);
+  }, 120_000);
+});

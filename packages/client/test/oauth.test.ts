@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createClient } from "../src/client.js";
+import { type AgentReceiptJSON, createClient } from "../src/client.js";
 import { BASE_URL, inProcessFetch, makeServer, tokenFromMail } from "./harness.js";
 
 const RESOURCE = `${BASE_URL}/mcp`;
@@ -126,6 +126,9 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       unitsLeft: 5,
       perMinute: null,
       children: 0,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -155,6 +158,10 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       endedAt: null,
       endReason: null,
       budget: { units: 5, left: 5, perMinute: null },
+      // Plan 14b Task 7: a clean grant with no receipt.
+      taintedAt: null,
+      taintedBy: null,
+      receipts: 0,
       children: [],
     });
     expect(await browser.oauth.revoke({ grantId: id })).toEqual({ ok: true, value: { ok: true } });
@@ -210,5 +217,157 @@ describe("oauth grants (plan 9g final fix wave)", () => {
     const notFound = { ok: false, code: "not_found", status: 404 };
     expect(await offBrowser.oauth.grants()).toEqual(notFound);
     expect(await offBrowser.oauth.revoke({ clientId })).toEqual(notFound);
+  });
+});
+
+/** A fetch double: it keeps the method, the path and query under basePath, and the body of each request. */
+function double(answer: unknown, status = 200) {
+  const sent: { request: string; body: string | null }[] = [];
+  const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const req = new Request(input, init);
+    const url = new URL(req.url);
+    sent.push({
+      request: `${req.method} ${url.pathname.replace(/^\/auth/, "")}${url.search}`,
+      body: req.method === "GET" ? null : await req.text(),
+    });
+    return Response.json(answer, { status });
+  }) as typeof globalThis.fetch;
+  return { sent, client: createClient({ baseURL: "https://api.example.com", fetch }) };
+}
+
+/** One receipt as the route sends it. */
+const RECEIPT: AgentReceiptJSON = {
+  id: "ar_1",
+  grantId: "ag_X",
+  seq: 101,
+  rootId: "ag_X",
+  clientId: "cl_1",
+  actors: [],
+  tool: "mail.send",
+  effect: "write",
+  source: "trusted",
+  units: 1,
+  detailsHash: null,
+  summary: "send one mail",
+  decision: "allow",
+  reason: null,
+  approvalId: null,
+  createdAt: "2026-01-01T00:00:00.000Z",
+};
+
+describe("the receipts and the taint of an agent grant (plan 14b Task 11)", () => {
+  it("reads one page of receipts with the cursor, and answers the page as sent", async () => {
+    const page = { receipts: [RECEIPT], next: "101", head: "h.e.ad" };
+    const { sent, client } = double(page);
+    expect(await client.oauth.receipts({ grantId: "ag_X", after: "100" })).toEqual({
+      ok: true,
+      value: page,
+    });
+    expect(sent).toEqual([
+      { request: "GET /oauth/grants/receipts?grantId=ag_X&after=100", body: null },
+    ]);
+  });
+
+  it("sends no after when the caller gives none", async () => {
+    const { sent, client } = double({ receipts: [], next: null, head: null });
+    expect(await client.oauth.receipts({ grantId: "ag_X" })).toEqual({
+      ok: true,
+      value: { receipts: [], next: null, head: null },
+    });
+    expect(sent).toEqual([{ request: "GET /oauth/grants/receipts?grantId=ag_X", body: null }]);
+  });
+
+  it("answers unexpected for a page with no cursor or no head", async () => {
+    for (const bad of [
+      { receipts: [] },
+      { receipts: [], next: null },
+      { next: null, head: null },
+      { receipts: [], head: null },
+      { receipts: [], next: 101, head: null },
+    ])
+      expect(await double(bad).client.oauth.receipts({ grantId: "ag_X" })).toEqual({
+        ok: false,
+        code: "unexpected",
+        status: 200,
+      });
+  });
+
+  it("clears the taint with one POST of the grant id", async () => {
+    const { sent, client } = double({ ok: true });
+    expect(await client.oauth.clearTaint({ grantId: "ag_X" })).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
+    expect(sent).toEqual([
+      { request: "POST /oauth/grants/clear-taint", body: '{"grantId":"ag_X"}' },
+    ]);
+  });
+
+  it("answers session_not_fresh when the server refuses a stale session", async () => {
+    const { client } = double({ error: "session_not_fresh" }, 403);
+    expect(await client.oauth.clearTaint({ grantId: "ag_X" })).toEqual({
+      ok: false,
+      code: "session_not_fresh",
+      status: 403,
+    });
+  });
+
+  it("shows the taint and the receipt count of a node as text, reads its receipts, and clears its taint", async () => {
+    const { server, browser, clientId, now, userId } = await grantedBrowser();
+    const id = `ag_${"0".repeat(10)}${"B".repeat(16)}`;
+    const taintedAt = new Date(now.getTime() - 60_000);
+    // An untrusted read taints the grant. Under `record: "writes"` it writes no receipt, so `seq` stays 0.
+    await server.storage.create("agentGrant", {
+      id,
+      rootId: id,
+      parentId: null,
+      path: `${id}/`,
+      depth: 1,
+      userId,
+      clientId,
+      rootClientId: clientId,
+      agentName: "reader",
+      purpose: "read the web",
+      scopes: ["openid"],
+      resource: RESOURCE,
+      expiresAt: new Date(now.getTime() + 3_600_000),
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: 0,
+      seq: 0,
+      taintedAt,
+      taintedBy: "web.fetch",
+      createdAt: now,
+      updatedAt: now,
+    });
+    const listed = await browser.oauth.grants();
+    if (!listed.ok) throw new Error(listed.code);
+    const node = listed.value[0]?.agents[0];
+    // The type of the three keys: `taintedAt` is text, as the wire holds it (ruling C16).
+    const fields: [string | null, string | null, number] | undefined = node && [
+      node.taintedAt,
+      node.taintedBy,
+      node.receipts,
+    ];
+    expect(fields).toEqual([taintedAt.toISOString(), "web.fetch", 0]);
+    expect(await browser.oauth.receipts({ grantId: id })).toEqual({
+      ok: true,
+      value: { receipts: [], next: null, head: null },
+    });
+    // The magic link session is fresh, so the clear passes.
+    expect(await browser.oauth.clearTaint({ grantId: id })).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
+    const after = await browser.oauth.grants();
+    expect(after.ok && after.value[0]?.agents[0]).toMatchObject({
+      taintedAt: null,
+      taintedBy: null,
+    });
   });
 });

@@ -11,10 +11,15 @@ const RAW = Symbol("raw");
 export interface D1Count {
   queries: number;
   sql: string[];
+  /**
+   * The rows that D1 read for each `run` and `all` that returned, with its SQL (plan 14b Task 12,
+   * review M8): a pin of a page reads the statement that the step sent, not a copy of its SQL.
+   */
+  reads: { sql: string; rows: number }[];
 }
 
 export function countingD1(db: D1Database, cap = 50): { db: D1Database; count: D1Count } {
-  const count: D1Count = { queries: 0, sql: [] };
+  const count: D1Count = { queries: 0, sql: [], reads: [] };
   const tick = (sql: string[]) => {
     if (count.queries + sql.length > cap)
       throw new Error("Too many API requests by single worker invocation.");
@@ -29,7 +34,12 @@ export function countingD1(db: D1Database, cap = 50): { db: D1Database; count: D
         if (key === "run" || key === "all" || key === "first" || key === "raw")
           return (...args: unknown[]) => {
             tick([sql]);
-            return (target[key] as (...a: unknown[]) => unknown).apply(target, args);
+            const out = (target[key] as (...a: unknown[]) => unknown).apply(target, args);
+            if (key !== "run" && key !== "all") return out;
+            return (out as Promise<{ meta?: { rows_read?: number } }>).then((r) => {
+              count.reads.push({ sql, rows: r.meta?.rows_read ?? 0 });
+              return r;
+            });
           };
         const value = Reflect.get(target, key);
         return typeof value === "function" ? value.bind(target) : value;

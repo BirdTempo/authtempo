@@ -4,6 +4,7 @@ import { createAuth } from "../src/create-auth.js";
 import { routeKeyOf } from "../src/http/route-key.js";
 import { coreRoutes } from "../src/http/routes/index.js";
 import { openApiDocument } from "../src/openapi/document.js";
+import { openApiOptionsFrom } from "../src/openapi/options.js";
 import { BASE, base } from "./every-feature.js";
 import { noSecretInput, SECRETS } from "./no-secret-config.js";
 
@@ -57,6 +58,44 @@ describe("GET /openapi.json (plan 11g)", () => {
       expect(paths.filter((p) => p.startsWith(prefix))).toEqual([]);
     expect(paths).toContain("/openapi.json");
   });
+
+  // Final review 5, M2: the router mounts the receipt read only while `agents.receipts` is on,
+  // and the clear of a taint only while `agents.taint` is on. The document lists what it mounts.
+  it.each([
+    [{}, true],
+    [{ receipts: false, taint: false }, false],
+  ] as const)(
+    "agents %j: the receipt read and the clear of a taint are in the document: %s",
+    async (agents, listed) => {
+      const input = {
+        ...base,
+        openapi: true,
+        oauth: {
+          resources: ["https://mcp.example.com"],
+          scopes: { "mcp:read": "Read your documents" },
+          registration: { cimd: false, dynamic: true },
+        },
+        agents,
+      };
+      const res = await createAuth(input).handle(openApi());
+      const doc = (await res.json()) as Doc;
+      const mounted = [
+        ...new Set(coreRoutes(resolveConfig(input)).map((r) => routeKeyOf(r.method, r.path))),
+      ].sort();
+      expect(keysOf(doc).sort()).toEqual(mounted);
+      // The document as plain JSON data, the form that the route serves.
+      const fromOptions = JSON.parse(
+        JSON.stringify(openApiDocument(openApiOptionsFrom(resolveConfig(input)))),
+      ) as Doc;
+      expect(keysOf(fromOptions).sort()).toEqual(mounted);
+      for (const key of ["GET /oauth/grants/receipts", "POST /oauth/grants/clear-taint"]) {
+        expect({ key, listed: keysOf(doc).includes(key) }).toEqual({ key, listed });
+        expect({ key, listed: keysOf(fromOptions).includes(key) }).toEqual({ key, listed });
+      }
+      // The use route of the feature `agents` stays in both forms.
+      expect(keysOf(doc)).toContain("POST /oauth/agents/use");
+    },
+  );
 
   it("names the deployment as the server", async () => {
     const res = await createAuth({ ...base, basePath: "/api/auth", openapi: true }).handle(

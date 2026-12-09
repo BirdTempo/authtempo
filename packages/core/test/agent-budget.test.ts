@@ -1,14 +1,25 @@
 import { describe, expect, it } from "vitest";
 import {
   BUDGET_TRIES,
+  RECEIPT_TRIES,
   RESERVE_TRIES,
   reserveUnits,
+  type SpendStep,
   spendUnits,
 } from "../src/engine/agent-budget.js";
+import { appendReceipt } from "../src/engine/agent-receipts.js";
 import { newId } from "../src/primitives/ids.js";
 import { AGENT_CHILDREN_MAX, AGENT_GRANT_PREFIX, type AgentGrantRow } from "../src/schema.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
 import type { StorageAdapter } from "../src/storage/port.js";
+import {
+  ALLOW_WRITE,
+  type Around,
+  insertFault,
+  RIVAL_DENY,
+  receiptsOf,
+  receiptWorld,
+} from "./agent-receipts-world.js";
 import { makeAuth } from "./helpers.js";
 
 // Plan 14a Task 4: the budget of an agent grant. Review focus lines 4 and 5
@@ -68,6 +79,9 @@ function seed(w: World, over: Partial<AgentGrantRow> = {}): Promise<AgentGrantRo
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: at,
     updatedAt: at,
     ...over,
@@ -451,5 +465,198 @@ describe("spendUnits (plan 14a Task 4)", () => {
     const row = await seed(w, { unitsLeft: TOP });
     expect(await spendUnits(w.config, row, TOP)).toBe("spent");
     expect(await stored(w, row.id)).toMatchObject({ unitsLeft: 0 });
+  });
+});
+
+// Plan 14b Task 4 (ruling C6): with a step, one conditional update takes the receipt number,
+// spends the units, and sets the taint. The receipt insert is in the same transaction. B is a
+// root "planner" with 10 units; G is a root "planner" with no budget.
+
+const WITH_RECEIPT: SpendStep = { receipt: ALLOW_WRITE, taint: null, clean: true };
+
+/** A world of `receiptWorld` whose grants have the agent name "planner". */
+function stepWorld(around?: Around) {
+  return receiptWorld({}, around);
+}
+
+/**
+ * Before each of the first `times` transactions of the caller, a rival
+ * `appendReceipt` takes the next number of the one grant of the store. The
+ * rival goes through the real path, so each number it takes has its row.
+ */
+function rivalNumbers(times: number) {
+  const seen = { transactions: 0 };
+  const around: Around = (s) => ({
+    async transaction<T>(fn: (tx: StorageAdapter) => Promise<T>): Promise<T> {
+      seen.transactions++;
+      if (seen.transactions <= times) {
+        const rival = makeAuth({ storage: s }).config;
+        const [row] = await s.findMany("agentGrant", []);
+        if (row) expect(await appendReceipt(rival, row, RIVAL_DENY)).toBe("written");
+      }
+      return s.transaction(fn);
+    },
+  });
+  return { seen, around };
+}
+
+/** Before the first transaction of the caller, a rival use with `source: "untrusted"` taints the one grant. */
+function taintFirst() {
+  const seen: { answer: string | null } = { answer: null };
+  const around: Around = (s) => ({
+    async transaction<T>(fn: (tx: StorageAdapter) => Promise<T>): Promise<T> {
+      if (seen.answer === null) {
+        const rival = makeAuth({ storage: s }).config;
+        const [row] = await s.findMany("agentGrant", []);
+        if (row)
+          seen.answer = await spendUnits(rival, row, 0, {
+            receipt: null,
+            taint: "mail",
+            clean: false,
+          });
+      }
+      return s.transaction(fn);
+    },
+  });
+  return { seen, around };
+}
+
+describe("spendUnits with a step (plan 14b Task 4)", () => {
+  it("spend and receipt: spends 1 of 10, takes number 1, and writes one receipt in one transaction", async () => {
+    const w = stepWorld();
+    const b = await seed(w, { agentName: "planner", unitsLeft: 10 });
+    expect(await spendUnits(w.config, b, 1, WITH_RECEIPT)).toBe("spent");
+    expect(await stored(w, b.id)).toMatchObject({ unitsLeft: 9, seq: 1 });
+    const receipts = await receiptsOf(w, b.id);
+    expect(receipts).toHaveLength(1);
+    expect(receipts[0]).toMatchObject({
+      seq: 1,
+      decision: "allow",
+      units: 1,
+      actors: ["planner"],
+      grantId: b.id,
+      rootId: b.id,
+      userId: "u_ada",
+      clientId: "c_app",
+      tool: "export",
+      effect: "write",
+      reason: null,
+      approvalId: null,
+    });
+    // A root reads no actor. The update and the insert go in one transaction.
+    expect(w.calls).toEqual(["transaction", "tx.update:agentGrant", "tx.create:agentReceipt"]);
+  });
+
+  it("receipt, no budget: takes number 1 and keeps unitsLeft null", async () => {
+    const w = stepWorld();
+    const g = await seed(w, { agentName: "planner" });
+    expect(await spendUnits(w.config, g, 1, WITH_RECEIPT)).toBe("spent");
+    expect(await stored(w, g.id)).toMatchObject({ seq: 1, unitsLeft: null });
+    expect((await receiptsOf(w, g.id)).map((r) => r.seq)).toEqual([1]);
+  });
+
+  it("taint only: sets the taint in one update, and takes no number", async () => {
+    const w = stepWorld();
+    const g = await seed(w, { agentName: "planner" });
+    const step: SpendStep = { receipt: null, taint: "fetch", clean: false };
+    expect(await spendUnits(w.config, g, 1, step)).toBe("spent");
+    expect(await stored(w, g.id)).toMatchObject({
+      taintedBy: "fetch",
+      taintedAt: w.clock.now(),
+      seq: 0,
+    });
+    expect(w.calls).toEqual(["update:agentGrant"]);
+    expect(await receiptsOf(w, g.id)).toEqual([]);
+  });
+
+  it("taint kept: a tainted grant keeps its first mark, with no write", async () => {
+    const w = stepWorld();
+    const first = new Date(w.clock.now().getTime() - 60_000);
+    const g = await seed(w, { agentName: "planner", taintedAt: first, taintedBy: "mail" });
+    const step: SpendStep = { receipt: null, taint: "fetch", clean: false };
+    expect(await spendUnits(w.config, g, 1, step)).toBe("spent");
+    expect(w.calls).toEqual([]);
+    expect(await stored(w, g.id)).toMatchObject({ taintedBy: "mail", taintedAt: first });
+  });
+
+  it("clean lost: a taint that commits before the update answers tainted, and takes no number", async () => {
+    const { seen, around } = taintFirst();
+    const w = stepWorld(around);
+    const g = await seed(w, { agentName: "planner" });
+    expect(await spendUnits(w.config, g, 1, WITH_RECEIPT)).toBe("tainted");
+    expect(seen.answer).toBe("spent");
+    expect(await stored(w, g.id)).toMatchObject({ seq: 0, taintedBy: "mail" });
+    expect(await receiptsOf(w, g.id)).toEqual([]);
+  });
+
+  it("tainted at the read: a step that needs a clean grant answers tainted with no storage call", async () => {
+    const w = stepWorld();
+    const g = await seed(w, { agentName: "planner", taintedAt: w.clock.now(), taintedBy: "mail" });
+    expect(await spendUnits(w.config, g, 1, WITH_RECEIPT)).toBe("tainted");
+    expect(w.calls).toEqual([]);
+    expect(await stored(w, g.id)).toMatchObject({ seq: 0 });
+  });
+
+  it("exhausted: refuses 1 unit of 0 with no write and no number", async () => {
+    const w = stepWorld();
+    const b = await seed(w, { agentName: "planner", unitsLeft: 0 });
+    expect(await spendUnits(w.config, b, 1, WITH_RECEIPT)).toBe("exhausted");
+    expect(w.calls).toEqual([]);
+    expect(await stored(w, b.id)).toMatchObject({ unitsLeft: 0, seq: 0 });
+    expect(await receiptsOf(w, b.id)).toEqual([]);
+  });
+
+  it("ended after the read: answers ended, and takes no number", async () => {
+    const w = stepWorld();
+    const b = await seed(w, { agentName: "planner", unitsLeft: 10 });
+    await endNow(w, b.id);
+    expect(await spendUnits(w.config, b, 1, WITH_RECEIPT)).toBe("ended");
+    expect(await stored(w, b.id)).toMatchObject({ unitsLeft: 10, seq: 0 });
+    expect(await receiptsOf(w, b.id)).toEqual([]);
+  });
+
+  it("rival number: a rival takes number 1 first, so the use takes number 2, with no gap", async () => {
+    const { around } = rivalNumbers(1);
+    const w = stepWorld(around);
+    const b = await seed(w, { agentName: "planner", unitsLeft: 10 });
+    expect(await spendUnits(w.config, b, 1, WITH_RECEIPT)).toBe("spent");
+    const receipts = await receiptsOf(w, b.id);
+    expect(receipts.map((r) => [r.seq, r.tool])).toEqual([
+      [1, "rival"],
+      [2, "export"],
+    ]);
+    expect(await stored(w, b.id)).toMatchObject({ seq: 2, unitsLeft: 9 });
+  });
+
+  it("busy: answers busy after RECEIPT_TRIES lost tries, and writes no receipt and spends no unit", async () => {
+    const { seen, around } = rivalNumbers(Number.POSITIVE_INFINITY);
+    const w = stepWorld(around);
+    const b = await seed(w, { agentName: "planner", unitsLeft: 10 });
+    expect(await spendUnits(w.config, b, 1, WITH_RECEIPT)).toBe("busy");
+    // Ruling C23: a step that writes a receipt has its own count, 11 until Task 12 measures it.
+    expect(RECEIPT_TRIES).toBe(11);
+    expect(seen.transactions).toBe(RECEIPT_TRIES);
+    const receipts = await receiptsOf(w, b.id);
+    expect(receipts.map((r) => r.tool)).toEqual(Array(RECEIPT_TRIES).fill("rival"));
+    expect(await stored(w, b.id)).toMatchObject({ seq: RECEIPT_TRIES, unitsLeft: 10 });
+  });
+
+  it("busy, no receipt: a step with no receipt answers busy after BUDGET_TRIES lost tries", async () => {
+    const { seen, around } = rivals();
+    const w = stepWorld(around);
+    const b = await seed(w, { agentName: "planner", unitsLeft: 100 });
+    const step: SpendStep = { receipt: null, taint: null, clean: false };
+    expect(await spendUnits(w.config, b, 1, step)).toBe("busy");
+    expect(BUDGET_TRIES).toBe(18);
+    expect(seen.updates).toBe(BUDGET_TRIES);
+    expect(await stored(w, b.id)).toMatchObject({ unitsLeft: 100 - BUDGET_TRIES, seq: 0 });
+  });
+
+  it("insert fault: a failed receipt insert undoes the spend and the number", async () => {
+    const w = stepWorld(insertFault);
+    const b = await seed(w, { agentName: "planner", unitsLeft: 10 });
+    await expect(spendUnits(w.config, b, 1, WITH_RECEIPT)).rejects.toThrow("insert fault");
+    expect(await stored(w, b.id)).toMatchObject({ unitsLeft: 10, seq: 0 });
+    expect(await receiptsOf(w, b.id)).toEqual([]);
   });
 });

@@ -2,6 +2,7 @@ import type { ResolvedConfig, ResolvedOAuth } from "../config.js";
 import { ipKey } from "../limiter/ip-key.js";
 import { limit } from "../limiter/limit.js";
 import { decodeJws } from "../primitives/jwk.js";
+import { canaryOf } from "./agent-canary.js";
 import type { ActClaim } from "./agent-delegate.js";
 import { issuerOf } from "./jwt.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
@@ -14,7 +15,7 @@ import {
   liveUser,
   type OAuthAccess,
   refreshRowOf,
-  resolveAccessToken,
+  resolveAccessTokenWhy,
   servedGrantScopes,
 } from "./oauth-token.js";
 
@@ -105,8 +106,12 @@ async function accessAnswer(
   token: string,
   visible: readonly string[],
 ): Promise<Active | null> {
-  const resolved = await resolveAccessToken(config, token);
-  if (!resolved || !visible.includes(resolved.access.resource)) return null;
+  const resolved = await resolveAccessTokenWhy(config, token);
+  // Plan 14b, ruling P-R2: a value that verifies under no key is looked up as a canary.
+  // The answer stays `{ active: false }` (ruling C8).
+  if (resolved === "unsigned") await canaryOf(config, token, "introspect");
+  if (!resolved || resolved === "unsigned" || !visible.includes(resolved.access.resource))
+    return null;
   // resolveAccessToken verified this token, so its claims are core's own.
   const payload = decodeJws(token)?.payload;
   const iat = payload?.iat;

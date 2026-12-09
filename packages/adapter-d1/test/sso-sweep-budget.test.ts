@@ -185,7 +185,10 @@ describe("the recheck of the SSO domains inside the sweep budget on D1 (plan 12d
     expect(passes.map((s) => s.domains)).toEqual([9, 9, 7, 0]);
     // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users
     // sends 2 idle queries in each sweep with room for its 6 calls: 44 and 23 become 46 and 25.
-    expect(passes.map((s) => s.calls)).toEqual([47, 47, 46, 25]);
+    // Plan 14b Task 9 (run of 2026-12-09 on the binding): the step of the gone users needs 8
+    // calls, so the sweep of 44 skips it and the step of the receipts of deleted users takes its
+    // 2 idle queries there: 46 stays. The last sweep runs both: 25 becomes 27.
+    expect(passes.map((s) => s.calls)).toEqual([47, 47, 46, 27]);
     // Plan 13a fix wave 1 round 2 (ruling R33, 2026-11-23, load 4.5 to 7.0): the setup step of
     // the sweep runs when `sso` is on and sends 3 queries when no link ended. It runs last, in
     // the calls that stay, so the domains stay 9, 9, and 7 and the last two sweeps send 3 more.
@@ -262,7 +265,9 @@ describe("the recheck of the SSO domains inside the sweep budget on D1 (plan 12d
     // Plan 14a, ruling O-R7 (run of 2026-11-29): the step of the agent grants of deleted users
     // sends 2 idle queries in each sweep with room for its 6 calls: 25 becomes 27. A sweep of 46
     // has no room.
-    expect(passes.map((s) => s.calls)).toEqual([49, 49, 46, 27]);
+    // Plan 14b Task 9 (run of 2026-12-09 on the binding): the step of the receipts of deleted
+    // users sends 2 idle queries in the last sweep: 27 becomes 29.
+    expect(passes.map((s) => s.calls)).toEqual([49, 49, 46, 29]);
     // Plan 13a fix wave 1 round 2 (ruling R33): the setup step sends 3 queries in the last two sweeps.
     expect(await rows("SELECT count(*) AS n FROM ta_scim_token")).toBe(0);
   }, 300_000);

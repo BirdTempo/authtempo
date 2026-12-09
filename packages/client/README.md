@@ -217,14 +217,16 @@ A CLI passes the token as the bearer: `createClient({ baseURL, credentials: "omi
 ## Connected apps
 
 The OAuth grants of the signed-in person (plan 9g), for a page that lists
-the agents and apps with access and ends one. Both calls need a session; a
-token answers `unauthorized`. Both answer `not_found` when the server runs
-without `oauth`.
+the agents and apps with access and ends one. Each call needs a session; a
+token answers `unauthorized`. Each call answers `not_found` when the server
+runs without `oauth`.
 
 | Operation | Route | Answer type |
 | --- | --- | --- |
-| `client.oauth.grants()` | `GET /oauth/grants` | `ClientResult<OAuthGrantJSON[]>`: `clientId`, `clientName`, `scopes`, `createdAt`, `refreshTokens`, `agents` (`AgentGrantNodeJSON[]`), `agentsTruncated` |
+| `client.oauth.grants()` | `GET /oauth/grants` | `ClientResult<OAuthGrantJSON[]>`: `clientId`, `clientName`, `scopes`, `createdAt`, `refreshTokens`, `agents` (`AgentGrantNodeJSON[]`), `agentsTruncated`. A node has `taintedAt` (ISO text, null when clean), `taintedBy`, and `receipts`, the count of its receipts |
 | `client.oauth.revoke({ clientId \| grantId })` | `POST /oauth/grants/revoke` | `ClientResult<{ ok: true }>`, with exactly one key |
+| `client.oauth.receipts({ grantId, after? })` | `GET /oauth/grants/receipts` | `ClientResult<{ receipts: AgentReceiptJSON[]; next: string \| null; head: string \| null }>`. Pass `next` as `after` for the next page. `head` is the signed head of the page, null for an empty page. `checkReceiptHead` of a `@authtempo/verify` verifier checks a head against its page. `not_found` while `agents.receipts` is off |
+| `client.oauth.clearTaint({ grantId })` | `POST /oauth/grants/clear-taint` | `ClientResult<{ ok: true }>`. Needs a fresh session. The grant can write again; a grant below it keeps its own taint. `not_found` while `agents.taint` is off |
 
 `revoke` deletes the consent and every refresh token of the client, and
 answers `{ ok: true }` also when the client had none. An access token that
@@ -503,6 +505,7 @@ can answer it:
 - `secondFactor.passkey.enable`, `secondFactor.email.enable`,
   `secondFactor.disable`
 - `password.change` while the second factor is on, and for a first password
+- `oauth.clearTaint`
 
 `withFresh` gives the path. It runs the change. On `session_not_fresh`,
 it runs the re-authentication of your page, then the change once more:

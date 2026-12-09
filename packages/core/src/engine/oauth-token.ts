@@ -1060,10 +1060,27 @@ export async function resolveAccessToken(
    */
   known?: OAuthClientRow,
 ): Promise<ResolvedAccess | null> {
+  const r = await resolveAccessTokenWhy(config, token, known);
+  return r === "unsigned" ? null : r;
+}
+
+/**
+ * `resolveAccessToken`, with `"unsigned"` in place of null when the value
+ * verifies under no key of this instance (`verifyLocal` answers null). A
+ * reader then looks the value up as a canary (plan 14b, ruling P-R2). A
+ * value that verifies and then fails a check (an expired or refused real
+ * token) answers null and pays no lookup. With oauth off: null.
+ */
+export async function resolveAccessTokenWhy(
+  config: ResolvedConfig,
+  token: string,
+  known?: OAuthClientRow,
+): Promise<ResolvedAccess | "unsigned" | null> {
   const oauth = config.oauth;
   if (!oauth) return null;
   const d = await verifyLocal(config, token);
-  if (!d || d.header.typ !== ACCESS_TOKEN_TYPE) return null;
+  if (!d) return "unsigned";
+  if (d.header.typ !== ACCESS_TOKEN_TYPE) return null;
   const p = d.payload;
   const now = Math.floor(config.clock.now().getTime() / 1000);
   if (

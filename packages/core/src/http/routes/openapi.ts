@@ -19,15 +19,20 @@ export function openApiRoutes(config: ResolvedConfig, mounted: () => readonly Ro
       path: "/openapi.json",
       key: "GET /openapi.json",
       async handler() {
-        // The features are those of the mounted routes, read by key, so the document and the
-        // router cannot disagree. The answer is public data with no secret; the router's CORS
+        // The features and the keys are those of the mounted routes, so the document and the
+        // router cannot disagree: a route that a sub-key turns off is not in the document (plan
+        // 14b, final review 5 M2). The answer is public data with no secret; the router's CORS
         // rule applies, as to every route.
-        text ??= openApiJson(
-          openApiDocument({
-            ...deploymentOptions(config),
-            features: featuresOf(keyedRoutes(mounted())),
-          }),
-        );
+        if (text === undefined) {
+          const routes = keyedRoutes(mounted());
+          text = openApiJson(
+            openApiDocument({
+              ...deploymentOptions(config),
+              features: featuresOf(routes),
+              routes: new Set(routes.map((r) => r.key)),
+            }),
+          );
+        }
         return new Response(text, { headers: { ...JSON_HEADERS } });
       },
     },

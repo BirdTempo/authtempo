@@ -596,7 +596,10 @@ describe("the D1 undo of a user create (plan 8b)", () => {
     " AND NOT EXISTS (SELECT 1 FROM ta_second_factor WHERE user_id = ?)" +
     " AND NOT EXISTS (SELECT 1 FROM ta_team_member WHERE user_id = ?)" +
     " AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = ?)" +
-    " AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = ?)";
+    " AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = ?)" +
+    // Schema version 21 (plan 14b): the receipts and the canaries name the user too.
+    " AND NOT EXISTS (SELECT 1 FROM ta_agent_receipt WHERE user_id = ?)" +
+    " AND NOT EXISTS (SELECT 1 FROM ta_agent_canary WHERE user_id = ?)";
 
   it("lists every model with a userId field as a child, from the schema", () => {
     expect(USER_CHILD_MODELS).toEqual([
@@ -618,6 +621,8 @@ describe("the D1 undo of a user create (plan 8b)", () => {
       "teamMember",
       "scimUser",
       "agentGrant",
+      "agentReceipt",
+      "agentCanary",
     ]);
   });
 
@@ -625,18 +630,18 @@ describe("the D1 undo of a user create (plan 8b)", () => {
     const st = coreStatements(SQLITE);
     expect(st.undoCreate("user", user(true))).toEqual({
       sql: `DELETE FROM ta_user WHERE id = ?${children}`,
-      params: Array(19).fill("u1"),
+      params: Array(21).fill("u1"),
     });
     expect(st.undoCreate("user", user(false))).toEqual({
       sql: `DELETE FROM ta_user WHERE id = ? AND email_verified = ?${children}`,
-      params: ["u1", 0, ...Array(18).fill("u1")],
+      params: ["u1", 0, ...Array(20).fill("u1")],
     });
   });
 
   it("numbers the Postgres placeholders after the where", () => {
     const s = coreStatements(POSTGRES).undoCreate("user", user(true));
-    expect(s.sql.endsWith("FROM ta_agent_grant WHERE user_id = $19)")).toBe(true);
-    expect(s.params).toHaveLength(19);
+    expect(s.sql.endsWith("FROM ta_agent_canary WHERE user_id = $21)")).toBe(true);
+    expect(s.params).toHaveLength(21);
   });
 
   it("deletes a created claim lease only while it holds the expiry that the create wrote", () => {

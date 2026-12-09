@@ -5,7 +5,9 @@ import { decodeJws } from "../primitives/jwk.js";
 import { base32Decode, totpCode } from "../primitives/totp.js";
 import type { Result } from "../result.js";
 import type {
+  AgentCanaryRow,
   AgentGrantRow,
+  AgentReceiptRow,
   ApiTokenRow,
   IdentityRow,
   JwkRow,
@@ -3828,12 +3830,17 @@ export function runAdapterConformance(
         unitsLeft: 90,
         perMinute: 10,
         children: 1,
+        // Schema version 21 (plan 14b): no receipt yet, and clean.
+        seq: 0,
+        taintedAt: null,
+        taintedBy: null,
         createdAt: at,
         updatedAt: at,
       };
       // A child for another client, bound to a key. A child of a parent with a budget always
       // has one (delegateSteps): its 10 units came from the reserve of the root. It keeps the
-      // rate and the expiry of the root, which a child may not pass.
+      // rate and the expiry of the root, which a child may not pass. Its one use read a page of
+      // an untrusted source with 0 units: receipt 1, and the taint of that use (plan 14b).
       const child: AgentGrantRow = {
         ...root,
         id: "ag_C",
@@ -3847,6 +3854,9 @@ export function runAdapterConformance(
         unitsLeft: 10,
         perMinute: 10,
         children: 0,
+        seq: 1,
+        taintedAt: at,
+        taintedBy: "fetch_page",
       };
       // A sibling of the child whose id starts with the id of the child. Only the slash at the
       // end of each path part keeps the two subtrees apart. Its 10 units came from the root too.
@@ -3942,6 +3952,101 @@ export function runAdapterConformance(
         expect(await db.update("agentGrant", units("ag_R", 5), { children: 2 })).toBe(1);
         expect(await db.findOne("agentGrant", byId("ag_N"))).toEqual({ ...free, children: 1 });
         expect(await db.findOne("agentGrant", byId("ag_R"))).toEqual({ ...spent, children: 2 });
+      });
+    });
+
+    describe("agent receipts and canaries (schema version 21, plan 14b)", () => {
+      const at = new Date("2026-12-09T00:00:00.000Z");
+      const byId = (id: string) => [{ field: "id" as const, op: "eq" as const, value: id }];
+      // Receipt 1 of a child grant: an allowed write of one unit, with its details hash and a
+      // summary. The actors run from the root to the child.
+      const allow: AgentReceiptRow = {
+        id: "ar_1",
+        grantId: "ag_C",
+        seq: 1,
+        rootId: "ag_R",
+        userId: "u1",
+        clientId: "cl_2",
+        actors: ["sorter", "sender"],
+        tool: "send_mail",
+        effect: "write",
+        source: "trusted",
+        units: 1,
+        detailsHash: "d".repeat(64),
+        summary: "Send the weekly report",
+        decision: "allow",
+        reason: null,
+        approvalId: null,
+        createdAt: at,
+        updatedAt: at,
+      };
+      // Receipt 2 of the same grant: the trip of a canary credential. Its rows are those of
+      // ruling P-R14: tool "canary", no effect, no source, no details, and 0 units.
+      const trip: AgentReceiptRow = {
+        ...allow,
+        id: "ar_2",
+        seq: 2,
+        tool: "canary",
+        effect: null,
+        source: null,
+        units: 0,
+        detailsHash: null,
+        summary: null,
+        decision: "trip",
+        reason: "end",
+      };
+      // A canary of the child grant that has not tripped.
+      const canary: AgentCanaryRow = {
+        id: "ac_1",
+        grantId: "ag_C",
+        userId: "u1",
+        valueHash: "a".repeat(64),
+        shape: "api-token",
+        trippedAt: null,
+        createdAt: at,
+        updatedAt: at,
+      };
+
+      it("round-trips a receipt of an allow and a receipt of a trip with every field", async () => {
+        await db.create("agentReceipt", allow);
+        await db.create("agentReceipt", trip);
+        expect(await db.findOne("agentReceipt", byId("ar_1"))).toEqual(allow);
+        expect(await db.findOne("agentReceipt", byId("ar_2"))).toEqual(trip);
+      });
+
+      it("refuses a second receipt with one grantId and seq, and takes the seq of another grant", async () => {
+        await db.create("agentReceipt", allow);
+        await expect(db.create("agentReceipt", { ...trip, seq: 1 })).rejects.toMatchObject({
+          code: "unique_violation",
+          fields: ["grantId", "seq"],
+        });
+        expect(await db.findMany("agentReceipt", [])).toHaveLength(1);
+        await db.create("agentReceipt", { ...allow, id: "ar_3", grantId: "ag_D" });
+        expect(await db.findMany("agentReceipt", [])).toHaveLength(2);
+      });
+
+      it("round-trips a canary, and sets trippedAt once by eq null", async () => {
+        await db.create("agentCanary", canary);
+        expect(await db.findOne("agentCanary", byId("ac_1"))).toEqual(canary);
+        const first = [
+          { field: "valueHash" as const, op: "eq" as const, value: canary.valueHash },
+          { field: "trippedAt" as const, op: "eq" as const, value: null },
+        ];
+        const later = new Date(at.getTime() + 60_000);
+        expect(await db.update("agentCanary", first, { trippedAt: later })).toBe(1);
+        expect(await db.update("agentCanary", first, { trippedAt: at })).toBe(0);
+        expect(await db.findOne("agentCanary", byId("ac_1"))).toEqual({
+          ...canary,
+          trippedAt: later,
+        });
+      });
+
+      it("refuses a second canary with one valueHash", async () => {
+        await db.create("agentCanary", canary);
+        await expect(
+          db.create("agentCanary", { ...canary, id: "ac_2", shape: "access-token" }),
+        ).rejects.toMatchObject({ code: "unique_violation", fields: ["valueHash"] });
+        expect(await db.findMany("agentCanary", [])).toHaveLength(1);
       });
     });
   });

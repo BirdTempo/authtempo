@@ -26,6 +26,8 @@ import {
   type EmailOtpMailInput,
 } from "./engine/email-otp-mail.js";
 import {
+  AGENTS_HOOK_POINTS,
+  type AgentsHooks,
   ANONYMOUS_HOOK_POINTS,
   type AnonymousHooks,
   type HooksConfig,
@@ -117,7 +119,17 @@ import { PASSKEY_HINTS, type PasskeyHint } from "./primitives/passkey-hints.js";
 import { isResourceUrl } from "./primitives/resource.js";
 import { hasControlChar } from "./primitives/text.js";
 import { secretParts } from "./redact.js";
-import { AGENT_DEPTH_MAX, SETUP_TTL_HOURS_MAX, type SessionRow, type UserRow } from "./schema.js";
+import {
+  AGENT_DEPTH_MAX,
+  CANARY_TRIP_ACTIONS,
+  type CanaryTripAction,
+  RECEIPT_RECORDS,
+  RECEIPT_RETAIN_DAYS,
+  type ReceiptRecord,
+  SETUP_TTL_HOURS_MAX,
+  type SessionRow,
+  type UserRow,
+} from "./schema.js";
 import { createJoseJwtSeam, type JwtSeam } from "./seams/jwt.js";
 import { createPbkdf2PasswordHash, type PasswordHashSeam } from "./seams/password-hash.js";
 import type { SmsPort } from "./seams/sms.js";
@@ -1312,8 +1324,8 @@ export interface OAuthConfig {
 }
 
 /**
- * The agent grants (plan 14a). The keys `canary`, `taint`, `approval`, and
- * `receipts` come with plans 14b and 14c. Until then each throws a
+ * The agent grants (plan 14a). Plan 14b adds `canary`, `taint`, and
+ * `receipts`. The key `approval` comes with plan 14c. Until then it throws a
  * `ConfigError`, because a key that does nothing looks done (ruling R10).
  */
 export interface AgentsConfig {
@@ -1331,6 +1343,27 @@ export interface AgentsConfig {
   dpop?: "required" | "when-offered";
   /** True (default): a grant can hold a budget of units. */
   budget?: boolean;
+  /**
+   * The canaries (plan 14b, spec 6.6). `onTrip`: what a trip does to the
+   * grant and each grant below it. `"end"` (default) ends them,
+   * `"read-only"` taints them (it needs `taint`), and `"report"` only
+   * records the trip. `false`: off; a decoy tool then answers deny
+   * `canary` with no action.
+   */
+  canary?: false | { onTrip?: CanaryTripAction };
+  /**
+   * True (default): content from an untrusted source taints the grant, and
+   * a tainted grant refuses writes until the user clears it (plan 14b,
+   * spec 6.7).
+   */
+  taint?: boolean;
+  /**
+   * The receipts of the use check (plan 14b, spec 6.9). `record`:
+   * `"writes"` (default) records each use with `effect: "write"`, and
+   * `"all"` each use. `retainDays`: 1 to 3650, default 90. `false`: no
+   * receipt, and no receipt route.
+   */
+  receipts?: false | { record?: ReceiptRecord; retainDays?: number };
 }
 
 /** The resolved `agents` (plan 14a). */
@@ -1340,6 +1373,11 @@ export interface ResolvedAgents {
   maxLifeHours: number;
   dpop: "required" | "when-offered";
   budget: boolean;
+  /** Null: `canary` is `false` (plan 14b). */
+  canary: { onTrip: CanaryTripAction } | null;
+  taint: boolean;
+  /** Null: `receipts` is `false` (plan 14b). */
+  receipts: { record: ReceiptRecord; retainDays: number } | null;
 }
 
 /** The longest refresh reuse window: each second is a second an attacker with a copy can act (plan 12e). */
@@ -2327,6 +2365,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
         "core's sign-in page has no method with magicLink: false; set handoff.signInPage or turn on passkey",
       );
   }
+  const agents = resolveAgents(input.agents, oauthOn);
   return {
     basePath,
     baseURL,
@@ -2381,7 +2420,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       },
       input.agents !== false,
     ),
-    agents: resolveAgents(input.agents, oauthOn),
+    agents,
     operator: resolveOperator(input.operator, organizations?.platformRole ?? null),
     sso,
     scim: resolveScim(input.scim, organizations),
@@ -2394,6 +2433,10 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       input.sso !== undefined && input.sso !== false,
       input.scim !== undefined && input.scim !== false,
       input.anonymous !== undefined && input.anonymous !== false,
+      // The rule of `resolveAgents` above: on while oauth is on, unless agents is false.
+      oauthOn && input.agents !== false,
+      // No trip runs a hook while the canary is off (ruling R10).
+      agents?.canary !== null && agents !== null,
     ),
     account: resolveAccount(input.account),
     username: resolveUsername(input.username, organizations?.reservedSlugs ?? null),
@@ -3959,7 +4002,67 @@ const AGENTS_KEYS: Readonly<Record<keyof AgentsConfig, true>> = {
   maxLifeHours: true,
   dpop: true,
   budget: true,
+  canary: true,
+  taint: true,
+  receipts: true,
 };
+
+/** The keys of `agents.canary` (plan 14b). */
+const CANARY_KEYS: Readonly<
+  Record<keyof Exclude<AgentsConfig["canary"], false | undefined>, true>
+> = { onTrip: true };
+/** The keys of `agents.receipts` (plan 14b). */
+const RECEIPTS_KEYS: Readonly<
+  Record<keyof Exclude<AgentsConfig["receipts"], false | undefined>, true>
+> = { record: true, retainDays: true };
+
+/** The words of a list of keys or values: `a`, `a and b`, `a, b, and c`. */
+function wordList(words: readonly string[]): string {
+  if (words.length <= 2) return words.join(" and ");
+  return `${words.slice(0, -1).join(", ")}, and ${words.at(-1)}`;
+}
+
+/** The own keys of a block that are not options: the first one throws with the key path. */
+function refuseOtherKeys(
+  path: string,
+  given: Record<string, unknown>,
+  keys: Readonly<Record<string, true>>,
+): void {
+  for (const [key, value] of Object.entries(given))
+    if (value !== undefined && !Object.hasOwn(keys, key))
+      throw new ConfigError(
+        `${path}.${key} is not an option; core has ${wordList(Object.keys(keys))}`,
+      );
+}
+
+/** `agents.canary` (plan 14b). Absent: `{ onTrip: "end" }`. `false`: null. */
+function resolveCanary(input: unknown): ResolvedAgents["canary"] {
+  if (input === false) return null;
+  const given: unknown = input === undefined ? {} : input;
+  if (!isPlainObject(given)) throw new ConfigError("agents.canary must be an object or false");
+  refuseOtherKeys("agents.canary", given, CANARY_KEYS);
+  const onTrip = given.onTrip === undefined ? "end" : given.onTrip;
+  if (!(CANARY_TRIP_ACTIONS as readonly unknown[]).includes(onTrip))
+    throw new ConfigError('agents.canary.onTrip must be "end", "read-only", or "report"');
+  return { onTrip: onTrip as CanaryTripAction };
+}
+
+/** `agents.receipts` (plan 14b). Absent: `{ record: "writes", retainDays: 90 }`. `false`: null. */
+function resolveReceipts(input: unknown): ResolvedAgents["receipts"] {
+  if (input === false) return null;
+  const given: unknown = input === undefined ? {} : input;
+  if (!isPlainObject(given)) throw new ConfigError("agents.receipts must be an object or false");
+  refuseOtherKeys("agents.receipts", given, RECEIPTS_KEYS);
+  const record = given.record === undefined ? "writes" : given.record;
+  if (!(RECEIPT_RECORDS as readonly unknown[]).includes(record))
+    throw new ConfigError('agents.receipts.record must be "writes" or "all"');
+  const path = "agents.receipts.retainDays";
+  const { min, max } = RECEIPT_RETAIN_DAYS;
+  const days = given.retainDays === undefined ? RECEIPT_RETAIN_DAYS.default : given.retainDays;
+  if (typeof days !== "number")
+    throw new ConfigError(`${path} must be an integer from ${min} to ${max}`);
+  return { record: record as ReceiptRecord, retainDays: integerIn(path, days, min, max) };
+}
 
 /**
  * `agents` (plan 14a). Absent: on while `oauth` is on (ruling R1). `false`:
@@ -3974,11 +4077,8 @@ function resolveAgents(
   // Not `??`: `null` must reach the check and be refused, as `oauth: null` is.
   const given: unknown = input === undefined ? {} : input;
   if (!isPlainObject(given)) throw new ConfigError("agents must be an object or false");
-  for (const [key, value] of Object.entries(given))
-    if (value !== undefined && !Object.hasOwn(AGENTS_KEYS, key))
-      throw new ConfigError(
-        `agents.${key} is not an option; core has accessTtlMinutes, maxDepth, maxLifeHours, dpop, and budget`,
-      );
+  // The key `approval` comes with plan 14c (ruling C10): until then this message refuses it.
+  refuseOtherKeys("agents", given, AGENTS_KEYS);
   if (!oauthOn)
     throw new ConfigError(
       "agents needs oauth: an agent grant is a part of an OAuth grant; set oauth, or set agents to false",
@@ -3998,12 +4098,21 @@ function resolveAgents(
     throw new ConfigError('agents.dpop must be "required" or "when-offered"');
   const budget = given.budget ?? true;
   if (typeof budget !== "boolean") throw new ConfigError("agents.budget must be true or false");
+  const canary = resolveCanary(given.canary);
+  const taint = given.taint === undefined ? true : given.taint;
+  if (typeof taint !== "boolean") throw new ConfigError("agents.taint must be true or false");
+  // Ruling C9: the action "read-only" is the taint of spec 6.7, so it needs the taint on.
+  if (canary?.onTrip === "read-only" && !taint)
+    throw new ConfigError("agents.canary.onTrip read-only needs agents.taint");
   return {
     accessTtlMinutes: int("accessTtlMinutes", 5, 15),
     maxDepth: int("maxDepth", 3, AGENT_DEPTH_MAX),
     maxLifeHours: int("maxLifeHours", 24, 720),
     dpop,
     budget,
+    canary,
+    taint,
+    receipts: resolveReceipts(given.receipts),
   };
 }
 
@@ -4194,6 +4303,7 @@ const HOOK_GROUPS: readonly string[] = [
   "scim",
   "anonymous",
   "request",
+  "agents",
 ];
 
 function resolveHooks(
@@ -4203,6 +4313,8 @@ function resolveHooks(
   ssoOn: boolean,
   scimOn: boolean,
   anonymousOn: boolean,
+  agentsOn: boolean,
+  canaryOn: boolean,
 ): ResolvedHooks {
   if (input === undefined)
     return {
@@ -4215,13 +4327,12 @@ function resolveHooks(
       scim: {},
       anonymous: {},
       request: {},
+      agents: {},
     };
   if (!isHookObject(input)) throw new ConfigError("hooks must be a plain object");
   for (const key of Object.keys(input))
     if (!HOOK_GROUPS.includes(key))
-      throw new ConfigError(
-        `hooks.${key} is not a hook group; core has organization, session, user, identity, operator, sso, scim, anonymous, and request`,
-      );
+      throw new ConfigError(`hooks.${key} is not a hook group; core has ${wordList(HOOK_GROUPS)}`);
   // Each value passed the function check in hookGroup; the interfaces type the events.
   const organization = hookGroup(
     "hooks.organization",
@@ -4274,7 +4385,17 @@ function resolveHooks(
     input.request,
     REQUEST_HOOK_POINTS,
   ) as unknown as RequestHooks;
-  return { organization, session, user, identity, operator, sso, scim, anonymous, request };
+  // Only a canary trip of an agent grant runs this point (plan 14b).
+  const agents = hookGroup(
+    "hooks.agents",
+    input.agents,
+    AGENTS_HOOK_POINTS,
+  ) as unknown as AgentsHooks;
+  if (Object.keys(agents).length > 0 && !agentsOn)
+    throw new ConfigError("hooks.agents needs agents: the hooks would never run");
+  if (Object.keys(agents).length > 0 && !canaryOn)
+    throw new ConfigError("hooks.agents needs agents.canary: the hooks would never run");
+  return { organization, session, user, identity, operator, sso, scim, anonymous, request, agents };
 }
 
 const CAPTCHA_KEYS: Readonly<Record<keyof CaptchaConfig, true>> = {

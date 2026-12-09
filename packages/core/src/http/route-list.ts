@@ -2426,6 +2426,24 @@ export const ROUTES = Object.freeze([
     oauthCodes: ["invalid_request", "rate_limited", "invalid_client"],
   },
   {
+    // Plan 14b Task 8: the receipts of one agent grant of the session's user, by pages.
+    method: "GET",
+    path: "/oauth/grants/receipts",
+    feature: "agents",
+    auth: ["session"],
+    codes: ["unauthorized", "invalid_body"],
+    oauthCodes: [],
+  },
+  {
+    // Plan 14b Task 7: the user clears the taint of one agent grant. Mounted while `agents.taint` is on.
+    method: "POST",
+    path: "/oauth/grants/clear-taint",
+    feature: "agents",
+    auth: ["session"],
+    codes: ["unauthorized", "invalid_body", "session_not_fresh"],
+    oauthCodes: [],
+  },
+  {
     method: "GET",
     path: "/sso/domains",
     feature: "sso",

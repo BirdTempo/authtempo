@@ -32,22 +32,26 @@ it("adds the agent grants of core 19 to a store of compat 15 on Postgres, and ch
       );
     const before = [...(await betterAuth())];
     expect(before.length).toBeGreaterThan(0);
-    // The runner applies 0016, then 0017 of plan 16a. 0017 adds taClient to Better Auth's
-    // session and changes no other Better Auth column, so the compare leaves it out.
-    expect(await s.migrate()).toEqual(["0016_compat_schema_v19", "0017_compat_schema_v20"]);
+    // The runner applies 0016, then 0017 of plan 16a and 0018 of plan 14b. 0017 adds taClient to
+    // Better Auth's session and changes no other Better Auth column, so the compare leaves it out.
+    expect(await s.migrate()).toEqual([
+      "0016_compat_schema_v19",
+      "0017_compat_schema_v20",
+      "0018_compat_schema_v21",
+    ]);
     expect([...(await betterAuth())].filter((r) => r.c !== "taClient")).toEqual(before);
     const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
       "SELECT key, value FROM ta_meta ORDER BY key",
     );
     expect([...meta]).toEqual([
-      { key: "compat_better_auth", value: "17" },
-      { key: "schema_version", value: "20" },
+      { key: "compat_better_auth", value: "18" },
+      { key: "schema_version", value: "21" },
     ]);
-    // No column of ta_agent_grant has a default.
+    // No column of 0016 in ta_agent_grant has a default. The seq of 0018 has the fill 0 (plan 14b).
     const defaults = await pg.sql.unsafe<{ c: string }[]>(
       "SELECT column_name AS c FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'ta_agent_grant' AND column_default IS NOT NULL",
     );
-    expect([...defaults]).toEqual([]);
+    expect([...defaults]).toEqual([{ c: "seq" }]);
     expect(
       await s.storage.findOne("oauthToken", [{ field: "id", op: "eq", value: "r18" }]),
     ).toEqual({

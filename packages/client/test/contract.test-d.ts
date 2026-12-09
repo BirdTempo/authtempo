@@ -1,7 +1,12 @@
 import type { AnswerOf, BodyOf, QueryOf } from "@authtempo/core/openapi";
 import type { RouteKey } from "@authtempo/core/routes";
 import type { CLIENT_CALLS, ClientCall, ClientOperation, Selected } from "../src/calls.js";
-import type { Client, SsoConnectionJSON, SsoConnectionListedJSON } from "../src/client.js";
+import type {
+  AgentGrantNodeJSON,
+  Client,
+  SsoConnectionJSON,
+  SsoConnectionListedJSON,
+} from "../src/client.js";
 import type { ClientResult } from "../src/result.js";
 
 /**
@@ -166,6 +171,8 @@ export const COMPARED = [
   "jwt.token",
   "oauth.grants",
   "oauth.revoke",
+  "oauth.receipts",
+  "oauth.clearTaint",
   "totp.setup",
   "totp.enable",
   "totp.verify",
@@ -309,6 +316,8 @@ export const ANSWER_ROWS: { readonly [O in Compared]: AnswerEqual<O> } = {
   "jwt.token": true,
   "oauth.grants": true,
   "oauth.revoke": true,
+  "oauth.receipts": true,
+  "oauth.clearTaint": true,
   "totp.setup": true,
   "totp.enable": true,
   "totp.verify": true,
@@ -419,6 +428,7 @@ export const BODY_AS_INPUT = [
   "organizations.tokens.revoke",
   "tokens.revoke",
   "tokens.update",
+  "oauth.clearTaint",
   "totp.setup",
   "totp.enable",
   "totp.disable",
@@ -496,6 +506,7 @@ export const BODY_ROWS: { readonly [O in BodyAsInput]: BodyEqual<O> } = {
   "organizations.tokens.revoke": true,
   "tokens.revoke": true,
   "tokens.update": true,
+  "oauth.clearTaint": true,
   "totp.setup": true,
   "totp.enable": true,
   "totp.disable": true,
@@ -538,6 +549,16 @@ type RevokeInput = Input<Method<"oauth.revoke">>;
 type RevokeBody = BodyOf<KeyOf<"oauth.revoke">>;
 export type _revokeFormsAreBodies = Expect<RevokeInput extends RevokeBody ? true : false>;
 export type _revokeKeys = Expect<Equal<keyof RevokeInput, keyof RevokeBody>>;
+
+/**
+ * `oauth.receipts` sends its input as the query (plan 14b Task 11), so the
+ * input type equals the query type of the route.
+ */
+export type _receiptsQuery = Expect<
+  Equal<Flat<Input<Method<"oauth.receipts">>>, Flat<QueryOf<KeyOf<"oauth.receipts">>>>
+>;
+/** `taintedAt` of a node is text, as `endedAt` is (ruling C16). */
+export type _taintedAtText = Expect<Equal<AgentGrantNodeJSON["taintedAt"], string | null>>;
 
 /**
  * The rows whose method sends the id in the query and the other fields in

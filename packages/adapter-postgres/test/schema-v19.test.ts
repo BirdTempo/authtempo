@@ -74,7 +74,8 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
       expect(MIGRATIONS.find((m) => m.name === "0019_schema_v19")?.sql).toContain(
         "UPDATE ta_meta SET value = '19' WHERE key = 'schema_version'",
       );
-      expect(await columnsOf(a, "ta_agent_grant")).toEqual(AGENT_GRANT_COLUMNS);
+      // Plan 14b adds seq, tainted_at, and tainted_by after children.
+      expect((await columnsOf(a, "ta_agent_grant")).slice(0, -3)).toEqual(AGENT_GRANT_COLUMNS);
       expect((await columnsOf(a, "ta_oauth_token")).slice(-1)).toEqual([
         col("grant_id", "text", true),
       ]);
@@ -128,7 +129,8 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
       await a.unsafe(CONSENT_OF_VERSION_18);
       await a.unsafe(MIGRATIONS[i0019]?.sql ?? "");
       expect(await versionOf(a)).toBe("19");
-      // The gate asks for the current version, so the later files go on first (0020 since plan 16a).
+      // The gate asks for the current version, so the later files go on first (0020 since plan 16a,
+      // 0021 since plan 14b).
       for (const m of MIGRATIONS.slice(i0019 + 1)) await a.unsafe(m.sql);
       const db = createPostgresAdapter(a);
       expect(await db.findOne("oauthToken", [{ field: "id", op: "eq", value: "r18" }])).toEqual({

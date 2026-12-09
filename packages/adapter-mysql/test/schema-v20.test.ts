@@ -68,7 +68,10 @@ for (const server of MYSQL_SERVERS) {
   describe(`schema version 20 on MySQL ${server.version} (plan 16a)`, () => {
     it("adds client to ta_session as its last column on a fresh database", async () => {
       db = await freshDatabase(server);
-      expect(await versionOf(db.pool)).toBe("20");
+      // The later files move the version on (0009 since plan 14b), so read what 0008 writes.
+      expect(M0008?.statements.at(-1)).toBe(
+        "UPDATE `ta_meta` SET `value` = '20' WHERE `key` = 'schema_version'",
+      );
       expect((await columnsOf(db.pool, "ta_session")).at(-1)).toEqual(CLIENT);
     });
 
@@ -92,8 +95,10 @@ for (const server of MYSQL_SERVERS) {
       await d.pool.query(USER_OF_VERSION_19);
       await d.pool.query(SESSION_OF_VERSION_19);
       const before = await rowVersionsOf(d.pool, "ta_session");
-      expect(await applyMysqlMigrations(d.pool)).toEqual(["0008_schema_v20"]);
-      expect(await versionOf(d.pool)).toBe("20");
+      // The runner applies 0008 and the later files (0009 since plan 14b). 0009 does not change
+      // ta_session.
+      expect(await applyMysqlMigrations(d.pool)).toEqual(["0008_schema_v20", "0009_schema_v21"]);
+      expect(await versionOf(d.pool)).toBe("21");
       expect((await columnsOf(d.pool, "ta_session")).at(-1)).toEqual(CLIENT);
       // The column add is INSTANT: one row version more. A rebuild sets the count to 0.
       expect(await rowVersionsOf(d.pool, "ta_session")).toBe(before + 1);

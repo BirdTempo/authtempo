@@ -5,6 +5,7 @@ import { namedResource } from "../primitives/resource.js";
 import { agentText } from "../primitives/text.js";
 import { clientRef } from "../redact.js";
 import {
+  AGENT_CANARY_MARK,
   AGENT_CHILDREN_MAX,
   AGENT_DEPTH_MAX,
   AGENT_NAME_MAX,
@@ -15,6 +16,7 @@ import {
   type UserRow,
 } from "../schema.js";
 import { reserveUnits } from "./agent-budget.js";
+import { canaryOf } from "./agent-canary.js";
 import { agentGrantId, childPath, endGrants, grantLive } from "./agent-grants.js";
 import { consentScopes, DPOP_JKT_RE } from "./oauth-authorize.js";
 import type { AuthedClient } from "./oauth-client-auth.js";
@@ -25,7 +27,7 @@ import {
   issueGrantTokens,
   liveUser,
   type OAuthAccess,
-  resolveAccessToken,
+  resolveAccessTokenWhy,
   type TokenAnswer,
   userStands,
 } from "./oauth-token.js";
@@ -255,8 +257,12 @@ async function subjectOf(
   token: string,
 ): Promise<Subject | null> {
   // The client row of the auth serves the resolve, so it is not read again (T5-R1).
-  const r = await resolveAccessToken(config, token, client.client);
-  if (r?.kind !== "oauth" || r.access.clientId !== client.client.id) return null;
+  const r = await resolveAccessTokenWhy(config, token, client.client);
+  // Plan 14b, ruling P-R2: a value that verifies under no key is looked up as a canary.
+  // The answer stays the one of an unknown subject token (ruling C8).
+  if (r === "unsigned") await canaryOf(config, token, "token");
+  if (r === "unsigned" || r?.kind !== "oauth" || r.access.clientId !== client.client.id)
+    return null;
   // The payload of the token that verified above: the same bytes, so no second check of the signature.
   const p = decodeJws(token)?.payload;
   if (!p || typeof p.iat !== "number") return null;
@@ -363,7 +369,9 @@ async function dropOwn(config: ResolvedConfig, row: AgentGrantRow): Promise<void
  * The check after the writes. A child reads its parent again. A parent that
  * is gone, or past its life, reads as gone. A parent that ended makes the
  * call end its own row with the parent's reason, as the end of the parent
- * would have. A child for another client then reads that client again. A
+ * would have. A parent that a canary trip tainted gives its mark to a clean
+ * child that has not ended (ruling C39). A child for another client then
+ * reads that client again. A
  * root counts the live roots again, then reads the consent, the client of
  * the row (B for a root of B), and the user again, and runs `revokedFor`
  * with that user row.
@@ -407,6 +415,24 @@ async function standsAfterInsert(
       await dropOwn(config, row);
       return false;
     }
+    // Ruling C39: a canary trip that ran between the reserve and the insert
+    // tainted the parent, and its two runs missed this row. The child takes the
+    // canary mark, as the action reaches each grant below it (spec 6.6, item 3).
+    // A taint by a use is not copied: the reserve committed first (ruling P-R9).
+    // One update, and only in this race. The `taintedAt` term keeps a mark that
+    // a later trip or use already put on the child. The `endedAt` term skips a
+    // child that an end of the tree reached after the read of the parent, as
+    // `taintGrants` skips an ended row: the mark goes to a live child only.
+    if (again.taintedBy === AGENT_CANARY_MARK && row.taintedAt === null)
+      await config.storage.update(
+        "agentGrant",
+        [
+          { field: "id", op: "eq", value: row.id },
+          { field: "taintedAt", op: "eq", value: null },
+          { field: "endedAt", op: "eq", value: null },
+        ],
+        { taintedAt: now, taintedBy: AGENT_CANARY_MARK, updatedAt: now },
+      );
     return true;
   }
   // A `delegateAt` never goes back to null: a consent loses it only by its
@@ -685,12 +711,16 @@ async function delegateSteps(
   // subject, never the subject of the caller. A pairwise B may write its row here.
   const sub = other ? await subjectFor(config, subject.user.id, holder) : subject.sub;
 
+  // Ruling P-R9 of plan 14b: the parent row that the reserve matched, with its taint. A root is clean.
+  let matched: AgentGrantRow | null = null;
   if (parent !== null) {
     const reserved = await reserveUnits(config.storage, parent, units);
     if (reserved === null) return oauthFail("invalid_request");
     // Ruling T4-R2: other writes won each try. A limit answer: the request may come again.
     if (reserved === "busy") return oauthFail("rate_limited");
+    matched = reserved;
   }
+  const tainted = matched !== null && matched.taintedAt !== null;
 
   // D4: the key of the grant. The access token gets it as `cnf.jkt`.
   const key: DpopBinding | null = a.dpopJkt !== null ? { jkt: a.dpopJkt } : input.dpop;
@@ -718,6 +748,12 @@ async function delegateSteps(
     unitsLeft: units,
     perMinute,
     children: 0,
+    // Schema version 21 (plan 14b): no receipt yet. A child of a tainted parent starts
+    // tainted, at the time of the delegation, with the parent's `taintedBy` (ruling P-R9).
+    // The copy emits no `agents.taint`: the event of the parent's taint counted it.
+    seq: 0,
+    taintedAt: tainted ? now : null,
+    taintedBy: tainted ? (matched?.taintedBy ?? null) : null,
     createdAt: now,
     updatedAt: now,
   };

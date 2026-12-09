@@ -91,7 +91,16 @@ version 18 reads null in it. No step changes a row. `0008_schema_v20` adds
 `client` to `ta_session`: the label of `handoff.clients` whose redirect
 received the handoff code. It is `TEXT`, nullable with no default, no fill,
 and no key, so a session of version 19 reads null in it. The column add is
-INSTANT. No step changes a row.
+INSTANT. No step changes a row. `0009_schema_v21` adds `seq`, `tainted_at`,
+and `tainted_by` to `ta_agent_grant` in one ALTER with no key, so the step is
+INSTANT. `seq` is `INT NOT NULL DEFAULT 0`, so a grant of version 20 reads 0:
+no receipt. The taint columns are nullable with no default, so a grant of
+version 20 reads null: clean. It adds the tables `ta_agent_receipt`, with a
+unique key on (`grant_id`, `seq`) and keys on (`user_id`, `id`) and
+`created_at`, and `ta_agent_canary`, with a unique key on `value_hash` and
+keys on `grant_id` and `user_id`. Each id and the hash are ascii of 64, so
+the widest key is 128 bytes. No column of the new tables has a default. No
+step changes a row.
 
 Rule for a column and a key: add them in two statements. A key has no
 INSTANT algorithm, so one ALTER with both runs INPLACE, and InnoDB rebuilds

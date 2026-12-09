@@ -212,6 +212,8 @@ const OPEN_NODES: Readonly<Record<string, string>> = {
     "equal to the alg of jwtMint (engine/oauth-clients.ts)",
   "POST /oauth/grants/revoke.grantId":
     "GRANT_ID_RE of revokeAgentGrant: an id of another form answers ok with no read (engine/oauth-grants.ts, plan 14a Task 11)",
+  "POST /oauth/grants/clear-taint.grantId":
+    "GRANT_ID_RE of clearTaint: an id of another form answers ok with no read (engine/oauth-grants.ts, plan 14b Task 7)",
   "POST /operator/impersonate.reason": "operatorReason: REASON_MAX, 500 units (engine/operator)",
   "POST /operator/impersonate/stop.reason":
     "operatorReason: REASON_MAX, 500 units, in operatorAct before any write (engine/operator/audit.ts)",
