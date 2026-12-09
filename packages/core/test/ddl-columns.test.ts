@@ -273,8 +273,11 @@ describe("the column map (plan 12g)", () => {
     // per_minute cap of one agent grant, keyed by the grant id.
     // Plan 14b Task 4 (ruling C28) adds 1: the tool trip receipts of one grant, keyed by the
     // grant id (agents-deny:grant).
-    expect(sites.length).toBe(127);
+    // Plan 14b Task 5 (ruling C20) adds 1: the deny receipts of one grant at the use check, on
+    // the same family and key.
+    expect(sites.length).toBe(128);
     expect(sites).toContain('engine/agent-trip.ts "agents-deny:grant" row.id');
+    expect(sites).toContain('engine/agent-use.ts "agents-deny:grant" row.id');
     expect(sites).toContain('engine/social.ts "social-callback:ip" ipKey(ip)');
     expect(sites).toContain('engine/user-invite.ts "user-invite-confirm:ip" ipKey(input.ip)');
     expect(sites).toContain('http/routes/operator.ts "operator-create:actor" actorSubject(actor)');

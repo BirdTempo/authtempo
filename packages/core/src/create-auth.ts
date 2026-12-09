@@ -672,8 +672,20 @@ export interface AgentsApi {
    * answer is allow, or deny with a reason. A caller with no `agent`, a
    * caller of another kind, and a wrong field fail with `invalid_body`.
    * `tool` is 1 to 128 UTF-16 units with no control character. `units` is a
-   * whole number from 0 to 2147483647, default 1. A failed storage call
-   * rejects: treat it as a deny.
+   * whole number from 0 to 2147483647, default 1. `source` is `"trusted"`
+   * (default) or `"untrusted"`. `summary` is 1 to 200 characters, with the
+   * rule of `tool`. `details` is a JSON value whose canonical JSON has at
+   * most 8192 UTF-8 bytes; core stores its SHA-256 only. `canary` is absent
+   * or `true`. A failed storage call rejects: treat it as a deny.
+   *
+   * The rules, in order: `live`, `canary` (a decoy tool: the trip of
+   * `agents.canary.onTrip`, then deny `canary`), `taint` (a write on a
+   * tainted grant: deny `grant_tainted`), `rate`, and `budget`. An allowed
+   * use with `source: "untrusted"` taints a clean grant while `agents.taint`
+   * is on. A deny writes a receipt, except `invalid_token` and
+   * `rate_limited`, and past the cap of `agents-deny:grant`. An allow writes
+   * one under `agents.receipts.record`: each use with `"all"`, a write with
+   * `"writes"`.
    */
   use(input: UseInput & { caller: Caller }): Promise<Result<UseAnswer>>;
   /**

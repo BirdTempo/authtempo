@@ -1,18 +1,25 @@
 import type { ResolvedConfig } from "../config.js";
 import { limit } from "../limiter/limit.js";
+import { detailsHashOf } from "../primitives/canonical-json.js";
 import { agentText } from "../primitives/text.js";
 import { fail, ok, type Result } from "../result.js";
 import {
+  AGENT_DETAILS_MAX_BYTES,
+  AGENT_SUMMARY_MAX,
   AGENT_TOOL_MAX,
   type AgentGrantRow,
+  type ReceiptDecision,
   USE_EFFECTS,
+  USE_SOURCES,
   type UseDenyReason,
   type UseEffect,
   type UseSource,
 } from "../schema.js";
-import { spendUnits } from "./agent-budget.js";
+import { type SpendStep, spendUnits } from "./agent-budget.js";
 import { canaryOf } from "./agent-canary.js";
 import { grantLive } from "./agent-grants.js";
+import { AGENT_DENY_RECEIPTS, appendReceipt, type ReceiptDraft } from "./agent-receipts.js";
+import { tripGrant } from "./agent-trip.js";
 import { visibleResources } from "./oauth-introspect.js";
 import { oauthOf } from "./oauth-result.js";
 import { resolveAccessTokenWhy } from "./oauth-token.js";
@@ -36,11 +43,12 @@ export type { UseDenyReason };
 
 /**
  * The rules of one use, in this order. The first rule that denies decides,
- * and no later rule runs. So a rate deny moves no unit. Plan 14b adds
- * `canary` and `taint` after `live`; plan 14c adds `approval` before `rate`.
- * A new rule is one entry here and one entry of `USE_RULES`.
+ * and no later rule runs. So a rate deny moves no unit, takes no receipt
+ * number, and sets no taint (ruling C5 of plan 14b). Plan 14b adds `canary`
+ * and `taint` after `live`; plan 14c adds `approval` before `rate`. A new
+ * rule is one entry here and one entry of `USE_RULES`.
  */
-export const USE_RULE_ORDER = ["live", "rate", "budget"] as const;
+export const USE_RULE_ORDER = ["live", "canary", "taint", "rate", "budget"] as const;
 export type UseRule = (typeof USE_RULE_ORDER)[number];
 
 /**
@@ -55,28 +63,42 @@ export type UseAnswer = { decision: "allow" } | { decision: "deny"; reason: UseD
 
 /**
  * One tool call. `units` is a whole number from 0 to 2147483647, default 1.
- * Plan 14b adds the last four fields; Task 5 gives them their rules. Until
- * then the check ignores them.
+ * Plan 14b adds the last four fields (contract section 5). A wrong field is
+ * a wrong input, as a wrong `units` is.
  */
 export interface UseInput {
   tool: string;
   effect: UseEffect;
   units?: number;
-  /** Where the content of the call comes from. Default `"trusted"` (spec 6.7). */
+  /**
+   * Where the content of the call comes from. Default `"trusted"` (spec 6.7).
+   * With `agents.taint` on, an allowed use with `"untrusted"` taints a clean
+   * grant, and a tainted grant denies each write with `grant_tainted`.
+   */
   source?: UseSource;
-  /** A short text for the receipt: 1 to `AGENT_SUMMARY_MAX` characters. */
+  /** A short text for the receipt: 1 to `AGENT_SUMMARY_MAX` characters, the text rule of `purpose`. */
   summary?: string;
-  /** The arguments of the call: a JSON value. Core stores the hash of its canonical JSON only. */
+  /**
+   * The arguments of the call: a JSON value whose canonical JSON (RFC 8785)
+   * has at most `AGENT_DETAILS_MAX_BYTES` UTF-8 bytes. Core stores the
+   * SHA-256 hex of that text only.
+   */
   details?: unknown;
-  /** Marks a call of a decoy tool (ruling C7). */
+  /** Marks a call of a decoy tool (ruling C7). The use answers deny `canary`. */
   canary?: true;
 }
 
-/** A use with each field checked, and `units` set. */
+/** A use with each field checked, `units` and `source` set, and the hash of `details`. */
 interface CheckedUse {
   tool: string;
   effect: UseEffect;
   units: number;
+  source: UseSource;
+  /** Null: no summary. */
+  summary: string | null;
+  /** The SHA-256 hex of the canonical JSON of `details`. Null: no `details`. */
+  detailsHash: string | null;
+  canary: boolean;
 }
 
 /** The window length of the `perMinute` cap of a grant: one minute (ruling R16). */
@@ -103,17 +125,94 @@ type UseRuleCheck = (
   use: CheckedUse,
 ) => Promise<UseDenyReason | null>;
 
-/** The deny of each answer of `spendUnits`. `"busy"` is no empty budget, so it is `rate_limited` (ruling R22). */
-const SPEND_DENY: Readonly<Record<Awaited<ReturnType<typeof spendUnits>>, UseDenyReason | null>> = {
+/**
+ * The spend of one use, always with a step. `ReturnType` of `spendUnits`
+ * reads its last overload, the form with no step and four answers. A call
+ * through this function picks the form with a step, so its type holds the
+ * five answers.
+ */
+const spendWithStep = (
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  units: number,
+  step: SpendStep,
+) => spendUnits(config, row, units, step);
+
+/**
+ * The deny of each answer of the spend. `"busy"` is no empty budget, so it is
+ * `rate_limited` (ruling R22). `"tainted"`: the grant became tainted after the
+ * read, and the use is a write (ruling P-R6).
+ */
+const SPEND_DENY: Readonly<
+  Record<Awaited<ReturnType<typeof spendWithStep>>, UseDenyReason | null>
+> = {
   spent: null,
   exhausted: "budget_exhausted",
   ended: "grant_ended",
+  tainted: "grant_tainted",
   busy: "rate_limited",
 };
+
+/** The receipt fields of `use`, with the decision, the reason, and the units of the receipt. */
+function draftOf(
+  use: CheckedUse,
+  decision: ReceiptDecision,
+  reason: ReceiptDraft["reason"],
+  units: number,
+): ReceiptDraft {
+  return {
+    tool: use.tool,
+    effect: use.effect,
+    source: use.source,
+    units,
+    detailsHash: use.detailsHash,
+    summary: use.summary,
+    decision,
+    reason,
+  };
+}
+
+/** True while `agents.taint` is on: the rule `taint` runs, and an untrusted use taints. */
+const taintOn = (config: ResolvedConfig): boolean => config.agents?.taint === true;
+
+/**
+ * The step of the spend of one use (ruling C6). `receipt`: the receipt of
+ * the allow, for each use under `"all"` and for a write under `"writes"`.
+ * `taint`: the tool, for an untrusted use of a clean row while the taint is
+ * on. `clean`: a write while the taint is on, so a taint after the read
+ * denies it.
+ */
+function stepOf(config: ResolvedConfig, row: AgentGrantRow, use: CheckedUse): SpendStep {
+  const receipts = config.agents?.receipts ?? null;
+  const recorded = receipts !== null && (receipts.record === "all" || use.effect === "write");
+  const taint = taintOn(config);
+  return {
+    receipt: recorded ? draftOf(use, "allow", null, use.units) : null,
+    taint: taint && use.source === "untrusted" && row.taintedAt === null ? use.tool : null,
+    clean: taint && use.effect === "write",
+  };
+}
 
 /** Each rule of `USE_RULE_ORDER`. The type needs one entry for each name of the order. */
 const USE_RULES: { readonly [R in UseRule]: UseRuleCheck } = {
   live: async (config, row) => (grantLive(row, config.clock.now()) ? null : "grant_ended"),
+  // Ruling C7: a decoy tool has no real function, so each mode denies, also "report". With
+  // `agents.canary` false no action runs (ruling P-R15). Else `tripGrant` applies `onTrip`, and
+  // it writes the trip receipt and bounds it itself (rulings C27 and C28).
+  canary: async (config, row, use) => {
+    if (!use.canary) return null;
+    if (config.agents === null || config.agents.canary === null) return "canary";
+    await tripGrant(config, row, {
+      via: "tool",
+      reader: "use",
+      use: draftOf(use, "trip", null, 0),
+    });
+    return "canary";
+  },
+  // Spec 6.7 item 2: a tainted grant refuses writes until the user clears the mark. The spend
+  // checks the row again in its update (ruling P-R6).
+  taint: async (config, row, use) =>
+    taintOn(config) && use.effect === "write" && row.taintedAt !== null ? "grant_tainted" : null,
   // R16: the cap counts uses, not units, so a use of 0 units counts one use too.
   rate: async (config, row) =>
     row.perMinute === null ||
@@ -123,8 +222,10 @@ const USE_RULES: { readonly [R in UseRule]: UseRuleCheck } = {
     }))
       ? null
       : "rate_limited",
-  // spendUnits checks the row again in its update, so an end after the read moves no unit.
-  budget: async (config, row, use) => SPEND_DENY[await spendUnits(config, row, use.units)],
+  // The spend checks the row again in its update, so an end or a taint after the read moves no
+  // unit. The one update also takes the receipt number and sets the taint (ruling C6).
+  budget: async (config, row, use) =>
+    SPEND_DENY[await spendWithStep(config, row, use.units, stepOf(config, row, use))],
 };
 
 /** The answer of a deny, with its one event. */
@@ -134,9 +235,37 @@ function denied(config: ResolvedConfig, reason: UseDenyReason): UseAnswer {
 }
 
 /**
+ * The receipt of the deny `reason` of `use` on `row`, the row as the caller
+ * last read it (spec 6.9 item 2). None while `agents.receipts` is false. None
+ * for `invalid_token` (no grant) and `rate_limited` (ruling C5: a rate deny
+ * writes nothing). None for `canary` while the canary is on: `tripGrant`
+ * wrote the trip receipt. A deny receipt passes the limiter
+ * `agents-deny:grant` first (ruling C20): past the cap the deny writes no
+ * receipt and takes no number, and the event `agents.use` still counts it.
+ * Without the cap, a flood of denied calls of one hijacked agent writes one
+ * row for each call. A receipt that `appendReceipt` cannot write (`"busy"`
+ * or `"gone"`) leaves the deny as it is. A throw goes to the caller.
+ */
+async function denyReceipt(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  use: CheckedUse,
+  reason: UseDenyReason,
+): Promise<void> {
+  const agents = config.agents;
+  if (agents === null || agents.receipts === null) return;
+  if (reason === "invalid_token" || reason === "rate_limited") return;
+  if (reason === "canary" && agents.canary !== null) return;
+  if (!(await limit(config, "agents-deny:grant", row.id, AGENT_DENY_RECEIPTS))) return;
+  await appendReceipt(config, row, draftOf(use, "deny", reason, 0));
+}
+
+/**
  * Runs each rule of `USE_RULE_ORDER` on `row`, the grant row as the caller
- * read it, and answers the first deny or allow. A throw of a rule or of
- * storage goes to the caller: it is a failed call, never an allow.
+ * read it, and answers the first deny or allow. A deny writes its receipt
+ * (`denyReceipt`). An allow of an untrusted use on a clean row set the taint
+ * in the one update of the spend, so it emits `agents.taint`. A throw of a
+ * rule or of storage goes to the caller: it is a failed call, never an allow.
  */
 async function useRow(
   config: ResolvedConfig,
@@ -145,23 +274,62 @@ async function useRow(
 ): Promise<UseAnswer> {
   for (const rule of USE_RULE_ORDER) {
     const reason = await USE_RULES[rule](config, row, use);
-    if (reason !== null) return denied(config, reason);
+    if (reason === null) continue;
+    await denyReceipt(config, row, use, reason);
+    return denied(config, reason);
   }
+  if (stepOf(config, row, use).taint !== null)
+    config.observe.emit({ name: "agents.taint", change: "set" });
   config.observe.emit({ name: "agents.use", decision: "allow" });
   return { decision: "allow" };
 }
 
-/** The use of `input` with each field checked, or null for a wrong field. `units` absent is 1. */
-function checkedUse(input: { tool: unknown; effect: unknown; units?: unknown }): CheckedUse | null {
-  const { tool, effect } = input;
+/** The fields of one use as the caller gives them, before the check. */
+interface UseFields {
+  tool: unknown;
+  effect: unknown;
+  units?: unknown;
+  source?: unknown;
+  summary?: unknown;
+  details?: unknown;
+  canary?: unknown;
+}
+
+/**
+ * The use of `input` with each field checked, or null for a wrong field.
+ * `units` absent is 1, and `source` absent is `"trusted"`. An absent field is
+ * `undefined`; a null `summary`, `source`, or `canary` is a wrong field. The
+ * walk of `details` runs one time, with the byte budget (ruling C26): null
+ * means no canonical form, or a text above `AGENT_DETAILS_MAX_BYTES` bytes.
+ */
+async function checkedUse(input: UseFields): Promise<CheckedUse | null> {
+  const { tool, effect, summary, canary, details } = input;
   const units = input.units === undefined ? 1 : input.units;
+  const source = input.source === undefined ? "trusted" : input.source;
   // The text rule of `purpose` at the delegation: 1 to 128 UTF-16 units.
   if (!agentText(tool, AGENT_TOOL_MAX)) return null;
   if (typeof effect !== "string" || !(USE_EFFECTS as readonly string[]).includes(effect))
     return null;
   if (typeof units !== "number" || !Number.isSafeInteger(units) || units < 0 || units > COUNT_MAX)
     return null;
-  return { tool, effect: effect as UseEffect, units };
+  if (typeof source !== "string" || !(USE_SOURCES as readonly string[]).includes(source))
+    return null;
+  if (summary !== undefined && !agentText(summary, AGENT_SUMMARY_MAX)) return null;
+  if (canary !== undefined && canary !== true) return null;
+  let detailsHash: string | null = null;
+  if (details !== undefined) {
+    detailsHash = await detailsHashOf(details, AGENT_DETAILS_MAX_BYTES);
+    if (detailsHash === null) return null;
+  }
+  return {
+    tool,
+    effect: effect as UseEffect,
+    units,
+    source: source as UseSource,
+    summary: summary ?? null,
+    detailsHash,
+    canary: canary === true,
+  };
 }
 
 /** The facts of the token that the caller holds, to compare with the grant row. */
@@ -178,10 +346,11 @@ interface Holder {
  * that disagrees with `holder`, the token that the caller holds.
  *
  * It checks `input` first, as `checkedUse` does. A wrong `tool`, `effect`,
- * or `units` throws a `RangeError` with no storage call and no rule. It is
- * a fault of the caller, and no `UseAnswer` may stand for it. So a refused
- * input never counts a use for the rate. The api answers `invalid_body` and
- * the route answers 400 before they call here.
+ * `units`, `source`, `summary`, `details`, or `canary` throws a `RangeError`
+ * with no storage call and no rule. It is a fault of the caller, and no
+ * `UseAnswer` may stand for it. So a refused input never counts a use for
+ * the rate. The api answers `invalid_body` and the route answers 400 before
+ * they call here.
  *
  * It reads no client row (ruling T9-R1 of plan 14a). A delete of a client
  * row ends each grant of that client and of its trees (Task 10), so the
@@ -193,11 +362,21 @@ export async function useGrant(
   input: UseInput,
   holder?: Holder,
 ): Promise<UseAnswer> {
-  const use = checkedUse(input);
+  const use = await checkedUse(input);
   if (use === null)
     throw new RangeError(
-      "useGrant takes a tool of 1 to 128 units, an effect of read or write, and whole units from 0 to 2147483647",
+      `useGrant takes a tool of 1 to 128 units, an effect of read or write, whole units from 0 to 2147483647, a source of trusted or untrusted, a summary of 1 to ${AGENT_SUMMARY_MAX} characters, details with a canonical JSON of at most ${AGENT_DETAILS_MAX_BYTES} bytes, and canary absent or true`,
     );
+  return useChecked(config, grantId, use, holder);
+}
+
+/** `useGrant` after the check of the input: the walk of `details` runs one time (ruling C26). */
+async function useChecked(
+  config: ResolvedConfig,
+  grantId: string,
+  use: CheckedUse,
+  holder?: Holder,
+): Promise<UseAnswer> {
   const row = await config.storage.findOne("agentGrant", [
     { field: "id", op: "eq", value: grantId },
   ]);
@@ -254,12 +433,12 @@ export async function useOfCaller(
     return fail("invalid_body");
   if (typeof clientId !== "string" || typeof resource !== "string") return fail("invalid_body");
   if (!(expiresAt instanceof Date)) return fail("invalid_body");
-  const use = checkedUse(input);
+  const use = await checkedUse(input);
   if (use === null) return fail("invalid_body");
   if (expiresAt.getTime() <= config.clock.now().getTime())
     return ok(denied(config, "invalid_token"));
   const holder = { userId: user.id, clientId, resource, purpose: agent.purpose };
-  return ok(await useGrant(config, agent.grantId, use, holder));
+  return ok(await useChecked(config, agent.grantId, use, holder));
 }
 
 /**
@@ -269,16 +448,44 @@ export async function useOfCaller(
  */
 export const USE_UNITS_RE = /^(?:0|[1-9][0-9]{0,9})$/;
 
-/** The fields of a use route form: the token and the use, or null for a missing or wrong field. */
-export function useFieldsOf(form: URLSearchParams): { token: string; use: CheckedUse } | null {
+/** The one text of `canary` at the use route. */
+const CANARY_TEXT = "true";
+
+/**
+ * The fields of a use route form: the token and the use, or null for a
+ * missing or wrong field (ruling C13: the route answers 400
+ * `invalid_request`). `details` is a JSON text that `JSON.parse` reads; the
+ * hash covers the parsed value, so another key order or escape form gives
+ * the same hash. `canary` is the text `"true"` only.
+ */
+export async function useFieldsOf(
+  form: URLSearchParams,
+): Promise<{ token: string; use: CheckedUse } | null> {
   const token = form.get("token");
   if (token === null || token.length === 0) return null;
   const units = form.get("units");
   if (units !== null && !USE_UNITS_RE.test(units)) return null;
-  const use = checkedUse({
+  const canary = form.get("canary");
+  if (canary !== null && canary !== CANARY_TEXT) return null;
+  const source = form.get("source");
+  const summary = form.get("summary");
+  const text = form.get("details");
+  let details: unknown;
+  if (text !== null) {
+    try {
+      details = JSON.parse(text);
+    } catch {
+      return null;
+    }
+  }
+  const use = await checkedUse({
     tool: form.get("tool"),
     effect: form.get("effect"),
     ...(units === null ? {} : { units: Number(units) }),
+    ...(source === null ? {} : { source }),
+    ...(summary === null ? {} : { summary }),
+    ...(text === null ? {} : { details }),
+    ...(canary === null ? {} : { canary: true }),
   });
   return use === null ? null : { token, use };
 }

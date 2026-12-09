@@ -86,7 +86,7 @@ export function agentRoutes(config: ResolvedConfig): Route[] {
           );
         if (!(await limit(ctx.config, "agents-use:client", client.id, AGENT_USE_PER_CLIENT)))
           return noCache(oauthJson(oauthFail("rate_limited")));
-        const fields = useFieldsOf(form);
+        const fields = await useFieldsOf(form);
         if (!fields) return noCache(oauthJson(oauthFail("invalid_request")));
         return noCache(json(await useOfToken(ctx.config, client.id, fields.token, fields.use)));
       },

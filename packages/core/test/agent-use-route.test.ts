@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { BUDGET_TRIES } from "../src/engine/agent-budget.js";
+import { BUDGET_TRIES, RECEIPT_TRIES } from "../src/engine/agent-budget.js";
 import { AGENT_USE_PER_CLIENT, AGENT_USE_PER_IP } from "../src/engine/agent-use.js";
 import { HookRefusal } from "../src/engine/hooks.js";
 import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import { IMPERSONATION_ALLOWED } from "../src/http/impersonation-rules.js";
 import { ROUTES } from "../src/http/route-list.js";
+import { detailsHashOf } from "../src/primitives/canonical-json.js";
 import {
   answerOf,
   callsOf,
@@ -17,6 +18,7 @@ import {
   IP,
   introspectPost,
   made,
+  receiptsOf,
   resourceServer,
   useEvents,
   usePost,
@@ -208,6 +210,82 @@ describe("the use route (plan 14a Task 9)", () => {
       expect(r.body).toEqual(ALLOW);
     }
     expect((await grantOf(h, gid)).unitsLeft).toBe(9);
+  });
+
+  it("route fields (plan 14b Task 5): I posts source, summary, details, and canary, and gets the answers of the engine", async () => {
+    const { h, rs, t, gid } = await grantWorld(null);
+    const post = async (extra: Record<string, string>) => {
+      const r = await answerOf(
+        await h.auth.handle(usePost(asked(t.access_token, extra), { authorization: rs.auth })),
+      );
+      return [r.status, r.body];
+    };
+    // Another key order and another escape form of the same value give the same hash.
+    const sent = '{"b":[1,"\\u0041"],"a":1}';
+    expect(await post({ effect: "write", summary: "save a.txt", details: sent })).toEqual([
+      200,
+      ALLOW,
+    ]);
+    expect(await post({ source: "untrusted", details: '{"a":1}' })).toEqual([200, ALLOW]);
+    expect((await grantOf(h, gid)).taintedBy).toBe("search");
+    expect(await post({ effect: "write" })).toEqual([200, deny("grant_tainted")]);
+    expect(await post({ canary: "true" })).toEqual([200, deny("canary")]);
+    expect((await grantOf(h, gid)).endReason).toBe("canary");
+    const receipts = await receiptsOf(h, gid);
+    expect(receipts).toMatchObject([
+      {
+        seq: 1,
+        decision: "allow",
+        source: "trusted",
+        summary: "save a.txt",
+        detailsHash: await detailsHashOf({ a: 1, b: [1, "A"] }),
+      },
+      { seq: 2, decision: "deny", reason: "grant_tainted", units: 0, detailsHash: null },
+      { seq: 3, decision: "trip", reason: "end" },
+    ]);
+  });
+
+  it("route wrong (C13): a wrong source, summary, details, or canary answers 400 invalid_request and writes nothing", async () => {
+    const { h, rs, t, gid } = await grantWorld();
+    const bodies: Record<string, string>[] = [
+      { source: "x" },
+      { source: "" },
+      { source: "Untrusted" },
+      { summary: "" },
+      { summary: "a".repeat(201) },
+      { summary: "a\u0007" },
+      { details: "{" },
+      { details: "" },
+      { details: "NaN" },
+      { details: "{'a':1}" },
+      // The canonical text {"a":"..."} has 8 bytes around the string: 8193 bytes in all.
+      { details: JSON.stringify({ a: "x".repeat(8185) }) },
+      { canary: "1" },
+      { canary: "false" },
+      { canary: "TRUE" },
+      { canary: "" },
+    ];
+    for (const extra of bodies) {
+      const r = await answerOf(
+        await h.auth.handle(usePost(asked(t.access_token, extra), { authorization: rs.auth })),
+      );
+      expect([r.status, r.body], JSON.stringify(extra)).toEqual([
+        400,
+        { error: "invalid_request" },
+      ]);
+    }
+    const row = await grantOf(h, gid);
+    expect([row.unitsLeft, row.seq, row.taintedAt, row.endedAt]).toEqual([10, 0, null, null]);
+    expect(useEvents(await h.events())).toEqual([]);
+    // The edge passes: 8192 canonical bytes.
+    const edge = await answerOf(
+      await h.auth.handle(
+        usePost(asked(t.access_token, { details: JSON.stringify({ a: "x".repeat(8184) }) }), {
+          authorization: rs.auth,
+        }),
+      ),
+    );
+    expect(edge.body).toEqual(ALLOW);
   });
 
   it("route token: a plain token, a client token, x, and a token of a resource outside the set of I answer the same 200 deny invalid_token", async () => {
@@ -411,7 +489,7 @@ describe("the use route (plan 14a Task 9)", () => {
  * the spend at each try. The count holds the storage calls and the limiter
  * calls: on D1 each `limit` call is one query of the D1 limiter.
  */
-async function worstWorld() {
+async function worstWorld(recorded = false) {
   const h = world();
   const key = await dpopKey();
   const made = await h.auth.api.oauth?.clients.create({
@@ -427,7 +505,11 @@ async function worstWorld() {
   const c = await pairwiseDelegator(h);
   const s = await signedIn(h);
   const u = await userToken(h, c, s.cookie);
-  const t = await delegated(h, c, u.access_token, { units: 1000, per_minute: 1000 });
+  const root = await delegated(h, c, u.access_token, { units: 1000, per_minute: 1000 });
+  // Plan 14b Task 5: a recorded write uses a child grant, so the read of `actorsOf` runs too.
+  const t = recorded
+    ? await delegated(h, c, root.access_token, { units: 500, per_minute: 1000 })
+    : root;
   const gid = gidOf(t.access_token);
   const nowS = () => Math.floor(h.clock.now().getTime() / 1000);
   const ask = async () => {
@@ -447,7 +529,7 @@ async function worstWorld() {
       },
     );
     const body = {
-      ...asked(t.access_token),
+      ...asked(t.access_token, recorded ? { effect: "write" } : {}),
       client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
       client_assertion: assertion,
     };
@@ -524,6 +606,36 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     expect(r.calls.slice(0, WORST_BEFORE_SPEND.length)).toEqual(WORST_BEFORE_SPEND);
     expect(r.calls.length).toBe(46);
     expect(r.calls.length).toBeLessThanOrEqual(48);
+  });
+
+  // Plan 14b Task 5 (rulings C6 and C23): a recorded write of a child grant. Each try of the
+  // spend is one transaction: the update, then the read after a loss or the receipt insert after
+  // a win. On D1 the transaction sends the undo read, so "transaction" stands for that query.
+  it("a recorded write that wins at the last of RECEIPT_TRIES allows in at most 48 port calls", async () => {
+    const w = await worstWorld(true);
+    rivals(w, (n) => n < RECEIPT_TRIES - 1);
+    const r = await w.ask();
+    expect(r.body).toEqual(ALLOW);
+    const lost = Array.from({ length: RECEIPT_TRIES - 1 }, () => [
+      "transaction",
+      "update:agentGrant",
+      "findOne:agentGrant",
+    ]).flat();
+    expect(r.calls).toEqual([
+      ...WORST_BEFORE_SPEND,
+      // actorsOf: the rows above the child (ruling P-R11).
+      "findMany:agentGrant",
+      ...lost,
+      "transaction",
+      "update:agentGrant",
+      "create:agentReceipt",
+    ]);
+    // 11 + 1 + 3 * RECEIPT_TRIES, with RECEIPT_TRIES 11.
+    expect(r.calls.length).toBe(45);
+    expect((await receiptsOf(w.h, w.gid)).map((x) => x.seq)).toEqual([1]);
+    // At most 48, with one more for the limiter agents-deny:grant of a deny receipt: D1 adds
+    // the schema check of a cold adapter and a jwks_uri fetch (the comment of RECEIPT_TRIES).
+    expect(r.calls.length + 1).toBeLessThanOrEqual(48);
   });
 });
 

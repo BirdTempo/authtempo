@@ -133,7 +133,8 @@ describe("the use check in process (plan 14a Task 9)", () => {
     expect([await use(h, caller), await use(h, caller)]).toEqual([ALLOW, ALLOW]);
     await ended(h, gid);
     expect(await use(h, caller)).toEqual(deny("grant_ended"));
-    expect(USE_RULE_ORDER).toEqual(["live", "rate", "budget"]);
+    // Plan 14b Task 5 adds canary and taint after live (contract section 2).
+    expect(USE_RULE_ORDER).toEqual(["live", "canary", "taint", "rate", "budget"]);
   });
 
   it("rate: a third use in 60 s denies rate_limited and moves no unit; the next window allows", async () => {
@@ -250,6 +251,25 @@ describe("the use check in process (plan 14a Task 9)", () => {
       { units: Number.NaN },
       { units: "1" },
       { units: null },
+      // Plan 14b Task 5: source, summary, details, and canary.
+      { source: "x" },
+      { source: "Untrusted" },
+      { source: null },
+      { summary: "" },
+      { summary: "a".repeat(201) },
+      { summary: "a\u0007" },
+      { summary: 7 },
+      { summary: null },
+      // The canonical text {"a":"..."} has 8 bytes around the string: 8193 bytes in all.
+      { details: { a: "x".repeat(8185) } },
+      { details: Number.NaN },
+      { details: { a: Number.POSITIVE_INFINITY } },
+      { details: { a: undefined } },
+      { details: () => 1 },
+      { details: new Date(0) },
+      { canary: false },
+      { canary: "true" },
+      { canary: null },
     ];
     for (const input of wrong) {
       const r = await callsOf(h, () => use(h, caller, input));
@@ -267,6 +287,16 @@ describe("the use check in process (plan 14a Task 9)", () => {
     top.h.clock.advance(60_000);
     expect(await use(top.h, topCaller, { units: 2_147_483_645 })).toEqual(ALLOW);
     expect((await grantOf(top.h, top.gid)).unitsLeft).toBe(0);
+  });
+
+  it("details edge: details of exactly 8192 canonical bytes allow, and a summary of 200 characters", async () => {
+    const { h, t } = await grantWorld(null);
+    const caller = await callerOf(h, t.access_token);
+    const details = { a: "x".repeat(8184) };
+    expect(new TextEncoder().encode(JSON.stringify(details)).length).toBe(8192);
+    expect(await use(h, caller, { details, summary: "a".repeat(200) })).toEqual(ALLOW);
+    // A details value of JSON null is a value: it has the canonical form "null".
+    expect(await use(h, caller, { details: null, source: "trusted" })).toEqual(ALLOW);
   });
 
   it("no agent: a caller of another kind, and an oauth caller with agent null, answer invalid_body", async () => {
@@ -395,6 +425,11 @@ describe("the use check in process (plan 14a Task 9)", () => {
       { tool: "a".repeat(129) },
       { tool: "a\u0007" },
       { effect: "delete" },
+      { source: "x" },
+      { summary: "" },
+      { details: Number.NaN },
+      { details: { a: "x".repeat(8185) } },
+      { canary: false },
     ];
     for (const extra of wrong) {
       const input = { tool: "search", effect: "read", ...extra } as UseInput;
@@ -437,25 +472,46 @@ describe("the use check in process (plan 14a Task 9)", () => {
     const seen = [await route(), await route(), await route()];
     await ended(h, gid);
     seen.push(await route());
-    const api = await use(h, caller);
-    if (!api.ok) throw new Error("the api failed");
-    seen.push(api.value as unknown as Record<string, unknown>);
+    const first = await use(h, caller);
+    if (!first.ok) throw new Error("the api failed");
+    seen.push(first.value as unknown as Record<string, unknown>);
+    // Plan 14b Task 5: a write on a tainted grant, and a decoy tool, on a grant W with "report".
+    const w = await grantWorld(null, { agents: { canary: { onTrip: "report" } } });
+    const h2 = w.h;
+    const api = async (c: Caller, input: Partial<Record<keyof UseInput, unknown>> = {}) => {
+      const r = await use(h2, c, input);
+      if (!r.ok) throw new Error("the api failed");
+      return r.value as unknown as Record<string, unknown>;
+    };
+    const route2 = async (extra: Record<string, string>) =>
+      (
+        await answerOf(
+          await h2.auth.handle(
+            usePost({ ...routeUse(w.t.access_token), ...extra }, { authorization: w.rs.auth }),
+          ),
+        )
+      ).body;
+    const wCaller = await callerOf(h2, w.t.access_token);
+    seen.push(await route2({ source: "untrusted" }));
+    seen.push(await route2({ effect: "write" }));
+    seen.push(await api(wCaller, { effect: "write" }));
+    seen.push(await route2({ canary: "true" }));
+    seen.push(await api(wCaller, { canary: true }));
     expect(seen.map((a) => [Object.keys(a).sort(), a.decision, a.reason ?? null])).toEqual([
       [["decision"], "allow", null],
       [["decision", "reason"], "deny", "budget_exhausted"],
       [["decision", "reason"], "deny", "rate_limited"],
       [["decision", "reason"], "deny", "invalid_token"],
       [["decision", "reason"], "deny", "grant_ended"],
+      [["decision"], "allow", null],
+      [["decision", "reason"], "deny", "grant_tainted"],
+      [["decision", "reason"], "deny", "grant_tainted"],
+      [["decision", "reason"], "deny", "canary"],
+      [["decision", "reason"], "deny", "canary"],
     ]);
-    // Each reason of the list has its row above. Plan 14b Task 0 adds grant_tainted and canary
-    // to the list, and no rule gives them yet. Task 5 adds their rules and their rows here, and
-    // empties `later`: this exception exists only between the two tasks.
-    const later: readonly string[] = ["grant_tainted", "canary"];
-    // Task 5 adds the two rules to the order. Then this test fails until `later` is empty.
-    expect(USE_RULE_ORDER).not.toContain("canary");
-    expect(USE_RULE_ORDER).not.toContain("taint");
+    // Each reason of the list has its row above.
     expect(new Set(seen.map((a) => a.reason).filter((r) => r !== undefined))).toEqual(
-      new Set(USE_DENY_REASONS.filter((r) => !later.includes(r))),
+      new Set(USE_DENY_REASONS),
     );
   });
 });
