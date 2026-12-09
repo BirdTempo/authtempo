@@ -267,6 +267,7 @@ To check a page:
 - `reason` is `signature`, `claims`, `gap`, or `rows`. `rows` means that a receipt differs from the rows that core signed.
 - On D1 and SQLite, `gap` can also come from a number with no row. See [Numbers with no gap](#numbers-with-no-gap).
 - An empty page has no head, and `next` has no signature. So a user cannot prove that a page is the last one.
+- A delete of the newest receipts in the database leaves pages that still check `ok`. To find it, compare the last number that you read with `receipts` of the grant in the tree view. That count is the last number that core gave, so a larger count shows missing rows.
 - When the key set does not answer, `checkReceiptHead` rejects. That is no verdict.
 
 ## Canaries and decoy tools
@@ -302,6 +303,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 - A failed lookup or trip emits `agents.trip_failed`. A fault before the commit leaves no mark, so the next use trips again.
 - A fault after the commit leaves the mark and the action. It stops only its own step. The receipt, the hook, and the notice each run alone, and each fault emits its own event.
 - A real `tk_` token that comes to the token route, introspection, the use route, or userinfo pays one lookup. It never trips.
+- A canary trips only at a reader of core. A resource server that checks a JWT alone never asks core. A `Verifier` of `@authtempo/verify` checks the signature first, and asks the use check or introspection only for a token that passes. So an `access-token` canary at such a server gets 401, and nothing trips. A thief often tries a stolen token at a resource server first, so put canaries where they reach a reader of core too.
 
 ### What a trip does
 
@@ -334,6 +336,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 ### The limits of canaries
 
 - A trip takes more time than an unknown value. So the time of the answer can show a thief that a trip happened.
+- A later use of a tripped canary also costs more than an unknown value. At introspection on D1 a repeat sends 7 statements for a `tk_` value and 8 for an `access-token` value. An unknown value of the same form sends 5 and 6. Its canary read finds no row, so the read of the grant and the second read of the canary do not run. So the time can also show a thief a value that tripped before.
 - A decoy answer takes one use check longer than the answer to a name of no tool. So the time can show a decoy.
 - A listed decoy is a tell. After one call, the agent gets `tool_not_listed` for a name that `tools/list` lists, so it can see the trap.
 - With `onTrip: "end"` the grant ends at that call, so the tell comes too late. With `"read-only"` or `"report"`, the agent works on and can avoid the decoy.
@@ -346,6 +349,9 @@ A reader looks a value up as a canary only after the real check fails. Five read
 - The signal of a trip goes at most one time. The process can stop, or the answer of the commit can get lost, between the commit and the signal. Then the hook, the receipt, and the notice do not follow, and a later use of the value is a repeat.
 - In that case the grant is ended all the same, and the tree view shows the end reason `canary`.
 - `hooks.agents.tripped` runs at each trip that signals, with no cap. The trip mail has a cap for each user, `AGENT_TRIP_NOTICES` (see [Limits](/docs/reference/limits/)). Past the cap a trip sends no mail and does all the rest.
+- An attacker who controls an agent or a client of the user can use up the mail cap with cheap trips. Then the user gets no mail for a later trip in that hour.
+- So connect `hooks.agents.tripped` or the event `agents.canary_tripped` to your own alert. Neither has a cap.
+- With the default limiter the cap counts for each isolate, so a deployment of many isolates sends more mails.
 
 ## A new verify and an older core
 
