@@ -300,7 +300,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 - A `tk_` canary trips at each of the five. An `access-token` canary trips at each of them but `api.tokens.current`.
 - Each reader answers a canary as an unknown value of its own form. It does so also when the lookup or the trip fails.
 - A failed lookup or trip emits `agents.trip_failed`. A fault before the commit leaves no mark, so the next use trips again.
-- A fault after the commit leaves the mark and the action. Then the receipt, the hook, or the notice can be missing.
+- A fault after the commit leaves the mark and the action. It stops only its own step. The receipt, the hook, and the notice each run alone, and each fault emits its own event.
 - A real `tk_` token that comes to the token route, introspection, the use route, or userinfo pays one lookup. It never trips.
 
 ### What a trip does

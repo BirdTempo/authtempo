@@ -820,6 +820,8 @@ export const EVENTS = {
   }),
   // Plan 14b ruling C35: the canary lookup of a reader, or its trip, threw. The reader still gives
   // its unknown answer. `rowId` is the canary, once its row was read; `errorName` names the throw.
+  // Ruling C42: a trip also emits it for a fault after its commit (the second run, the limiter, or
+  // the user read). The trip then goes on. A tool trip has no canary, so no `rowId`.
   "agents.trip_failed": fault("error", "authtempo: a canary lookup failed", {
     rowId: OPTIONAL_ID,
     errorName: ERROR_NAME,

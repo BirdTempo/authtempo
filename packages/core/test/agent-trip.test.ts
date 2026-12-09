@@ -680,6 +680,141 @@ describe("a trip keeps its action (ruling C27)", () => {
 /** The numbers 1 to `n`. */
 const upTo = (n: number) => Array.from({ length: n }, (_, i) => i + 1);
 
+/** The fault of a store double. Its name goes to the fault event as `errorName`. */
+class StoreFaultError extends Error {
+  constructor() {
+    super("store fault");
+    this.name = "StoreFaultError";
+  }
+}
+
+/**
+ * Ruling C42: a store double that throws `StoreFaultError` at the `n`th call `call` (as
+ * `<method>:<model>`), also inside a transaction (with `layered`). Each other call passes.
+ * `fired` counts the throws.
+ */
+function faultAt(call: `${"update" | "findOne"}:${ModelName}`, n: number) {
+  const state = { seen: 0, fired: 0 };
+  const hit = (method: string, model: string) => {
+    if (`${method}:${model}` !== call || ++state.seen !== n) return false;
+    state.fired++;
+    return true;
+  };
+  const around: Around = (s) => ({
+    async update<M extends ModelName>(
+      model: M,
+      where: Where<M>[],
+      data: Partial<Omit<Models[M], "id">>,
+    ): Promise<number> {
+      if (hit("update", model)) throw new StoreFaultError();
+      return s.update(model, where, data);
+    },
+    async findOne<M extends ModelName>(model: M, where: Where<M>[]): Promise<Models[M] | null> {
+      if (hit("findOne", model)) throw new StoreFaultError();
+      return s.findOne(model, where);
+    },
+  });
+  return { around, fired: () => state.fired };
+}
+
+// Ruling C42 (Task 14, defect D1): after the commit of a trip, a throw of one step does not stop
+// the steps after it, and `tripGrant` answers as for a trip with no fault. A fault before the
+// commit or inside the transaction still rejects, and leaves the canary to trip again.
+describe("each step of a trip after its commit stands alone (ruling C42)", () => {
+  it("a throw at the second run of the end: the grant is ended, K is marked, and the receipt, the event, the hook, and the mail each run once", async () => {
+    // Call 1 of `update:agentGrant` is the end in the transaction; call 2 is the second run.
+    const fault = faultAt("update:agentGrant", 2);
+    const w = tripWorld({ around: fault.around });
+    const { g, c, k } = await scene(w);
+    const trip = viaCaller(k);
+    await expect(tripGrant(w.config, g, trip)).resolves.toEqual({ signal: true, action: "end" });
+    expect(fault.fired()).toBe(1);
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject(endedBy(w.clock.now()));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    expect((await receiptsOf(w, g.id)).map((r) => [r.seq, r.decision])).toEqual([[1, "trip"]]);
+    expect(await w.events("agents.end")).toMatchObject([{ reason: "canary", count: 2 }]);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(1);
+    expect(w.hooks).toEqual([hookOf(g, trip, "end", w.clock.now())]);
+    expect(w.mail).toHaveLength(1);
+    expect(await w.events("agents.trip_failed")).toMatchObject([
+      { rowId: k.id, errorName: "StoreFaultError" },
+    ]);
+    expect(await w.events("agents.receipt_failed")).toEqual([]);
+  });
+
+  it("a throw at the user read of the notice: the trip signals with the receipt and the hook, and sends no mail", async () => {
+    const fault = faultAt("findOne:user", 1);
+    const w = tripWorld({ around: fault.around });
+    const { g, c, k } = await scene(w);
+    await expect(tripGrant(w.config, g, viaCaller(k))).resolves.toEqual({
+      signal: true,
+      action: "end",
+    });
+    expect(fault.fired()).toBe(1);
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject(endedBy(w.clock.now()));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    expect((await receiptsOf(w, g.id)).map((r) => r.decision)).toEqual(["trip"]);
+    expect(await w.events("agents.canary_tripped")).toHaveLength(1);
+    expect(w.hooks).toHaveLength(1);
+    expect(w.mail).toEqual([]);
+    expect(await w.events("agents.trip_failed")).toMatchObject([
+      { rowId: k.id, errorName: "StoreFaultError" },
+    ]);
+  });
+
+  it("a throw of the limiter in a tool trip that changed no row: past the cap (the event only), and one agents.trip_failed with no rowId", async () => {
+    const w = tripWorld({
+      agents: { canary: { onTrip: "report" } },
+      extra: {
+        limiter: {
+          allow: async () => {
+            throw new StoreFaultError();
+          },
+        },
+      },
+    });
+    const { g } = await scene(w);
+    const before = await rowsOf(w);
+    await expect(tripGrant(w.config, g, viaTool(await exportUse()))).resolves.toEqual({
+      signal: false,
+      action: "report",
+    });
+    expect(await rowsOf(w)).toEqual(before);
+    expect(await w.events("agents.canary_tripped")).toMatchObject([
+      { via: "tool", reader: "use", action: "report" },
+    ]);
+    expect(w.hooks).toEqual([]);
+    expect(w.mail).toEqual([]);
+    const failed = await w.events("agents.trip_failed");
+    expect(failed).toMatchObject([{ errorName: "StoreFaultError" }]);
+    expect(Object.keys(failed[0] ?? {})).not.toContain("rowId");
+  });
+
+  it("a throw inside the transaction (the end or the mark): tripGrant rejects, with no end, no mark, and no signal; the next trip signals", async () => {
+    for (const call of ["update:agentGrant", "update:agentCanary"] as const) {
+      const fault = faultAt(call, 1);
+      const w = tripWorld({ around: fault.around });
+      const { g, c, k } = await scene(w);
+      await expect(tripGrant(w.config, g, viaCaller(k))).rejects.toThrow(StoreFaultError);
+      expect({ call, fired: fault.fired() }).toEqual({ call, fired: 1 });
+      expect(await grantRow(w, g.id)).toEqual(g);
+      expect(await grantRow(w, c.id)).toEqual(c);
+      expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: null });
+      expect(await receiptsOf(w, g.id)).toEqual([]);
+      expect(await w.events("agents.end")).toEqual([]);
+      expect(await w.events("agents.canary_tripped")).toEqual([]);
+      expect(await w.events("agents.trip_failed")).toEqual([]);
+      expect(w.hooks).toEqual([]);
+      expect(w.mail).toEqual([]);
+      // The canary has no mark, so the next use trips again.
+      expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: true, action: "end" });
+      expect(w.hooks).toHaveLength(1);
+    }
+  });
+});
+
 // Ruling C28 (review of Task 4, I2): a tool trip whose action changed a grant row signals. A
 // tool trip whose action changed no row passes the limiter agents-deny:grant first: inside the
 // cap the receipt and the hook, with no mail; past the cap the event only.

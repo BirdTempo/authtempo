@@ -763,6 +763,25 @@ const FAULTS = [
   { at: "the hook", call: "hook", n: 1, before: false },
 ] as const;
 
+/**
+ * Ruling C42: the fault event of each fault after the commit of a trip. The step that failed
+ * writes it, and the steps after it still run.
+ */
+const AFTER_COMMIT: Partial<Record<(typeof FAULTS)[number]["at"], string>> = {
+  "the receipt insert": "agents.receipt_failed",
+  "the second run of the end": "agents.trip_failed",
+  "the user read of the notice": "agents.trip_failed",
+  "the mail port": "notice.mail_failed",
+  "the hook": "hook.after_failed",
+};
+
+/** The count of the fault event of `f` after the first `from` events: one for a fault after the commit. */
+async function afterCommitEvents(h: World, f: (typeof FAULTS)[number], from: number) {
+  const name = AFTER_COMMIT[f.at];
+  if (name === undefined) throw new Error(`no fault event for ${f.at}`);
+  return (await eventsOf(h, name, from)).length;
+}
+
 /** Arms the fault `f` on the world `w` for the next call; answers a count of its fires. */
 function arm(w: A2, f: (typeof FAULTS)[number]): { fired: () => number; off: () => void } {
   let fired = 0;
@@ -800,10 +819,17 @@ describe("a fault in the canary lookup or the trip at each reader (plan 14b Task
         const unknown = shape === "api-token" ? unknownTk() : unknownJwt(value);
         expect(await h.auth.caller(request(unknown))).toBeNull();
         const hooks = w.hooks.length;
+        const from = (await h.events()).length;
         const fault = arm(w, f);
         await expect(h.auth.caller(request(value))).resolves.toBeNull();
         expect({ at: f.at, shape, fired: fault.fired() }).toEqual({ at: f.at, shape, fired: 1 });
         fault.off();
+        if (!f.before)
+          expect({ at: f.at, shape, events: await afterCommitEvents(h, f, from) }).toEqual({
+            at: f.at,
+            shape,
+            events: 1,
+          });
         if (f.before) {
           expect(await h.auth.caller(request(value))).toBeNull();
           expect({ at: f.at, shape, trips: w.hooks.length - hooks }).toEqual({
@@ -821,6 +847,7 @@ describe("a fault in the canary lookup or the trip at each reader (plan 14b Task
           await h.auth.handle(request(shape === "api-token" ? unknownTk() : unknownJwt(value))),
         );
         const hooks = w.hooks.length;
+        const from = (await h.events()).length;
         const fault = arm(w, f);
         const answer = await bytesOf(await h.auth.handle(request(value)));
         expect({ at: f.at, reader, answer, fired: fault.fired() }).toEqual({
@@ -830,6 +857,12 @@ describe("a fault in the canary lookup or the trip at each reader (plan 14b Task
           fired: 1,
         });
         fault.off();
+        if (!f.before)
+          expect({ at: f.at, reader, events: await afterCommitEvents(h, f, from) }).toEqual({
+            at: f.at,
+            reader,
+            events: 1,
+          });
         if (f.before) {
           expect(await bytesOf(await h.auth.handle(request(value)))).toEqual(none);
           expect({ at: f.at, reader, trips: w.hooks.length - hooks }).toEqual({
@@ -849,10 +882,19 @@ describe("a fault in the canary lookup or the trip at each reader (plan 14b Task
     const value = await mint(h, gid, "api-token");
     const second = FAULTS.find((f) => f.at === "the second run of the end");
     if (!second) throw new Error("no fault row");
+    const from = (await h.events()).length;
     const fault = arm(w, second);
     expect(await h.auth.caller(atApp(value))).toBeNull();
     expect(fault.fired()).toBe(1);
     fault.off();
+    // Ruling C42: one fault event of the second run, with the canary as `rowId`.
+    const canary = await h.storage.findOne("agentCanary", [
+      { field: "grantId", op: "eq", value: gid },
+    ]);
+    if (canary === null) throw new Error("no canary row");
+    expect(await eventsOf(h, "agents.trip_failed", from)).toMatchObject([
+      { rowId: canary.id, errorName: "Error" },
+    ]);
     expect(await grantOf(h, gid)).toMatchObject({ endReason: "canary" });
     expect(await h.auth.caller(atApp(value))).toBeNull();
     expect({

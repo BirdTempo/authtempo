@@ -9,7 +9,12 @@ import {
 } from "../schema.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { endGrants, taintGrants } from "./agent-grants.js";
-import { AGENT_DENY_RECEIPTS, appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
+import {
+  AGENT_DENY_RECEIPTS,
+  appendOrReport,
+  type ReceiptDraft,
+  receiptFailed,
+} from "./agent-receipts.js";
 import { runAfter } from "./hooks.js";
 import { sendNotice } from "./notices.js";
 
@@ -115,7 +120,13 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  *    rows, also for a trip that does not signal. For a signal: the receipt
  *    (`appendOrReport`, with `agents.receipts` on), the event
  *    `agents.canary_tripped`, the hook `agents.tripped`, and the notice.
- *    Else the event only.
+ *    Else the event only. Each of these steps runs alone (ruling C42): a
+ *    throw of one step writes its fault event, and the steps after it still
+ *    run. A fault of the second run, of the limiter, or of the user read
+ *    emits `agents.trip_failed`. A limiter fault counts as past the cap.
+ *    The call then answers as with no fault, and it never rejects after the
+ *    commit. A throw before the commit or in the transaction rejects, and
+ *    the canary has no mark, so the next use trips again.
  *
  * A tool trip has no mark (ruling C28). One whose action changed a grant
  * row (in either run) signals with the notice. One whose action changed no
@@ -172,55 +183,120 @@ export async function tripGrant(
     );
     return { first: changed, marked: n === 1 };
   });
-  emitChanged(config, action, first);
-  // Ruling R18: on Postgres one update does not see a child that commits while it runs.
-  const second = action === "report" ? 0 : await act(config.storage);
-  emitChanged(config, action, second);
+  // Ruling C42: from here on the action and the mark are committed. Each step runs alone, so a
+  // throw of one step does not stop the steps after it, and nothing here makes the call reject.
+  // A store fault here once lost the hook, the receipt, and the notice for good: the mark was
+  // set, so each later use of the value was a repeat that only emits the event.
+  const tripFailed = (e: unknown) =>
+    config.observe.emit({
+      name: "agents.trip_failed",
+      ...(canaryId === null ? {} : { rowId: canaryId }),
+      errorName: e,
+    });
+  await alone(() => emitChanged(config, action, first), tripFailed);
+  // Ruling R18: on Postgres one update does not see a child that commits while it runs. A child
+  // that a fault here leaves live stays so until the next end of the tree; the event says so.
+  const second =
+    action === "report" ? 0 : ((await alone(() => act(config.storage), tripFailed)) ?? 0);
+  await alone(() => emitChanged(config, action, second), tripFailed);
   const changed = first + second > 0;
   // Ruling C28: a tool trip whose action changed no grant row has no mark that bounds it, so it
-  // passes the limiter of the receipts of one grant first. Past the cap: the event only.
+  // passes the limiter of the receipts of one grant first. Past the cap: the event only. A fault
+  // of the limiter counts as past the cap, so that a store fault cannot unbound the signals.
   const capped =
     trip.via === "tool" &&
     !changed &&
-    !(await limit(config, "agents-deny:grant", row.id, AGENT_DENY_RECEIPTS));
+    !(
+      (await alone(
+        () => limit(config, "agents-deny:grant", row.id, AGENT_DENY_RECEIPTS),
+        tripFailed,
+      )) ?? false
+    );
   if (!marked || capped) {
-    emitTripped(config, trip, action);
+    await alone(() => emitTripped(config, trip, action), tripFailed);
     return { signal: false, action };
   }
   // Ruling C27: a receipt that cannot be written leaves the trip as it is, and writes the line
   // `agents.receipt_failed`. A storage limit never decides whether a trip ends a grant.
-  if (agents.receipts !== null)
-    await appendOrReport(config, row, tripReceipt(trip, action), { tries: TRIP_RECEIPT_TRIES });
-  emitTripped(config, trip, action);
-  await runAfter(
-    config.observe,
-    "agents.tripped",
-    config.hooks.agents.tripped,
-    {
-      grantId: row.id,
-      rootId: row.rootId,
-      userId: row.userId,
-      clientId: row.clientId,
-      via: trip.via,
-      reader: trip.reader,
-      action,
-      at: now,
-    },
-    row.id,
+  if (agents.receipts !== null) {
+    const draft = tripReceipt(trip, action);
+    await alone(
+      () => appendOrReport(config, row, draft, { tries: TRIP_RECEIPT_TRIES }),
+      (e) => receiptFailed(config, row.id, e),
+    );
+  }
+  await alone(() => emitTripped(config, trip, action), tripFailed);
+  await alone(
+    () =>
+      runAfter(
+        config.observe,
+        "agents.tripped",
+        config.hooks.agents.tripped,
+        {
+          grantId: row.id,
+          rootId: row.rootId,
+          userId: row.userId,
+          clientId: row.clientId,
+          via: trip.via,
+          reader: trip.reader,
+          action,
+          at: now,
+        },
+        row.id,
+      ),
+    (e) =>
+      config.observe.emit({
+        name: "hook.after_failed",
+        hook: "agents.tripped",
+        rowId: row.id,
+        errorName: e,
+      }),
   );
-  if (trip.via === "credential" || changed) await noticeOf(config, row.userId);
+  if (trip.via === "credential" || changed) await noticeOf(config, row.userId, tripFailed);
   return { signal: true, action };
 }
 
-/** The notice `agent_tripped`, after one read of the user. No user row, no mail (ruling C24). */
-async function noticeOf(config: ResolvedConfig, userId: string): Promise<void> {
+/**
+ * Runs one step after the commit of a trip (ruling C42), and answers its value. A throw of `step`
+ * goes to `fault`, the fault event of that step, and the answer is `undefined`. A throw of
+ * `fault` itself has no other place to go, so it stops here: no step after the commit can make
+ * the trip reject.
+ */
+async function alone<T>(
+  step: () => T | Promise<T>,
+  fault: (e: unknown) => void,
+): Promise<T | undefined> {
+  try {
+    return await step();
+  } catch (e) {
+    try {
+      fault(e);
+    } catch {
+      // The fault event did not go out. The trip stands, and the steps after it still run.
+    }
+    return undefined;
+  }
+}
+
+/**
+ * The notice `agent_tripped`, after one read of the user. No user row, no mail (ruling C24). A
+ * throw of the read goes to `readFailed` (ruling C42); `sendNotice` emits `notice.mail_failed`.
+ */
+async function noticeOf(
+  config: ResolvedConfig,
+  userId: string,
+  readFailed: (e: unknown) => void,
+): Promise<void> {
   if (config.account.notices === null) return;
-  const user = await config.storage.findOne("user", [{ field: "id", op: "eq", value: userId }]);
-  if (user === null) return;
-  await sendNotice(config, {
-    event: "agent_tripped",
-    email: user.email,
-    ip: null,
-    userAgent: null,
-  });
+  const user = await alone(
+    () => config.storage.findOne("user", [{ field: "id", op: "eq", value: userId }]),
+    readFailed,
+  );
+  if (!user) return;
+  await alone(
+    () =>
+      sendNotice(config, { event: "agent_tripped", email: user.email, ip: null, userAgent: null }),
+    (e) =>
+      config.observe.emit({ name: "notice.mail_failed", event: "agent_tripped", errorName: e }),
+  );
 }
