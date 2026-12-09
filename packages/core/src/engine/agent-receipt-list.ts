@@ -73,10 +73,10 @@ function jsonOf(row: AgentReceiptRow): AgentReceiptJson {
  * it after the sweep deletes the grant. A grant of another user, an unknown
  * grant, and a grant with no receipt after `after` give the same answer: no
  * row, `next` null, and `head` null. So the answer tells no caller that a
- * grant of another user exists.
+ * grant of another user exists. The code compares `userId` (ruling C34).
  *
  * The storage calls: one `findMany` of `agentReceipt` (`grantId` eq,
- * `userId` eq, `seq` gt `after`, `seq` asc, `AGENT_RECEIPT_PAGE_MAX` + 1
+ * `seq` gt `after`, `seq` asc, `AGENT_RECEIPT_PAGE_MAX` + 1
  * rows), served by the unique key `[grantId, seq]`. The one more row sets
  * `next`. A page with rows then pays the key reads of `signToken`. A page
  * with no row signs nothing (ruling C17): core makes no signed statement
@@ -102,15 +102,24 @@ export async function listReceipts(
   if (after !== undefined && (typeof after !== "string" || !USE_UNITS_RE.test(after)))
     return fail("invalid_body");
   const from = Math.min(Number(after ?? "0"), SEQ_MAX);
-  const rows = await config.storage.findMany(
+  // No `userId` term in the `where` (ruling C34). Each receipt of one grant holds
+  // one `userId`, and the unique key `[grantId, seq]` serves this read. No index
+  // holds `userId`: with the term, a read of the grant of another user scanned each
+  // row of that grant, and the time grew with its size. Now the read of such a grant
+  // stops at the limit. The code compares `userId` below.
+  const found = await config.storage.findMany(
     "agentReceipt",
     [
       { field: "grantId", op: "eq", value: grantId },
-      { field: "userId", op: "eq", value: userId },
       { field: "seq", op: "gt", value: from },
     ],
     { sort: { field: "seq", dir: "asc", notNull: true }, limit: AGENT_RECEIPT_PAGE_MAX + 1 },
   );
+  // A grant of another user, or an unknown grant: the empty page, with no key read.
+  if (found[0]?.userId !== userId) return ok({ receipts: [], next: null, head: null });
+  // Per-row guard: no row of another `userId` is ever in an answer. Only a storage
+  // fault makes such a row, because each receipt of a grant holds the `userId` of it.
+  const rows = found.filter((r) => r.userId === userId);
   const receipts = rows.slice(0, AGENT_RECEIPT_PAGE_MAX).map(jsonOf);
   const first = receipts[0];
   const last = receipts.at(-1);

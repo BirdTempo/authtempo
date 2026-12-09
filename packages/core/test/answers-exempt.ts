@@ -67,6 +67,8 @@ const NOT_FOUND_ANSWERED: readonly RouteKey[] = [
   "POST /magic-link/verify",
   "GET /oauth/device",
   "GET /oauth/grants",
+  // The route with agents: false (the "off" test of agent-receipt-route.test.ts).
+  "GET /oauth/grants/receipts",
   "GET /openapi.json",
   "GET /operator/audit",
   "GET /operator/info",

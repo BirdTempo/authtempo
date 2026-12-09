@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { listReceipts } from "../src/engine/agent-receipt-list.js";
+import { insertReceipt } from "../src/engine/agent-receipts.js";
 import { issuerOf, publicKeySet, verifyLocal } from "../src/engine/jwt.js";
 import { sweepAgentGrants } from "../src/engine/sweep.js";
 import { RECEIPT_HEAD_TYP, receiptRowsHash } from "../src/primitives/canonical-json.js";
@@ -8,7 +9,7 @@ import type { ModelName } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import type { FindManyOptions, Where } from "../src/storage/port.js";
 import { pageWorld } from "./agent-receipt-page-world.js";
-import { grantRow, layered, logged, receiptsOf } from "./agent-receipts-world.js";
+import { ALLOW_WRITE, grantRow, layered, logged, receiptsOf } from "./agent-receipts-world.js";
 import { makeAuth } from "./helpers.js";
 
 // Plan 14b Task 8: the receipt read by pages with a signed head (rulings C4, C17, P-R13).
@@ -56,6 +57,14 @@ describe("listReceipts (plan 14b Task 8)", () => {
     const w = await pageWorld();
     const p = await page(w, { userId: w.u.user.id, grantId: w.g.id, after: "100" });
     expect(p.receipts.map((r) => r.seq)).toEqual(Array.from({ length: 50 }, (_, i) => 101 + i));
+    expect(p.next).toBeNull();
+    expect(p.head).not.toBeNull();
+  });
+
+  it("exactly one page: after=50 answers 100 rows, seq 51 to 150, and next null", async () => {
+    const w = await pageWorld();
+    const p = await page(w, { userId: w.u.user.id, grantId: w.g.id, after: "50" });
+    expect(p.receipts.map((r) => r.seq)).toEqual(Array.from({ length: 100 }, (_, i) => 51 + i));
     expect(p.next).toBeNull();
     expect(p.head).not.toBeNull();
   });
@@ -140,6 +149,65 @@ describe("listReceipts (plan 14b Task 8)", () => {
       next: null,
       head: null,
     });
+  });
+
+  it("cross tenant cost (C34): a grant of another user with 150 receipts reads at most 101 rows", async () => {
+    const w = await pageWorld();
+    const terms: string[] = [];
+    const counts: number[] = [];
+    const storage = layered(w.h.storage, (s) => ({
+      async findMany<M extends ModelName>(
+        model: M,
+        where: Where<M>[],
+        options?: FindManyOptions<M>,
+      ) {
+        const rows = await s.findMany(model, where, options);
+        if (model === "agentReceipt") {
+          terms.push(...where.map((t) => t.field));
+          counts.push(rows.length);
+        }
+        return rows;
+      },
+    }));
+    const { config } = makeAuth({ storage, clock: w.h.clock });
+    const r = await listReceipts(config, { userId: w.v.user.id, grantId: w.g.id });
+    expect(r).toEqual({ ok: true, value: { receipts: [], next: null, head: null } });
+    // No `userId` term: no index holds it, so a term would scan each row of the grant.
+    expect(terms.sort()).toEqual(["grantId", "seq"]);
+    expect(counts).toHaveLength(1);
+    expect(counts[0]).toBeLessThanOrEqual(101);
+  });
+
+  it("row guard (C34): a row of another userId in the grant never answers", async () => {
+    const w = await pageWorld();
+    // Each receipt of a grant holds one userId, so no write of the product makes this state.
+    // Only a storage fault does. The test writes it by hand: V's row 151 under grant G.
+    const gRow = await grantRow({ mem: w.h.storage }, w.g.id);
+    if (gRow === null) throw new Error("the grant row is gone");
+    const now = w.h.clock.now();
+    await insertReceipt(
+      w.h.storage,
+      { ...gRow, userId: w.v.user.id },
+      151,
+      ["x"],
+      ALLOW_WRITE,
+      now,
+    );
+    const u = w.u.user.id;
+    // The first row of the page has another userId: the empty page, with no head.
+    expect(await page(w, { userId: u, grantId: w.g.id, after: "150" })).toEqual({
+      receipts: [],
+      next: null,
+      head: null,
+    });
+    // A row of another userId inside the page is left out, and the head covers the rest.
+    const p = await page(w, { userId: u, grantId: w.g.id, after: "148" });
+    expect(p.receipts.map((r) => r.seq)).toEqual([149, 150]);
+    expect(p.next).toBeNull();
+    expect(decodeJws(p.head ?? "")?.payload.rows).toBe(await receiptRowsHash(p.receipts));
+    // V reads the same grant: the first row after 148 is a row of U, so V gets the empty page.
+    const v = await page(w, { userId: w.v.user.id, grantId: w.g.id, after: "148" });
+    expect(v.receipts).toEqual([]);
   });
 
   it("outlives grant: the sweep of old grants deletes G's row, and the 150 rows still come (C4)", async () => {
