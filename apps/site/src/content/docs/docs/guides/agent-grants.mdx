@@ -61,7 +61,7 @@ The sample makes the auth app, the agent host, the delegation, the guarded MCP r
 
 The first test runs the whole path against core. It makes a root with 10 units and a child with 2 units. The child spends 1 unit, and a tool of 2 units then gets `budget_exhausted`. After the revoke of the child, its token gets 401.
 
-The second test writes a mail, reads the inbox, and then gets `grant_tainted` for the next mail. After the clear, the write goes through. The page of 3 receipts passes `checkReceiptHead`, and a changed row fails it.
+The second test writes a mail, reads the inbox, and then gets `grant_tainted` for the next mail. After the clear, the write goes through. `checkPage` passes the page of 3 receipts. It fails the page with its head removed, with a changed row, and as the first page. It fails a true page of another grant too.
 
 The third test calls the decoy tool with the token of the child. The answer is 403 `tool_not_listed`, and the child ends. Then a canary of the root goes to `auth.caller`. The answer is null, and the root ends. Each trip writes one receipt and sends the person one notice.
 
@@ -112,7 +112,7 @@ A resource asks core about each tool call of an agent token. The answer is `{ de
 - Over HTTP, post `token`, `tool`, `effect`, and the optional fields to [`POST /oauth/agents/use`](/docs/reference/routes/#post-oauth-agents-use). There `details` is JSON text, and `canary` is the text `true`.
 - The HTTP caller is a confidential client with `introspect: true`, as for introspection. It sees the tokens of the resources that introspection shows it.
 - `effect` is `read` or `write`. `units` is a whole number from 0 to 2147483647, 1 by default.
-- `source` is `trusted` or `untrusted`, and `trusted` by default. `summary` is 1 to `AGENT_SUMMARY_MAX` (200) UTF-16 code units with no control character.
+- `source` is `trusted` or `untrusted`, and `trusted` by default. `summary` is 1 to `AGENT_SUMMARY_MAX` (200) UTF-16 code units with no control or format character.
 - `details` is the arguments of the call. Its canonical JSON must have at most `AGENT_DETAILS_MAX_BYTES` (8192) bytes. `canary` is absent or `true`.
 - A wrong field fails with `invalid_body` in process. The route answers 400 `invalid_request`. Neither reads the grant or counts a use for `per_minute`.
 - The rules run in the order `live`, `canary`, `taint`, `rate`, `budget`. The first deny decides, so a deny of the rate spends no unit and sets no taint.
@@ -237,6 +237,7 @@ While `agents.receipts` is on, core writes receipts of the tool calls that it de
 The update that takes a number and the insert of its receipt are one transaction. So each number has its receipt, with these limits:
 
 - The sweep deletes the oldest receipts after `retainDays`. Then the first page of a grant starts after the number 1.
+- A head that you checked before stays valid for the rows that it covered.
 - A trip can stand with no receipt. The end or the taint of a trip commits first, and a failed receipt does not undo it.
 - One use has one query budget for its tries, `USE_TRY_QUERIES`. So a deny after a long contention can have no receipt.
 - A recorded use whose spend lost each try answers deny `rate_limited` and writes no receipt.
@@ -253,14 +254,20 @@ The update that takes a number and the insert of its receipt are one transaction
 To check a page:
 
 1. Make a verifier with `createVerifier` of `@authtempo/verify`. A verifier of your MCP resource does it.
-2. Call `verifier.checkReceiptHead({ head, receipts })` with the page as the read answered it.
-3. Read the answer: `{ ok: true, grantId, first, last }`, or `{ ok: false, reason }`.
-4. Compare `grantId`, `first`, and `last` with the grant and the page that you asked for.
+2. Treat a page with rows and `head` null as a failure. Only an empty page has no head.
+3. Call `verifier.checkReceiptHead({ head, receipts })`. Treat `{ ok: false, reason }` as a failure with that reason.
+4. Compare `grantId` of the answer with the grant that you asked for.
+5. Compare `first` of the answer with your cursor `after` plus 1, or with 1 for a read with no cursor.
 
+`checkPage` of the sample does steps 2 to 5. Each failure means: do not trust the page.
+
+- Core never sends rows with no head. A party that changes the rows can also remove the head, so do step 2.
+- The head proves the rows of its page, not the page that you asked for. So a true page of another grant or place passes step 3.
+- After the sweep removed the oldest receipts, a read with no cursor starts after 1, and step 5 fails it. Keep the last number that you checked, and read on from it.
 - `reason` is `signature`, `claims`, `gap`, or `rows`. `rows` means that a receipt differs from the rows that core signed.
-- The head proves the rows of its page. It does not prove which page you asked for, so do step 4.
+- On D1 and SQLite, `gap` can also come from a number with no row. See [Numbers with no gap](#numbers-with-no-gap).
 - An empty page has no head, and `next` has no signature. So a user cannot prove that a page is the last one.
-- A key set that does not answer rejects the promise. That is no verdict.
+- When the key set does not answer, `checkReceiptHead` rejects. That is no verdict.
 
 ## Canaries and decoy tools
 
@@ -292,7 +299,8 @@ A reader looks a value up as a canary only after the real check fails. Five read
 
 - A `tk_` canary trips at each of the five. An `access-token` canary trips at each of them but `api.tokens.current`.
 - Each reader answers a canary as an unknown value of its own form. It does so also when the lookup or the trip fails.
-- A failed lookup or trip emits `agents.trip_failed`. The canary then has no mark, so its next use trips again.
+- A failed lookup or trip emits `agents.trip_failed`. A fault before the commit leaves no mark, so the next use trips again.
+- A fault after the commit leaves the mark and the action. Then the receipt, the hook, or the notice can be missing.
 - A real `tk_` token that comes to the token route, introspection, the use route, or userinfo pays one lookup. It never trips.
 
 ### What a trip does
@@ -306,6 +314,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 | `"report"` | It changes no grant. |
 
 - The action commits first. Then the trip writes a receipt with the `decision` `trip`, emits `agents.canary_tripped`, and runs `hooks.agents.tripped`.
+- The receipt needs `agents.receipts`. A trip can stand with no receipt: a failed receipt never undoes the action.
 - Then the person gets the notice `agent_tripped`, unless `account.notices` is false. A decoy call sends it only when its action changed a grant.
 - A trip of a canary value marks the canary. A later use of the value emits `agents.canary_tripped` only. It writes nothing and sends no mail.
 - A decoy call has no mark, so each call trips again. A decoy call whose action changed no grant passes `agents-deny:grant` first.
@@ -320,11 +329,14 @@ A reader looks a value up as a canary only after the real check fails. Five read
 - The guard asks the use check with `canary: true`, and core trips the grant. The guard then answers 403 `tool_not_listed`, as for a name of no tool.
 - The guard gives that 403 for each answer of core, also for an allow and a failed call. It never runs the decoy.
 - With `agents.canary: false`, a decoy call gets the same 403, and no trip runs.
+- Put the decoy in the same `tools/list` answer as the real tools of the server. Give it the style of name and description of those tools.
 
 ### The limits of canaries
 
 - A trip takes more time than an unknown value. So the time of the answer can show a thief that a trip happened.
 - A decoy answer takes one use check longer than the answer to a name of no tool. So the time can show a decoy.
+- A listed decoy is a tell. After one call, the agent gets `tool_not_listed` for a name that `tools/list` lists, so it can see the trap.
+- With `onTrip: "end"` the grant ends at that call, so the tell comes too late. With `"read-only"` or `"report"`, the agent works on and can avoid the decoy.
 - An `access-token` canary verifies under no key of the public key set. A thief who checks the signature first can tell that it is no real token.
 - The `exp` of an `access-token` canary is the expiry of the grant. A real access token lives at most `agents.accessTtlMinutes`, so its `exp` is usually earlier.
 - A canary lives as long as its grant row: to the expiry of the grant, and `AGENT_GRANT_KEEP_DAYS` (30) days after it.
@@ -400,10 +412,10 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - With `agents` off, the sweep removes no old grant row.
 - The sweep deletes the grant rows of a deleted user, with their refresh rows and canaries, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 7 free calls does not run the step, and that sweep does not count as a run.
 - `goneUserGrantsLeft` is true while a round of the cursor over the grant rows is open. It is also true when the step did not run or a storage error stopped it. It is false at the run that ends a round. Each user who was gone when that round began has no grant row left. A storage fault writes `sweep.gone_user_grants_stopped`.
-- A second step deletes the receipts and the canaries of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. One sweep deletes at most 1000 receipts, so a user with more receipts loses one page in each sweep. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
+- A second step deletes the receipts and the canaries of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. One sweep deletes at most `GONE_RECEIPT_PAGE` receipts, so a user with more receipts loses one page in each sweep. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
 - To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` and `goneUserReceiptsLeft` are each false two times.
 - A canary of a deleted user with no grant row and no receipt stays. Such a canary never trips, and no route reads it.
-- The sweep deletes a receipt `agents.receipts.retainDays` after it was written (`agentReceipts`), at most 1000 in one sweep. With `agents.receipts` false it keeps the default of 90 days. `agentReceiptsLeft` is true when old receipts can still wait.
+- The sweep deletes a receipt `agents.receipts.retainDays` after it was written (`agentReceipts`), at most `AGENT_RECEIPT_SWEEP_MAX` in one sweep. With `agents.receipts` false it keeps the default of 90 days. `agentReceiptsLeft` is true when old receipts can still wait.
 
 [Delete expired rows](/docs/guides/sweep/) lists each step of the sweep.
 
@@ -418,6 +430,7 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - The tries of a spend or a receipt that writes a receipt, `RECEIPT_TRIES`, and the query budget of the tries of one use, `USE_TRY_QUERIES`.
 - The receipts of the denies and the decoy calls of one grant in one window, in the row of `agents-deny:grant` (`AGENT_DENY_RECEIPTS`).
 - The canaries of one grant, `AGENT_CANARIES_MAX`, and the receipts of one page of the receipt read, `AGENT_RECEIPT_PAGE_MAX`.
+- The receipts that one sweep deletes: `AGENT_RECEIPT_SWEEP_MAX` past `retainDays`, and `GONE_RECEIPT_PAGE` of deleted users.
 
 ## If it fails
 

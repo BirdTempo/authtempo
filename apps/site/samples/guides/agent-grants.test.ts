@@ -219,17 +219,53 @@ describe("give an agent a narrow part of a user grant", () => {
     expect(page.next).toBeNull();
 
     const verifier = createReceiptVerifier((input, init) => auth.handle(new Request(input, init)));
-    expect(await checkPage(verifier, page)).toEqual({ ok: true, grantId, first: 1, last: 3 });
+    const asked = { grantId };
+    expect(await checkPage(verifier, asked, page)).toEqual({ ok: true, last: 3 });
+    // A party that changes the rows can also remove the head. Core never sends rows with no head.
+    expect(await checkPage(verifier, asked, { ...page, head: null })).toEqual({
+      ok: false,
+      reason: "no_head",
+    });
     // A row that differs from the signed rows fails the check.
     const changed = page.receipts.map((r) => (r.seq === 2 ? { ...r, reason: null } : r));
-    expect(await checkPage(verifier, { ...page, receipts: changed })).toEqual({
+    expect(await checkPage(verifier, asked, { ...page, receipts: changed })).toEqual({
       ok: false,
       reason: "rows",
     });
-    // A page past the last number has no row and no head.
+    // A whole page of another grant, with its own true head, is not the page that we asked for.
+    const other = await delegate(send, host, {
+      subjectToken: user.token,
+      scope: "mail:read",
+      purpose: "Answer one more mail",
+      agentName: "second",
+      budget: { units: 1 },
+    });
+    expect((await route(toolCall(other.access_token, "send_mail", mail))).status).toBe(200);
+    const roots = (await agentTrees(auth, user.userId))[0]?.agents ?? [];
+    const otherId = roots.find((g) => g.id !== grantId)?.id ?? "";
+    const otherPage = await readReceipts(auth, user.userId, otherId);
+    expect(await checkPage(verifier, { grantId: otherId }, otherPage)).toEqual({
+      ok: true,
+      last: 1,
+    });
+    expect(await checkPage(verifier, asked, otherPage)).toEqual({
+      ok: false,
+      reason: "other_grant",
+    });
+    // A true later page is not the first page.
+    const later = await readReceipts(auth, user.userId, grantId, "1");
+    expect(await checkPage(verifier, { grantId, after: "1" }, later)).toEqual({
+      ok: true,
+      last: 3,
+    });
+    expect(await checkPage(verifier, asked, later)).toEqual({ ok: false, reason: "other_page" });
+    // A page past the last number has no row and no head: the one page with nothing to check.
     const past = await readReceipts(auth, user.userId, grantId, "3");
     expect(past).toEqual({ receipts: [], next: null, head: null });
-    expect(await checkPage(verifier, past)).toBeNull();
+    expect(await checkPage(verifier, { grantId, after: "3" }, past)).toEqual({
+      ok: true,
+      last: null,
+    });
   });
 
   it("ends a grant at a decoy tool and at a canary value", async () => {

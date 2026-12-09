@@ -203,16 +203,49 @@ export function createReceiptVerifier(fetch?: VerifierOptions["fetch"]): Verifie
 }
 
 /**
- * The check of one page. A page with no row has `head` null: nothing to
- * check. Compare `grantId`, `first`, and `last` of the answer with the
- * grant and the page that you asked for.
+ * The answer of `checkPage`. `last` is the last number of the page, the
+ * cursor of the next read, or null for an empty page. A failure names the
+ * reason: one of `checkReceiptHead`, `no_head` for rows with no head,
+ * `other_grant`, or `other_page`.
+ */
+export type PageCheck =
+  | { ok: true; last: number | null }
+  | {
+      ok: false;
+      reason:
+        | Extract<ReceiptHeadCheck, { ok: false }>["reason"]
+        | "no_head"
+        | "other_grant"
+        | "other_page";
+    };
+
+/**
+ * The check of one page that you read with `asked`: the grant and the
+ * cursor `after`. Each failure means: do not trust the page.
+ *
+ * 1. Only an empty page has no head. Core never sends rows with no head, and
+ *    a party that changes the rows can also remove the head.
+ * 2. `checkReceiptHead` checks the head against the rows.
+ * 3. The head proves its rows, not the page that you asked for. So the grant
+ *    must be yours, and the first number must follow your cursor.
+ *
+ * After the sweep removed the oldest receipts of a grant, a read with no
+ * cursor starts after the number 1, and rule 3 fails it. Keep the last number
+ * that you checked, and read on from it.
  */
 export async function checkPage(
   verifier: Verifier,
+  asked: { grantId: string; after?: string },
   page: { receipts: AgentReceiptJson[]; head: string | null },
-): Promise<ReceiptHeadCheck | null> {
-  if (page.head === null) return null;
-  return verifier.checkReceiptHead({ head: page.head, receipts: page.receipts });
+): Promise<PageCheck> {
+  if (page.head === null)
+    return page.receipts.length === 0 ? { ok: true, last: null } : { ok: false, reason: "no_head" };
+  const r = await verifier.checkReceiptHead({ head: page.head, receipts: page.receipts });
+  if (!r.ok) return { ok: false, reason: r.reason };
+  if (r.grantId !== asked.grantId) return { ok: false, reason: "other_grant" };
+  const first = asked.after === undefined ? 1 : Number(asked.after) + 1;
+  if (r.first !== first) return { ok: false, reason: "other_page" };
+  return { ok: true, last: r.last };
 }
 
 /** The consents of a person, each with its agent trees, for a page of connected apps. */
