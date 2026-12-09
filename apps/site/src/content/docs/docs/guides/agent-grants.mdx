@@ -223,6 +223,9 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - [`invalid_dpop_proof`](/docs/reference/errors/#oauth-invalid_dpop_proof): a proof is missing or of another key. A public client needs a bound subject token and its proof.
 - [`invalid_client`](/docs/reference/errors/#oauth-invalid_client): the client auth failed. At the use route, the caller is not a confidential client with `introspect: true`.
 - [`rate_limited`](/docs/reference/errors/#oauth-rate_limited): a limit of the token route or the use route is full, or a reserve of units lost each of its tries. Send the request again later.
+- [`unauthorized`](/docs/reference/errors/#unauthorized): the clear of a taint has no session. Sign the person in, then send it again.
+- [`session_not_fresh`](/docs/reference/errors/#session_not_fresh): the session of the clear of a taint is not fresh. Ask the person to prove it again, then send the clear again.
+- [`invalid_body`](/docs/reference/errors/#invalid_body): the body of the clear of a taint is not `{ grantId }` with a string.
 - 403 `tool_not_listed`: the route has no `tools` map, or the tool is not a key of it. Add the tool to `tools`.
 - 403 `unreadable_request`: the body or a header of the request broke a rule of the guard. Send one JSON-RPC request with headers that equal the body.
 - 503 from the guard: the use check gave no decision, and the handler did not run. These are the causes:

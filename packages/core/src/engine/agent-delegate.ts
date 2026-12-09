@@ -690,12 +690,16 @@ async function delegateSteps(
   // subject, never the subject of the caller. A pairwise B may write its row here.
   const sub = other ? await subjectFor(config, subject.user.id, holder) : subject.sub;
 
+  // Ruling P-R9 of plan 14b: the parent row that the reserve matched, with its taint. A root is clean.
+  let matched: AgentGrantRow | null = null;
   if (parent !== null) {
     const reserved = await reserveUnits(config.storage, parent, units);
     if (reserved === null) return oauthFail("invalid_request");
     // Ruling T4-R2: other writes won each try. A limit answer: the request may come again.
     if (reserved === "busy") return oauthFail("rate_limited");
+    matched = reserved;
   }
+  const tainted = matched !== null && matched.taintedAt !== null;
 
   // D4: the key of the grant. The access token gets it as `cnf.jkt`.
   const key: DpopBinding | null = a.dpopJkt !== null ? { jkt: a.dpopJkt } : input.dpop;
@@ -723,11 +727,12 @@ async function delegateSteps(
     unitsLeft: units,
     perMinute,
     children: 0,
-    // Schema version 21 (plan 14b): no receipt yet, and clean. Task 7 copies the taint of a
-    // tainted parent here (ruling P-R9).
+    // Schema version 21 (plan 14b): no receipt yet. A child of a tainted parent starts
+    // tainted, at the time of the delegation, with the parent's `taintedBy` (ruling P-R9).
+    // The copy emits no `agents.taint`: the event of the parent's taint counted it.
     seq: 0,
-    taintedAt: null,
-    taintedBy: null,
+    taintedAt: tainted ? now : null,
+    taintedBy: tainted ? (matched?.taintedBy ?? null) : null,
     createdAt: now,
     updatedAt: now,
   };

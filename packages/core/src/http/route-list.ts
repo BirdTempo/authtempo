@@ -2435,6 +2435,15 @@ export const ROUTES = Object.freeze([
     oauthCodes: [],
   },
   {
+    // Plan 14b Task 7: the user clears the taint of one agent grant. Mounted while `agents.taint` is on.
+    method: "POST",
+    path: "/oauth/grants/clear-taint",
+    feature: "agents",
+    auth: ["session"],
+    codes: ["unauthorized", "invalid_body", "session_not_fresh"],
+    oauthCodes: [],
+  },
+  {
     method: "GET",
     path: "/sso/domains",
     feature: "sso",

@@ -100,7 +100,8 @@ describe("the demo lists and the routes of core", () => {
       // eight of the setup session. The demo turns ssoSetup off (DEMO_EXEMPT.ssoSetup), so
       // 120 became 133 (run of 2026-11-23). Plan 14a Task 9 adds POST /oauth/agents/use of
       // agents, so 133 became 134. Plan 14b Task 8 adds GET /oauth/grants/receipts: 135.
-      expect(checked).toBe(135);
+      // Plan 14b Task 7 adds POST /oauth/grants/clear-taint of agents: 136.
+      expect(checked).toBe(136);
     },
     LONG_TEST_MS,
   );

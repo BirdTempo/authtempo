@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
-import { RESERVE_TRIES } from "../src/engine/agent-budget.js";
+import { RESERVE_TRIES, spendUnits } from "../src/engine/agent-budget.js";
 import { endGrants } from "../src/engine/agent-grants.js";
 import { endFamilies, familyEnds } from "../src/engine/oauth-family.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
@@ -1204,6 +1204,72 @@ describe("the delegation for the same client (plan 14a Task 5)", () => {
     expect(events.filter((e) => e.name === "oauth.token").map((e) => e.grant)).toContain(
       EXCHANGE_GRANT,
     );
+  });
+});
+
+/**
+ * Taints the grant `id` as an untrusted use of the tool `tool` does: the step of
+ * `spendUnits` that the use check sends (plan 14b Task 4). The write goes through
+ * the rival view on the base storage, past the hooks of the wrapper.
+ */
+async function taint(h: World, id: string, tool = "fetch") {
+  const row = await grantOf(h, id);
+  const step = { receipt: null, taint: tool, clean: false };
+  expect(await spendUnits(h.rival.config, row, 0, step)).toBe("spent");
+}
+
+describe("the taint at the delegation (plan 14b Task 7, ruling P-R9)", () => {
+  it("child of tainted: the child has taintedBy fetch, taintedAt the delegation time, seq 0; no agents.taint event", async () => {
+    const { h, c, u } = await rootWorld();
+    const g = await delegated(h, c, u.access_token);
+    await taint(h, gidOf(g));
+    const parent = await grantOf(h, gidOf(g));
+    h.clock.advance(5_000);
+    const at = h.clock.now();
+    const child = await tokens(await h.auth.handle(delegatePost(c, g.access_token)));
+    const row = await grantOf(h, gidOf(child));
+    expect(row).toMatchObject({ parentId: gidOf(g), seq: 0, taintedBy: "fetch", taintedAt: at });
+    expect(row.taintedAt?.getTime()).toBe(row.createdAt.getTime());
+    expect(row.taintedAt?.getTime()).not.toBe(parent.taintedAt?.getTime());
+    expect((await h.events()).filter((e) => e.name === "agents.taint")).toEqual([]);
+  });
+
+  it("child of clean: a delegation from a clean parent gives taintedAt and taintedBy null; a root too", async () => {
+    const { h, c, u } = await rootWorld();
+    const g = await delegated(h, c, u.access_token);
+    const child = await delegated(h, c, g.access_token);
+    for (const id of [gidOf(g), gidOf(child)])
+      expect(await grantOf(h, id)).toMatchObject({ seq: 0, taintedAt: null, taintedBy: null });
+  });
+
+  it("race: the parent is clean at the read and a taint commits before the reserve: the reserve loses once, reads again, and the child is tainted", async () => {
+    const { h, c, u } = await rootWorld();
+    const g = await delegated(h, c, u.access_token);
+    const id = gidOf(g);
+    let updates = 0;
+    h.hooks.beforeUpdate = async (model) => {
+      if (model !== "agentGrant") return;
+      updates += 1;
+      // The parent was read clean; the taint commits before the first try of the reserve.
+      if (updates === 1) await taint(h, id);
+    };
+    const child = await delegated(h, c, g.access_token);
+    delete h.hooks.beforeUpdate;
+    expect(updates).toBe(2);
+    expect(await grantOf(h, gidOf(child))).toMatchObject({
+      taintedBy: "fetch",
+      taintedAt: h.clock.now(),
+    });
+    expect(await grantOf(h, id)).toMatchObject({ children: 1, taintedBy: "fetch" });
+  });
+
+  it("before the taint: a child made before the taint of its parent stays clean", async () => {
+    const { h, c, u } = await rootWorld();
+    const g = await delegated(h, c, u.access_token);
+    const child = await delegated(h, c, g.access_token);
+    await taint(h, gidOf(g));
+    expect((await grantOf(h, gidOf(g))).taintedBy).toBe("fetch");
+    expect(await grantOf(h, gidOf(child))).toMatchObject({ taintedAt: null, taintedBy: null });
   });
 });
 

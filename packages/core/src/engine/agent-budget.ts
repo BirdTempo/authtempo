@@ -178,8 +178,10 @@ function whole(n: unknown, min: number): n is number {
  * with no write. `"busy"` (ruling T4-R2) is no refusal: the request was
  * valid, and other writes won each try. The caller answers a retry for it.
  *
- * Each try is one `update` with `where` on `id`, `unitsLeft` and `children`
- * as read, and `endedAt` null. Zero rows means that the row changed: read it
+ * Each try is one `update` with `where` on `id`, `unitsLeft`, `children`, and
+ * `taintedAt` as read, and `endedAt` null. The answer carries the taint of the
+ * row that the update matched, so the caller copies it to the child (ruling
+ * P-R9 of plan 14b). Zero rows means that the row changed: read it
  * again and try again with the new row. After `RESERVE_TRIES` lost tries, or a
  * loss with no change of the row, it answers `"busy"`. So a lost update never
  * gives a child, and the count never goes below 0.
@@ -209,6 +211,9 @@ export async function reserveUnits(
         { field: "unitsLeft", op: "eq", value: left },
         { field: "children", op: "eq", value: current.children },
         { field: "endedAt", op: "eq", value: null },
+        // Ruling P-R9 of plan 14b: the taint as read. A taint that commits after the read
+        // makes the try lose, so the child copies it, or the reserve committed first.
+        { field: "taintedAt", op: "eq", value: current.taintedAt },
       ],
       next,
     );
@@ -216,7 +221,12 @@ export async function reserveUnits(
     const again = await tx.findOne("agentGrant", [{ field: "id", op: "eq", value: current.id }]);
     if (!again) return null;
     // A loss with no change of the row is no rival write, so a new try would lose again.
-    if (again.unitsLeft === left && again.children === current.children && again.endedAt === null)
+    if (
+      again.unitsLeft === left &&
+      again.children === current.children &&
+      again.endedAt === null &&
+      again.taintedAt?.getTime() === current.taintedAt?.getTime()
+    )
       return "busy";
     current = again;
   }

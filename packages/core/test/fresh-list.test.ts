@@ -17,6 +17,15 @@ import { SCIM_APP, scimAuth, scimToken } from "./scim/helpers.js";
 
 const DAY = 86_400_000;
 const EMAIL = "ada@example.com";
+
+/**
+ * Fresh routes of core whose client call comes in a later task. Plan 14b Task 7
+ * adds POST /oauth/grants/clear-taint; plan 14b Task 11 adds the client call
+ * `oauth.clearTaint`. The README line of that call then removes the entry: the
+ * test fails while a listed call reaches a pending route. Without the entry the
+ * core lane of Task 7 cannot pass, because the client is not in that lane.
+ */
+const CLIENT_CALL_PENDING: ReadonlySet<string> = new Set(["/oauth/grants/clear-taint"]);
 const credential = { id: "x", response: { clientDataJSON: "x" } };
 
 /**
@@ -259,6 +268,10 @@ describe("the routes that answer session_not_fresh and the client README list", 
     expect(listed.filter((name) => !ops(name).some((c) => fresh.includes(c.path)))).toEqual([]);
     // A fresh route that no listed call reaches: the code has a rule that the README omits.
     const reached = new Set(listed.flatMap((name) => ops(name).map((c) => c.path)));
-    expect(fresh.filter((p) => !reached.has(p))).toEqual([]);
+    expect(fresh.filter((p) => !reached.has(p) && !CLIENT_CALL_PENDING.has(p))).toEqual([]);
+    // A pending route that a listed call reaches: remove it from CLIENT_CALL_PENDING.
+    expect([...CLIENT_CALL_PENDING].filter((p) => reached.has(p))).toEqual([]);
+    // Each pending route is a fresh route, so the exemption hides no other gap.
+    expect([...CLIENT_CALL_PENDING].filter((p) => !fresh.includes(p))).toEqual([]);
   });
 });

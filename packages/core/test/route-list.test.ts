@@ -98,7 +98,8 @@ describe("ROUTES (plan 11a)", () => {
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
     // Plan 14a Task 9 adds POST /oauth/agents/use.
     // Plan 14b Task 8 adds GET /oauth/grants/receipts.
-    expect(listed.length).toBe(226);
+    // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
+    expect(listed.length).toBe(227);
   });
 
   it("lists only routes that no module mounts as unmounted (plan 13a)", () => {

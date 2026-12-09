@@ -934,6 +934,13 @@ async function validBodies(w: World): Promise<{ rows: BodyRow[]; cookie: Record<
       session: true,
       refused: INVALID_BODY,
     },
+    // Plan 14b Task 7: an id of another form reads nothing and answers { ok: true }.
+    {
+      key: "POST /oauth/grants/clear-taint",
+      body: { grantId: "ag_none" },
+      session: true,
+      refused: INVALID_BODY,
+    },
     {
       key: "POST /password/change",
       body: { currentPassword: PASSWORD, newPassword: "another horse battery" },
@@ -1008,7 +1015,8 @@ describe("the route contract (plan 11g)", () => {
     // POST /sessions/revoke-all adds one: the end of every session of the user in one call.
     // Plan 14a Task 9 adds POST /oauth/agents/use.
     // Plan 14b Task 8 adds GET /oauth/grants/receipts.
-    expect(keys.length).toBe(226);
+    // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
+    expect(keys.length).toBe(227);
     // Every mounted route of every module has a key with a contract, and every contract is mounted.
     const mounted = new Set<string>();
     const modules = coreRouteModules(everyFeature());
@@ -1614,7 +1622,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 12f2 Task 5 adds the body of the operator create.
     // Plan 13a Task 3 mounts the open of a setup link: 113.
     // Plan 13a Task 11 mounts three link writes and three setup session writes: 119.
-    expect(withBody.length).toBe(119);
+    // Plan 14b Task 7 adds the body of the clear of a taint: 120.
+    expect(withBody.length).toBe(120);
     let refusals = 0;
     for (const row of rows) {
       const contract = CONTRACT[row.key];
@@ -1648,7 +1657,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 12f2 Task 5 adds the refused body of the operator create: 110.
     // Plan 13a Task 3 adds the refused body of the setup open: 111.
     // Plan 13a Task 11 adds the refused bodies of the six writes: 117.
-    expect(refusals).toBe(117);
+    // Plan 14b Task 7 adds the refused body of the clear of a taint: 118.
+    expect(refusals).toBe(118);
   });
 
   it("names the media of a body by its read call", async () => {
@@ -1681,7 +1691,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 13a Task 0 adds six setup bodies to json, and the open of a setup link to both.
     // Plan 13a Task 11 mounts the routes, and the media of the bodies do not change.
     // Plan 14a Task 9 adds the use route to form.
-    expect(counts).toEqual({ json: 108, both: 12, form: 9 });
+    // Plan 14b Task 7 adds the body of the clear of a taint to json.
+    expect(counts).toEqual({ json: 109, both: 12, form: 9 });
     // The valid body as a form: a `json` route refuses it, and a route that reads a form does not.
     for (const row of rows) {
       const path = row.path ?? row.key.slice("POST ".length);
@@ -1954,6 +1965,10 @@ describe("the route contract (plan 11g)", () => {
     await check(
       "POST /oauth/grants/revoke",
       post("/auth/oauth/grants/revoke", { clientId: client.client_id }, cookie),
+    );
+    await check(
+      "POST /oauth/grants/clear-taint",
+      post("/auth/oauth/grants/clear-taint", { grantId: "ag_none" }, cookie),
     );
     // The end of the session's user: the sign-out, then the mailed delete and its confirm.
     await check("POST /sign-out", post("/auth/sign-out", {}, cookie));

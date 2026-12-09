@@ -265,6 +265,8 @@ export const IMPERSONATION_ALLOWED: Readonly<Partial<Record<RouteKey, string>>> 
   "POST /oauth/introspect": NO_SESSION,
   // Plan 14a Task 9: a resource server with client auth asks for an agent token.
   "POST /oauth/agents/use": NO_SESSION,
+  // Plan 14b Task 7: the clear of a taint needs a fresh session (ruling C19).
+  "POST /oauth/grants/clear-taint": FRESH,
   "POST /oauth/device_authorization": NO_SESSION,
   "GET /oauth/userinfo": NO_SESSION,
   "POST /oauth/userinfo": NO_SESSION,

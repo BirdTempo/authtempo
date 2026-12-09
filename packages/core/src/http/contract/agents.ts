@@ -10,6 +10,7 @@ import {
   USE_SOURCES,
 } from "../../schema.js";
 import type { RouteKey } from "../route-list.js";
+import { OkAnswer } from "./shapes.js";
 import type { RouteContract } from "./types.js";
 
 /**
@@ -73,6 +74,13 @@ export const ReceiptPageJson = z.strictObject({
   head: z.string().nullable(),
 });
 
+/**
+ * The clear of a taint (plan 14b Task 7): the id of one agent grant, and no
+ * other key. The engine answers `{ ok: true }` with no read for an id of
+ * another form. The body cap of the route bounds its length.
+ */
+export const clearTaintBody = z.strictObject({ grantId: z.string() });
+
 /** The contract of `routes/agents.ts` (plan 14a). */
 export const AGENTS_CONTRACT = {
   "POST /oauth/agents/use": {
@@ -82,5 +90,9 @@ export const AGENTS_CONTRACT = {
   "GET /oauth/grants/receipts": {
     query: { schema: receiptsQuery, parsedBy: "zod" },
     answer: { kind: "json", schema: ReceiptPageJson },
+  },
+  "POST /oauth/grants/clear-taint": {
+    body: { schema: clearTaintBody, media: ["json"], parsedBy: "zod" },
+    answer: { kind: "json", schema: OkAnswer },
   },
 } as const satisfies Partial<Record<RouteKey, RouteContract>>;

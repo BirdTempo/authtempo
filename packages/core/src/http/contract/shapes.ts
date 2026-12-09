@@ -129,6 +129,10 @@ export const AgentGrantNodeJson = z.strictObject({
       perMinute: z.number().int().min(1).nullable(),
     })
     .nullable(),
+  // Plan 14b Task 7: the taint (null: clean) and the count of receipts, the grant's `seq`.
+  taintedAt: z.iso.datetime().nullable(),
+  taintedBy: z.string().nullable(),
+  receipts: z.number().int().min(0),
   get children() {
     return z.array(AgentGrantNodeJson);
   },

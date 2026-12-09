@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
+import { spendUnits } from "../src/engine/agent-budget.js";
 import { agentGrantId, childPath } from "../src/engine/agent-grants.js";
+import { appendReceipt } from "../src/engine/agent-receipts.js";
 import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { AgentGrantNode, OAuthGrantSummary } from "../src/engine/oauth-grants.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
@@ -67,6 +69,9 @@ const NODE_KEYS = [
   "endedAt",
   "endReason",
   "budget",
+  "taintedAt",
+  "taintedBy",
+  "receipts",
   "children",
 ];
 
@@ -81,6 +86,9 @@ interface NodeJson {
   endedAt: string | null;
   endReason: string | null;
   budget: { units: number; left: number; perMinute: number | null } | null;
+  taintedAt: string | null;
+  taintedBy: string | null;
+  receipts: number;
   children: NodeJson[];
   [key: string]: unknown;
 }
@@ -250,6 +258,10 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
       endReason: null,
       // A gave 1 unit to A1, so 3 are left. per_minute comes from R.
       budget: { units: 4, left: 3, perMinute: 2 },
+      // Plan 14b Task 7: clean, with no receipt.
+      taintedAt: null,
+      taintedBy: null,
+      receipts: 0,
       children: [expect.objectContaining({ id: ids.A1, parentId: ids.A })],
     });
     expect(nodes.find((n) => n.id === ids.R)?.budget).toEqual({
@@ -284,6 +296,56 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
     expect(expired).toMatchObject({ endedAt: null, endReason: null });
     expect(Date.parse(expired?.expiresAt ?? "")).toBeLessThan(now);
     expect(nodes.map((n) => n.id).sort()).toEqual(Object.values(ids).sort());
+  });
+
+  it("tree view (plan 14b Task 7): R tainted by fetch with seq 4 shows taintedAt as ISO text, taintedBy fetch, receipts 4; a clean node shows null, null, and its seq", async () => {
+    const { h, u, ids } = await treeWorld();
+    // The use check of an untrusted read with a receipt: the one update takes number 1 and the taint.
+    const use = {
+      tool: "fetch",
+      effect: "read",
+      source: "untrusted",
+      units: 0,
+      detailsHash: null,
+      summary: null,
+      decision: "allow",
+      reason: null,
+    } as const;
+    const step = { receipt: use, taint: "fetch", clean: false };
+    expect(await spendUnits(h.config, await grantOf(h, ids.R), 0, step)).toBe("spent");
+    // Numbers 2 to 4 of R, and numbers 1 and 2 of the clean S: the receipts of denies.
+    const deny = {
+      ...use,
+      source: "trusted",
+      decision: "deny",
+      reason: "budget_exhausted",
+    } as const;
+    for (const id of [ids.R, ids.R, ids.R, ids.S, ids.S])
+      expect(await appendReceipt(h.config, await grantOf(h, id), deny)).toBe("written");
+    const r = await grantOf(h, ids.R);
+    expect(r).toMatchObject({ seq: 4, taintedBy: "fetch" });
+    const nodes = allNodes((await viewOf(h, u.cookie)).grants[0]?.agents ?? []);
+    expect(nodes.find((n) => n.id === ids.R)).toMatchObject({
+      taintedAt: r.taintedAt?.toISOString(),
+      taintedBy: "fetch",
+      receipts: 4,
+    });
+    expect(nodes.find((n) => n.id === ids.S)).toMatchObject({
+      taintedAt: null,
+      taintedBy: null,
+      receipts: 2,
+    });
+    // A child copies a taint only at its delegation: A came before the taint of R.
+    expect(nodes.find((n) => n.id === ids.A)).toMatchObject({
+      taintedAt: null,
+      taintedBy: null,
+      receipts: 0,
+    });
+    // In process the date is a Date (ruling C16), as endedAt is.
+    const listed = await h.auth.api.oauth?.grants({ userId: u.user.id });
+    const node = listed?.ok ? listed.value[0]?.agents.find((n) => n.id === ids.R) : undefined;
+    expect(node?.taintedAt).toBeInstanceOf(Date);
+    expect(node?.taintedAt?.getTime()).toBe(r.taintedAt?.getTime());
   });
 
   it("cap: 201 rows under C give 200 rows and agentsTruncated true; the oldest row goes, and its children stay at the top with parentId set", async () => {

@@ -94,7 +94,12 @@ import {
   rotateClientSecret,
   updateClient,
 } from "./engine/oauth-client-store.js";
-import { listGrants, type OAuthGrantSummary, revokeUserGrant } from "./engine/oauth-grants.js";
+import {
+  clearTaint,
+  listGrants,
+  type OAuthGrantSummary,
+  revokeUserGrant,
+} from "./engine/oauth-grants.js";
 import { deliverLogouts } from "./engine/oauth-logout.js";
 import type { OAuthResult } from "./engine/oauth-result.js";
 import { checkActor } from "./engine/operator/guards.js";
@@ -642,6 +647,14 @@ export interface OAuthApi {
    * `@authtempo/verify` checks it. A page with no row has `head` null.
    */
   receipts?(input: ReceiptPageInput): Promise<Result<ReceiptPage>>;
+  /**
+   * Clears the taint of one agent grant of the user (plan 14b Task 7). A
+   * child keeps its own mark. Present while `agents.taint` is on. Applies no
+   * fresh rule: call `api.session.requireFresh` first (ruling C19). A grant
+   * id of another user, a clean grant, or an unknown one answers
+   * `{ ok: true }` and changes nothing.
+   */
+  clearTaint?: (input: { userId: string; grantId: string }) => Promise<Result<{ ok: true }>>;
   /** The clients of the provider (plan 12e). In process only: no route answers them. */
   clients: OAuthClientsApi;
 }
@@ -1941,6 +1954,10 @@ export function createAuth(input: AuthConfig): Auth {
               revoke: (i) => revokeUserGrant(config, i),
               ...(config.agents?.receipts
                 ? { receipts: (i: ReceiptPageInput) => listReceipts(config, i) }
+                : {}),
+              // Plan 14b Task 7: while `agents.taint` is on, as the route.
+              ...(config.agents?.taint
+                ? { clearTaint: (i: { userId: string; grantId: string }) => clearTaint(config, i) }
                 : {}),
               clients: {
                 create: (i) => createClient(config, i),
