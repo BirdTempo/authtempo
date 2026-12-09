@@ -102,7 +102,8 @@ A client can change its token into a narrower agent grant. [Give an agent a narr
 - Give `source: "untrusted"` to a tool that reads text of other people. A use of it taints the grant, and the next write gets 403 `grant_tainted`.
 - Give `summary` to a tool for its receipts. Keep personal data out of it.
 - The guard sends the `arguments` of a call as `details`, when their canonical JSON has at most `AGENT_DETAILS_MAX_BYTES` (8192) bytes. Core keeps only their hash.
-- An entry with `canary: true` is a decoy tool. The guard never runs it: each call gets 403 `tool_not_listed`, and it trips the grant while `agents.canary` is on.
+- An entry with `canary: true` is a decoy tool. For an agent token the guard never runs its handler: each call gets 403 `tool_not_listed`, and it trips the grant while `agents.canary` is on.
+- A token of no grant gets no use check, so your handler runs for the decoy name. Make the handler answer it as an unknown tool, and do nothing.
 - A wrong entry throws when you make the guard, with the name of the entry.
 - With an agent token, a POST of a JSON-RPC response gets 403. A client of an MCP revision before 2026-07-28 sends one to answer a request of the server.
 - The guard compares the `Mcp-Method` and `Mcp-Name` headers with the body. A header that differs gets 403 `unreadable_request`.

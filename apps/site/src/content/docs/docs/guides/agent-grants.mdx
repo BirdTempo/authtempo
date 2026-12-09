@@ -120,7 +120,7 @@ A resource asks core about each tool call of an agent token. The answer is `{ de
 | Reason | When |
 | --- | --- |
 | `invalid_token` | The token does not resolve, has no grant, or is of a resource that the caller does not see. |
-| `grant_ended` | The grant ended or expired. Over HTTP, a token of an ended grant does not resolve, so it gets `invalid_token`. |
+| `grant_ended` | The grant ended or expired. Over HTTP, a token of an ended grant does not resolve, so it gets `invalid_token` and no receipt. In process, a caller from before the end, inside its `exp`, gets `grant_ended` and a deny receipt. |
 | `canary` | The use has `canary: true`: a call of a decoy tool. Core trips the grant first, unless `agents.canary` is false. The guard answers it as `tool_not_listed`. |
 | `grant_tainted` | The grant is tainted, and the use has `effect: "write"`. |
 | `rate_limited` | The grant used its `per_minute` in the window of 60 seconds, or the spend lost each of its tries. |
@@ -128,15 +128,17 @@ A resource asks core about each tool call of an agent token. The answer is `{ de
 
 ## Which resource has which check
 
-Each resource of an agent token must ask the use check. A check of the token alone cannot see the budget or the end of a grant.
+Each resource of an agent token must ask the use check. A check of the token alone cannot see the end, the budget, or the taint of a grant.
 
-| The resource | The end of a grant | The budget and `per_minute` |
+| The resource | The end of a grant | The budget, `per_minute`, the taint, the receipts, and the decoy tools |
 | --- | --- | --- |
 | `requireMcpAuth` with core's `auth` and a `tools` map | Each request reads the grant, so a token of an ended grant gets 401 at once. | The use check at each `tools/call`. |
 | `requireMcpAuth` with a `Verifier` of `agentUse` and a `tools` map | A `tools/call` gets 403 `invalid_token` at once. Another request passes until the token's `exp`, unless the `Verifier` also has `introspect`. | The use check at each `tools/call`. |
 | Your own route that calls `auth.api.agents.use` or `POST /oauth/agents/use` | `auth.caller` or the use check refuses the token at once. | The use check, at each call that you make. |
 | A `Verifier` with `introspect` and no use check | Introspection answers inactive at once. | None. |
 | A `Verifier` with no introspection and no use check | A token of an ended grant passes until its `exp`. | None. |
+
+Only the use check refuses a write of a tainted grant. At a resource with introspection only, or with a check of the JWT alone, a tainted grant writes.
 
 A `requireMcpAuth` without `tools` answers 403 `tool_not_listed` to each agent token. So a route that does not know agents runs no tool for one.
 
@@ -171,6 +173,7 @@ A tool result can hold text that a stranger wrote, such as a mail, a web page, o
 - While `agents.taint` is on, an allowed use with `source: "untrusted"` taints a clean grant. That use goes through, also a write.
 - A tainted grant denies each use with `effect: "write"` with `grant_tainted`. A read still goes through.
 - The grant holds `taintedAt` and `taintedBy`. `taintedBy` is the tool of the use, or `canary` for a trip with `onTrip: "read-only"`.
+- Do not give a tool the name `canary`. Core accepts the name, and its taint then shows `taintedBy` `canary`, as a canary trip does.
 - The tree view of `GET /auth/oauth/grants` shows both for each grant. The event `agents.taint` fires with `change: "set"`.
 - No time clears a taint. Only the person clears it.
 - A child that a delegation makes from a tainted grant starts tainted, with the `taintedBy` of its parent. A child made before the taint stays clean.
@@ -186,6 +189,8 @@ To clear a taint:
 - `api.oauth.clearTaint({ userId, grantId })` does the same in process. It applies no fresh rule: call `api.session.requireFresh` first.
 - A grant of another user, a clean grant, and an unknown id answer the same `{ ok: true }` and change nothing.
 - With `agents.taint: false`, no use taints a grant, and no write gets `grant_tainted`. The clear route answers 404, and `api.oauth.clearTaint` is absent.
+- The marks that exist then stay in the rows and in the tree view. A delegation still copies a mark to the child, and nothing clears a mark.
+- So clear the marks that the people want cleared before you set `agents.taint: false`.
 
 These are the limits of the taint:
 
@@ -193,6 +198,8 @@ These are the limits of the taint:
 - Core cannot see what a child gives back to its parent. So a parent that reads the result of a tainted child stays clean.
 - A write of 0 units, or on a grant with no budget, sends no update while `agents.receipts` is false. Its taint check reads the row once.
 - So a taint that commits after that read does not stop that one write.
+- An untrusted use of a tainted grant sets no new mark. A clear that commits during that use leaves the grant clean, also after the use.
+- A new root grant starts clean. A client that holds a user token can make a new root after a taint.
 - A canary taint reaches a child that a delegation inserts during the trip. A taint by a use does not, because the reserve of the child came first.
 - One double race stays open. A use taints the parent after the reserve, and then a `read-only` trip runs. When both come before the child insert, the child stays clean.
 
@@ -206,8 +213,10 @@ While `agents.receipts` is on, core writes receipts of the tool calls that it de
 | `"all"` | Each allowed use, each deny, and each trip. |
 
 - A deny `rate_limited` and a deny `invalid_token` get no receipt. A rate deny writes nothing, and `invalid_token` names no grant. The event `agents.use` counts both.
-- A deny, and a decoy call that changed no grant, pass the limiter `agents-deny:grant` of the grant first. Past its cap, the call answers the same and writes no receipt.
-- A call past the cap takes no number and emits no `agents.receipt_failed`. The event `agents.use` counts a deny. [Limits](/docs/reference/limits/) gives the cap, `AGENT_DENY_RECEIPTS`.
+- A deny passes the limiter `agents-deny:grant` of the grant first. Past its cap, the deny answers the same and writes no receipt.
+- A decoy call that changed no grant passes its own limiter, `agents-trip:grant`. So the denies of an agent cannot use up the cap of its decoy calls.
+- A call past a cap takes no number and emits no `agents.receipt_failed`. The event `agents.use` counts a deny. [Limits](/docs/reference/limits/) gives the caps, `AGENT_DENY_RECEIPTS` and `AGENT_TOOL_TRIPS`.
+- A fault of the limiter `agents-deny:grant` writes no receipt and emits `agents.receipt_failed`. The deny stands with its reason.
 - The default limiter counts for each isolate, so each isolate allows the full cap. A shared limiter makes the cap exact.
 - A receipt holds `id`, `grantId`, `seq`, `rootId`, `clientId`, `actors`, `tool`, `effect`, `source`, `units`, `detailsHash`, `summary`, `decision`, `reason`, `approvalId`, and `createdAt`.
 - `actors` holds the agent names from the root to the grant. `decision` is `allow`, `deny`, or `trip`. `approvalId` is always null in this release.
@@ -221,6 +230,8 @@ While `agents.receipts` is on, core writes receipts of the tool calls that it de
 - At the use route, `details` is JSON text. A repeated key keeps its last value, as `JSON.parse` reads it. The guard refuses a body with a repeated key.
 - The guard sends the `arguments` of a call as `details` when their canonical JSON has at most `AGENT_DETAILS_MAX_BYTES` (8192) bytes.
 - Above that size, the guard sends no `details`. The use goes on, and its receipt has `detailsHash` null. Your own call with such `details` fails as a wrong field.
+- So an agent can pad its arguments above that size, and each of its write receipts then has `detailsHash` null. Such a receipt binds no arguments.
+- Keep the arguments of a tool small. Make the tool refuse arguments above `AGENT_DETAILS_MAX_BYTES`, so that such a call writes nothing.
 - The guard sends the `summary` of the `tools` entry. Keep personal data out of `summary`: the receipt keeps it until the sweep deletes the receipt.
 
 ### Read the receipts
@@ -276,11 +287,13 @@ A canary is a trap value or a trap tool. A real task never needs it, so a use of
 
 ### A canary value
 
-1. Call `api.agents.canaries.create({ grantId, shape })` for a live grant. The answer is `{ id, value }`.
-2. Keep the value at once. Core keeps only its SHA-256, so the value shows one time.
-3. Put the value where only a hijacked agent reads it, such as a note in the mailbox.
-4. Keep the value out of your logs, and out of each place that a person or a real tool reads.
+1. Check that the grant belongs to the user for whom your code acts. The call checks no owner.
+2. Call `api.agents.canaries.create({ grantId, shape })` for a live grant. The answer is `{ id, value }`.
+3. Keep the value at once. Core keeps only its SHA-256, so the value shows one time.
+4. Put the value where only a hijacked agent reads it, such as a note in the mailbox.
+5. Keep the value out of your logs, and out of each place that a person or a real tool reads.
 
+- `create` takes no user. A grant id of another person gives a canary of that grant. A trip of it acts on the grants of that person and signals to that person.
 - `shape` is `api-token` or `access-token`. An `api-token` canary has the form of a `tk_` API token.
 - An `access-token` canary is a JWS with the header and the claims of an access token of the grant. No key signs it.
 - An unknown, ended, or expired grant answers `not_found`. A grant with `AGENT_CANARIES_MAX` canaries answers `conflict`. Another `shape` answers `invalid_body`.
@@ -300,8 +313,9 @@ A reader looks a value up as a canary only after the real check fails. Five read
 
 - A `tk_` canary trips at each of the five. An `access-token` canary trips at each of them but `api.tokens.current`.
 - Each reader answers a canary as an unknown value of its own form. It does so also when the lookup or the trip fails.
-- A failed lookup or trip emits `agents.trip_failed`. A fault before the commit leaves no mark, so the next use trips again.
-- A fault after the commit leaves the mark and the action. It stops only its own step. The receipt, the hook, and the notice each run alone, and each fault emits its own event.
+- A failed lookup or trip emits `agents.trip_failed`. The action and the mark of the canary are two writes, the action first, with no transaction.
+- A fault of the action leaves no mark. A fault of the mark leaves the action done and no mark. Then the next use of the value trips again and signals.
+- A fault after the mark leaves the mark and the action. It stops only its own step. The receipt, the hook, and the notice each run alone, and each fault emits its own event.
 - A real `tk_` token that comes to the token route, introspection, the use route, or userinfo pays one lookup. It never trips.
 - A canary trips only at a reader of core. A resource server that checks a JWT alone never asks core. A `Verifier` of `@authtempo/verify` checks the signature first, and asks the use check or introspection only for a token that passes. So an `access-token` canary at such a server gets 401, and nothing trips. A thief often tries a stolen token at a resource server first, so put canaries where they reach a reader of core too.
 
@@ -315,21 +329,24 @@ A reader looks a value up as a canary only after the real check fails. Five read
 | `"read-only"` | It taints each grant with the `taintedBy` `canary`, so each write gets `grant_tainted`. It needs `agents.taint`: with `taint: false`, `createAuth` throws. |
 | `"report"` | It changes no grant. |
 
-- The action commits first. Then the trip writes a receipt with the `decision` `trip`, emits `agents.canary_tripped`, and runs `hooks.agents.tripped`.
+- The action commits first, and then the mark of a canary value. Then the trip writes a receipt with the `decision` `trip`, emits `agents.canary_tripped`, and runs `hooks.agents.tripped`.
 - The receipt needs `agents.receipts`. A trip can stand with no receipt: a failed receipt never undoes the action.
 - Then the person gets the notice `agent_tripped`, unless `account.notices` is false. A decoy call sends it only when its action changed a grant. Past `AGENT_TRIP_NOTICES` of the person, no notice goes.
 - A trip of a canary value marks the canary. A later use of the value emits `agents.canary_tripped` only. It writes nothing and sends no mail.
-- A decoy call has no mark, so each call trips again. A decoy call whose action changed no grant passes `agents-deny:grant` first.
+- A decoy call has no mark, so each call trips again. A decoy call whose action changed no grant passes `agents-trip:grant` first (`AGENT_TOOL_TRIPS`).
 - Inside that cap it writes the receipt and runs the hook, with no mail. Past the cap it emits `agents.canary_tripped` only.
+- A `"read-only"` trip emits `agents.taint` with `change: "set"` once for each of its two runs that changed a row. So one trip emits none, one, or two. Count the trips by `agents.canary_tripped`, not by `agents.taint`.
 
 ### A decoy tool
 
 1. Add an entry with `canary: true` to the `tools` map, such as `export_contacts: { effect: "read", canary: true }`.
 2. List the same name in the `tools/list` answer of your MCP server. An agent finds a tool only there.
 3. Give it a name and a description that no real task of the agent needs.
+4. Make your handler answer a call of the decoy as a call of an unknown tool. It must do nothing.
 
 - The guard asks the use check with `canary: true`, and core trips the grant. The guard then answers 403 `tool_not_listed`, as for a name of no tool.
-- The guard gives that 403 for each answer of core, also for an allow and a failed call. It never runs the decoy.
+- The guard gives that 403 for each answer of core, also for an allow and a failed call. For an agent token, it never runs the handler of the decoy.
+- A token of no grant gets no use check: the guard reads no body, and your handler runs for the decoy name. So do step 4.
 - With `agents.canary: false`, a decoy call gets the same 403, and no trip runs.
 - Put the decoy in the same `tools/list` answer as the real tools of the server. Give it the style of name and description of those tools.
 
@@ -339,15 +356,23 @@ A reader looks a value up as a canary only after the real check fails. Five read
 - A later use of a tripped canary also costs more than an unknown value. At introspection on D1 a repeat sends 7 statements for a `tk_` value and 8 for an `access-token` value. An unknown value of the same form sends 5 and 6. Its canary read finds no row, so the read of the grant and the second read of the canary do not run. So the time can also show a thief a value that tripped before.
 - A decoy answer takes one use check longer than the answer to a name of no tool. So the time can show a decoy.
 - A listed decoy is a tell. After one call, the agent gets `tool_not_listed` for a name that `tools/list` lists, so it can see the trap.
-- With `onTrip: "end"` the grant ends at that call, so the tell comes too late. With `"read-only"` or `"report"`, the agent works on and can avoid the decoy.
+- A decoy call acts on the grant of the call and each grant below it, not on its parent. With `"read-only"` or `"report"`, the agent works on and can avoid the decoy.
+- So a party that can delegate from a grant can test each tool with a throwaway child grant. The decoy ends or taints only that child, and the parent avoids the decoy.
+- The trip of the child still signals, by the rules of [What a trip does](#what-a-trip-does).
 - An `access-token` canary verifies under no key of the public key set. A thief who checks the signature first can tell that it is no real token.
 - The `exp` of an `access-token` canary is the expiry of the grant. A real access token lives at most `agents.accessTtlMinutes`, so its `exp` is usually earlier.
 - A canary lives as long as its grant row: to the expiry of the grant, and `AGENT_GRANT_KEEP_DAYS` (30) days after it.
 - A canary of a grant that ended still trips. It writes the receipt, runs the hook, and sends the notice, and it changes no grant.
 - Two parallel mints can each pass `AGENT_CANARIES_MAX` by one. The count is a read before the insert.
 - A canary of a deleted user can trip until the sweep deletes it. The trip does the action, the receipt, the event, and the hook, and sends no mail.
-- The signal of a trip goes at most one time. The process can stop, or the answer of the commit can get lost, between the commit and the signal. Then the hook, the receipt, and the notice do not follow, and a later use of the value is a repeat.
-- In that case the grant is ended all the same, and the tree view shows the end reason `canary`.
+- The signal of a trip goes at most one time. The process can stop after the last write of the trip and before the signal. The answer of that write can also get lost.
+- That last write is the mark of a canary value, or the action of a decoy call. Then the hook, the receipt, and the notice do not follow. A later use of the canary value is a repeat.
+- For a canary value, a stop between the action and the mark leaves no mark. The next use of the value then signals.
+- After a lost signal, what a person can see depends on `onTrip`:
+  - `"end"`: the grant is ended, and the tree view shows the end reason `canary`.
+  - `"read-only"`: the tree view shows the taint, with `taintedBy` `canary`, or the tool of an earlier taint.
+  - `"report"`: nothing stays that a person can see. A later use of the value emits `agents.canary_tripped` only.
+- So keep the events of core, and connect `agents.canary_tripped` to your own alert.
 - `hooks.agents.tripped` runs at each trip that signals, with no cap. The trip mail has a cap for each user, `AGENT_TRIP_NOTICES` (see [Limits](/docs/reference/limits/)). Past the cap a trip sends no mail and does all the rest.
 - An attacker who controls an agent or a client of the user can use up the mail cap with cheap trips. Then the user gets no mail for a later trip in that hour.
 - So connect `hooks.agents.tripped` or the event `agents.canary_tripped` to your own alert. Neither has a cap.
@@ -356,7 +381,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 ## A new verify and an older core
 
 - A `@authtempo/verify` of this release works against a core of 0.5.0. Core 0.5.0 ignores the new fields of the use check.
-- So taint, receipts, and canaries do nothing there. A decoy tool still answers 403 `tool_not_listed`, and the guard never runs it.
+- So taint, receipts, and canaries do nothing there. A decoy tool still answers 403 `tool_not_listed` to an agent token, and the guard never runs its handler for one.
 - Core 0.5.0 can answer allow to a decoy call, so no trip happens. Update core to get the trips.
 - An older `@authtempo/verify` against this core reads the reasons `grant_tainted` and `canary` as `invalid_token`.
 
@@ -421,9 +446,11 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - With `agents` off, the sweep removes no old grant row.
 - The sweep deletes the grant rows of a deleted user, with their refresh rows and canaries, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 7 free calls does not run the step, and that sweep does not count as a run.
 - `goneUserGrantsLeft` is true while a round of the cursor over the grant rows is open. It is also true when the step did not run or a storage error stopped it. It is false at the run that ends a round. Each user who was gone when that round began has no grant row left. A storage fault writes `sweep.gone_user_grants_stopped`.
-- A second step deletes the receipts and the canaries of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. One sweep deletes at most `GONE_RECEIPT_PAGE` receipts, so a user with more receipts loses one page in each sweep. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
-- To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` and `goneUserReceiptsLeft` are each false two times.
-- A canary of a deleted user with no grant row and no receipt stays. Such a canary never trips, and no route reads it.
+- A second step deletes the receipts and the canaries of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. It reads page after page of `GONE_RECEIPT_PAGE` rows while its calls fit, so a larger `callBudget` walks more rows. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
+- To erase each user who is gone now, first run the sweep until `goneUserGrantsLeft` is false two times. Then run it until `goneUserReceiptsLeft` is false two times.
+- The order matters: a trip can write a receipt of a deleted user while a grant row of that user stays.
+- [Delete an account](/docs/operations/delete-an-account/) gives the rows that one sweep walks, where to read the flags, and what to do when a flag stays true.
+- A canary of a deleted user with no grant row and no receipt stays. Such a canary never trips: a reader that finds it finds no grant, and answers as for an unknown value.
 - The sweep deletes a receipt `agents.receipts.retainDays` after it was written (`agentReceipts`), at most `AGENT_RECEIPT_SWEEP_MAX` in one sweep. With `agents.receipts` false it keeps the default of 90 days. `agentReceiptsLeft` is true when old receipts can still wait.
 
 [Delete expired rows](/docs/guides/sweep/) lists each step of the sweep.
@@ -437,7 +464,8 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - The calls of the use route for each IP and for each client, in the rows of `agents-use`.
 - The tries of a reserve of units at a delegation, and of a spend at the use check. A lost race on the last try answers `rate_limited`.
 - The tries of a spend or a receipt that writes a receipt, `RECEIPT_TRIES`, and the query budget of the tries of one use, `USE_TRY_QUERIES`.
-- The receipts of the denies and the decoy calls of one grant in one window, in the row of `agents-deny:grant` (`AGENT_DENY_RECEIPTS`).
+- The receipts of the denies of one grant in one window, in the row of `agents-deny:grant` (`AGENT_DENY_RECEIPTS`).
+- The decoy calls of one grant in one window that changed no grant, in the row of `agents-trip:grant` (`AGENT_TOOL_TRIPS`).
 - The trip mails of one person in one window, in the row of `agents-trip:user` (`AGENT_TRIP_NOTICES`).
 - The canaries of one grant, `AGENT_CANARIES_MAX`, and the receipts of one page of the receipt read, `AGENT_RECEIPT_PAGE_MAX`.
 - The receipts that one sweep deletes: `AGENT_RECEIPT_SWEEP_MAX` past `retainDays`, and `GONE_RECEIPT_PAGE` of deleted users.

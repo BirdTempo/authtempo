@@ -65,7 +65,7 @@ A caller with `agent` not null holds a token of an agent grant. The rules above 
 | A `method` other than `tools/call` | The handler runs with the same body, and the guard asks no use check. |
 | A `tools/call` whose `params.name` is not a key of `tools` | 403 `tool_not_listed`. |
 | A `tools/call` of a listed tool | The use check decides, with the `effect`, `units`, `source`, `summary`, and `canary` of the entry, and the arguments of the call as `details`. An allow runs the handler with the same body. |
-| A `tools/call` of a tool with `canary: true` | The use check runs, so core trips the grant. Then 403 `tool_not_listed` for each answer, an allow and a failed call too. The handler never runs. |
+| A `tools/call` of a tool with `canary: true` | The use check runs, so core trips the grant. Then 403 `tool_not_listed` for each answer, an allow and a failed call too. The handler never runs for an agent token. A token of no grant reads no body, so the handler runs: make it answer a decoy name as an unknown tool, and do nothing. |
 | A deny of the use check | 403 with its reason. A deny `grant_tainted` gives that reason. A deny `canary` gives `tool_not_listed`, as for a tool that is not listed. |
 | A use check that gives no decision | 503 with no body. |
 
