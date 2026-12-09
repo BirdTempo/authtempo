@@ -277,7 +277,8 @@ describe("the column map (plan 12g)", () => {
     // the same family and key.
     // Plan 14b ruling C44 adds 1: the trip mails of one user, keyed by the user id.
     expect(sites.length).toBe(129);
-    expect(sites).toContain('engine/agent-trip.ts "agents-deny:grant" row.id');
+    // Ruling C48 moves the site of the trip to its own family, with no new site.
+    expect(sites).toContain('engine/agent-trip.ts "agents-trip:grant" row.id');
     expect(sites).toContain('engine/agent-trip.ts "agents-trip:user" userId');
     expect(sites).toContain('engine/agent-use.ts "agents-deny:grant" row.id');
     expect(sites).toContain('engine/social.ts "social-callback:ip" ipKey(ip)');

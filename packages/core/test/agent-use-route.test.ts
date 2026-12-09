@@ -902,8 +902,7 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     expect(r.calls).toEqual([
       // The rule canary runs before rate, so no limit:agents-rate:grant.
       ...WORST_BEFORE_SPEND.slice(0, -1),
-      // tripGrant: the end in one transaction, then the second run of the end (ruling R18).
-      "transaction",
+      // tripGrant: the end with no transaction (ruling C45), then its second run (ruling R18).
       "update:agentGrant",
       "update:agentGrant",
       // The trip receipt: actorsOf, then one append try.
@@ -913,7 +912,8 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
       "limit:agents-trip:user",
       "findOne:user",
     ]);
-    expect(r.calls.length).toBe(19);
+    // Ruling C45: 1 fewer, the transaction of the trip (19 before).
+    expect(r.calls.length).toBe(18);
     expect((await receiptsOf(w.h, w.gid)).map((x) => [x.seq, x.decision, x.reason])).toEqual([
       [1, "trip", "end"],
     ]);

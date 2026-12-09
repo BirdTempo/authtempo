@@ -7,6 +7,7 @@ import {
   type ReceiptDraft,
 } from "../src/engine/agent-receipts.js";
 import {
+  AGENT_TOOL_TRIPS,
   AGENT_TRIP_NOTICES,
   TRIP_RECEIPT_TRIES,
   type Trip,
@@ -925,16 +926,18 @@ describe("the action and the mark are two writes (ruling C45)", () => {
 });
 
 // Ruling C28 (review of Task 4, I2): a tool trip whose action changed a grant row signals. A
-// tool trip whose action changed no row passes the limiter agents-deny:grant first: inside the
-// cap the receipt and the hook, with no mail; past the cap the event only.
-describe("the bound of a tool trip (ruling C28)", () => {
+// tool trip whose action changed no row passes a limiter first: inside the cap the receipt and
+// the hook, with no mail; past the cap the event only. Ruling C48 moves it from agents-deny:grant
+// to its own family agents-trip:grant (AGENT_TOOL_TRIPS).
+describe("the bound of a tool trip (rulings C28 and C48)", () => {
   it("report: calls 1 to 60 write a receipt and call the hook with no mail; call 61 emits the event only", async () => {
     const w = tripWorld({ agents: { canary: { onTrip: "report" } } });
     const { g } = await scene(w);
     const other = await seedRoot(w, { agentName: "other" });
     const trip = viaTool(await exportUse());
-    // Task 12 measures the number on D1 and sets it.
-    expect(AGENT_DENY_RECEIPTS).toEqual({ seconds: 60, max: 60 });
+    // Ruling C48: the same number as the deny cap, on a family of its own.
+    expect(AGENT_TOOL_TRIPS).toEqual({ seconds: 60, max: 60 });
+    expect(AGENT_TOOL_TRIPS).toEqual(AGENT_DENY_RECEIPTS);
     const signals: boolean[] = [];
     for (let i = 0; i < 61; i++) signals.push((await tripGrant(w.config, g, trip)).signal);
     expect(signals).toEqual([...Array(60).fill(true), false]);
@@ -942,7 +945,7 @@ describe("the bound of a tool trip (ruling C28)", () => {
     expect(w.hooks).toHaveLength(60);
     expect(w.mail).toEqual([]);
     expect(await w.events("agents.canary_tripped")).toHaveLength(61);
-    expect(await w.events("limit.hit")).toMatchObject([{ family: "agents-deny:grant" }]);
+    expect(await w.events("limit.hit")).toMatchObject([{ family: "agents-trip:grant" }]);
     // The cap counts for each grant: another grant is not affected.
     expect(await tripGrant(w.config, other, trip)).toEqual({ signal: true, action: "report" });
     expect((await receiptsOf(w, other.id)).map((r) => r.seq)).toEqual([1]);

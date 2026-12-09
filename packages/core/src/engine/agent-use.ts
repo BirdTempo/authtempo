@@ -266,7 +266,8 @@ function denied(config: ResolvedConfig, reason: UseDenyReason): UseAnswer {
  * 3)` tries, the row that the spend read last, and the actors that it read.
  * With no try left: no limiter call, no receipt, and `agents.receipt_failed`.
  * A receipt that cannot be written (`"busy"`, `"gone"`, or a throw) leaves the
- * deny as it is and writes the line `agents.receipt_failed` (ruling C33).
+ * deny as it is and writes the line `agents.receipt_failed` (ruling C33). A
+ * throw of the limiter does the same (ruling C49).
  */
 async function denyReceipt(
   config: ResolvedConfig,
@@ -286,7 +287,16 @@ async function denyReceipt(
     receiptFailed(config, row.id, new ReceiptBusyError());
     return;
   }
-  if (!(await limit(config, "agents-deny:grant", row.id, AGENT_DENY_RECEIPTS))) return;
+  // Ruling C49: a throw of the limiter writes no receipt and the fault line, and the deny stands
+  // with its reason. The throw once turned the deny into a failed call (a 500 at the route).
+  let allowed: boolean;
+  try {
+    allowed = await limit(config, "agents-deny:grant", row.id, AGENT_DENY_RECEIPTS);
+  } catch (e) {
+    receiptFailed(config, row.id, e);
+    return;
+  }
+  if (!allowed) return;
   await appendOrReport(config, spend?.row ?? row, draftOf(use, "deny", reason, 0), {
     tries,
     ...(spend?.actors ? { actors: spend.actors } : {}),

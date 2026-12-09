@@ -9,12 +9,7 @@ import {
 } from "../schema.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { endGrants, taintGrants } from "./agent-grants.js";
-import {
-  AGENT_DENY_RECEIPTS,
-  appendOrReport,
-  type ReceiptDraft,
-  receiptFailed,
-} from "./agent-receipts.js";
+import { appendOrReport, type ReceiptDraft, receiptFailed } from "./agent-receipts.js";
 import { runAfter } from "./hooks.js";
 import { sendNotice } from "./notices.js";
 
@@ -96,6 +91,7 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  * With no try left the trip stands with no receipt and emits `agents.receipt_failed` (rulings
  * C27 and C33). The rivals of a trip receipt are few: after an `"end"` no spend takes a number,
  * so only deny receipts of other calls race it, and `agents-deny:grant` bounds them.
+ * `AGENT_TOOL_TRIPS` (ruling C48) bounds the receipts of the tool trips that changed no row.
  */
 export const TRIP_RECEIPT_TRIES = 9;
 
@@ -108,6 +104,18 @@ export const TRIP_RECEIPT_TRIES = 9;
  * events and the tree view still show each trip. The hook is code of the app and has no bound.
  */
 export const AGENT_TRIP_NOTICES = { seconds: 3600, max: 5 };
+
+/**
+ * The window of the limiter family `agents-trip:grant`, keyed by the grant id (ruling C48 of plan
+ * 14b): at most 60 signals in one minute of the tool trips of one grant whose action changed no
+ * grant row (each trip with `"report"`, a `"read-only"` trip of a tainted grant, an `"end"` trip
+ * of an ended grant). Such a trip has no mark that bounds it. Inside the cap it writes its
+ * receipt and runs the hook, with no mail; past the cap it emits the event only. The deny
+ * receipts count on `agents-deny:grant`: when the trips counted there too, a hijacked agent
+ * filled that cap with 60 denied writes of its own and then called the decoy tool, and the trip
+ * sent no receipt, no hook call, and no mail. So the agent chose when the alert was silent.
+ */
+export const AGENT_TOOL_TRIPS = { seconds: 60, max: 60 };
 
 /** The event of each trip: also of a trip that does not signal (ruling P-R1). No `shape` for a tool (ruling C22). */
 function emitTripped(config: ResolvedConfig, trip: Trip, action: CanaryTripAction): void {
@@ -163,9 +171,9 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  * A tool trip has no mark (ruling C28). One whose action changed a grant
  * row (in either run) signals with the notice. One whose action changed no
  * row (each trip with `"report"`, a `"read-only"` trip of a tainted grant,
- * an `"end"` trip of an ended grant) passes the limiter `agents-deny:grant`
- * of the grant (`AGENT_DENY_RECEIPTS`): inside the cap it signals with no
- * notice; past the cap it emits the event only. A credential trip passes no
+ * an `"end"` trip of an ended grant) passes the limiter `agents-trip:grant`
+ * of the grant (`AGENT_TOOL_TRIPS`, ruling C48): inside the cap it signals
+ * with no notice; past the cap it emits the event only. A credential trip passes no
  * limiter: its mark bounds it. A throw of the hook writes one line and does
  * not change the answer. The notice first passes the limiter
  * `agents-trip:user` of the user (`AGENT_TRIP_NOTICES`, ruling C44): past
@@ -237,15 +245,16 @@ export async function tripGrant(
     action === "report" ? 0 : ((await alone(() => act(config.storage), tripFailed)) ?? 0);
   await alone(() => emitChanged(config, action, second), tripFailed);
   const changed = first + second > 0;
-  // Ruling C28: a tool trip whose action changed no grant row has no mark that bounds it, so it
-  // passes the limiter of the receipts of one grant first. Past the cap: the event only. A fault
-  // of the limiter counts as past the cap, so that a store fault cannot unbound the signals.
+  // Rulings C28 and C48: a tool trip whose action changed no grant row has no mark that bounds
+  // it, so it passes the limiter of the tool trips of one grant first. Past the cap: the event
+  // only. A fault of the limiter counts as past the cap, so that a store fault cannot unbound the
+  // signals.
   const capped =
     trip.via === "tool" &&
     !changed &&
     !(
       (await alone(
-        () => limit(config, "agents-deny:grant", row.id, AGENT_DENY_RECEIPTS),
+        () => limit(config, "agents-trip:grant", row.id, AGENT_TOOL_TRIPS),
         tripFailed,
       )) ?? false
     );

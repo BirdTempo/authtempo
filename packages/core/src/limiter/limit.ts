@@ -106,9 +106,12 @@ export const LIMIT_FAMILIES = Object.freeze([
   "agents-use:ip",
   "agents-use:client",
   "agents-rate:grant",
-  // Plan 14b ruling C28: the receipts of one grant that no row change bounds, by grant id: a
-  // tool trip that changed no grant row (Task 4), and a deny receipt (Task 5, ruling C20).
+  // Plan 14b ruling C20: the deny receipts of one grant, by grant id (Task 5).
   "agents-deny:grant",
+  // Plan 14b ruling C48: the tool trips of one grant that changed no grant row, by grant id. On
+  // the family of the denies, an agent filled the cap with its own denied writes, and its decoy
+  // call then sent no receipt and no hook call.
+  "agents-trip:grant",
   // Plan 14b ruling C44: the trip mails of one user, by user id. Without it a client with the
   // refresh token of the user could make a grant, trip it, and send one mail for each loop.
   "agents-trip:user",

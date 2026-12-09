@@ -88,6 +88,8 @@ describe("checkLimitConstants", () => {
       "GONE_RECEIPT_PAGE",
       "AGENT_TRIP_NOTICES",
       "AGENT_DENY_RECEIPTS",
+      // Ruling C48: the tool trips of one grant on their own family.
+      "AGENT_TOOL_TRIPS",
     ])
       expect([name, named.has(name)]).toEqual([name, true]);
   });

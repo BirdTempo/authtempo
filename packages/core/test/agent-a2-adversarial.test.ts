@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AuthConfig, MailMessage } from "../src/config.js";
 import { agentGrantId } from "../src/engine/agent-grants.js";
 import { AGENT_DENY_RECEIPTS } from "../src/engine/agent-receipts.js";
-import { AGENT_TRIP_NOTICES } from "../src/engine/agent-trip.js";
+import { AGENT_TOOL_TRIPS, AGENT_TRIP_NOTICES } from "../src/engine/agent-trip.js";
 import { AGENT_USE_PER_CLIENT } from "../src/engine/agent-use.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
@@ -371,7 +371,7 @@ describe("floods (plan 14b Task 14)", () => {
 });
 
 describe("a decoy flood (plan 14b Task 14, C28)", () => {
-  it("onTrip report: 100 calls of a decoy tool at the use route: 100 deny canary, AGENT_DENY_RECEIPTS trip receipts and hook calls, no mail, 100 events; the grant stays live and clean", async () => {
+  it("onTrip report: 100 calls of a decoy tool at the use route: 100 deny canary, AGENT_TOOL_TRIPS trip receipts and hook calls, no mail, 100 events; the grant stays live and clean", async () => {
     const w = await a2World({ agents: { canary: { onTrip: "report" } } });
     const { h } = w;
     const { t, gid } = await rootOf(w);
@@ -389,7 +389,9 @@ describe("a decoy flood (plan 14b Task 14, C28)", () => {
         body: { decision: "deny", reason: "canary" },
       })),
     );
-    const cap = AGENT_DENY_RECEIPTS.max;
+    // Ruling C48: the tool trips of a grant count on their own family.
+    const cap = AGENT_TOOL_TRIPS.max;
+    expect(AGENT_TOOL_TRIPS).toEqual({ seconds: 60, max: 60 });
     const rows = await receiptsOf(h, gid);
     expect(rows.map((r) => [r.seq, r.decision, r.reason, r.tool])).toEqual(
       range(1, cap).map((seq) => [seq, "trip", "report", "export"]),
@@ -399,6 +401,39 @@ describe("a decoy flood (plan 14b Task 14, C28)", () => {
     expect(await eventsOf(h, "agents.canary_tripped", from)).toHaveLength(100);
     expect(await grantOf(h, gid)).toMatchObject({ endedAt: null, taintedAt: null, seq: cap });
   });
+
+  // Ruling C48 (final review 5, I1): a hijacked agent fills the deny cap with denied writes of
+  // its own, then calls the decoy tool. The trip counts on its own family, so it still signals.
+  for (const onTrip of ["read-only", "report"] as const)
+    it(`onTrip ${onTrip}: an untrusted read taints the grant, AGENT_DENY_RECEIPTS denied writes fill agents-deny:grant, then one decoy call: one trip receipt and one hook call`, async () => {
+      const w = await a2World({ agents: { canary: { onTrip } } });
+      const { h } = w;
+      const { t, gid } = await rootOf(w);
+      await tainted(w, t.access_token, gid);
+      const cap = AGENT_DENY_RECEIPTS.max;
+      for (let i = 0; i <= cap; i++)
+        expect(await decided(await use(w, t.access_token, WRITE))).toEqual(TAINTED);
+      // The deny cap is full: the last denied write wrote no receipt.
+      expect(await receiptsOf(h, gid)).toHaveLength(cap);
+      const from = (await h.events()).length;
+      expect(
+        await decided(
+          await use(w, t.access_token, { tool: "export", effect: "read", canary: "true" }),
+        ),
+      ).toEqual({ status: 200, body: { decision: "deny", reason: "canary" } });
+      const rows = await receiptsOf(h, gid);
+      expect(rows.slice(cap).map((r) => [r.seq, r.decision, r.reason, r.tool])).toEqual([
+        [cap + 1, "trip", onTrip, "export"],
+      ]);
+      expect(w.hooks).toEqual([
+        expect.objectContaining({ grantId: gid, via: "tool", reader: "use", action: onTrip }),
+      ]);
+      // The action changed no row (the grant was tainted by its use), so no mail goes (C28).
+      expect(w.mail.filter((m) => m.text.includes(NOTICE))).toEqual([]);
+      expect(await eventsOf(h, "agents.canary_tripped", from)).toHaveLength(1);
+      expect(await eventsOf(h, "limit.hit", from)).toEqual([]);
+      expect(await taintOf(h, gid)).toMatchObject({ taintedBy: "fetch" });
+    });
 });
 
 describe("a loop of trips of one user (plan 14b, ruling C44)", () => {
@@ -658,7 +693,8 @@ describe("refused inputs of an attacker (plan 14b Task 14)", () => {
     const { t, gid } = await rootOf(w);
     const decoy = { tool: "export", effect: "read", canary: "true" };
     const from = (await h.events()).length;
-    h.meter.limiterFails = "agents-deny:grant";
+    // Ruling C48: a tool trip counts on its own family.
+    h.meter.limiterFails = "agents-trip:grant";
     expect(await decided(await use(w, t.access_token, decoy))).toEqual({
       status: 200,
       body: { decision: "deny", reason: "canary" },
@@ -673,6 +709,38 @@ describe("refused inputs of an attacker (plan 14b Task 14)", () => {
     });
     expect((await receiptsOf(h, gid)).map((r) => [r.seq, r.decision])).toEqual([[1, "trip"]]);
     expect(w.hooks).toHaveLength(1);
+  });
+
+  it("a limiter fault in a deny receipt (C49): the use route and the api answer deny grant_tainted, not a failed call; no receipt; one agents.receipt_failed each", async () => {
+    const w = await a2World();
+    const { h } = w;
+    const { t, gid } = await rootOf(w);
+    await tainted(w, t.access_token, gid);
+    const caller = await h.auth.caller(atResource(t.access_token));
+    if (caller === null) throw new Error("no caller");
+    const from = (await h.events()).length;
+    h.meter.limiterFails = "agents-deny:grant";
+    expect(await decided(await use(w, t.access_token, WRITE))).toEqual(TAINTED);
+    expect(await h.auth.api.agents?.use({ caller, tool: "save", effect: "write" })).toEqual({
+      ok: true,
+      value: { decision: "deny", reason: "grant_tainted" },
+    });
+    h.meter.limiterFails = null;
+    expect(await receiptsOf(h, gid)).toEqual([]);
+    expect((await grantOf(h, gid)).seq).toBe(0);
+    expect(await eventsOf(h, "agents.receipt_failed", from)).toMatchObject([
+      { rowId: gid, errorName: "Error" },
+      { rowId: gid, errorName: "Error" },
+    ]);
+    expect((await eventsOf(h, "agents.use", from)).map((e) => [e.decision, e.reason])).toEqual([
+      ["deny", "grant_tainted"],
+      ["deny", "grant_tainted"],
+    ]);
+    // With the limiter back, the next deny writes its receipt, number 1.
+    expect(await decided(await use(w, t.access_token, WRITE))).toEqual(TAINTED);
+    expect((await receiptsOf(h, gid)).map((r) => [r.seq, r.reason])).toEqual([
+      [1, "grant_tainted"],
+    ]);
   });
 
   it("a rate deny writes no receipt and takes no number (C5)", async () => {

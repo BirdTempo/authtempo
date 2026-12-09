@@ -379,12 +379,17 @@ describe("the receipts of the use check (plan 14b Task 5)", () => {
     expect((await grantOf(h, gid)).endReason).toBe("canary");
   });
 
-  it("deny cap, trip (C28): past the cap, a report trip changes no row, so it writes no receipt and emits the event", async () => {
+  it("deny cap, trip (C48): past the deny cap, a report trip counts on agents-trip:grant, so it writes its receipt seq 61 and emits the event", async () => {
     const { h, gid, caller } = await deniedWrites(61, {
       agents: { canary: { onTrip: "report" } },
     });
     expect(await apiUse(h, caller, { canary: true })).toEqual(deny("canary"));
-    expect((await grantOf(h, gid)).seq).toBe(60);
+    expect((await grantOf(h, gid)).seq).toBe(61);
+    expect((await receiptsOf(h, gid)).at(-1)).toMatchObject({
+      seq: 61,
+      decision: "trip",
+      reason: "report",
+    });
     expect(await named(h, "agents.canary_tripped")).toMatchObject([
       { via: "tool", reader: "use", action: "report" },
     ]);
