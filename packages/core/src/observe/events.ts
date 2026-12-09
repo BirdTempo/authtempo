@@ -7,6 +7,7 @@
  */
 import { CAPTCHA_FLOWS } from "../captcha.js";
 import {
+  AGENTS_HOOK_POINTS,
   ANONYMOUS_HOOK_POINTS,
   type HookName,
   IDENTITY_HOOK_POINTS,
@@ -57,6 +58,10 @@ import { appErrorName, FIELD_KINDS, type FieldKind, REJECT } from "../redact.js"
 import {
   AGENT_END_REASONS,
   AUDIT_ACTOR_KINDS,
+  CANARY_READERS,
+  CANARY_SHAPES,
+  CANARY_TRIP_ACTIONS,
+  CANARY_VIAS,
   EXPIRY_KINDS,
   type SecondFactorMethod,
   USE_DENY_REASONS,
@@ -132,7 +137,10 @@ const FLAG = { kind: "flag" } as const;
 
 const enumOf = (values: readonly string[]) => ({ kind: "enum", values }) as const;
 
-/** Every hook name, read from the nine hook point constants (sso and scim of plan 12d, anonymous of plan 12i, request of 2026-11-25). */
+/**
+ * Every hook name, read from the ten hook point constants (sso and scim of plan 12d, anonymous
+ * of plan 12i, request of 2026-11-25, agents of plan 14b).
+ */
 const HOOK_NAMES: readonly string[] = [
   ...Object.keys(ORGANIZATION_HOOK_POINTS).map((p) => `organization.${p}`),
   ...Object.keys(SESSION_HOOK_POINTS).map((p) => `session.${p}`),
@@ -143,6 +151,7 @@ const HOOK_NAMES: readonly string[] = [
   ...Object.keys(SCIM_HOOK_POINTS).map((p) => `scim.${p}`),
   ...Object.keys(ANONYMOUS_HOOK_POINTS).map((p) => `anonymous.${p}`),
   ...Object.keys(REQUEST_HOOK_POINTS).map((p) => `request.${p}`),
+  ...Object.keys(AGENTS_HOOK_POINTS).map((p) => `agents.${p}`),
 ];
 
 /** The key of each entry of ROUTES, `<method> <path>`. */
@@ -871,6 +880,21 @@ export const EVENTS = {
       reason: { ...enumOf(USE_DENY_REASONS), optional: true },
     },
   },
+  // Plan 14b: a canary trip (spec 6.6). `shape` is the form of a canary credential; a trip of a
+  // decoy tool (`via: "tool"`) has no shape, so the field is absent (ruling C22). No value, no
+  // hash, no tool name. A repeat trip of one credential emits this event only (ruling P-R1).
+  "agents.canary_tripped": {
+    level: "warn",
+    fields: {
+      via: enumOf(CANARY_VIAS),
+      reader: enumOf(CANARY_READERS),
+      action: enumOf(CANARY_TRIP_ACTIONS),
+      shape: { ...enumOf(CANARY_SHAPES), optional: true },
+    },
+  },
+  // Plan 14b: a grant got the taint (spec 6.7 item 1, or a trip with read-only), or the user
+  // cleared it. An inherited taint of a child emits nothing (ruling P-R9).
+  "agents.taint": { level: "info", fields: { change: enumOf(["set", "clear"]) } },
   // A refused create of `api.oauth.clients` names no client.
   "oauth.client_register": {
     level: "info",
@@ -1133,6 +1157,8 @@ export const HOOK_EVENTS: Readonly<Record<HookName, EventName | { readonly exemp
   "request.before": REFUSAL_EXEMPT,
   // The router emits `request` for each answer, with its status and its code.
   "request.after": "request",
+  // Plan 14b: the trip emits the event and runs the hook after the commit.
+  "agents.tripped": "agents.canary_tripped",
 };
 
 /** The `organization.change` event of an `after` point, emitted beside its hook. */

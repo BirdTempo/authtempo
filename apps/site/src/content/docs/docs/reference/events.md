@@ -71,6 +71,8 @@ Each event has these fields too:
 | `agents.delegate` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code`, `depth?: count` | A client asks for a narrower agent grant at the token endpoint, and gets it or a refusal. A refusal has `code`. `depth` is 1 for a grant below the user grant, and a refusal before the read of the subject token has no `depth`. The event holds no purpose, no agent name, and no token. |
 | `agents.end` | info | `reason: enum`, `count: count` | Agent grants end. `count` is the count of grants that the update ended. |
 | `agents.use` | info | `decision: enum`, `reason?: enum` | One answer of the use check, in process or at `POST /oauth/agents/use`. A deny has `reason`. A wrong input and a refused client auth emit none. The event holds no tool name, no grant id, and no token. |
+| `agents.canary_tripped` | warn | `via: enum`, `reader: enum`, `action: enum`, `shape?: enum` | A canary of an agent grant tripped: a canary credential at a reader, or a decoy tool at the use check. `action` is the `onTrip` rule that core applied. A trip of a decoy tool has no `shape`. A later trip of the same credential emits this event only. The event holds no value, no hash, and no tool name. |
+| `agents.taint` | info | `change: enum` | A grant got the taint (`set`), or the user cleared it (`clear`). A child that copies the taint of its parent at the delegation emits none. |
 | `oauth.client_register` | info | `clientRef?: clientRef`, `outcome: enum`, `code?: code` | An OAuth client is registered, or its registration is refused. |
 | `organization.change` | info | `action: enum`, `organizationId: id` | An `after` hook point of the organizations runs. `action` is the point without `after`. |
 | `organization.role_change` | info | `action: enum`, `organizationId: id`, `roleId: id` | A stored role of an organization is created, changed, or deleted. |
@@ -225,9 +227,9 @@ An enum field takes only the values of its list. A long list names its count and
 | `captcha.no_answer.flow` | `password-sign-up`, `password-sign-in`, `magic-link-request`, `email-otp-request`, `password-reset-request`, `phone-request`, `anonymous-sign-in`, `passkey-sign-up` |
 | `sms.not_sent.reason` | `capped`, `unavailable`, `timeout` |
 | `claim.mail_failed.method` | `magic_link`, `email_otp` |
-| `hook.copy_failed.hook` | 52 values: each hook name, `<group>.<point>`, from the nine hook point constants. [Run your code at a hook point](/docs/guides/hooks/) lists the points. |
-| `hook.before_failed.hook` | 52 values: each hook name, `<group>.<point>`, from the nine hook point constants. [Run your code at a hook point](/docs/guides/hooks/) lists the points. |
-| `hook.after_failed.hook` | 52 values: each hook name, `<group>.<point>`, from the nine hook point constants. [Run your code at a hook point](/docs/guides/hooks/) lists the points. |
+| `hook.copy_failed.hook` | 53 values: each hook name, `<group>.<point>`, from the ten hook point constants. [Run your code at a hook point](/docs/guides/hooks/) lists the points. |
+| `hook.before_failed.hook` | 53 values: each hook name, `<group>.<point>`, from the ten hook point constants. [Run your code at a hook point](/docs/guides/hooks/) lists the points. |
+| `hook.after_failed.hook` | 53 values: each hook name, `<group>.<point>`, from the ten hook point constants. [Run your code at a hook point](/docs/guides/hooks/) lists the points. |
 | `user.patch_refused.what` | `a value that is not an object`, `a value that cannot be read`, `a value that is not a plain object`, `a field other than name and image`, `a name that breaks the name rule`, `an image that breaks the image rule` |
 | `session.patch_refused.what` | `a value that is not an object`, `a value that cannot be read`, `a value that is not a plain object`, `an ip that is not a string or null`, `a userAgent that is not a string or null`, `an activeOrganizationId that is not a string or null`, `field` |
 | `passkey.algorithm_refused.ceremony` | `registration`, `authentication` |
@@ -249,9 +251,14 @@ An enum field takes only the values of its list. A long list names its count and
 | `oauth.token.outcome` | `success`, `failure` |
 | `oauth.revoke.outcome` | `success`, `failure` |
 | `agents.delegate.outcome` | `success`, `failure` |
-| `agents.end.reason` | `holder`, `user`, `consent`, `ban`, `deprovision`, `operator`, `reset`, `reuse` |
+| `agents.end.reason` | `holder`, `user`, `consent`, `ban`, `deprovision`, `operator`, `reset`, `reuse`, `canary` |
 | `agents.use.decision` | `allow`, `deny` |
-| `agents.use.reason` | `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited` |
+| `agents.use.reason` | `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, `canary` |
+| `agents.canary_tripped.via` | `credential`, `tool` |
+| `agents.canary_tripped.reader` | `caller`, `token`, `introspect`, `use` |
+| `agents.canary_tripped.action` | `end`, `read-only`, `report` |
+| `agents.canary_tripped.shape` | `api-token`, `access-token` |
+| `agents.taint.change` | `set`, `clear` |
 | `oauth.client_register.outcome` | `success`, `failure` |
 | `organization.change.action` | `create`, `update`, `delete`, `addMember`, `updateMemberRole`, `removeMember`, `invite`, `acceptInvitation`, `declineInvitation`, `revokeInvitation`, `createTeam`, `updateTeam`, `deleteTeam`, `addTeamMember`, `removeTeamMember` |
 | `organization.role_change.action` | `create`, `update`, `delete` |

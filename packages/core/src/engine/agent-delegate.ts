@@ -718,6 +718,11 @@ async function delegateSteps(
     unitsLeft: units,
     perMinute,
     children: 0,
+    // Schema version 21 (plan 14b): no receipt yet, and clean. Task 7 copies the taint of a
+    // tainted parent here (ruling P-R9).
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: now,
     updatedAt: now,
   };

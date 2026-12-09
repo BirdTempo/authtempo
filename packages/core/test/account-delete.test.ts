@@ -38,7 +38,13 @@ import { createRouter } from "../src/http/router.js";
 import { coreRoutes } from "../src/http/routes/index.js";
 import { newId } from "../src/primitives/ids.js";
 import { base32Decode } from "../src/primitives/totp.js";
-import { AGENT_GRANT_PREFIX, type Models, type UserRow } from "../src/schema.js";
+import {
+  AGENT_CANARY_PREFIX,
+  AGENT_GRANT_PREFIX,
+  AGENT_RECEIPT_PREFIX,
+  type Models,
+  type UserRow,
+} from "../src/schema.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import { USER_CHILD_MODELS } from "../src/storage/sql.js";
 import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
@@ -463,6 +469,43 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
       unitsLeft: null,
       perMinute: null,
       children: 0,
+      seq: 1,
+      taintedAt: null,
+      taintedBy: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    // A receipt and a canary of that grant (schema version 21, plan 14b). No engine writes them
+    // yet, so the rows go in as the use check and the mint write them: the first receipt of the
+    // grant, and a canary that has not tripped.
+    await w.auth.storage.create("agentReceipt", {
+      id: `${AGENT_RECEIPT_PREFIX}${newId(at)}`,
+      grantId,
+      seq: 1,
+      rootId: grantId,
+      userId: me.user.id,
+      clientId: oauthClientId,
+      actors: ["sorter"],
+      tool: "send_mail",
+      effect: "write",
+      source: "trusted",
+      units: 0,
+      detailsHash: null,
+      summary: null,
+      decision: "allow",
+      reason: null,
+      approvalId: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+    const canaryId = `${AGENT_CANARY_PREFIX}${newId(at)}`;
+    await w.auth.storage.create("agentCanary", {
+      id: canaryId,
+      grantId,
+      userId: me.user.id,
+      valueHash: "c".repeat(64),
+      shape: "api-token",
+      trippedAt: null,
       createdAt: at,
       updatedAt: at,
     });
@@ -493,10 +536,14 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
       value: { ok: true },
     });
     expect(await userOf(w, me.user.id)).toBeNull();
-    // The act keeps the agent grant rows (ruling O-R7 of plan 14a): the sweep removes them.
+    // The act keeps the agent grant rows (ruling O-R7 of plan 14a), and the receipts and the
+    // canaries of the grants (rulings C2 and C14 of plan 14b): the sweep removes them.
+    const kept: readonly string[] = ["agentGrant", "agentReceipt", "agentCanary"];
     for (const model of USER_CHILD_MODELS)
-      if (model !== "agentGrant") expect(await childRows(w, model, me.user.id), model).toEqual([]);
+      if (!kept.includes(model)) expect(await childRows(w, model, me.user.id), model).toEqual([]);
     expect((await childRows(w, "agentGrant", me.user.id)).map((r) => r.id)).toEqual([grantId]);
+    expect((await childRows(w, "agentReceipt", me.user.id)).map((r) => r.seq)).toEqual([1]);
+    expect((await childRows(w, "agentCanary", me.user.id)).map((r) => r.id)).toEqual([canaryId]);
     expect((await sweepExpired(w.auth.config)).goneUserGrants).toBe(1);
     expect(await childRows(w, "agentGrant", me.user.id)).toEqual([]);
     // The delete sent the logout of its own session and the one that waited

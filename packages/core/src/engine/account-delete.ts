@@ -195,6 +195,13 @@ const SCIM_GROUP_CALLS = 2;
  * sweep no door gives access with such a row: each door reads the user row
  * or the refresh row, and the act deleted both. `USER_CHILD_MODELS` keeps
  * `agentGrant`, so the D1 undo of a user create still sees a grant row.
+ *
+ * The receipts and the canaries of the grants are not among them either
+ * (rulings C2 and C14 of plan 14b). Each delete costs 1 statement here, as
+ * the grant delete did. The sweep removes them: a canary of a gone user
+ * goes with its grant rows, and a receipt by its own step. Before the
+ * sweep no door reads them for a gone user: the receipt read needs the
+ * user's session, and a trip sends no mail to a gone user (ruling C24).
  */
 const LAST_MODELS = USER_CHILD_MODELS.filter(
   (m) =>
@@ -202,7 +209,9 @@ const LAST_MODELS = USER_CHILD_MODELS.filter(
     m !== "member" &&
     m !== "oauthLogout" &&
     m !== "oauthSessionClient" &&
-    m !== "agentGrant",
+    m !== "agentGrant" &&
+    m !== "agentReceipt" &&
+    m !== "agentCanary",
 );
 
 /**

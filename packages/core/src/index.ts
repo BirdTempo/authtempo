@@ -110,6 +110,7 @@ export {
 } from "./engine/email-otp-mail.js";
 export type { HandoffStart } from "./engine/handoff.js";
 export {
+  type AgentsHooks,
   type Awaitable,
   HOOK_REFUSED_TEXT,
   HookRefusal,
@@ -380,8 +381,15 @@ export type { Keyring, SecretVersion } from "./primitives/keyring.js";
 export { PASSKEY_HINTS, type PasskeyHint } from "./primitives/passkey-hints.js";
 export type { Result } from "./result.js";
 export {
+  type AgentCanaryRow,
   type AgentGrantRow,
+  type AgentReceiptJson,
+  type AgentReceiptRow,
   type ApiTokenRow,
+  type CanaryReader,
+  type CanaryShape,
+  type CanaryTripAction,
+  type CanaryVia,
   type ClientAuthMethod,
   type DeviceStatus,
   type IdentityRow,
@@ -405,6 +413,8 @@ export {
   type OrganizationTokenRow,
   type PasskeyRow,
   type PasswordRow,
+  type ReceiptDecision,
+  type ReceiptRecord,
   SCHEMA_VERSION,
   type ScimScope,
   type SecondFactorMethod,
@@ -416,6 +426,7 @@ export {
   type TotpRow,
   type TrustedDeviceRow,
   type UserRow,
+  type UseSource,
   type VerificationRow,
 } from "./schema.js";
 export {

@@ -8,6 +8,7 @@ import {
   USE_EFFECTS,
   type UseDenyReason,
   type UseEffect,
+  type UseSource,
 } from "../schema.js";
 import { spendUnits } from "./agent-budget.js";
 import { grantLive } from "./agent-grants.js";
@@ -51,11 +52,23 @@ export type UseRule = (typeof USE_RULE_ORDER)[number];
  */
 export type UseAnswer = { decision: "allow" } | { decision: "deny"; reason: UseDenyReason };
 
-/** One tool call. `units` is a whole number from 0 to 2147483647, default 1. */
+/**
+ * One tool call. `units` is a whole number from 0 to 2147483647, default 1.
+ * Plan 14b adds the last four fields; Task 5 gives them their rules. Until
+ * then the check ignores them.
+ */
 export interface UseInput {
   tool: string;
   effect: UseEffect;
   units?: number;
+  /** Where the content of the call comes from. Default `"trusted"` (spec 6.7). */
+  source?: UseSource;
+  /** A short text for the receipt: 1 to `AGENT_SUMMARY_MAX` characters. */
+  summary?: string;
+  /** The arguments of the call: a JSON value. Core stores the hash of its canonical JSON only. */
+  details?: unknown;
+  /** Marks a call of a decoy tool (ruling C7). */
+  canary?: true;
 }
 
 /** A use with each field checked, and `units` set. */

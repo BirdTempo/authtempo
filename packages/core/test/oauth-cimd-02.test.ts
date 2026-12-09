@@ -635,6 +635,9 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
         unitsLeft: null,
         perMinute: null,
         children: 0,
+        seq: 0,
+        taintedAt: null,
+        taintedBy: null,
         createdAt: now,
         updatedAt: now,
       });
@@ -768,6 +771,9 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
       unitsLeft: null,
       perMinute: null,
       children: 0,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
       createdAt: now,
       updatedAt: now,
     });

@@ -30,7 +30,9 @@ export type NoticeEvent =
   // plan 13a: the notices of an organization's SSO setup, to each owner.
   | SetupNoticeEvent
   // plan 13b: a SAML certificate, a SCIM token, or a setup link ends soon. To each owner.
-  | "sso_expiring";
+  | "sso_expiring"
+  // plan 14b: a canary of an agent grant of the user tripped (spec 6.6).
+  | "agent_tripped";
 
 /**
  * The notices of plan 13a. They tell an owner about the organization, not
@@ -84,6 +86,8 @@ const WHAT: Readonly<
   account_deleted: "Your account was deleted.",
   username_changed: "The username of your account was changed.",
   phone_changed: "The phone number of your account was changed.",
+  agent_tripped:
+    "A canary of an agent grant of your account was used. The app's canary rule acted on that grant.",
 };
 
 /** The name of each row of the expiry notice. */

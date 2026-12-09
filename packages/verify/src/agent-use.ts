@@ -28,6 +28,9 @@ export const AGENT_DENY_REASONS = [
   "grant_ended",
   "budget_exhausted",
   "rate_limited",
+  // Plan 14b: a write on a tainted grant, and a decoy tool (ruling C7).
+  "grant_tainted",
+  "canary",
 ] as const satisfies readonly UseDenyReason[];
 type MissingReason = Exclude<UseDenyReason, (typeof AGENT_DENY_REASONS)[number]>;
 const everyReason: [MissingReason] extends [never] ? true : never = true;

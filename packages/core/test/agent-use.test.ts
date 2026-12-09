@@ -447,9 +447,12 @@ describe("the use check in process (plan 14a Task 9)", () => {
       [["decision", "reason"], "deny", "invalid_token"],
       [["decision", "reason"], "deny", "grant_ended"],
     ]);
-    // Each reason of the list has its row above.
+    // Each reason of the list has its row above. Plan 14b Task 0 adds grant_tainted and canary
+    // to the list, and no rule gives them yet. Task 5 adds their rules and their rows here, and
+    // empties `later`: this exception exists only between the two tasks.
+    const later: readonly string[] = ["grant_tainted", "canary"];
     expect(new Set(seen.map((a) => a.reason).filter((r) => r !== undefined))).toEqual(
-      new Set(USE_DENY_REASONS),
+      new Set(USE_DENY_REASONS.filter((r) => !later.includes(r))),
     );
   });
 });

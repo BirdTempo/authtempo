@@ -233,6 +233,14 @@ export const MYSQL_STRINGS: Readonly<Record<string, MysqlString>> = {
   "agentGrant.clientId": ascii(2048, CLIENT_ID),
   "agentGrant.rootClientId": ascii(2048, CLIENT_ID),
   "oauthToken.grantId": ascii(64, `the id of the agent grant: ag_ and ${NEW_ID}`),
+  // Schema version 21 (plan 14b): the receipts and the canaries of the agent grants.
+  "agentReceipt.id": ascii(64, `ar_ and ${NEW_ID}`),
+  "agentReceipt.grantId": ascii(64, `the id of the agent grant: ag_ and ${NEW_ID}`),
+  "agentReceipt.userId": ascii(64, ROW_ID),
+  "agentCanary.id": ascii(64, `ac_ and ${NEW_ID}`),
+  "agentCanary.grantId": ascii(64, `the id of the agent grant: ag_ and ${NEW_ID}`),
+  "agentCanary.userId": ascii(64, ROW_ID),
+  "agentCanary.valueHash": ascii(64, HASH),
 };
 
 function fieldType(model: ModelName, field: string): FieldType {

@@ -164,8 +164,9 @@ describe("the column map (plan 12g)", () => {
     // 81 of version 13, 22 of the six models of version 14 (plan 12d), and
     // the username and the phone of version 15 (plan 12i), and 8 of the three
     // models of version 17 (plan 13a), and operatorAudit.organizationId of version 18 (plan 13b),
-    // and 7 of agentGrant and oauthToken.grantId of version 19 (plan 14a).
-    expect(keyed.size).toBe(122);
+    // and 7 of agentGrant and oauthToken.grantId of version 19 (plan 14a), and 7 of
+    // agentReceipt and agentCanary of version 21 (plan 14b).
+    expect(keyed.size).toBe(129);
   });
 
   it("keeps each MySQL key under the InnoDB limit", () => {

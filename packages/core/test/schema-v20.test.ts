@@ -39,8 +39,9 @@ async function emailCodeSignIn(world: ReturnType<typeof observed>) {
 }
 
 describe("schema version 20 (plan 16a)", () => {
-  it("version: is schema version 20", () => {
-    expect(SCHEMA_VERSION).toBe(20);
+  it("version: is schema version 20 or later", () => {
+    // Plan 14b moves the version to 21: test/schema-v21.test.ts pins it.
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(20);
   });
 
   it("shape: client is the last field of the session, a nullable string with no index", () => {

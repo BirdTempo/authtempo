@@ -57,7 +57,7 @@ The keys of `createAuth(config)`. `baseURL`, `trustedOrigins`, `storage`, and `m
 | `agents` | object or `false` | on when `oauth` is on | The agent grants. `false` removes them. An object with `oauth` off is refused. |
 | `operator` | object or `false` | off | Turns on `GET /operator/secrets/status`, `POST /operator/secrets/rewrap`, `GET /operator/info`, and `POST /operator/keys/rotate`. `keys/rotate` needs `jwtMint`. Set `operator.secretHash` or `operator.secrets`, not both. |
 | `openapi` | `boolean` | `false` | Serves `GET <basePath>/openapi.json`, the OpenAPI document of the routes that the config turns on. |
-| `hooks` | object | no hook | The groups `organization`, `session`, `user`, `identity`, `operator`, `sso`, `scim`, `anonymous`, and `request`. Any other group is refused. |
+| `hooks` | object | no hook | The groups `organization`, `session`, `user`, `identity`, `operator`, `sso`, `scim`, `anonymous`, `request`, and `agents`. Any other group is refused. |
 | `account` | object | the defaults below | The settings page: the proof mails, the notices, the confirm page, and the delete. See the keys under Account. |
 
 ## Cookie
@@ -382,6 +382,12 @@ Another key of `agents` is refused. While `agents` is on, a client of `api.oauth
 | `agents.maxLifeHours` | number | 24 | An integer from 1 to 720. The longest life of one grant. |
 | `agents.dpop` | `"required"` \| `"when-offered"` | `"when-offered"` | `"required"`: each delegation needs a DPoP key. `"when-offered"`: a grant binds to the key of a proof that comes. |
 | `agents.budget` | boolean | true | True: a grant can hold a budget of units. False: a delegation with `budget` answers `invalid_request`. |
+| `agents.canary` | object or `false` | `{ onTrip: "end" }` | The canaries: trap values and decoy tools of a grant. `false` turns them off. Another key is refused. |
+| `agents.canary.onTrip` | `"end"` \| `"read-only"` \| `"report"` | `"end"` | What a trip does to the grant and each grant below it. `"end"` ends them. `"read-only"` taints them, so it needs `agents.taint`: with `taint: false` the config throws. `"report"` only records the trip. |
+| `agents.taint` | boolean | true | True: a use of content from an untrusted source taints the grant, and a tainted grant refuses each write until the user clears it. |
+| `agents.receipts` | object or `false` | `{ record: "writes", retainDays: 90 }` | The receipts of the use check. `false` writes no receipt. Another key is refused. |
+| `agents.receipts.record` | `"writes"` \| `"all"` | `"writes"` | `"writes"`: a receipt for each use with `effect: "write"`. `"all"`: a receipt for each use. |
+| `agents.receipts.retainDays` | number | 90 | An integer from 1 to 3650. The days that the sweep keeps a receipt. A receipt can stay after its grant row goes. |
 
 ## Operator
 
@@ -442,6 +448,7 @@ Another key of `operator` is refused. Set `operator.secretHash` or `operator.sec
 | `hooks.sso` | `SsoHooks` | none | Needs `sso`. `beforeSignIn` runs in an SSO sign-in before its first write and can refuse it. `expiring` runs once for each expiry notice that the sweep claims, also while `account.notices` is off. See [the expiry notices](/docs/reference/sso-setup/#the-expiry-notices). |
 | `hooks.scim` | `ScimHooks` | none | Needs `scim`. `afterChange` runs once after the commit of each SCIM write. A throw writes one log line, and the write stays. |
 | `hooks.request` | `RequestHooks` | none | `before` and `after` run in `handle` around the handler of each matched route, after each rule of the router. `before` gets the route key, the path parameters, the URL, the headers, the IP, and `json()` for the JSON body. A `hookRefusal` in it answers 403 `hook_refused`, and the handler does not run. `after` also gets the status and the code, and it cannot change the answer. An in-process call of `auth.api` runs neither. [Run your code at a hook point](/docs/guides/hooks/#the-request-points). |
+| `hooks.agents` | `AgentsHooks` | none | Needs `agents`. `tripped` runs after the commit of a canary trip, with the grant, the way of the trip, the reader, and the action. A throw writes one line and does not change the answer. |
 | `hooks.anonymous` | `AnonymousHooks` | none | Needs `anonymous`. A sign-in from a browser with a live anonymous session replaces the anonymous user. `beforeLink` runs in the sign-in's transaction and can refuse it. `afterLink` runs after the commit, before the anonymous user goes. Move data only when `proof` is `verified`. |
 
 ## Captcha

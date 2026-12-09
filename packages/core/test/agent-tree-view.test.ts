@@ -679,6 +679,9 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
           unitsLeft: null,
           perMinute: null,
           children: 0,
+          seq: 0,
+          taintedAt: null,
+          taintedBy: null,
           createdAt: new Date(at),
           updatedAt: new Date(at),
         })

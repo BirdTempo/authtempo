@@ -14,7 +14,7 @@ sources:
 
 **For:** an operator who deploys a new core, or a developer who reads the tables.
 
-**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 20 needs the migrations up to `0020_schema_v20`.
+**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 21 needs the migrations up to `0021_schema_v21`.
 
 ## Before you start
 
@@ -44,8 +44,9 @@ sources:
 | 18 | `0018_schema_v18` | No table. It adds `organization_id` to `ta_operator_audit`, the status and expiry columns to `ta_sso_connection`, and `expiry_stage` and `expiry_notice_at` to `ta_scim_token` and `ta_sso_setup_link`. This is the schema of the organization audit and the expiry notices. |
 | 19 | `0019_schema_v19` | `ta_agent_grant`. It also adds `grant_id` to `ta_oauth_token`, with an index, and `delegate_at` to `ta_oauth_consent`, with no index. This is the schema of the agent grants (plan 14a). |
 | 20 | `0020_schema_v20` | No table. It adds `client` to `ta_session`: the client label of a handoff session (plan 16a). |
+| 21 | `0021_schema_v21` | `ta_agent_receipt`, `ta_agent_canary`. It also adds `seq`, `tainted_at`, and `tainted_by` to `ta_agent_grant`. This is the schema of the receipts, the canaries, and the taint of the agent grants (plan 14b). |
 
-`SCHEMA_VERSION` of `@authtempo/core` is 20.
+`SCHEMA_VERSION` of `@authtempo/core` is 21.
 
 Version 9 adds `secret_version` to `ta_totp`, `ta_second_factor`, `ta_verification`, and `ta_jwk` (plan 12b). Its migration is `0009_schema_v9` in both adapters and `0006_compat_schema_v9` in the compatibility package. Every row of today reads as version 1. A Worker at version 8 that still runs after the migration writes the default 1. That is correct while the app has one secret: add a second secret version only after every Worker runs core at version 9.
 
@@ -180,6 +181,17 @@ Version 20 comes from the `0020_schema_v20` migration of D1 and Postgres, from `
 | `session.client` | `ta_session.client` | string, nullable | The label of `handoff.clients` whose redirect received the handoff code of the session. It tells which redirect received the code, not which program holds the session. Only the handoff redeem sets it, once, at the creation of the session. A hook cannot set it. Null on every other session and on each row from before version 20. No index. On MySQL it is `TEXT`. |
 
 Core at version 20 refuses a database at version 19 with `schema_mismatch`. Apply the migration before you deploy core at version 20.
+
+Version 21 comes from the `0021_schema_v21` migration of D1 and Postgres (plan 14b). MySQL and the compatibility package each have a migration of version 21 too. It adds two tables and three columns of `ta_agent_grant`. The migration writes `seq` 0 into each grant row of version 20 and leaves the taint null, so each grant reads clean with no receipt.
+
+| Field | Column | Type | What it holds |
+| --- | --- | --- | --- |
+| `agentGrant.seq` | `ta_agent_grant.seq` | integer | The last receipt number of the grant. 0: no receipt. |
+| `agentGrant.taintedAt`, `agentGrant.taintedBy` | `ta_agent_grant.tainted_at`, `ta_agent_grant.tainted_by` | date or string, nullable | When the grant got the taint, and the tool that set it, `canary` for a trip, or the value of the parent. Null: clean. No index. |
+| `agentReceipt` | `ta_agent_receipt` | table | One receipt of an agent tool call that core decided. A unique index on (`grant_id`, `seq`), and indexes on (`user_id`, `id`) and `created_at`. Core never updates a row. The account delete keeps the rows of the user, and the sweep deletes them. A receipt can stay after its grant row goes. `approval_id` is always null in this version. |
+| `agentCanary` | `ta_agent_canary` | table | One canary of an agent grant: the SHA-256 of the value, never the value. A unique index on `value_hash`, and indexes on `grant_id` and `user_id`. A canary lives as long as its grant row. The account delete keeps the rows of the user, and the sweep deletes them. |
+
+On MySQL, the ids, `grant_id`, `user_id`, and `value_hash` of the two tables are `VARCHAR(64)` ascii. Core at version 21 refuses a database at version 20 with `schema_mismatch`. Apply the migration before you deploy core at version 21.
 
 The counts are `integer` on Postgres, as every count of core is, except the passkey `counter` and the TOTP `lastStep`.
 

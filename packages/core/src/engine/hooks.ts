@@ -3,7 +3,15 @@ import type { RouteKey } from "../http/route-list.js";
 import type { Observer } from "../observe/observer.js";
 import { hasControlChar } from "../primitives/text.js";
 import type { Result } from "../result.js";
-import type { ExpiryKind, OperatorAuditRow, SessionRow, UserRow } from "../schema.js";
+import type {
+  CanaryReader,
+  CanaryTripAction,
+  CanaryVia,
+  ExpiryKind,
+  OperatorAuditRow,
+  SessionRow,
+  UserRow,
+} from "../schema.js";
 import type { InvitationSummary } from "./invitations.js";
 import type { OperatorAuditDraft } from "./operator/audit.js";
 import type { MemberSummary, OrganizationSummary } from "./organizations.js";
@@ -714,6 +722,28 @@ export interface RequestHooks {
   after?(e: RequestAfterEvent): Awaitable<void>;
 }
 
+/**
+ * The points of the agent grants (plan 14b, contract section 4). They run
+ * after the commit. A throw writes one line and does not change the answer.
+ */
+export interface AgentsHooks {
+  /**
+   * A canary credential or a decoy tool was used on a grant (spec 6.6).
+   * `action` is the `onTrip` that core applied to the grant and each grant
+   * below it. Core runs it once for each trip that signals (ruling P-R1).
+   */
+  tripped?(e: {
+    grantId: string;
+    rootId: string;
+    userId: string;
+    clientId: string;
+    via: CanaryVia;
+    reader: CanaryReader;
+    action: CanaryTripAction;
+    at: Date;
+  }): Awaitable<void>;
+}
+
 export interface HooksConfig {
   organization?: OrganizationHooks;
   session?: SessionHooks;
@@ -724,6 +754,7 @@ export interface HooksConfig {
   scim?: ScimHooks;
   anonymous?: AnonymousHooks;
   request?: RequestHooks;
+  agents?: AgentsHooks;
 }
 
 /** After `resolveConfig`: every group present, each hook bound to the object it came on. */
@@ -737,6 +768,7 @@ export interface ResolvedHooks {
   scim: ScimHooks;
   anonymous: AnonymousHooks;
   request: RequestHooks;
+  agents: AgentsHooks;
 }
 
 /** The name in a log line. */
@@ -749,7 +781,8 @@ export type HookName =
   | `sso.${keyof SsoHooks & string}`
   | `scim.${keyof ScimHooks & string}`
   | `anonymous.${keyof AnonymousHooks & string}`
-  | `request.${keyof RequestHooks & string}`;
+  | `request.${keyof RequestHooks & string}`
+  | `agents.${keyof AgentsHooks & string}`;
 
 /** Every hook point. A Record, so a point added to the interface and not listed here fails the compile. */
 export const ORGANIZATION_HOOK_POINTS: Readonly<Record<keyof OrganizationHooks, true>> = {
@@ -829,6 +862,10 @@ export const ANONYMOUS_HOOK_POINTS: Readonly<Record<keyof AnonymousHooks, true>>
 export const REQUEST_HOOK_POINTS: Readonly<Record<keyof RequestHooks, true>> = {
   before: true,
   after: true,
+};
+
+export const AGENTS_HOOK_POINTS: Readonly<Record<keyof AgentsHooks, true>> = {
+  tripped: true,
 };
 
 /** The longest refusal text, in UTF-16 code units. The text goes into a JSON body that a client shows. */

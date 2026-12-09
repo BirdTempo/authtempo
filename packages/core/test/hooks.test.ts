@@ -60,6 +60,7 @@ describe("hooks config (plan 9d)", () => {
       scim: {},
       anonymous: {},
       request: {},
+      agents: {},
     });
   });
 
@@ -72,7 +73,8 @@ describe("hooks config (plan 9d)", () => {
       [
         // `request` is a group since 2026-11-25, so the unknown group has another name.
         { response: {} },
-        "hooks.response is not a hook group; core has organization, session, user, identity, operator, sso, scim, anonymous, and request",
+        // Plan 14b adds the group agents.
+        "hooks.response is not a hook group; core has organization, session, user, identity, operator, sso, scim, anonymous, request, and agents",
       ],
       [
         { organization: { beforeCreate: "x" } },

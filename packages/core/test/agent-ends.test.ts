@@ -397,6 +397,9 @@ async function seedGrant(
     unitsLeft: null,
     perMinute: null,
     children: 0,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
     createdAt: now,
     updatedAt: now,
   };
