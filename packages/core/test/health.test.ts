@@ -99,6 +99,11 @@ describe("GET /health and GET /ready (plan 12h Task 8)", () => {
     // Each name and each value alone, so no join of two adds a ":".
     const parts = [text, ...[...res.headers].flat()];
     for (const part of markers) for (const p of parts) expect(p).not.toContain(part);
+    // The bare port too, in each place but the trace value, whose form the test pins above.
+    for (const [name, value] of res.headers) {
+      expect(name).not.toContain("5432");
+      if (name !== "x-authtempo-trace") expect(value, name).not.toContain("5432");
+    }
   });
 
   it("keeps one result for 10 seconds", async () => {
