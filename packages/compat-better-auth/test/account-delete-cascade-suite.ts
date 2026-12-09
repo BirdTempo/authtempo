@@ -383,6 +383,87 @@ export function accountDeleteCascadeSuite(open: () => Promise<CascadeStore>): vo
     });
   }
 
+  it("keeps the agent grant, receipt, and canary rows of a deleted user for the sweep: the Better Auth cascade does not reach them (ruling O-R7 of plan 14a, rulings C2 and C14 of plan 14b)", async () => {
+    const store = await open();
+    const { me, organizationId } = await soloOwner(store, 1);
+    const s = store.database.storage;
+    const userId = me.user.id;
+    const at = new Date();
+    const grantId = `ag_${userId}`;
+    // A root grant with one receipt and one canary, each with the fields that core writes.
+    await s.create("agentGrant", {
+      id: grantId,
+      createdAt: at,
+      updatedAt: at,
+      rootId: grantId,
+      parentId: null,
+      path: `${grantId}/`,
+      depth: 1,
+      userId,
+      clientId: "cl_agent",
+      rootClientId: "cl_agent",
+      agentName: "Mail agent",
+      purpose: "Sort the mail",
+      scopes: ["mail:read"],
+      resource: "https://api.example.com/mcp",
+      expiresAt: new Date(at.getTime() + 3_600_000),
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: 0,
+      seq: 1,
+      taintedAt: null,
+      taintedBy: null,
+    });
+    await s.create("agentReceipt", {
+      id: `ar_${userId}`,
+      createdAt: at,
+      updatedAt: at,
+      grantId,
+      seq: 1,
+      rootId: grantId,
+      userId,
+      clientId: "cl_agent",
+      actors: ["Mail agent"],
+      tool: "mail.send",
+      effect: "write",
+      source: "trusted",
+      units: 0,
+      detailsHash: null,
+      summary: null,
+      decision: "allow",
+      reason: null,
+      approvalId: null,
+    });
+    await s.create("agentCanary", {
+      id: `ac_${userId}`,
+      createdAt: at,
+      updatedAt: at,
+      grantId,
+      userId,
+      valueHash: `hash-${userId}`,
+      shape: "api-token",
+      trippedAt: null,
+    });
+    const act = store.act();
+    const { auth } = engine(act.storage, []);
+    const answer = await auth.api.user.delete({ session: me, ip: null, userAgent: null });
+    expect(answer.ok, JSON.stringify(answer)).toBe(true);
+    expect(await rowsOf(s, userId, organizationId)).toMatchObject({ user: false, sessions: 0 });
+    // The act deletes none of the three, and no foreign key of the Better Auth tables names
+    // them. The sweep step of a gone user removes them (plan 14b Task 9).
+    const byUser = [{ field: "userId", op: "eq", value: userId }] as const;
+    expect({
+      grants: (await s.findMany("agentGrant", [...byUser])).map((r) => r.id),
+      receipts: (await s.findMany("agentReceipt", [...byUser])).map((r) => r.id),
+      canaries: (await s.findMany("agentCanary", [...byUser])).map((r) => r.id),
+    }).toEqual({ grants: [grantId], receipts: [`ar_${userId}`], canaries: [`ac_${userId}`] });
+  });
+
   it("removes through /admin/remove-user a member and a solo owner, or refuses the owner before any write", async () => {
     const store = await open();
     const a = await setupOf(store.database);

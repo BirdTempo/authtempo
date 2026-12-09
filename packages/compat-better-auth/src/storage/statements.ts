@@ -276,6 +276,12 @@ export const CORE_TABLE_MODELS: ReadonlySet<ModelName> = new Set<ModelName>([
   // agent grant, so no Better Auth table is read or written. Compat migration
   // 0016 creates it.
   "agentGrant",
+  // Plan 14b: core's own tables of schema version 21. Better Auth has no
+  // receipt and no canary, so no Better Auth table is read or written. Compat
+  // migration 0018 creates them with no foreign key: the account delete keeps
+  // their rows, and the sweep removes them (rulings C2 and C14).
+  "agentReceipt",
+  "agentCanary",
 ]);
 
 function withCoreTables(st: CompatStatements, dialect: "postgres" | "sqlite"): CompatStatements {

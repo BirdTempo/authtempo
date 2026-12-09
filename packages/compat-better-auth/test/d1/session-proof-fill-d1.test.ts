@@ -112,15 +112,15 @@ describe("the fill of compat 0013 by hand on D1 (ruling 22 of plan 12p)", () => 
       ]),
     );
     // The later shipped files run after the steps by hand: 0014 of plan 13a, 0015 of plan 13b,
-    // 0016 of plan 14a, and 0017 of plan 16a move the store to core 20. Then the storage opens,
-    // and it reads the flag of each session.
+    // 0016 of plan 14a, 0017 of plan 16a, and 0018 of plan 14b move the store to core 21. Then the
+    // storage opens, and it reads the flag of each session.
     await applyD1Migrations(env.DB, env.COMPAT_MIGRATIONS.slice(i0013 + 1));
     expect(
       (await env.DB.prepare("SELECT key, value FROM ta_meta ORDER BY key").all()).results,
     ).toEqual(
       expect.arrayContaining([
-        { key: "compat_better_auth", value: "17" },
-        { key: "schema_version", value: "20" },
+        { key: "compat_better_auth", value: "18" },
+        { key: "schema_version", value: "21" },
       ]),
     );
     const { storage } = betterAuthSchemaStorage({ dialect: "d1", db: env.DB });

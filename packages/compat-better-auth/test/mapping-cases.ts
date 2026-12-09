@@ -61,6 +61,9 @@ export function sqlNames(naming: Omit<NamingOptions, "pgSchema">, rawDb: D1Subse
         "ta_sso_setup_session",
         // Core's agent grants (migration 0016, plan 14a).
         "ta_agent_grant",
+        // Core's receipts and canaries of the agent grants (migration 0018, plan 14b).
+        "ta_agent_receipt",
+        "ta_agent_canary",
       ].map((t) => rawDb.prepare(`DELETE FROM ${t}`)),
     );
   };
@@ -177,6 +180,10 @@ export function mappingCases(
         "ssoSetupLink",
         "ssoTestRun",
         "ssoSetupSession",
+        // Core's agent tables: migration 0016 (plan 14a), then 0018 (plan 14b).
+        "agentGrant",
+        "agentReceipt",
+        "agentCanary",
       ] as const) {
         const info = await rows<{ name: string; notnull: number }>(
           `PRAGMA table_info(${TABLES[model]})`,
@@ -213,6 +220,9 @@ export function mappingCases(
         "ssoSetupLink",
         "ssoTestRun",
         "ssoSetupSession",
+        "agentGrant",
+        "agentReceipt",
+        "agentCanary",
       ] as const) {
         const list = await rows<{ name: string; unique: number; origin: string }>(
           `PRAGMA index_list(${TABLES[model]})`,

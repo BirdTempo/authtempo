@@ -25,9 +25,9 @@ describe("the ban copy of migration 0009 on D1 with no admin plugin (ruling 65 X
       "SELECT value FROM ta_meta WHERE key = 'compat_better_auth'",
     ).first<{ value: string }>();
     // Every shipped file ran: 0010 of plan 12k, 0011 of plan 12d, 0012 of plan 12i, 0013 of
-    // plan 12p, 0014 of plan 13a, 0015 of plan 13b, 0016 of plan 14a, and 0017 of plan 16a come
-    // after 0009.
-    expect(version?.value).toBe("17");
+    // plan 12p, 0014 of plan 13a, 0015 of plan 13b, 0016 of plan 14a, 0017 of plan 16a, and 0018
+    // of plan 14b come after 0009.
+    expect(version?.value).toBe("18");
     const auth = plainShim(betterAuthSchemaStorage({ dialect: "d1", db: env.DB }));
     for (const id of ["ann", "cy"])
       await expect(

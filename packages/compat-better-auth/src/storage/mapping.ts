@@ -165,6 +165,10 @@ export type MappedModel = Exclude<
   // Plan 14a Task 1: core's own table of schema version 19. Better Auth has no
   // agent grant. Compat migration 0016 creates it.
   | "agentGrant"
+  // Plan 14b: core's own tables of schema version 21. Better Auth has no
+  // receipt and no canary. Compat migration 0018 creates them.
+  | "agentReceipt"
+  | "agentCanary"
 >;
 
 export const MAPPING: { [M in MappedModel]: ModelMap<M> } = {

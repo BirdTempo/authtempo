@@ -164,6 +164,7 @@ describe("the compat runner on postgres (plan 11c)", () => {
         "0015_compat_schema_v18",
         "0016_compat_schema_v19",
         "0017_compat_schema_v20",
+        "0018_compat_schema_v21",
       ]);
       expect(await s.migrate()).toEqual([]);
     } finally {
@@ -215,8 +216,8 @@ describe("the Better Auth mapping on postgres", () => {
     await pg.close();
   });
 
-  it("serves core schema version 20; a new core version needs migration 0018 and a mapping change", () => {
-    expect(SCHEMA_VERSION).toBe(20);
+  it("serves core schema version 21; a new core version needs migration 0019 and a mapping change", () => {
+    expect(SCHEMA_VERSION).toBe(21);
   });
 
   it("names only columns the table field list knows", () => {
@@ -636,6 +637,9 @@ describe("the compat migration on postgres", () => {
         "organizationRole",
         // Core's agent grants (migration 0016, plan 14a).
         "ta_agent_grant",
+        // Core's canaries and receipts of the agent grants (migration 0018, plan 14b).
+        "ta_agent_canary",
+        "ta_agent_receipt",
         // Core's own token tables (migration 0010, Task 12).
         "ta_api_token",
         "ta_jwk",
@@ -670,8 +674,8 @@ describe("the compat migration on postgres", () => {
         "teamMember",
       ]);
       expect(await pg.sql.unsafe("SELECT key, value FROM ta_meta ORDER BY key")).toEqual([
-        { key: "compat_better_auth", value: "17" },
-        { key: "schema_version", value: "20" },
+        { key: "compat_better_auth", value: "18" },
+        { key: "schema_version", value: "21" },
       ]);
       // Core's columns in core's order (plans 9f and 9g), so core's statements read these tables.
       for (const model of [
@@ -699,6 +703,10 @@ describe("the compat migration on postgres", () => {
         "ssoSetupLink",
         "ssoTestRun",
         "ssoSetupSession",
+        // Core's agent tables: migration 0016 (plan 14a), then 0018 (plan 14b).
+        "agentGrant",
+        "agentReceipt",
+        "agentCanary",
       ] as const) {
         const cols = await pg.sql.unsafe<{ c: string }[]>(
           "SELECT column_name AS c FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1 ORDER BY ordinal_position",
@@ -740,6 +748,9 @@ describe("the compat migration on postgres", () => {
         "ssoSetupLink",
         "ssoTestRun",
         "ssoSetupSession",
+        "agentGrant",
+        "agentReceipt",
+        "agentCanary",
       ] as const) {
         const cols = await pg.sql.unsafe<
           { column_name: string; is_nullable: string; data_type: string }[]
@@ -796,6 +807,9 @@ describe("the compat migration on postgres", () => {
         "ssoSetupLink",
         "ssoTestRun",
         "ssoSetupSession",
+        "agentGrant",
+        "agentReceipt",
+        "agentCanary",
       ] as const) {
         const rows = await pg.sql.unsafe<{ indexname: string; indexdef: string }[]>(
           "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND tablename = $1 AND indexname <> $2",
@@ -890,8 +904,11 @@ describe("the compat undo of a created user", () => {
         ' AND NOT EXISTS (SELECT 1 FROM "teamMember" WHERE "user_id" = ?)' +
         " AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = ?)" +
         // Core's agent grants since plan 14a Task 1.
-        " AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = ?)",
-      params: ["u4", 0, ...Array(17).fill("u4")],
+        " AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = ?)" +
+        // Core's receipts and canaries since plan 14b (rulings C2 and C14).
+        " AND NOT EXISTS (SELECT 1 FROM ta_agent_receipt WHERE user_id = ?)" +
+        " AND NOT EXISTS (SELECT 1 FROM ta_agent_canary WHERE user_id = ?)",
+      params: ["u4", 0, ...Array(19).fill("u4")],
     });
     expect(st.undoCreate("user", user("u5", "y@example.com"))).toEqual({
       sql:
@@ -912,8 +929,10 @@ describe("the compat undo of a created user", () => {
         " AND NOT EXISTS (SELECT 1 FROM ta_second_factor WHERE user_id = $15)" +
         ' AND NOT EXISTS (SELECT 1 FROM "teamMember" WHERE "userId" = $16)' +
         " AND NOT EXISTS (SELECT 1 FROM ta_scim_user WHERE user_id = $17)" +
-        " AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = $18)",
-      params: Array(18).fill("u5"),
+        " AND NOT EXISTS (SELECT 1 FROM ta_agent_grant WHERE user_id = $18)" +
+        " AND NOT EXISTS (SELECT 1 FROM ta_agent_receipt WHERE user_id = $19)" +
+        " AND NOT EXISTS (SELECT 1 FROM ta_agent_canary WHERE user_id = $20)",
+      params: Array(20).fill("u5"),
     });
   });
 
