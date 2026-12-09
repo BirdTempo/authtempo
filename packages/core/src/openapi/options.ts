@@ -10,9 +10,17 @@ import { featuresOf, keyedRoutes } from "./features.js";
 
 export type { OpenApiOptions } from "./deployment.js";
 
-/** The input of the document of a config: its deployment keys and the features of the routes that it mounts. */
+/**
+ * The input of the document of a config: its deployment keys, and the features and the keys of
+ * the routes that it mounts.
+ */
 export function openApiOptionsFrom(config: ResolvedConfig): OpenApiOptions {
-  return { ...deploymentOptions(config), features: featuresOf(keyedRoutes(coreRoutes(config))) };
+  const mounted = keyedRoutes(coreRoutes(config));
+  return {
+    ...deploymentOptions(config),
+    features: featuresOf(mounted),
+    routes: new Set(mounted.map((r) => r.key)),
+  };
 }
 
 /**

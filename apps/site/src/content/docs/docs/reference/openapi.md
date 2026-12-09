@@ -128,8 +128,8 @@ The feature `agents` owns the parts of the token exchange (RFC 8693) in the docu
 | `openApiDocument` | The OpenAPI 3.1 document of a set of options. The same options give the same bytes. |
 | `openApiJson` | The document as JSON, with a two-space indent and one newline at the end. |
 | `OpenApiDoc` | The type of the document as plain JSON data. |
-| `OpenApiOptions` | The six options of the document: `serverUrl`, `basePath`, `cookieName`, `features`, `scopes`, and `version`. |
-| `openApiOptionsFrom` | The options of a resolved config: its deployment keys and the features of the routes that it mounts. |
+| `OpenApiOptions` | The six options of the document: `serverUrl`, `basePath`, `cookieName`, `features`, `scopes`, and `version`. The optional `routes` holds the keys of the mounted routes. With it, the document lists only those routes, so a route that a config key turns off is not in it. |
+| `openApiOptionsFrom` | The options of a resolved config: its deployment keys, and the features and the keys of the routes that it mounts. |
 | `openApiReferenceOptions` | The options of the file on this site: every feature, the default `basePath` and `cookieName`, the built-in scopes, and no server. |
 | `deploymentOptions` | The five deployment keys of a resolved config: every option except `features`. |
 | `FEATURE_INFO` | The config key and the default of each feature. |

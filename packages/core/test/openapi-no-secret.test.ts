@@ -21,11 +21,14 @@ describe("the OpenAPI document holds no secret (plan 11g, spec 25 item 10)", () 
     }
   });
 
-  it("takes the six keys only", () => {
+  it("takes the six keys and the mounted route keys only", () => {
+    // Plan 14b, final review 5 M2: `routes` holds the keys of the mounted routes, text of the
+    // route list of core, so it holds no value of the config.
     expect(Object.keys(openApiOptionsFrom(config())).sort()).toEqual([
       "basePath",
       "cookieName",
       "features",
+      "routes",
       "scopes",
       "serverUrl",
       "version",
