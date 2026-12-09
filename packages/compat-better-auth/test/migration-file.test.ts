@@ -9,6 +9,7 @@ import core0014D1 from "../../adapter-d1/migrations/0014_schema_v14.sql?raw";
 import core0017D1 from "../../adapter-d1/migrations/0017_schema_v17.sql?raw";
 import core0018D1 from "../../adapter-d1/migrations/0018_schema_v18.sql?raw";
 import core0019D1 from "../../adapter-d1/migrations/0019_schema_v19.sql?raw";
+import core0021D1 from "../../adapter-d1/migrations/0021_schema_v21.sql?raw";
 import shipped from "../migrations/d1/0001_compat_better_auth.sql?raw";
 import shipped0002 from "../migrations/d1/0002_compat_schema_v5.sql?raw";
 import shipped0003 from "../migrations/d1/0003_compat_schema_v6.sql?raw";
@@ -1735,6 +1736,13 @@ describe("migration 0018 (plan 14b)", () => {
         ],
       });
     }
+  });
+
+  it("holds core 0021's statements on Postgres and on D1", () => {
+    const pg = MIGRATIONS.find((m) => m.name === "0021_schema_v21");
+    expect(pg).toBeDefined();
+    expect(statementsOf(compatMigration0018Sql("postgres"))).toEqual(statementsOf(pg?.sql ?? ""));
+    expect(statementsOf(compatMigration0018Sql("sqlite"))).toEqual(statementsOf(core0021D1));
   });
 
   /** The two D1 chains of the package: the files of Better Auth 1.7, and the files of tables from before 1.7. */
