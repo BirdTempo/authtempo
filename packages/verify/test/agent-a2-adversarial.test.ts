@@ -31,10 +31,11 @@ const TOOLS = {
 } satisfies Record<string, McpTool>;
 
 /** A real core with agents on and `agents` as given, an agent token, and the resource server I. */
-async function world(agents: AuthConfig["agents"] = {}) {
+async function world(agents: AuthConfig["agents"] = {}, extra: Partial<AuthConfig> = {}) {
   const server = makeServer({
     oauth: { resources: [MCP], scopes: SCOPES, registration: { cimd: false, dynamic: true } },
     agents,
+    ...extra,
   });
   const s = await signedIn(server);
   const agent = await agentToken(server, s.cookie, { scope: "mcp:tools" });
@@ -268,6 +269,10 @@ describe.each(["core", "verifier"] as const)(
       const cases: [string, Request, unknown][] = [
         ["another case", post(t, callBody("Export")), UNKNOWN_TOOL],
         ["upper case", post(t, callBody("EXPORT")), UNKNOWN_TOOL],
+        // Look-alike names: a Cyrillic small ie (U+0435), a fullwidth e (U+FF45), a space at the end.
+        ["a Cyrillic look-alike", post(t, callBody("еxport")), UNKNOWN_TOOL],
+        ["a fullwidth look-alike", post(t, callBody("ｅxport")), UNKNOWN_TOOL],
+        ["a space at the end", post(t, callBody("export ")), UNKNOWN_TOOL],
         ["a batch", post(t, `[${callBody("export")}]`), UNREADABLE],
         [
           "a near method",
@@ -457,5 +462,141 @@ describe("the signed receipt head against a real core (plan 14b Task 14)", () =>
         check: await verifier.checkReceiptHead({ head: page.head ?? "", receipts }),
       }).toEqual({ edit, check: { ok: false, reason: "rows" } });
     }
+  });
+
+  it("removed tail (a stated limit): a DB delete of the newest receipts 7 and 8 leaves a page that checks ok; the tree view shows receipts 8, above the last seq 6", async () => {
+    const w = await world();
+    await writes(w, 8);
+    // The attacker's state: a delete of the newest rows in the database. Core never deletes them.
+    // The stated limit (ruling C17, the guide): a head proves a page, not that it is the last
+    // one. So the page of rows 1 to 6 checks ok. What a caller CAN detect: the `receipts` count
+    // of the grant in the tree view is the `seq` of the grant row, 8, above the last seq read.
+    await w.server.storage.delete("agentReceipt", [
+      { field: "grantId", op: "eq", value: w.agent.grantId },
+      { field: "seq", op: "gt", value: 6 },
+    ]);
+    const page = await pageOf(w.server, w.s.cookie, w.agent.grantId);
+    expect({ seqs: page.receipts.map((r) => r.seq), next: page.next }).toEqual({
+      seqs: [1, 2, 3, 4, 5, 6],
+      next: null,
+    });
+    expect(
+      await verifierOf(w.server).checkReceiptHead({
+        head: page.head ?? "",
+        receipts: page.receipts,
+      }),
+    ).toEqual({ ok: true, grantId: w.agent.grantId, first: 1, last: 6 });
+    const res = await w.server.fetch(`${ISSUER}/oauth/grants`, {
+      headers: { cookie: w.s.cookie },
+    });
+    expect(res.status).toBe(200);
+    const { grants } = (await res.json()) as {
+      grants: { agents: { id: string; receipts: number }[] }[];
+    };
+    const node = grants.flatMap((g) => g.agents).find((n) => n.id === w.agent.grantId);
+    expect(node?.receipts).toBe(8);
+    expect(node?.receipts).toBeGreaterThan(page.receipts.at(-1)?.seq ?? 0);
+  });
+
+  it("retired key: a head of a key that the rotation of jwtMint retired checks ok while the key set holds the key, and answers signature after the key leaves it", async () => {
+    // jwtMint.rotateEvery 1: the first signature with a key of 1 day retires it. A retired key
+    // stays in the key set for 24 hours (core's `RETIRED_KEY_MS`).
+    const w = await world(
+      {},
+      { jwtMint: { audience: ["https://files.example.com"], rotateEvery: 1 } },
+    );
+    await writes(w, 3);
+    const old = await pageOf(w.server, w.s.cookie, w.agent.grantId);
+    const kidOf = (head: string | null) =>
+      (
+        JSON.parse(
+          atob((head ?? "").split(".")[0]?.replace(/-/g, "+").replace(/_/g, "/") ?? ""),
+        ) as {
+          kid: string;
+        }
+      ).kid;
+    expect(
+      await verifierOf(w.server).checkReceiptHead({ head: old.head ?? "", receipts: old.receipts }),
+    ).toMatchObject({ ok: true });
+    // A day later the next head retires the old key and signs with a new one.
+    w.server.clock.advance(24 * 3_600_000 + 60_000);
+    const fresh = await pageOf(w.server, w.s.cookie, w.agent.grantId);
+    expect(kidOf(fresh.head)).not.toBe(kidOf(old.head));
+    // A new verifier: its key set holds the retired key.
+    expect(
+      await verifierOf(w.server).checkReceiptHead({ head: old.head ?? "", receipts: old.receipts }),
+    ).toEqual({
+      ok: true,
+      grantId: w.agent.grantId,
+      first: 1,
+      last: 3,
+    });
+    // 25 hours after the retire the key leaves the key set.
+    w.server.clock.advance(25 * 3_600_000);
+    const keys = (await (await w.server.fetch(`${ISSUER}/jwks`)).json()) as {
+      keys: { kid: string }[];
+    };
+    expect(keys.keys.map((k) => k.kid)).toContain(kidOf(fresh.head));
+    expect(keys.keys.map((k) => k.kid)).not.toContain(kidOf(old.head));
+    expect(
+      await verifierOf(w.server).checkReceiptHead({ head: old.head ?? "", receipts: old.receipts }),
+    ).toEqual({
+      ok: false,
+      reason: "signature",
+    });
+  });
+});
+
+describe("a JWT canary at a resource server that checks the JWT alone (plan 14b Task 14, a stated limit)", () => {
+  it("a Verifier with agentUse and introspect answers 401 and never asks core, so nothing trips; the same value trips at auth.caller", async () => {
+    // The stated limit (the guide, "Where a canary trips"): a canary trips only at a reader of
+    // core. A Verifier checks the signature of an access token first and asks core (the use
+    // check or introspection) only for a token that passes. An access-token canary verifies
+    // under no key, so the resource server answers 401 and core never sees the value.
+    const w = await world();
+    const made = await w.server.auth.api.agents?.canaries?.create({
+      grantId: w.agent.grantId,
+      shape: "access-token",
+    });
+    if (!made?.ok) throw new Error("no canary");
+    const value = made.value.value;
+    const source = createVerifier({
+      issuer: ISSUER,
+      resources: [MCP],
+      accept: ["oauth"],
+      fetch: w.server.fetch,
+      clock: w.server.clock,
+      agentUse: { clientId: w.rs.id, clientSecret: w.rs.secret },
+      introspect: { clientId: w.rs.id, clientSecret: w.rs.secret },
+    });
+    const r = recorder();
+    const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+    const before = {
+      use: w.server.count("/auth/oauth/agents/use"),
+      introspect: w.server.count("/auth/oauth/introspect"),
+    };
+    expect((await route(post(value, callBody("save", { n: 1 })))).status).toBe(401);
+    expect(r.seen).toEqual([]);
+    expect({
+      use: w.server.count("/auth/oauth/agents/use"),
+      introspect: w.server.count("/auth/oauth/introspect"),
+    }).toEqual(before);
+    const canaryRow = () =>
+      w.server.storage.findOne("agentCanary", [
+        { field: "grantId", op: "eq", value: w.agent.grantId },
+      ]);
+    expect((await canaryRow())?.trippedAt).toBeNull();
+    expect((await grantOf(w.server, w.agent.grantId)).endedAt).toBeNull();
+    // The counts are real: the real agent token through the same guard asks the use route once.
+    expect((await route(post(w.agent.token, callBody("save", { n: 2 })))).status).toBe(200);
+    expect(w.server.count("/auth/oauth/agents/use")).toBe(before.use + 1);
+    // The value is a real canary: a reader of core trips it.
+    expect(
+      await w.server.auth.caller(
+        new Request(MCP, { headers: { authorization: `Bearer ${value}` } }),
+      ),
+    ).toBeNull();
+    expect((await canaryRow())?.trippedAt).not.toBeNull();
+    expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ endReason: "canary" });
   });
 });

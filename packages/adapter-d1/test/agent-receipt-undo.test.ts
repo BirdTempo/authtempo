@@ -90,35 +90,24 @@ describe("the undo of a failed receipt insert on D1 (plan 14b Task 14)", () => {
     expect((await receiptsOf(w.gid)).map((r) => r.seq)).toEqual([1]);
   });
 
-  it("undo: D1 refuses the insert (the unique key [grantId, seq]); the use answers a failed call; seq and unitsLeft stay", async () => {
+  it("undo: D1 refuses the insert (the unique key [grantId, seq]) after a restore of the grant table alone; the use answers a failed call; seq and unitsLeft stay", async () => {
     const w = await grantWorld();
-    // A fault state, not a product state: a row of number 1 that no update took. D1 then refuses
-    // the insert of number 1 with its own unique key, after the update of `seq` ran.
-    const now = clock.now();
-    await raw().create("agentReceipt", {
-      id: `ar_${"0".repeat(26)}`,
-      grantId: w.gid,
-      seq: 1,
-      rootId: w.gid,
-      userId: (await grantOf(w.gid)).userId,
-      clientId: (await grantOf(w.gid)).clientId,
-      actors: ["sorter"],
-      tool: "planted",
-      effect: "write",
-      source: "trusted",
-      units: 0,
-      detailsHash: null,
-      summary: null,
-      decision: "allow",
-      reason: null,
-      approvalId: null,
-      createdAt: now,
-      updatedAt: now,
+    // The product writes receipt 1: one use takes the number and the unit.
+    const backup = await grantOf(w.gid);
+    expect(await (await write(w)).json()).toEqual({ decision: "allow" });
+    expect(await grantOf(w.gid)).toMatchObject({ seq: 1, unitsLeft: 9 });
+    // The fault: an operator restores `ta_agent_grant` alone from a backup taken before that
+    // use, and keeps `ta_agent_receipt`. The grant row is back at seq 0 and 10 units, and
+    // receipt 1 stays. The next use takes number 1 again, and D1 refuses its insert with the
+    // unique key, after the update of `seq` and `unitsLeft` ran.
+    await raw().update("agentGrant", [{ field: "id", op: "eq", value: w.gid }], {
+      seq: backup.seq,
+      unitsLeft: backup.unitsLeft,
     });
     const res = await write(w);
     expect(res.status).toBe(500);
     const after = await grantOf(w.gid);
     expect({ seq: after.seq, unitsLeft: after.unitsLeft }).toEqual({ seq: 0, unitsLeft: 10 });
-    expect((await receiptsOf(w.gid)).map((r) => [r.seq, r.tool])).toEqual([[1, "planted"]]);
+    expect((await receiptsOf(w.gid)).map((r) => [r.seq, r.decision])).toEqual([[1, "allow"]]);
   });
 });

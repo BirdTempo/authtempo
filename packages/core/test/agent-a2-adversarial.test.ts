@@ -590,6 +590,8 @@ describe("the clear of a taint (plan 14b Task 14)", () => {
       { authorization: `Bearer ${t.access_token}` },
       { authorization: `DPoP ${t.access_token}`, dpop: "not-a-proof" },
       { authorization: `Bearer ${tk}` },
+      // The user's own OAuth access token of the client C: a bearer, not a session.
+      { authorization: `Bearer ${w.ut.access_token}` },
       {},
     ];
     for (const headers of tries)
@@ -623,6 +625,54 @@ describe("refused inputs of an attacker (plan 14b Task 14)", () => {
     expect(await grantOf(w.h, gid)).toMatchObject({ seq: 0, taintedAt: null, endedAt: null });
     expect(await receiptsOf(w.h, gid)).toEqual([]);
     expect(await eventsOf(w.h, "agents.canary_tripped")).toEqual([]);
+  });
+
+  it("a write of 0 units on a tainted grant with receipts off and no budget: deny grant_tainted at the route (units=0) and in process (units 0)", async () => {
+    // On this path the spend has no update to send: no unit, no receipt, no mark. So only the
+    // checks of the row as read decide: the rule `taint`, and the same check at the head of the
+    // spend (ruling P-R6).
+    const w = await a2World({ agents: { receipts: false } });
+    const { h } = w;
+    const { t, gid } = await rootOf(w);
+    await tainted(w, t.access_token, gid);
+    const before = await grantOf(h, gid);
+    expect(before).toMatchObject({ unitsLeft: null, seq: 0 });
+    expect(await decided(await use(w, t.access_token, { ...WRITE, units: "0" }))).toEqual(TAINTED);
+    const caller = await h.auth.caller(atResource(t.access_token));
+    expect(caller?.kind).toBe("oauth");
+    expect(
+      await h.auth.api.agents?.use({
+        caller: caller as NonNullable<typeof caller>,
+        tool: "save",
+        effect: "write",
+        units: 0,
+      }),
+    ).toEqual({ ok: true, value: { decision: "deny", reason: "grant_tainted" } });
+    expect(await grantOf(h, gid)).toEqual(before);
+    expect(await receiptsOf(h, gid)).toEqual([]);
+  });
+
+  it("a limiter fault in a tool trip that changes no row: the use route answers deny canary, not 500; one agents.trip_failed; no receipt and no hook; the next call trips (C42)", async () => {
+    const w = await a2World({ agents: { canary: { onTrip: "report" } } });
+    const { h } = w;
+    const { t, gid } = await rootOf(w);
+    const decoy = { tool: "export", effect: "read", canary: "true" };
+    const from = (await h.events()).length;
+    h.meter.limiterFails = "agents-deny:grant";
+    expect(await decided(await use(w, t.access_token, decoy))).toEqual({
+      status: 200,
+      body: { decision: "deny", reason: "canary" },
+    });
+    h.meter.limiterFails = null;
+    expect(await eventsOf(h, "agents.trip_failed", from)).toMatchObject([{ errorName: "Error" }]);
+    expect(await receiptsOf(h, gid)).toEqual([]);
+    expect(w.hooks).toEqual([]);
+    expect(await decided(await use(w, t.access_token, decoy))).toEqual({
+      status: 200,
+      body: { decision: "deny", reason: "canary" },
+    });
+    expect((await receiptsOf(h, gid)).map((r) => [r.seq, r.decision])).toEqual([[1, "trip"]]);
+    expect(w.hooks).toHaveLength(1);
   });
 
   it("a rate deny writes no receipt and takes no number (C5)", async () => {
@@ -833,6 +883,31 @@ function arm(w: A2, f: (typeof FAULTS)[number]): { fired: () => number; off: () 
   return { fired: () => fired, off };
 }
 
+/**
+ * Ruling C42: after a fault after the commit, each other step of the signal still ran. The
+ * counts since `before`: hook calls, trip receipts of the grant `gid`, and trip notices. The
+ * step of the fault itself has 0; each other step has 1.
+ */
+async function restOfSignal(
+  w: A2,
+  f: (typeof FAULTS)[number],
+  gid: string,
+  before: { hooks: number; notices: number },
+) {
+  const notices = () => w.mail.filter((m) => m.text.includes(NOTICE)).length;
+  const got = {
+    hooks: w.hooks.length - before.hooks,
+    receipts: (await receiptsOf(w.h, gid)).filter((r) => r.decision === "trip").length,
+    notices: notices() - before.notices,
+  };
+  const want = {
+    hooks: f.at === "the hook" ? 0 : 1,
+    receipts: f.at === "the receipt insert" ? 0 : 1,
+    notices: f.at === "the user read of the notice" || f.at === "the mail port" ? 0 : 1,
+  };
+  return { got, want };
+}
+
 describe("a fault in the canary lookup or the trip at each reader (plan 14b Task 14, C35)", () => {
   it("each fault at each reader: the answer bytes of an unknown value, auth.caller resolves, and a fault before the commit leaves the canary to trip again", async () => {
     // Each of the about 120 trips here is of one user. The trip mail cap of that user (ruling
@@ -850,17 +925,21 @@ describe("a fault in the canary lookup or the trip at each reader (plan 14b Task
         const unknown = shape === "api-token" ? unknownTk() : unknownJwt(value);
         expect(await h.auth.caller(request(unknown))).toBeNull();
         const hooks = w.hooks.length;
+        const notices = w.mail.filter((m) => m.text.includes(NOTICE)).length;
         const from = (await h.events()).length;
         const fault = arm(w, f);
         await expect(h.auth.caller(request(value))).resolves.toBeNull();
         expect({ at: f.at, shape, fired: fault.fired() }).toEqual({ at: f.at, shape, fired: 1 });
         fault.off();
-        if (!f.before)
+        if (!f.before) {
           expect({ at: f.at, shape, events: await afterCommitEvents(h, f, from) }).toEqual({
             at: f.at,
             shape,
             events: 1,
           });
+          const rest = await restOfSignal(w, f, gid, { hooks, notices });
+          expect({ at: f.at, shape, rest: rest.got }).toEqual({ at: f.at, shape, rest: rest.want });
+        }
         if (f.before) {
           expect(await h.auth.caller(request(value))).toBeNull();
           expect({ at: f.at, shape, trips: w.hooks.length - hooks }).toEqual({
@@ -878,6 +957,7 @@ describe("a fault in the canary lookup or the trip at each reader (plan 14b Task
           await h.auth.handle(request(shape === "api-token" ? unknownTk() : unknownJwt(value))),
         );
         const hooks = w.hooks.length;
+        const notices = w.mail.filter((m) => m.text.includes(NOTICE)).length;
         const from = (await h.events()).length;
         const fault = arm(w, f);
         const answer = await bytesOf(await h.auth.handle(request(value)));
@@ -888,12 +968,19 @@ describe("a fault in the canary lookup or the trip at each reader (plan 14b Task
           fired: 1,
         });
         fault.off();
-        if (!f.before)
+        if (!f.before) {
           expect({ at: f.at, reader, events: await afterCommitEvents(h, f, from) }).toEqual({
             at: f.at,
             reader,
             events: 1,
           });
+          const rest = await restOfSignal(w, f, gid, { hooks, notices });
+          expect({ at: f.at, reader, rest: rest.got }).toEqual({
+            at: f.at,
+            reader,
+            rest: rest.want,
+          });
+        }
         if (f.before) {
           expect(await bytesOf(await h.auth.handle(request(value)))).toEqual(none);
           expect({ at: f.at, reader, trips: w.hooks.length - hooks }).toEqual({

@@ -30,8 +30,8 @@ import {
 //   the same rows, with 0 and with 1000 canary rows in the table (ruling P-R2).
 // - The review row "two trips at one time" (ruling C27): D1 has no isolation, so two trips
 //   of one canary value can both pass the read of the mark. In each round the grant ends, one
-//   mail goes, the hook runs once, at most one trip receipt is written, and no number has a
-//   gap.
+//   mail goes, the hook runs once, exactly one trip receipt is written (number 1), and no
+//   number has a gap.
 
 const NOTICE = "A canary of an agent grant of your account was used.";
 const ACCESS_URN = "urn:ietf:params:oauth:token-type:access_token";
@@ -269,7 +269,7 @@ const ORDERS = [
 ] as const;
 
 describe("two trips of one canary at one time on D1 (plan 14b Task 14, ruling C27)", () => {
-  it(`in ${ROUNDS} rounds the grant ends, one mail goes, the hook runs once, at most one trip receipt is written, and the numbers have no gap`, {
+  it(`in ${ROUNDS} rounds the grant ends, one mail goes, the hook runs once, and exactly one trip receipt is written, number 1`, {
     timeout: 300_000,
   }, async () => {
     const w = await base();
@@ -391,15 +391,18 @@ describe("two trips of one canary at one time on D1 (plan 14b Task 14, ruling C2
         endReason: row.endReason,
         hooks: out.hooks.length - hooks,
         mails: out.mail.filter((m) => m.includes(NOTICE)).length - mails,
-        trips: receipts.filter((r) => r.decision === "trip").length <= 1,
+        trips: receipts.filter((r) => r.decision === "trip").length,
         seqs: receipts.map((r) => r.seq),
+        grantSeq: row.seq,
       }).toEqual({
         order,
         endReason: "canary",
         hooks: 1,
         mails: 1,
-        trips: true,
-        seqs: Array.from({ length: row.seq }, (_, k) => k + 1),
+        // One signal, one receipt: TRIP_RECEIPT_TRIES (9) covers the one rival of a round.
+        trips: 1,
+        seqs: [1],
+        grantSeq: 1,
       });
     }
     expect(opened).toEqual(Object.fromEntries(ORDERS.map((o) => [o, ROUNDS / ORDERS.length])));
