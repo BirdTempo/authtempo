@@ -470,6 +470,11 @@ describe("the test-servers command", () => {
       encoding: "utf8",
       timeout: DOCKER_CALL_MS,
     });
+    // A daemon that does not answer in time fails here. No docker (ENOENT), or a
+    // daemon that answers with an error, skips.
+    expect((daemon.error as NodeJS.ErrnoException | undefined)?.code, "docker version").not.toBe(
+      "ETIMEDOUT",
+    );
     ctx.skip(
       daemon.status !== 0,
       `docker does not answer on this machine: ${(daemon.stderr ?? "").trim() || daemon.error?.message}`,
