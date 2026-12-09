@@ -904,7 +904,7 @@ async function writeUser(
   p: Extract<Plan<UserRows, RepairRows>, { kind: "write" }>,
   now: Date,
   clock: Clock,
-): Promise<Plan<UserRows, RepairRows>> {
+): Promise<Plan<UserRows, RepairRows> | Clear> {
   const rows = p.rows;
   // Ruling I1A-R4 of plan 14a: an account delete keeps the agent grant rows of the user for the
   // sweep, and `importId` makes the same id again. So the old rows would come back with the new
@@ -918,13 +918,25 @@ async function writeUser(
   // the delete statement here and before this commit, keeps a live child with the new user row.
   // That needs one request that spans both the account delete and the re-import run, so the
   // window is negligible, and the child is a narrowed grant of an access token the person gave.
-  const old = await tx.findMany("agentGrant", [{ field: "userId", op: "eq", value: rows.id }], {
-    limit: 1,
-  });
+  const ofId = [{ field: "userId", op: "eq", value: rows.id }] as const;
+  const old = await tx.findMany("agentGrant", [...ofId], { limit: 1 });
   if (old.length > 0) {
-    await tx.delete("oauthToken", [{ field: "userId", op: "eq", value: rows.id }]);
-    await tx.delete("agentGrant", [{ field: "userId", op: "eq", value: rows.id }]);
+    await tx.delete("oauthToken", [...ofId]);
+    await tx.delete("agentGrant", [...ofId]);
   }
+  // Ruling C46 of plan 14b: the account delete keeps the canaries and the receipts of the user
+  // too, also after the grant rows went. With the new user row they became rows of a user who
+  // exists: no sweep removes them, the new user can read the receipts, and on D1 a leftover row
+  // stops the undo of this user create. The canaries of one user are few (10 for each grant),
+  // so they go here, after the grants, in the lock order of ruling P-R10. A user can own
+  // millions of receipts, and on D1 a delete in a transaction sends each row back for the
+  // undo (ruling C40). So the record ends with `clear`: this transaction commits the deletes
+  // above and writes no user row, `clearReceipts` deletes the receipts by pages outside it,
+  // and the record is planned again. After the grant rows go, no flow writes a receipt of the id.
+  const canary = await tx.findMany("agentCanary", [...ofId], { limit: 1 });
+  if (canary.length > 0) await tx.delete("agentCanary", [...ofId]);
+  const receipt = await tx.findMany("agentReceipt", [...ofId], { limit: 1 });
+  if (receipt.length > 0) return { kind: "clear", userId: rows.id };
   // The user row first: a password or identity row can carry a foreign key to it (plan 9).
   await tx.create("user", {
     id: rows.id,
@@ -973,6 +985,53 @@ async function writeUser(
   return lost === null ? p : partial(lost);
 }
 
+/**
+ * The end of a transaction of `writeUser` that found receipts of a deleted user with the id
+ * (ruling C46 of plan 14b): it wrote no user row. `importUser` deletes the receipts with
+ * `clearReceipts` and plans the record again.
+ */
+interface Clear {
+  kind: "clear";
+  userId: string;
+}
+
+/**
+ * The clears of one record. The transaction of a `clear` deleted the grant rows of the id, so no
+ * flow writes a receipt of it after the first clear: the second plan finds none. A third find
+ * stops the run with an error, so a fault can never loop.
+ */
+const RECEIPT_CLEARS = 2;
+
+/**
+ * The receipts of one page of `clearReceipts`: the page of the sweep step of gone users
+ * (`GONE_RECEIPT_PAGE` of core). Core makes each receipt id, `ar_` and 26 characters, so 1000 ids
+ * are about 32 000 bytes: one list of the `in` rule of core (2000 values and 90 000 bytes).
+ */
+const RECEIPT_CLEAR_PAGE = 1000;
+
+/**
+ * Deletes the receipts of the deleted user `userId`, page by page, with no transaction (ruling
+ * C46 of plan 14b): on D1 a delete in a transaction sends each row back for the undo, and a user
+ * can own millions of receipts (ruling C40). Each page reads the user row first and stops when it
+ * exists: another run of the same export made the user, and a user who exists keeps each row.
+ * Each page then reads the ids of at most `RECEIPT_CLEAR_PAGE` receipts by the index
+ * `[userId, id]` and deletes them by id. A stop leaves the rest to the next run or to the sweep:
+ * the user is still gone, so the sweep step of gone users takes them.
+ */
+async function clearReceipts(storage: StorageAdapter, userId: string): Promise<void> {
+  for (;;) {
+    if (await storage.findOne("user", [{ field: "id", op: "eq", value: userId }])) return;
+    const page = await storage.findMany(
+      "agentReceipt",
+      [{ field: "userId", op: "eq", value: userId }],
+      { limit: RECEIPT_CLEAR_PAGE },
+    );
+    if (page.length === 0) return;
+    await storage.delete("agentReceipt", [{ field: "id", op: "in", value: page.map((x) => x.id) }]);
+    if (page.length < RECEIPT_CLEAR_PAGE) return;
+  }
+}
+
 function count(report: ImportReport, rows: UserRows): void {
   report.created.user++;
   report.created.identity += rows.identities.length + (rows.verified ? 1 : 0);
@@ -999,9 +1058,9 @@ async function importUser(
   // The hold reads the clock at its write: see `CLAIM_LEASE_MS` of core.
   const clock: Clock = { now: o.now };
   let plan: Plan<UserRows, RepairRows> | null = null;
-  for (let attempt = 0; plan === null; attempt++) {
+  for (let attempt = 0, clears = 0; plan === null; ) {
     try {
-      plan = o.dryRun
+      const out: Plan<UserRows, RepairRows> | Clear = o.dryRun
         ? await planUser(storage, source, r, o, planned)
         : await storage.transaction(async (tx) => {
             const p = await planUser(tx, source, r, o, planned);
@@ -1009,9 +1068,11 @@ async function importUser(
             if (p.kind === "repair") return repairUser(tx, p, now, clock);
             return p;
           });
+      if (out.kind !== "clear") plan = out;
+      else if (clears++ < RECEIPT_CLEARS) await clearReceipts(storage, out.userId);
+      else throw new Error(`authtempo import: receipts of the deleted user ${out.userId} stay`);
     } catch (err) {
-      plan = afterViolation(err, attempt);
-      if (plan === null) continue;
+      plan = afterViolation(err, attempt++);
     }
   }
   if (plan.kind === "exists") {
