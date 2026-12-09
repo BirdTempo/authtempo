@@ -17,6 +17,7 @@ export {
   KEY_SET_MIN_SECONDS,
   UNKNOWN_KID_EVERY_MS,
 } from "./jwks.js";
+export type { ReceiptHeadCheck, ReceiptHeadInput } from "./receipts.js";
 export {
   bearerChallenge,
   type ChallengeInput,

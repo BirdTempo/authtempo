@@ -27,6 +27,7 @@ import { type DpopOptions, resolveDpop, resourceProofHolds } from "./dpop.js";
 import { ownedFetch, TIMEOUT_DEFAULT_MS, TIMEOUT_MAX_MS, TIMEOUT_MIN_MS } from "./fetch.js";
 import { checkIntrospect, type IntrospectOptions, introspectActive } from "./introspect.js";
 import { createKeyCache } from "./jwks.js";
+import { checkReceiptHead, type ReceiptHeadCheck, type ReceiptHeadInput } from "./receipts.js";
 import {
   bearerChallenge,
   type ChallengeInput,
@@ -227,6 +228,14 @@ export interface Verifier {
    * token only.
    */
   agentUse?(input: { token: string } & UseInput): Promise<AgentUseResult>;
+  /**
+   * The check of one page of the receipt read against its signed head (plan
+   * 14b): the head is a JWS of a key of the key set of the issuer, and it
+   * covers these rows of one grant, with no gap. A page with `head` null has
+   * no rows and nothing to check. An empty list answers `claims`. A key set
+   * that does not answer rejects the promise: that is no verdict.
+   */
+  checkReceiptHead(input: ReceiptHeadInput): Promise<ReceiptHeadCheck>;
 }
 
 function pathOf(operation: VerifyOperation): string {
@@ -745,6 +754,7 @@ export function createVerifier(options: VerifierOptions): Verifier {
         dpopChallenge({ ...challenge, algs: dpop.algs, error: "insufficient_scope" }),
       );
     },
+    checkReceiptHead: (input) => checkReceiptHead(input, issuer, keys),
     ...(agentUseClient === null
       ? {}
       : {

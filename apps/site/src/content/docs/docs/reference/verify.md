@@ -109,12 +109,35 @@ With `introspect`, each access token that passes the offline check costs one cal
 An `oauth` caller has `agent`: `{ grantId, purpose }` for a token of an agent grant, from its claims `gid` and `purpose`. It is null for a token of no grant. The offline check cannot see the budget or the end of a grant. So ask `verifier.agentUse` at each tool call of such a caller. [Give an agent a narrow grant](/docs/guides/agent-grants/) tells the rules.
 
 - `verifier.agentUse({ token, tool, effect, units })` posts one tool call to `POST /oauth/agents/use`, with `client_secret_basic`.
+- The input also takes `source`, `summary`, `details`, and `canary: true`. Each goes as a form field only when it is set. `details` goes as its canonical JSON (RFC 8785), and only when that text has at most 8192 UTF-8 bytes. A larger value, or a value with no JSON form, sends no `details`, and the use goes on.
+- Taint, receipts, and canary need core 0.6. Core 0.5.0 ignores these fields.
+- The deny reasons are `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, and `canary`.
 - The answer is `{ ok: true, value }` with `{ decision: "allow" }` or `{ decision: "deny", reason }`, or a failure.
 - A decision or a reason that the package does not know reads as deny `invalid_token`. An extra key of a known answer is ignored.
 - A 200 body that is not JSON, or longer than `USE_ANSWER_MAX_BYTES`, reads as deny `invalid_token`.
 - A status other than 200 gives `unexpected` with that status. A call with no answer gives `network`. Treat each failure as a deny.
 - The call sends the token only. Check a DPoP proof with the `dpop` option before the call.
 - A token of an ended grant passes the offline check until its `exp`. Add `introspect` to see the end at each request.
+
+## The receipt head
+
+The receipt read of core answers a page of receipts of one agent grant and a signed `head`. `verifier.checkReceiptHead({ head, receipts })` holds the page against the head, with the key set of the verifier. It answers a `ReceiptHeadCheck`.
+
+| The page | The answer |
+| --- | --- |
+| A head of a key of the issuer that covers these rows, with no gap | `{ ok: true, grantId, first, last }` |
+| An empty list, with any head | `{ ok: false, reason: "claims" }`. A head never covers no rows. |
+| A head that is no JWS, a head of another key, `alg` `none`, or an `alg` that is not the alg of the key | `{ ok: false, reason: "signature" }` |
+| A header `typ` that is not `agent-receipts+jwt`, such as an access token | `{ ok: false, reason: "claims" }` |
+| Another `iss`, or a claim of a wrong form | `{ ok: false, reason: "claims" }` |
+| A row of another grant, or a first or a last number that the head does not name (a head of another page) | `{ ok: false, reason: "claims" }` |
+| A number that is not one more than the number before it | `{ ok: false, reason: "gap" }` |
+| A row that differs from the rows that the head covers | `{ ok: false, reason: "rows" }` |
+
+- The checks run in the order of the table. The rows hash is `receiptRowsHash` of `@authtempo/core/credentials`, the code that core signs with.
+- A page with `head` null has no rows, so it has nothing to check.
+- A key set that does not answer rejects the promise. That is no verdict on the head: try again later.
+- A head proves that core signed these rows of one grant. It does not prove that the page is the last one.
 
 ## The key set
 
@@ -162,6 +185,7 @@ An `oauth` caller has `agent`: `{ grantId, purpose }` for a token of an agent gr
 | --- | --- |
 | The verifier | `Verifier`, `VerifierOptions`, `DpopOptions`, `IntrospectOptions`, `ReplayStore` |
 | The answers | `VerifyResult`, `Caller`, `CallerKind`, `AgentUseResult` |
+| The receipt head | `ReceiptHeadCheck`, `ReceiptHeadInput` |
 | The 401 and the 403 | `ChallengeInput`, `UnauthorizedInput` |
 | The route table | `VerifyOperation` |
 

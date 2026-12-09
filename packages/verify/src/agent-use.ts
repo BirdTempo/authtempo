@@ -1,5 +1,6 @@
 import type { ClientFailure } from "@authtempo/client";
 import type { UseAnswer, UseDenyReason, UseInput } from "@authtempo/core";
+import { canonicalJson } from "@authtempo/core/credentials";
 import { cappedText, type FetchLike } from "./fetch.js";
 import { basicAuth, type IntrospectOptions } from "./introspect.js";
 
@@ -67,8 +68,17 @@ export function readUseAnswer(value: unknown): UseAnswer {
 }
 
 /**
+ * The most UTF-8 bytes of the canonical JSON of the `details` of a use: a
+ * copy of `AGENT_DETAILS_MAX_BYTES` of core's schema.ts, which core exports
+ * from no entry that this package may import. `test/agent-use.test.ts`
+ * holds the two equal.
+ */
+export const AGENT_DETAILS_MAX_BYTES = 8192;
+
+/**
  * One use check at `url`. A fetch that throws, and a body read that fails,
- * are `network`. A status other than 200 is `unexpected` with that status:
+ * are `network`. `details` goes as its canonical JSON text (RFC 8785), and
+ * only when that text has at most `AGENT_DETAILS_MAX_BYTES` bytes. A status other than 200 is `unexpected` with that status:
  * core answers 400, 401, 403 `hook_refused`, 429, and 500 with no decision.
  * A 200 body is read by `readUseAnswer`: a body that is not JSON or is
  * longer than `USE_ANSWER_MAX_BYTES` is a deny `invalid_token`.
@@ -82,6 +92,17 @@ export async function agentUseCall(
   const form = new URLSearchParams({ token: input.token, tool: input.tool, effect: input.effect });
   // No units: core counts its default, 1.
   if (input.units !== undefined) form.set("units", String(input.units));
+  // Plan 14b. A field that is not set does not go: core takes its default. Core 0.5.0 reads
+  // token, tool, effect, and units only, and ignores each other field of the form.
+  if (input.source !== undefined) form.set("source", input.source);
+  if (input.summary !== undefined) form.set("summary", input.summary);
+  if (input.details !== undefined) {
+    // One walk with the byte limit (ruling C26). Null: no JSON form, or more bytes than
+    // core takes. Then no details go, and the use goes on with no detailsHash (P-R4).
+    const text = canonicalJson(input.details, AGENT_DETAILS_MAX_BYTES);
+    if (text !== null) form.set("details", text);
+  }
+  if (input.canary === true) form.set("canary", "true");
   let res: Response;
   try {
     res = await fetch(url, {
@@ -125,14 +146,34 @@ export const TOOL_NAME_MAX = 128;
 const REFUSED_RE = /[\p{Cc}\p{Cs}\p{Zl}\p{Zp}]|(?![‌‍])\p{Cf}/u;
 
 /**
- * The tool rule of the use check: a copy of `agentText(tool, AGENT_TOOL_MAX)`
- * of core's primitives/text.ts. A string of 1 to 128 UTF-16 code units with
+ * The longest `summary` of a use, in characters: a copy of
+ * `AGENT_SUMMARY_MAX` of core's schema.ts. `test/mcp-agent-a2.test.ts`
+ * holds the two equal.
+ */
+export const SUMMARY_MAX = 200;
+
+/**
+ * The text rule of the use check: a copy of `agentText(value, max)` of
+ * core's primitives/text.ts. A string of 1 to `max` UTF-16 code units with
  * no refused character and no U+FFFD. THE COPIES MUST STAY EQUAL:
- * `test/engine-parity.test.ts` asks both about the same names. The guard
- * checks each name of `tools` with it, so a name that core refuses throws
- * when the guard is built, and not at each call.
+ * `test/engine-parity.test.ts` asks both about the same tool names, and
+ * `test/mcp-agent-a2.test.ts` about the same summaries.
+ */
+function agentTextHolds(value: unknown, max: number): value is string {
+  if (typeof value !== "string" || value.length < 1 || value.length > max) return false;
+  return !REFUSED_RE.test(value) && !value.includes("�");
+}
+
+/**
+ * The tool rule of the use check: `agentText(tool, AGENT_TOOL_MAX)`. The
+ * guard checks each name of `tools` with it, so a name that core refuses
+ * throws when the guard is built, and not at each call.
  */
 export function toolNameHolds(value: unknown): value is string {
-  if (typeof value !== "string" || value.length < 1 || value.length > TOOL_NAME_MAX) return false;
-  return !REFUSED_RE.test(value) && !value.includes("�");
+  return agentTextHolds(value, TOOL_NAME_MAX);
+}
+
+/** The summary rule of the use check (plan 14b): `agentText(summary, AGENT_SUMMARY_MAX)`. */
+export function summaryHolds(value: unknown): value is string {
+  return agentTextHolds(value, SUMMARY_MAX);
 }
