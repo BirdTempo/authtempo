@@ -1302,6 +1302,13 @@ const SITES: Record<string, readonly string[] | string> = {
   // Plan 14a Task 10 (review I2): one page of the tree delete of a client in each transaction,
   // after the commit of the client row and the end. Refresh rows, then grant rows (CR16).
   "agent-grants deleteTreesOf": "no kind: the refresh rows of one page, then its grants",
+  // Plan 14b Task 4: the grant writes, in the lock order of ruling P-R10 (oauthToken,
+  // agentGrant, agentCanary, agentReceipt). Their rows are of no kind of user-hold.ts.
+  "agent-budget spendStep":
+    "no kind: the one update of the grant row (units, seq, taint), then its receipt row",
+  "agent-receipts appendReceipt": "no kind: the update of the grant's seq, then its receipt row",
+  "agent-trip tripGrant":
+    "no kind: the end or the taint of the grant rows, the grant's seq, the canary row, then the receipt row",
   "oauth-clients refreshCimdRow": "no kind: oauth rows only",
   "oauth-grants revokeGrant": "no kind: oauth rows only",
   "organization-tokens mintOrganizationToken": ["an organization token create"],
@@ -1535,8 +1542,10 @@ describe("the transaction sites of the engine (ruling 51 of plan 12k)", () => {
     // Plan 14a Task 10 adds the tree delete of a client, one page in each transaction
     // (agent-grants deleteTreesOf), and the end of the grants of an idle client
     // (sweepClients): 102 (2026-11-27). Ruling O-R7 adds the sweep of the grants of users
-    // that are gone (sweepGoneUserGrants): 103 (2026-11-29).
-    expect(found.length).toBe(103);
+    // that are gone (sweepGoneUserGrants): 103 (2026-11-29). Plan 14b Task 4 adds the spend
+    // with a receipt (spendStep), the receipt of a deny or a trip (appendReceipt), and the trip
+    // (tripGrant): 106 (2026-12-09).
+    expect(found.length).toBe(106);
     expect([...found].sort()).toEqual(Object.keys(SITES).sort());
     for (const [key, pin] of Object.entries(SITES))
       if (typeof pin !== "string") {

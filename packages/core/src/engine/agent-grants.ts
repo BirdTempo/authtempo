@@ -63,6 +63,29 @@ export function endGrants(
 }
 
 /**
+ * Taints the grant at `at.path` and each grant below it, in one update, as
+ * `endGrants` ends them (plan 14b). The term `taintedAt` eq null keeps the
+ * first mark of each row (spec 6.7 item 1). Answers the count of rows that
+ * this call marked. A trip with `onTrip: "read-only"` calls it with the mark
+ * `AGENT_CANARY_MARK`. Each caller runs it again after its commit (ruling R18).
+ */
+export function taintGrants(
+  storage: StorageAdapter,
+  at: { rootId: string; path: string },
+  mark: { at: Date; by: string },
+): Promise<number> {
+  return storage.update(
+    "agentGrant",
+    [
+      { field: "rootId", op: "eq", value: at.rootId },
+      { field: "path", op: "startsWith", value: at.path },
+      { field: "taintedAt", op: "eq", value: null },
+    ],
+    { taintedAt: mark.at, taintedBy: mark.by, updatedAt: mark.at },
+  );
+}
+
+/**
  * Ends each live grant of a user, or of a user and one client of consent,
  * in one update. The index `[userId, rootClientId, depth, expiresAt]` serves
  * the form with `rootClientId` by its prefix. The form by `userId` alone

@@ -1,6 +1,7 @@
 import type { ResolvedConfig } from "../config.js";
 import { AGENT_CHILDREN_MAX, type AgentGrantRow } from "../schema.js";
-import type { StorageAdapter } from "../storage/port.js";
+import type { StorageAdapter, Where } from "../storage/port.js";
+import { actorsOf, insertReceipt, type ReceiptDraft } from "./agent-receipts.js";
 import { COUNT_MAX } from "./token-use.js";
 
 /**
@@ -63,6 +64,26 @@ import { COUNT_MAX } from "./token-use.js";
  * and the spend: 39.
  */
 export const BUDGET_TRIES = 18;
+
+/**
+ * The most tries of one write with a receipt (ruling C23 of plan 14b): a
+ * spend with a receipt (`spendUnits` with a step), an append of the receipt
+ * of a deny or a trip (`appendReceipt`), and the number of a trip receipt
+ * (`tripGrant`). A spend that writes no receipt keeps `BUDGET_TRIES`, so its
+ * path does not change. This is a start value: Task 12 of plan 14b measures
+ * the D1 worst rows and sets it. A value under 8 needs a ruling (T15-R2 of
+ * plan 14a).
+ *
+ * The derivation counts as the comment of `BUDGET_TRIES` does. The D1
+ * subrequests of the worst use route call outside the tries: the 13 of plan
+ * 14a, +1 for the read of `actorsOf` (ruling P-R11), and +1 for the limiter
+ * `agents-deny:grant` of a deny receipt (ruling C20, Task 5). So 15. Each try
+ * runs in a D1 transaction and sends 3: the undo read, the update, and the
+ * read after a loss or the insert after a win. The bound is 49, not 50, so
+ * that the undo of a failed insert still fits in 50. 15 + 3k <= 49 gives
+ * k = 11.
+ */
+export const RECEIPT_TRIES = 11;
 
 /**
  * The most tries of one reserve (ruling T5-R1 of plan 14a, tightened by
@@ -220,14 +241,35 @@ export async function reserveUnits(
  * Each try is one `update` with `where` on `id`, `unitsLeft` as read,
  * `endedAt` null, and `expiresAt` after now. Zero rows means that the row
  * changed: read it again and try again with the new row.
+ *
+ * With a `step` (plan 14b), see `spendStep`. With no `step`, each behavior
+ * of plan 14a stays.
+ *
+ * The two overloads: a call with no `step` never answers `"tainted"`, and
+ * `ReturnType` reads the last overload. So the use check of plan 14a
+ * (`SPEND_DENY` of agent-use.ts) keeps its four answers until plan 14b Task 5
+ * passes a step.
  */
+export function spendUnits(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  units: number,
+  step: SpendStep,
+): Promise<"spent" | "exhausted" | "ended" | "tainted" | "busy">;
+export function spendUnits(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  units: number,
+): Promise<"spent" | "exhausted" | "ended" | "busy">;
 export async function spendUnits(
   config: ResolvedConfig,
   row: AgentGrantRow,
   units: number,
-): Promise<"spent" | "exhausted" | "ended" | "busy"> {
+  step?: SpendStep,
+): Promise<"spent" | "exhausted" | "ended" | "tainted" | "busy"> {
   if (!whole(units, 0))
     throw new RangeError("spendUnits takes a whole number of units from 0 to 2147483647");
+  if (step !== undefined) return spendStep(config, row, units, step);
   let current = row;
   for (let tries = 0; tries < BUDGET_TRIES; tries++) {
     const now = config.clock.now();
@@ -257,6 +299,117 @@ export async function spendUnits(
     if (!again) return "ended";
     // A loss with no change of the row is no rival spend, so a new try would lose again.
     if (again.unitsLeft === left && again.endedAt === null) return "busy";
+    current = again;
+  }
+  return "busy";
+}
+
+/**
+ * The step of one use (plan 14b, ruling C6). `receipt`: the draft of the
+ * receipt of this use, or null for no receipt. `taint`: the tool that sets
+ * the taint of a clean grant (`source: "untrusted"`), or null. `clean`: the
+ * use needs a clean grant (a write while `agents.taint` is on).
+ */
+export interface SpendStep {
+  receipt: ReceiptDraft | null;
+  taint: string | null;
+  clean: boolean;
+}
+
+/** One try of a step, the update and, with a receipt, the insert. Null: the try won. */
+type StepTry = (s: StorageAdapter) => Promise<{ again: AgentGrantRow | null } | null>;
+
+/**
+ * `spendUnits` with a step. First it checks the row as read, with no
+ * storage call: `"ended"` for an ended or expired row, `"tainted"` for a
+ * tainted row and a step that needs a clean grant, and `"exhausted"` for
+ * `unitsLeft` below `units`. A step that spends no unit, takes no receipt,
+ * and sets no taint answers `"spent"` with no storage call: it checks the
+ * row as read (ruling P-R6).
+ *
+ * Else it sends one update. The `where`: `id`; `endedAt` null; `expiresAt`
+ * after now; `unitsLeft` as read (a spend); `seq` as read (a receipt);
+ * `taintedAt` null (a clean step, or a step that sets the taint, so the
+ * first mark stays). The write: `unitsLeft - units`; `seq + 1`; `taintedAt`
+ * now and `taintedBy` `step.taint` (a clean row only). With a receipt, the
+ * update and `insertReceipt` run in one transaction, so a failed insert
+ * undoes the spend and the number, and the error goes to the caller. The
+ * read of `actorsOf` goes before the first transaction (ruling P-R11).
+ *
+ * Zero rows: read the row again (in the transaction, with a receipt). Gone,
+ * ended, or expired answers `"ended"`; tainted with a clean step answers
+ * `"tainted"`; a row with no change of a `where` term answers `"busy"`; else
+ * the next try checks the new row. At most `RECEIPT_TRIES` tries with a
+ * receipt, else `BUDGET_TRIES` (ruling C23). So a lost update never allows a
+ * use, never takes a number with no row, and never sets a second mark.
+ */
+async function spendStep(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  units: number,
+  step: SpendStep,
+): Promise<"spent" | "exhausted" | "ended" | "tainted" | "busy"> {
+  const { receipt } = step;
+  const most = receipt === null ? BUDGET_TRIES : RECEIPT_TRIES;
+  let actors: string[] | null = null;
+  let current = row;
+  for (let tries = 0; tries < most; tries++) {
+    const now = config.clock.now();
+    if (current.endedAt !== null) return "ended";
+    if (current.expiresAt.getTime() <= now.getTime()) return "ended";
+    if (step.clean && current.taintedAt !== null) return "tainted";
+    const left = current.unitsLeft;
+    const spend = units > 0 && left !== null;
+    if (left !== null && left < units) return "exhausted";
+    const mark = step.taint !== null && current.taintedAt === null;
+    if (!spend && receipt === null && !mark) return "spent";
+    const where: Where<"agentGrant">[] = [
+      { field: "id", op: "eq", value: current.id },
+      { field: "endedAt", op: "eq", value: null },
+      { field: "expiresAt", op: "gt", value: now },
+    ];
+    const data: Partial<Omit<AgentGrantRow, "id">> = {};
+    if (spend) {
+      where.push({ field: "unitsLeft", op: "eq", value: left });
+      data.unitsLeft = (left ?? 0) - units;
+    }
+    if (receipt !== null) {
+      where.push({ field: "seq", op: "eq", value: current.seq });
+      data.seq = current.seq + 1;
+    }
+    // Ruling P-R6: a step that needs a clean grant writes only while the row is clean. A step
+    // that sets the taint writes it only on a clean row, so a rival's first mark stays.
+    const taintTerm = step.clean || mark;
+    if (taintTerm) where.push({ field: "taintedAt", op: "eq", value: null });
+    if (mark) {
+      data.taintedAt = now;
+      data.taintedBy = step.taint;
+    }
+    const seen = current;
+    const attempt: StepTry = async (s) => {
+      const n = await s.update("agentGrant", where, data);
+      if (n === 1) {
+        if (receipt !== null)
+          await insertReceipt(s, seen, seen.seq + 1, actors ?? [], receipt, now);
+        return null;
+      }
+      return { again: await s.findOne("agentGrant", [{ field: "id", op: "eq", value: seen.id }]) };
+    };
+    if (receipt !== null) actors ??= await actorsOf(config, current);
+    const lost =
+      receipt === null ? await attempt(config.storage) : await config.storage.transaction(attempt);
+    if (lost === null) return "spent";
+    const { again } = lost;
+    if (again === null || again.endedAt !== null) return "ended";
+    if (again.expiresAt.getTime() <= now.getTime()) return "ended";
+    if (step.clean && again.taintedAt !== null) return "tainted";
+    // A loss with no change of a `where` term is no rival write, so a new try would lose again.
+    if (
+      (!spend || again.unitsLeft === left) &&
+      (receipt === null || again.seq === current.seq) &&
+      (!taintTerm || again.taintedAt === null)
+    )
+      return "busy";
     current = again;
   }
   return "busy";

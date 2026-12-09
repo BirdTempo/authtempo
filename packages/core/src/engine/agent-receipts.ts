@@ -1,0 +1,142 @@
+import type { ResolvedConfig } from "../config.js";
+import { newId } from "../primitives/ids.js";
+import { AGENT_RECEIPT_PREFIX, type AgentGrantRow, type AgentReceiptRow } from "../schema.js";
+import type { StorageAdapter } from "../storage/port.js";
+import { RECEIPT_TRIES } from "./agent-budget.js";
+
+/**
+ * The receipts of the agent grants (plan 14b, spec 6.9). A receipt number
+ * comes from the update of the grant row's `seq`, and the insert of its row
+ * is in the same transaction. So each number has its row, and the numbers of
+ * a grant have no gap (ruling C6). Core never updates a receipt row: the
+ * test "the receipts are append-only" reads the source of `engine/`.
+ *
+ * The lock order in each transaction (ruling P-R10): `oauthToken`,
+ * `agentGrant`, `agentCanary`, `agentReceipt`. So the update of `seq` goes
+ * before the insert. No function here catches an error inside a transaction.
+ */
+
+/** The fields of a receipt that the caller decides. The caller makes the hash of `details`. */
+export type ReceiptDraft = Pick<
+  AgentReceiptRow,
+  "tool" | "effect" | "source" | "units" | "detailsHash" | "summary" | "decision" | "reason"
+>;
+
+/**
+ * The agent names from the root to `row`, in path order (ruling P-R11). A
+ * root sends no storage call. A child sends one read of the rows above it,
+ * by `rootId` and the ids of `path`, as `actOf` (agent-delegate.ts) does. A
+ * row that the read does not find leaves its name out: a deleted grant took
+ * each grant below it with it. Call it before the transaction, and only when
+ * a receipt is written.
+ */
+export async function actorsOf(config: ResolvedConfig, row: AgentGrantRow): Promise<string[]> {
+  const above = row.path.split("/").filter((id) => id.length > 0 && id !== row.id);
+  if (above.length === 0) return [row.agentName];
+  const rows = await config.storage.findMany("agentGrant", [
+    { field: "rootId", op: "eq", value: row.rootId },
+    { field: "id", op: "in", value: above },
+  ]);
+  const names = new Map(rows.map((r) => [r.id, r.agentName]));
+  const found = above.flatMap((id) => {
+    const name = names.get(id);
+    return name === undefined ? [] : [name];
+  });
+  return [...found, row.agentName];
+}
+
+/**
+ * Inserts the receipt `seq` of `row` in the caller's transaction `tx`, after
+ * the update that took the number. Each field of the draft is copied by its
+ * name, so another key of the caller's object never reaches the row.
+ * `approvalId` is null until plan 14c (ruling C11).
+ */
+export function insertReceipt(
+  tx: StorageAdapter,
+  row: AgentGrantRow,
+  seq: number,
+  actors: string[],
+  draft: ReceiptDraft,
+  now: Date,
+): Promise<AgentReceiptRow> {
+  return tx.create("agentReceipt", {
+    id: AGENT_RECEIPT_PREFIX + newId(now),
+    grantId: row.id,
+    seq,
+    rootId: row.rootId,
+    userId: row.userId,
+    clientId: row.clientId,
+    actors,
+    tool: draft.tool,
+    effect: draft.effect,
+    source: draft.source,
+    units: draft.units,
+    detailsHash: draft.detailsHash,
+    summary: draft.summary,
+    decision: draft.decision,
+    reason: draft.reason,
+    approvalId: null,
+    createdAt: now,
+    updatedAt: now,
+  });
+}
+
+/**
+ * Takes the number after `seq` of the grant `grantId` in the transaction
+ * `tx`: one update of `seq` alone, with `where` on `id` and `seq` as read.
+ * Answers the number. A lost update reads the row again in `tx`: `"gone"`
+ * for no row, or the `seq` that the row holds now, for the caller to try
+ * again. The read after a loss is the third statement of a try on D1 (the
+ * comment of `RECEIPT_TRIES`).
+ */
+export async function takeNumber(
+  tx: StorageAdapter,
+  grantId: string,
+  seq: number,
+): Promise<{ took: number } | { seq: number } | "gone"> {
+  const n = await tx.update(
+    "agentGrant",
+    [
+      { field: "id", op: "eq", value: grantId },
+      { field: "seq", op: "eq", value: seq },
+    ],
+    { seq: seq + 1 },
+  );
+  if (n === 1) return { took: seq + 1 };
+  const again = await tx.findOne("agentGrant", [{ field: "id", op: "eq", value: grantId }]);
+  return again === null ? "gone" : { seq: again.seq };
+}
+
+/**
+ * Writes the receipt of a deny or a trip of `row`, the row as the caller
+ * read it. It takes no unit and checks no end: an ended grant gets the
+ * receipt of its deny. Each try is one transaction: the update of `seq`
+ * alone, then the insert (`takeNumber`, `insertReceipt`). A lost try reads
+ * again and tries with the new `seq`. Answers `"written"`, `"gone"` for a
+ * grant that a delete removed, or `"busy"` after `RECEIPT_TRIES` lost tries,
+ * or for a loss with no change of `seq`. So a lost update never leaves a
+ * number with no row. An error of the insert undoes the number and goes to
+ * the caller.
+ */
+export async function appendReceipt(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  draft: ReceiptDraft,
+): Promise<"written" | "gone" | "busy"> {
+  const actors = await actorsOf(config, row);
+  let seq = row.seq;
+  for (let tries = 0; tries < RECEIPT_TRIES; tries++) {
+    const now = config.clock.now();
+    const got = await config.storage.transaction(async (tx) => {
+      const taken = await takeNumber(tx, row.id, seq);
+      if (taken === "gone" || "seq" in taken) return taken;
+      await insertReceipt(tx, row, taken.took, actors, draft, now);
+      return "written" as const;
+    });
+    if (got === "written" || got === "gone") return got;
+    // A loss with no change of `seq` is no rival number, so a new try would lose again.
+    if (got.seq === seq) return "busy";
+    seq = got.seq;
+  }
+  return "busy";
+}
