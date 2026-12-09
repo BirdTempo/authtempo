@@ -138,9 +138,16 @@ describe("schema version 21 on Postgres (plan 14b)", () => {
         "ux_ta_agent_canary__value_hash UNIQUE btree (value_hash)",
         "ux_ta_agent_receipt__grant_id__seq UNIQUE btree (grant_id, seq)",
       ]);
-      // Postgres keeps 63 bytes of a name: a longer name would be cut, and the check would differ.
-      for (const r of indexes)
-        expect(new TextEncoder().encode(r.indexname).length).toBeLessThanOrEqual(63);
+      // Postgres cuts a live name to 63 bytes, so a live name is never longer. Check the names
+      // in the text of 0021: a longer name would be cut, and the live name would differ from MySQL.
+      const sourceNames = [
+        ...(MIGRATIONS.find((m) => m.name === "0021_schema_v21")?.sql ?? "").matchAll(
+          /CREATE (?:UNIQUE )?(?:INDEX|TABLE) (\w+)/g,
+        ),
+      ].map((x) => x[1] ?? "");
+      expect(sourceNames).toHaveLength(8);
+      for (const n of sourceNames)
+        expect(new TextEncoder().encode(n).length).toBeLessThanOrEqual(63);
       // 0021 adds no index to ta_agent_grant: each read of the new fields reads the row by id.
       const grantIndexes = await a.unsafe<{ n: number }[]>(
         "SELECT COUNT(*)::int AS n FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'ta_agent_grant'",
@@ -225,15 +232,26 @@ describe("schema version 21 on Postgres (plan 14b)", () => {
     // The file adds three columns, two tables, and their indexes. Only the version row changes.
     // The default of seq is a constant, so Postgres 11 and later write no row for the ALTER.
     const m0021 = MIGRATIONS.find((m) => m.name === "0021_schema_v21");
-    expect(m0021?.sql).toContain(
-      "ALTER TABLE ta_agent_grant ADD COLUMN seq integer NOT NULL DEFAULT 0;",
-    );
-    expect(m0021?.sql).toContain("ALTER TABLE ta_agent_grant ADD COLUMN tainted_at timestamptz;");
-    expect(m0021?.sql).toContain("ALTER TABLE ta_agent_grant ADD COLUMN tainted_by text;");
-    expect(m0021?.sql).not.toMatch(/\b(UPDATE|DELETE\s+FROM|INSERT\s+INTO)\s+(?!ta_meta\b)\w+/i);
-    expect(
-      m0021?.sql.trim().endsWith("UPDATE ta_meta SET value = '21' WHERE key = 'schema_version';"),
-    ).toBe(true);
+    // Pin each statement, with the white space made single. A statement that is added, removed,
+    // or changed (a default, a quoted name, MERGE, TRUNCATE) fails here.
+    const statements = (m0021?.sql ?? "")
+      .split(";")
+      .map((s) => s.replace(/\s+/g, " ").trim())
+      .filter((s) => s !== "");
+    expect(statements).toEqual([
+      "ALTER TABLE ta_agent_grant ADD COLUMN seq integer NOT NULL DEFAULT 0",
+      "ALTER TABLE ta_agent_grant ADD COLUMN tainted_at timestamptz",
+      "ALTER TABLE ta_agent_grant ADD COLUMN tainted_by text",
+      "CREATE TABLE ta_agent_receipt ( id text PRIMARY KEY, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, grant_id text NOT NULL, seq integer NOT NULL, root_id text NOT NULL, user_id text NOT NULL, client_id text NOT NULL, actors jsonb NOT NULL, tool text NOT NULL, effect text, source text, units integer NOT NULL, details_hash text, summary text, decision text NOT NULL, reason text, approval_id text )",
+      "CREATE UNIQUE INDEX ux_ta_agent_receipt__grant_id__seq ON ta_agent_receipt (grant_id, seq)",
+      "CREATE INDEX ix_ta_agent_receipt__user_id__id ON ta_agent_receipt (user_id, id)",
+      "CREATE INDEX ix_ta_agent_receipt__created_at ON ta_agent_receipt (created_at)",
+      "CREATE TABLE ta_agent_canary ( id text PRIMARY KEY, created_at timestamptz NOT NULL, updated_at timestamptz NOT NULL, grant_id text NOT NULL, user_id text NOT NULL, value_hash text NOT NULL, shape text NOT NULL, tripped_at timestamptz )",
+      "CREATE UNIQUE INDEX ux_ta_agent_canary__value_hash ON ta_agent_canary (value_hash)",
+      "CREATE INDEX ix_ta_agent_canary__grant_id ON ta_agent_canary (grant_id)",
+      "CREATE INDEX ix_ta_agent_canary__user_id ON ta_agent_canary (user_id)",
+      "UPDATE ta_meta SET value = '21' WHERE key = 'schema_version'",
+    ]);
   });
 
   it("answers unique_violation for a second receipt with the same grant_id and seq", async () => {
