@@ -182,7 +182,7 @@ Version 20 comes from the `0020_schema_v20` migration of D1 and Postgres, from `
 
 Core at version 20 refuses a database at version 19 with `schema_mismatch`. Apply the migration before you deploy core at version 20.
 
-Version 21 comes from the `0021_schema_v21` migration of D1 and Postgres, from `0009_schema_v21` on MySQL, and from `0018_compat_schema_v21` in the compatibility package (plan 14b). It adds two tables and three columns of `ta_agent_grant`. The migration writes `seq` 0 into each grant row of version 20 and leaves the taint null, so each grant reads clean with no receipt.
+Version 21 comes from the `0021_schema_v21` migration of D1 and Postgres, from `0009_schema_v21` on MySQL, and from `0018_compat_schema_v21` in the compatibility package (plan 14b). It adds two tables and three columns of `ta_agent_grant`. The migration writes `seq` 0 into each grant row of version 20 and leaves the taint null, so each grant reads clean with no receipt. Version 21 also adds the verification purpose `agent-receipt-user-cursor`, which needs no DDL. One row of it holds the cursor of the sweep step of the receipts of deleted users.
 
 | Field | Column | Type | What it holds |
 | --- | --- | --- | --- |

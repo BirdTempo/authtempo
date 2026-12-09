@@ -42,13 +42,21 @@ Do the steps in this order. Each step names what happens when you skip it.
    - The row has the action `user_delete`. It holds the organization ids that went, and no address.
 9. Remove the data of the user in your own app.
    - Core deletes its own rows only. `user.afterDelete` runs after the commit, so your app can remove its rows there.
+10. Run the sweep until `goneUserGrantsLeft` and `goneUserReceiptsLeft` are each false two times.
+    - The agent grants, canaries, and receipts of the user stay until the sweep deletes them.
+    - With one flag only, the receipts or the grants of the user can stay.
 
 ## What goes and what stays
 
 The delete runs one transaction with its audit row. A refusal writes nothing and leaves no audit row.
 
 - The user row and every row of the user go: the identities, the passkeys, the tokens, and the second factor.
-- The agent grants of the user stay until the sweep deletes them (`goneUserGrants`), so the delete fits the 50 queries of D1 Free. No route accepts such a grant in the meantime: the user row and the refresh rows are gone. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not run the step, and that sweep does not count as a run. A grant row holds the agent name and the purpose that the app gave. To erase each user who is gone now, run the sweep until the flag `goneUserGrantsLeft` is false two times.
+- The agent grants, the canaries, and the receipts of the user stay until the sweep deletes them. So the delete fits the 50 queries of D1 Free. No route accepts such a grant in the meantime: the user row and the refresh rows are gone. A grant row holds the agent name and the purpose that the app gave. A receipt holds the tool calls of the agent.
+- The step `goneUserGrants` deletes the grants, their refresh rows, and the canaries of the user. It reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 7 free calls does not run the step, and that sweep does not count as a run.
+- The step `goneUserReceipts` deletes the receipts and the canaries of the user, also when the grant rows went first. It deletes at most 1000 receipts in one sweep, so a user with more receipts takes more sweeps. A sweep with fewer than 6 free calls does not run the step.
+- To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` and `goneUserReceiptsLeft` are each false two times (step 10).
+- A canary of the user with no grant row and no receipt stays. Such a canary never trips, and no route reads it.
+- On D1 and SQLite, a delete that fails and is undone can lose the grants, canaries, and receipts of the user. This happens only when a sweep reads the users in that window.
 - After the commit, the mailed links of the user go too, the invitation link of an operator create among them.
 - Each organization where the user is the only member goes with the account. Its teams, invitations, tokens, roles, SCIM rows, and SSO setup links and setup sessions go at the next sweep. Until then a setup link of the organization opens nothing, and its setup sessions open no route.
 - The act ends a page of the sessions. The sweep ends the rest with the reason `account_deleted`.

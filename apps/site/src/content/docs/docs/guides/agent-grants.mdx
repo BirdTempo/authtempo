@@ -191,7 +191,7 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 
 ## The sweep
 
-- The sweep deletes a grant row 30 days after its expiry, also when the grant ended before. Its refresh rows go in the same write.
+- The sweep deletes a grant row 30 days after its expiry, also when the grant ended before. Its refresh rows and its canaries go in the same write. Its receipts stay to `agents.receipts.retainDays` (`agentReceipts`).
 - One sweep deletes at most 100 grant rows. It starts the step only while the calls of the step fit the call budget.
 - `agentGrantsLeft` of the sweep result is true when old grant rows can still wait. Then run the sweep again.
   - The step did not start, because its calls did not fit.
@@ -199,8 +199,12 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
   - A storage fault stopped the step. The sweep writes `sweep.agent_grants_stopped`. Read the fault when the event comes again.
 - A sweep that always uses its whole budget never starts the step. Run the sweep more often, or raise `callBudget`.
 - With `agents` off, the sweep removes no old grant row.
-- The sweep deletes the grant rows of a deleted user, with their refresh rows, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 6 free calls does not run the step, and that sweep does not count as a run.
-- `goneUserGrantsLeft` is true while a round of the cursor over the grant rows is open. It is also true when the step did not run or a storage error stopped it. It is false at the run that ends a round. Each user who was gone when that round began has no grant row left. To erase each user who is gone now, run the sweep until the flag is false two times. A storage fault writes `sweep.gone_user_grants_stopped`.
+- The sweep deletes the grant rows of a deleted user, with their refresh rows and canaries, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 7 free calls does not run the step, and that sweep does not count as a run.
+- `goneUserGrantsLeft` is true while a round of the cursor over the grant rows is open. It is also true when the step did not run or a storage error stopped it. It is false at the run that ends a round. Each user who was gone when that round began has no grant row left. A storage fault writes `sweep.gone_user_grants_stopped`.
+- A second step deletes the receipts and the canaries of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. One sweep deletes at most 1000 receipts, so a user with more receipts loses one page in each sweep. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
+- To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` and `goneUserReceiptsLeft` are each false two times.
+- A canary of a deleted user with no grant row and no receipt stays. Such a canary never trips, and no route reads it.
+- The sweep deletes a receipt `agents.receipts.retainDays` after it was written (`agentReceipts`), at most 1000 in one sweep. With `agents.receipts` false it keeps the default of 90 days. `agentReceiptsLeft` is true when old receipts can still wait.
 
 [Delete expired rows](/docs/guides/sweep/) lists each step of the sweep.
 
