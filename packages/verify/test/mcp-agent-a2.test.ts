@@ -1,3 +1,4 @@
+import type { AuthConfig } from "@authtempo/core";
 import { canonicalJson } from "@authtempo/core/credentials";
 import { describe, expect, it } from "vitest";
 import { agentText } from "../../core/src/primitives/text.js";
@@ -32,9 +33,14 @@ const TOOLS = {
 } satisfies Record<string, McpTool>;
 const USE_PATH = `${ISSUER}/oauth/agents/use`;
 
-async function world() {
+/**
+ * The world of a test. `agents` is the agents config of the server; absent, the defaults of
+ * this release. A stand-in of core 0.5.0 passes `CORE_050_AGENTS`.
+ */
+async function world(agents?: AuthConfig["agents"]) {
   const server = makeServer({
     oauth: { resources: [MCP], scopes: SCOPES, registration: { cimd: false, dynamic: true } },
+    ...(agents === undefined ? {} : { agents }),
   });
   const s = await signedIn(server);
   const agent = await agentToken(server, s.cookie, {
@@ -45,6 +51,13 @@ async function world() {
   return { server, agent, rs };
 }
 type World = Awaited<ReturnType<typeof world>>;
+
+/**
+ * The agents config of a stand-in of core 0.5.0: it has no receipts, no taint, and no canary
+ * (plan 14b). A server of this release with only the new form fields removed still records
+ * each write under the default `record: "writes"` (plan 14b Task 5), and 0.5.0 never did.
+ */
+const CORE_050_AGENTS = { receipts: false, taint: false, canary: false } as const;
 
 /** The input of one use check as the source got it, with no caller and no token. */
 type Seen = Record<string, unknown>;
@@ -416,7 +429,7 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14b with the %s 
   });
 
   it("decoy allow: core 0.5.0 answers allow for export, and the guard still answers 403 tool_not_listed", async () => {
-    const w = await world();
+    const w = await world(CORE_050_AGENTS);
     const { source, seen } = source050(name, w);
     const r = recorder();
     const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
@@ -467,7 +480,7 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14b with the %s 
   });
 
   it("0.5.0 row: core 0.5.0 reads token, tool, effect, units; fetch and save both allow with no taint, no receipt, no trip", async () => {
-    const w = await world();
+    const w = await world(CORE_050_AGENTS);
     const { source, seen } = source050(name, w);
     const r = recorder();
     const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });

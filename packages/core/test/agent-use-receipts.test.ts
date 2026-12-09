@@ -5,6 +5,8 @@ import { AGENT_DENY_RECEIPTS, insertReceipt } from "../src/engine/agent-receipts
 import type { UseInput } from "../src/engine/agent-use.js";
 import type { Caller } from "../src/engine/tokens.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
+import { randomBase64Url } from "../src/primitives/crypto.js";
+import { decodeJws } from "../src/primitives/jwk.js";
 import { RIVAL_DENY } from "./agent-receipts-world.js";
 import {
   answerOf,
@@ -21,6 +23,7 @@ import {
   usePost,
   type World,
 } from "./agent-use-world.js";
+import { recordCredential } from "./helpers.js";
 
 /**
  * The receipts of the use check (plan 14b Task 5, spec 6.9, rulings C5, C6,
@@ -264,15 +267,30 @@ describe("the receipts of the use check (plan 14b Task 5)", () => {
     ]);
   });
 
-  it("unknown token: the route with the token x denies invalid_token and writes no receipt", async () => {
-    const { h, rs } = await grantWorld(null);
-    const r = await answerOf(
-      await h.auth.handle(
-        usePost({ token: "x", tool: "save", effect: "write" }, { authorization: rs.auth }),
-      ),
-    );
-    expect([r.status, r.body]).toEqual([200, { decision: "deny", reason: "invalid_token" }]);
+  // C5: an unknown token names no grant, so it takes no number. The use route looks a value
+  // that no key verifies, and a tk_ value, up as a canary first (plan 14b Task 6, C36): a value
+  // that is no canary still writes nothing.
+  it("unknown token: x, an unknown tk_ value, and a JWS that no key verifies deny invalid_token and write no receipt", async () => {
+    const { h, rs, t, gid } = await grantWorld(null);
+    const [head, body, sig] = t.access_token.split(".");
+    const bytes = decodeJws(t.access_token)?.signature.length;
+    if (!head || !body || !sig || bytes === undefined) throw new Error("no JWS");
+    const unsigned = recordCredential(`${head}.${body}.${randomBase64Url(bytes)}`);
+    const tk = recordCredential(`tk_${randomBase64Url(32)}`);
+    for (const token of ["x", tk, unsigned]) {
+      const r = await answerOf(
+        await h.auth.handle(
+          usePost({ token, tool: "save", effect: "write" }, { authorization: rs.auth }),
+        ),
+      );
+      expect([r.status, r.body], token).toEqual([
+        200,
+        { decision: "deny", reason: "invalid_token" },
+      ]);
+    }
     expect(await h.storage.findMany("agentReceipt", [])).toEqual([]);
+    expect((await grantOf(h, gid)).seq).toBe(0);
+    expect(await named(h, "agents.canary_tripped")).toEqual([]);
   });
 
   it("decoy end: canary true on G denies canary, ends G, and writes one trip receipt; the next use denies grant_ended", async () => {
@@ -336,6 +354,8 @@ describe("the receipts of the use check (plan 14b Task 5)", () => {
     const denies = useEvents(await h.events()).filter((e) => e.decision === "deny");
     expect(denies).toHaveLength(61);
     expect(await named(h, "limit.hit")).toMatchObject([{ family: "agents-deny:grant" }]);
+    // C33: the deny past the cap is a rule, not a fault, so no fault line (re-review N2).
+    expect(await named(h, "agents.receipt_failed")).toEqual([]);
   });
 
   it("deny cap, other grant: past the cap of G, a write on a tainted H denies with a receipt seq 1 on H", async () => {

@@ -397,7 +397,7 @@ export async function useGrant(
   const use = await checkedUse(input);
   if (use === null)
     throw new RangeError(
-      `useGrant takes a tool of 1 to 128 units, an effect of read or write, whole units from 0 to 2147483647, a source of trusted or untrusted, a summary of 1 to ${AGENT_SUMMARY_MAX} characters, details with a canonical JSON of at most ${AGENT_DETAILS_MAX_BYTES} bytes, and canary absent or true`,
+      `useGrant takes a tool of 1 to 128 units, an effect of read or write, whole units from 0 to 2147483647, a source of trusted or untrusted, a summary of 1 to ${AGENT_SUMMARY_MAX} UTF-16 code units, details with a canonical JSON of at most ${AGENT_DETAILS_MAX_BYTES} bytes, and canary absent or true`,
     );
   return useChecked(config, grantId, use, holder);
 }

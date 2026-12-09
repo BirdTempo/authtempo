@@ -110,10 +110,18 @@ export const RECEIPT_TRIES = 11;
  * cold adapter and a `jwks_uri` fetch):
  *
  * - a recorded write that loses u tries and then denies: 11 + 1 + 3u + 1 +
- *   3(11 - u) = 46 port calls, 48 subrequests;
- * - a read under `"writes"` (no receipt) that loses 17 tries and then
- *   denies: 11 + 34 = 45, and no receipt (0 tries left);
- * - a read that loses 10 tries and then denies: 11 + 20 + 1 + 1 + 3 x 4 = 45.
+ *   3(11 - u) = 46 port calls, 48 subrequests, for each u;
+ * - a read under `"writes"` (no receipt) that loses u tries and then denies:
+ *   11 + 2u + 1 (the limiter) + 1 (`actorsOf` of a child) + 3 x floor((34 -
+ *   2u) / 3). With 34 - 2u a multiple of 3 (u = 2, 5, 8, 11, 14) no query is
+ *   left over: 47 port calls, 49 subrequests. The pin: u = 11, 11 + 22 + 1 +
+ *   1 + 3 x 4 = 47;
+ * - a read that loses 18 tries, the last to an end: 11 + 36 = 47 port calls,
+ *   49 subrequests, and no receipt (floor((34 - 36) / 3) < 1 try left);
+ * - a read that loses 17 tries and then denies: 11 + 34 = 45, no receipt.
+ *
+ * So the worst use of this bound is a read deny at 47 port calls and 49
+ * subrequests; the worst recorded use is 46 port calls.
  *
  * A start value: Task 12 of plan 14b measures the D1 worst rows and sets it.
  * Before this bound, a read that lost 18 tries and then denied sent 52 to 82

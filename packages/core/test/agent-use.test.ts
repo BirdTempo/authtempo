@@ -437,6 +437,8 @@ describe("the use check in process (plan 14a Task 9)", () => {
       const r = await callsOf(h, () => useGrant(h.config, gid, input).catch((e: unknown) => e));
       h.meter.limits = false;
       expect(r.value, JSON.stringify(extra)).toBeInstanceOf(RangeError);
+      // The text counts `summary` as agentText does: in UTF-16 code units (review M6).
+      expect((r.value as RangeError).message).toContain("a summary of 1 to 200 UTF-16 code units");
       // No storage call and no limiter call: the rate rule did not run.
       expect(r.calls, JSON.stringify(extra)).toEqual([]);
     }

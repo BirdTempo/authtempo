@@ -793,6 +793,56 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     expect(await failed(w)).toMatchObject([{ rowId: w.gid, errorName: "ReceiptBusyError" }]);
   });
 
+  // Re-review N1: the worst read deny. With 34 - 2u a multiple of 3 (u = 2, 5, 8, 11, 14) no
+  // query of the budget is left over: 11 + 2u + 1 + 1 + 3 x (34 - 2u) / 3 = 47 port calls.
+  it("the worst read deny with a receipt: a read that loses 11 tries, then budget_exhausted, appends with 4 tries: 47 port calls", async () => {
+    const w = await worstWorld({ child: true, units: 11 });
+    // 11 spend tries lose to rival reads; then 3 of the 4 append tries lose to rival numbers.
+    onUpdate(w, (n) => (n < 11 ? rivalSpend(w) : n < 14 ? rivalNumber(w) : undefined));
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("budget_exhausted"));
+    // 22 queries, so floor((34 - 22) / 3) = 4 append tries, and 0 queries left over.
+    expect(r.calls).toEqual([
+      ...WORST_BEFORE_SPEND,
+      ...READ_LOST(11),
+      "limit:agents-deny:grant",
+      "findMany:agentGrant",
+      ...APPEND_LOST(3),
+      ...WON,
+    ]);
+    expect(r.calls.length).toBe(47);
+    expect(r.calls.length + 2).toBeLessThanOrEqual(49);
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      seq: 4,
+      decision: "deny",
+      reason: "budget_exhausted",
+    });
+  });
+
+  it("the worst read deny with no receipt: a read that loses 18 tries, the last to an end, sends 47 port calls", async () => {
+    const w = await worstWorld({ child: true, units: 100 });
+    // 17 spend tries lose to rival reads; the 18th loses to an end of the grant by the user.
+    onUpdate(w, (n) =>
+      n < BUDGET_TRIES - 1
+        ? rivalSpend(w)
+        : w.h.storage.update("agentGrant", byGid(w), {
+            endedAt: w.h.clock.now(),
+            endReason: "user",
+            endedBy: null,
+          }),
+    );
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("grant_ended"));
+    // 36 queries: floor((34 - 36) / 3) < 1, so no limiter call and no append.
+    expect(r.calls).toEqual([...WORST_BEFORE_SPEND, ...READ_LOST(BUDGET_TRIES)]);
+    expect(r.calls.length).toBe(47);
+    expect(r.calls.length + 2).toBeLessThanOrEqual(49);
+    expect(await receiptsOf(w.h, w.gid)).toEqual([]);
+    expect(await failed(w)).toMatchObject([{ rowId: w.gid, errorName: "ReceiptBusyError" }]);
+  });
+
   it("a read under writes that loses 17 tries and answers budget_exhausted has no try left for its receipt", async () => {
     const w = await worstWorld({ child: true, units: 17 });
     onUpdate(w, () => rivalSpend(w));
