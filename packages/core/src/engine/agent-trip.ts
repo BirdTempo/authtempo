@@ -9,7 +9,7 @@ import {
 } from "../schema.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { endGrants, taintGrants } from "./agent-grants.js";
-import { AGENT_DENY_RECEIPTS, appendReceipt, type ReceiptDraft } from "./agent-receipts.js";
+import { AGENT_DENY_RECEIPTS, appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
 import { runAfter } from "./hooks.js";
 import { sendNotice } from "./notices.js";
 
@@ -32,22 +32,6 @@ export type Trip =
   | { via: "credential"; reader: CanaryReader; shape: CanaryShape; canaryId: string }
   | { via: "tool"; reader: "use"; use: ReceiptDraft };
 
-/** The receipt of a trip lost each number try (`appendReceipt` answered "busy"). Its name goes to the log line. */
-class ReceiptBusyError extends Error {
-  constructor() {
-    super("appendReceipt answered busy");
-    this.name = "ReceiptBusyError";
-  }
-}
-
-/** The grant row of a trip was gone at its receipt (`appendReceipt` answered "gone"). Its name goes to the log line. */
-class ReceiptGoneError extends Error {
-  constructor() {
-    super("appendReceipt answered gone");
-    this.name = "ReceiptGoneError";
-  }
-}
-
 /**
  * The receipt of a trip (ruling P-R14). A credential: the tool
  * `AGENT_CANARY_MARK`, and no effect, source, summary, or hash. A tool: the
@@ -66,31 +50,6 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
     decision: "trip",
     reason: action,
   };
-}
-
-/**
- * The receipt of a trip that signalled, after the commit of the action
- * (ruling C27). `appendReceipt` takes the number and inserts the row in one
- * transaction, so a failure leaves no number with no row. A receipt that
- * cannot be written (`"busy"`, `"gone"`, or a throw) leaves the trip as it
- * is and writes the line `agents.receipt_failed`. A trip can stand with no
- * receipt; a storage limit never decides whether a trip ends a grant.
- */
-async function tripReceiptAfter(
-  config: ResolvedConfig,
-  row: AgentGrantRow,
-  draft: ReceiptDraft,
-): Promise<void> {
-  let failure: unknown = null;
-  try {
-    const answer = await appendReceipt(config, row, draft);
-    if (answer === "busy") failure = new ReceiptBusyError();
-    else if (answer === "gone") failure = new ReceiptGoneError();
-  } catch (e) {
-    failure = e;
-  }
-  if (failure !== null)
-    config.observe.emit({ name: "agents.receipt_failed", rowId: row.id, errorName: failure });
 }
 
 /** The event of each trip: also of a trip that does not signal (ruling P-R1). No `shape` for a tool (ruling C22). */
@@ -130,7 +89,7 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  * 3. After the commit: the second run of the action (ruling R18 of plan
  *    14a), and `agents.end` or `agents.taint` for each run that changed
  *    rows, also for a trip that does not signal. For a signal: the receipt
- *    (`tripReceiptAfter`, with `agents.receipts` on), the event
+ *    (`appendOrReport`, with `agents.receipts` on), the event
  *    `agents.canary_tripped`, the hook `agents.tripped`, and the notice.
  *    Else the event only.
  *
@@ -204,7 +163,9 @@ export async function tripGrant(
     emitTripped(config, trip, action);
     return { signal: false, action };
   }
-  if (agents.receipts !== null) await tripReceiptAfter(config, row, tripReceipt(trip, action));
+  // Ruling C27: a receipt that cannot be written leaves the trip as it is, and writes the line
+  // `agents.receipt_failed`. A storage limit never decides whether a trip ends a grant.
+  if (agents.receipts !== null) await appendOrReport(config, row, tripReceipt(trip, action));
   emitTripped(config, trip, action);
   await runAfter(
     config.observe,

@@ -54,6 +54,24 @@ describe("the taint of a grant at the use check (plan 14b Task 5)", () => {
     expect(row.seq).toBe(0);
   });
 
+  it("an untrusted read that loses to a rival taint emits no second agents.taint set (review M1)", async () => {
+    // B with units: after the loss, the next try of the read still writes (the spend), with no mark.
+    const { h, t, gid } = await grantWorld({ units: 10 });
+    const caller = await callerOf(h, t.access_token);
+    // A rival untrusted read of another call marks B between the read and the update.
+    h.meter.before = async (call) => {
+      if (call !== "update:agentGrant") return;
+      h.meter.before = undefined;
+      expect(await apiUse(h, caller, { tool: "rival", source: "untrusted", units: 0 })).toEqual(
+        ALLOW,
+      );
+    };
+    expect(await apiUse(h, caller, { tool: "fetch", source: "untrusted" })).toEqual(ALLOW);
+    const row = await grantOf(h, gid);
+    expect([row.taintedBy, row.unitsLeft]).toEqual(["rival", 9]);
+    expect(await taintEvents(h)).toMatchObject([{ change: "set" }]);
+  });
+
   it("untrusted write (P-R5): allow; G is tainted; the receipt has source untrusted; the next write denies grant_tainted", async () => {
     const { h, t, gid } = await grantWorld(null);
     const caller = await callerOf(h, t.access_token);

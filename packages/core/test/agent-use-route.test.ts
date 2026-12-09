@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { BUDGET_TRIES, RECEIPT_TRIES } from "../src/engine/agent-budget.js";
+import { BUDGET_TRIES, RECEIPT_TRIES, USE_TRY_QUERIES } from "../src/engine/agent-budget.js";
+import { insertReceipt } from "../src/engine/agent-receipts.js";
 import { AGENT_USE_PER_CLIENT, AGENT_USE_PER_IP } from "../src/engine/agent-use.js";
 import { HookRefusal } from "../src/engine/hooks.js";
 import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import { IMPERSONATION_ALLOWED } from "../src/http/impersonation-rules.js";
 import { ROUTES } from "../src/http/route-list.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
+import { RIVAL_DENY } from "./agent-receipts-world.js";
 import {
   answerOf,
   callsOf,
@@ -265,14 +267,17 @@ describe("the use route (plan 14a Task 9)", () => {
       { canary: "TRUE" },
       { canary: "" },
     ];
-    for (const extra of bodies) {
-      const r = await answerOf(
-        await h.auth.handle(usePost(asked(t.access_token, extra), { authorization: rs.auth })),
-      );
-      expect([r.status, r.body], JSON.stringify(extra)).toEqual([
-        400,
-        { error: "invalid_request" },
-      ]);
+    // A repeated key of a new field (review M7): `formParams` refuses each repeated key.
+    const form = new URLSearchParams(asked(t.access_token)).toString();
+    const repeated = [
+      `${form}&canary=true&canary=true`,
+      `${form}&details=%7B%7D&details=%7B%22a%22%3A1%7D`,
+      `${form}&source=trusted&source=untrusted`,
+      `${form}&summary=a&summary=b`,
+    ];
+    for (const body of [...bodies.map((extra) => asked(t.access_token, extra)), ...repeated]) {
+      const r = await answerOf(await h.auth.handle(usePost(body, { authorization: rs.auth })));
+      expect([r.status, r.body], JSON.stringify(body)).toEqual([400, { error: "invalid_request" }]);
     }
     const row = await grantOf(h, gid);
     expect([row.unitsLeft, row.seq, row.taintedAt, row.endedAt]).toEqual([10, 0, null, null]);
@@ -488,8 +493,15 @@ describe("the use route (plan 14a Task 9)", () => {
  * ago, C is a pairwise client, and the grant has `per_minute`. Rivals win
  * the spend at each try. The count holds the storage calls and the limiter
  * calls: on D1 each `limit` call is one query of the D1 limiter.
+ *
+ * Plan 14b: `child` puts the use on a child grant, so the read of `actorsOf`
+ * runs too; `units` is the budget of the grant of the use; `form` adds to the
+ * use form (for example a write, or `canary`).
  */
-async function worstWorld(recorded = false) {
+async function worstWorld(
+  opts: { child?: boolean; units?: number; form?: Record<string, string> } = {},
+) {
+  const { child = false, units = child ? 500 : 1000, form = {} } = opts;
   const h = world();
   const key = await dpopKey();
   const made = await h.auth.api.oauth?.clients.create({
@@ -505,11 +517,11 @@ async function worstWorld(recorded = false) {
   const c = await pairwiseDelegator(h);
   const s = await signedIn(h);
   const u = await userToken(h, c, s.cookie);
-  const root = await delegated(h, c, u.access_token, { units: 1000, per_minute: 1000 });
-  // Plan 14b Task 5: a recorded write uses a child grant, so the read of `actorsOf` runs too.
-  const t = recorded
-    ? await delegated(h, c, root.access_token, { units: 500, per_minute: 1000 })
-    : root;
+  const root = await delegated(h, c, u.access_token, {
+    units: child ? 1000 : units,
+    per_minute: 1000,
+  });
+  const t = child ? await delegated(h, c, root.access_token, { units, per_minute: 1000 }) : root;
   const gid = gidOf(t.access_token);
   const nowS = () => Math.floor(h.clock.now().getTime() / 1000);
   const ask = async () => {
@@ -529,7 +541,7 @@ async function worstWorld(recorded = false) {
       },
     );
     const body = {
-      ...asked(t.access_token, recorded ? { effect: "write" } : {}),
+      ...asked(t.access_token, form),
       client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
       client_assertion: assertion,
     };
@@ -612,7 +624,7 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
   // spend is one transaction: the update, then the read after a loss or the receipt insert after
   // a win. On D1 the transaction sends the undo read, so "transaction" stands for that query.
   it("a recorded write that wins at the last of RECEIPT_TRIES allows in at most 48 port calls", async () => {
-    const w = await worstWorld(true);
+    const w = await worstWorld({ child: true, form: { effect: "write" } });
     rivals(w, (n) => n < RECEIPT_TRIES - 1);
     const r = await w.ask();
     expect(r.body).toEqual(ALLOW);
@@ -633,9 +645,227 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     // 11 + 1 + 3 * RECEIPT_TRIES, with RECEIPT_TRIES 11.
     expect(r.calls.length).toBe(45);
     expect((await receiptsOf(w.h, w.gid)).map((x) => x.seq)).toEqual([1]);
-    // At most 48, with one more for the limiter agents-deny:grant of a deny receipt: D1 adds
-    // the schema check of a cold adapter and a jwks_uri fetch (the comment of RECEIPT_TRIES).
-    expect(r.calls.length + 1).toBeLessThanOrEqual(48);
+    // D1 adds the schema check of a cold adapter and a jwks_uri fetch: 47 subrequests.
+    expect(r.calls.length + 2).toBeLessThanOrEqual(49);
+  });
+
+  // Plan 14b fix round 1 of Task 5 (ruling C38): one use has one query budget for its tries,
+  // USE_TRY_QUERIES. A spend try costs 2 with no receipt and 3 with one; an append try of a deny
+  // receipt costs 3. The count rule: the port calls, +1 schema check of a cold adapter, +1
+  // jwks_uri fetch, at most 49 subrequests (the comment of USE_TRY_QUERIES).
+  const SPEND_LOST = (n: number) =>
+    Array.from({ length: n }, () => [
+      "transaction",
+      "update:agentGrant",
+      "findOne:agentGrant",
+    ]).flat();
+  const READ_LOST = (n: number) =>
+    Array.from({ length: n }, () => ["update:agentGrant", "findOne:agentGrant"]).flat();
+  const APPEND_LOST = SPEND_LOST;
+  const WON = ["transaction", "update:agentGrant", "create:agentReceipt"];
+
+  /** Runs `act(n)` before the n-th update of the grant (from 0); `act` answers nothing to pass. */
+  const onUpdate = (
+    w: Awaited<ReturnType<typeof worstWorld>>,
+    act: (n: number) => Promise<unknown> | undefined,
+  ) => {
+    let n = 0;
+    w.h.meter.before = async (call) => {
+      if (call === "update:agentGrant") await act(n++);
+    };
+  };
+  const byGid = (w: Awaited<ReturnType<typeof worstWorld>>) => [
+    { field: "id" as const, op: "eq" as const, value: w.gid },
+  ];
+  /** A rival read of one unit: the spend try loses. */
+  const rivalSpend = async (w: Awaited<ReturnType<typeof worstWorld>>) => {
+    const row = await grantOf(w.h, w.gid);
+    await w.h.storage.update("agentGrant", byGid(w), { unitsLeft: (row.unitsLeft ?? 0) - 1 });
+  };
+  /** A rival untrusted read that taints the grant first. */
+  const rivalTaint = (w: Awaited<ReturnType<typeof worstWorld>>) =>
+    w.h.storage.update("agentGrant", byGid(w), {
+      taintedAt: w.h.clock.now(),
+      taintedBy: "fetch",
+    });
+  /** A rival receipt: the number and its row, as another use writes them. */
+  const rivalNumber = async (w: Awaited<ReturnType<typeof worstWorld>>) => {
+    const row = await grantOf(w.h, w.gid);
+    await w.h.storage.update("agentGrant", byGid(w), { seq: row.seq + 1 });
+    await insertReceipt(w.h.storage, row, row.seq + 1, ["rival"], RIVAL_DENY, w.h.clock.now());
+  };
+  const failed = async (w: Awaited<ReturnType<typeof worstWorld>>) =>
+    (await w.h.events()).filter((e) => e.name === "agents.receipt_failed");
+
+  it("a recorded write that loses u tries, answers grant_tainted, and appends with 11 - u tries: at most 47 port calls", async () => {
+    expect(USE_TRY_QUERIES).toBe(34);
+    const u = 4;
+    const w = await worstWorld({ child: true, form: { effect: "write" } });
+    // Tries 0 to u - 2 lose to rival spends, try u - 1 loses to a rival taint. Then the append
+    // loses each of its 11 - u tries but the last to rival numbers.
+    onUpdate(w, (n) =>
+      n < u - 1
+        ? rivalSpend(w)
+        : n === u - 1
+          ? rivalTaint(w)
+          : n < RECEIPT_TRIES - 1
+            ? rivalNumber(w)
+            : undefined,
+    );
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("grant_tainted"));
+    expect(r.calls).toEqual([
+      ...WORST_BEFORE_SPEND,
+      // actorsOf, one time: the deny receipt takes the actors of the spend (ruling C38).
+      "findMany:agentGrant",
+      ...SPEND_LOST(u),
+      "limit:agents-deny:grant",
+      ...APPEND_LOST(RECEIPT_TRIES - u - 1),
+      ...WON,
+    ]);
+    // 11 + 1 + 3u + 1 + 3 (11 - u) = 46.
+    expect(r.calls.length).toBe(46);
+    expect(r.calls.length + 2).toBeLessThanOrEqual(49);
+    const rows = await receiptsOf(w.h, w.gid);
+    expect(rows.at(-1)).toMatchObject({
+      seq: RECEIPT_TRIES - u,
+      decision: "deny",
+      reason: "grant_tainted",
+      actors: ["sorter", "sorter"],
+    });
+    expect(await failed(w)).toEqual([]);
+  });
+
+  it("a recorded write that loses u tries and then each of its 11 - u append tries emits agents.receipt_failed", async () => {
+    const u = 4;
+    const w = await worstWorld({ child: true, form: { effect: "write" } });
+    onUpdate(w, (n) => (n < u - 1 ? rivalSpend(w) : n === u - 1 ? rivalTaint(w) : rivalNumber(w)));
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("grant_tainted"));
+    expect(r.calls).toEqual([
+      ...WORST_BEFORE_SPEND,
+      "findMany:agentGrant",
+      ...SPEND_LOST(u),
+      "limit:agents-deny:grant",
+      ...APPEND_LOST(RECEIPT_TRIES - u),
+    ]);
+    expect(r.calls.length).toBe(46);
+    expect((await receiptsOf(w.h, w.gid)).map((x) => x.tool)).toEqual(
+      Array.from({ length: RECEIPT_TRIES - u }, () => "rival"),
+    );
+    expect(await failed(w)).toMatchObject([{ rowId: w.gid, errorName: "ReceiptBusyError" }]);
+  });
+
+  it("the deny receipt starts from the row that the spend read last, not a stale seq (review M3)", async () => {
+    const w = await worstWorld({ child: true, form: { effect: "write" } });
+    // Two spend tries lose to rival receipts (seq 1, then 2), the third to a rival taint.
+    onUpdate(w, (n) => (n < 2 ? rivalNumber(w) : n === 2 ? rivalTaint(w) : undefined));
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("grant_tainted"));
+    // The first append try wins: it starts at seq 2, as the spend read it last.
+    expect(r.calls).toEqual([
+      ...WORST_BEFORE_SPEND,
+      "findMany:agentGrant",
+      ...SPEND_LOST(3),
+      "limit:agents-deny:grant",
+      ...WON,
+    ]);
+    expect((await receiptsOf(w.h, w.gid)).map((x) => [x.seq, x.tool])).toEqual([
+      [1, "rival"],
+      [2, "rival"],
+      [3, "search"],
+    ]);
+  });
+
+  it("no tries left: a recorded write that loses 11 tries and then denies writes no receipt, calls no deny limiter, and emits agents.receipt_failed", async () => {
+    const w = await worstWorld({ child: true, form: { effect: "write" } });
+    onUpdate(w, (n) => (n < RECEIPT_TRIES - 1 ? rivalSpend(w) : rivalTaint(w)));
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("grant_tainted"));
+    expect(r.calls).toEqual([...WORST_BEFORE_SPEND, "findMany:agentGrant", ...SPEND_LOST(11)]);
+    expect(r.calls.length).toBe(45);
+    expect(await receiptsOf(w.h, w.gid)).toEqual([]);
+    expect((await grantOf(w.h, w.gid)).seq).toBe(0);
+    expect(await failed(w)).toMatchObject([{ rowId: w.gid, errorName: "ReceiptBusyError" }]);
+  });
+
+  it("a read under writes that loses 17 tries and answers budget_exhausted has no try left for its receipt", async () => {
+    const w = await worstWorld({ child: true, units: 17 });
+    onUpdate(w, () => rivalSpend(w));
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("budget_exhausted"));
+    // 17 lost tries of 2: 34 queries, so floor((34 - 34) / 3) = 0 append tries.
+    expect(r.calls).toEqual([...WORST_BEFORE_SPEND, ...READ_LOST(17)]);
+    expect(r.calls.length).toBe(45);
+    expect(r.calls.length + 2).toBeLessThanOrEqual(49);
+    expect(await receiptsOf(w.h, w.gid)).toEqual([]);
+    expect(await failed(w)).toMatchObject([{ rowId: w.gid, errorName: "ReceiptBusyError" }]);
+  });
+
+  it("a read under writes that loses 10 tries and answers budget_exhausted appends with 4 tries", async () => {
+    const w = await worstWorld({ child: true, units: 10 });
+    // The 10 spend tries lose to rival spends; then 3 of the 4 append tries lose to rival numbers.
+    onUpdate(w, (n) => (n < 10 ? rivalSpend(w) : n < 13 ? rivalNumber(w) : undefined));
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("budget_exhausted"));
+    // 20 queries, so floor((34 - 20) / 3) = 4 append tries.
+    expect(r.calls).toEqual([
+      ...WORST_BEFORE_SPEND,
+      ...READ_LOST(10),
+      "limit:agents-deny:grant",
+      // actorsOf: the spend wrote no receipt, so the append reads it, one time.
+      "findMany:agentGrant",
+      ...APPEND_LOST(3),
+      ...WON,
+    ]);
+    expect(r.calls.length).toBe(45);
+    expect(r.calls.length + 2).toBeLessThanOrEqual(49);
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      seq: 4,
+      decision: "deny",
+      reason: "budget_exhausted",
+    });
+  });
+
+  it("a read under writes that loses 10 tries and then each of its 4 append tries emits agents.receipt_failed", async () => {
+    const w = await worstWorld({ child: true, units: 10 });
+    onUpdate(w, (n) => (n < 10 ? rivalSpend(w) : rivalNumber(w)));
+    const r = await w.ask();
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("budget_exhausted"));
+    expect(r.calls.slice(-APPEND_LOST(4).length)).toEqual(APPEND_LOST(4));
+    expect(r.calls.length).toBe(11 + 20 + 1 + 1 + 12);
+    expect(await failed(w)).toMatchObject([{ rowId: w.gid, errorName: "ReceiptBusyError" }]);
+  });
+
+  // M4 of the review: the decoy path of a child grant with onTrip "end" (the default).
+  it("the decoy tool on a child grant at the route: the call list of the trip", async () => {
+    const w = await worstWorld({ child: true, form: { canary: "true" } });
+    const r = await w.ask();
+    expect(r.body).toEqual(deny("canary"));
+    expect(r.calls).toEqual([
+      // The rule canary runs before rate, so no limit:agents-rate:grant.
+      ...WORST_BEFORE_SPEND.slice(0, -1),
+      // tripGrant: the end in one transaction, then the second run of the end (ruling R18).
+      "transaction",
+      "update:agentGrant",
+      "update:agentGrant",
+      // The trip receipt: actorsOf, then one append try.
+      "findMany:agentGrant",
+      ...WON,
+      // The notice reads the user.
+      "findOne:user",
+    ]);
+    expect(r.calls.length).toBe(18);
+    expect((await receiptsOf(w.h, w.gid)).map((x) => [x.seq, x.decision, x.reason])).toEqual([
+      [1, "trip", "end"],
+    ]);
   });
 });
 

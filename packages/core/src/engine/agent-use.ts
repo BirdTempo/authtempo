@@ -15,10 +15,23 @@ import {
   type UseEffect,
   type UseSource,
 } from "../schema.js";
-import { type SpendStep, spendUnits } from "./agent-budget.js";
+import {
+  RECEIPT_TRIES,
+  RECEIPT_TRY_QUERIES,
+  type SpendStep,
+  spendOfUse,
+  USE_TRY_QUERIES,
+  type UseSpend,
+} from "./agent-budget.js";
 import { canaryOf } from "./agent-canary.js";
 import { grantLive } from "./agent-grants.js";
-import { AGENT_DENY_RECEIPTS, appendReceipt, type ReceiptDraft } from "./agent-receipts.js";
+import {
+  AGENT_DENY_RECEIPTS,
+  appendOrReport,
+  ReceiptBusyError,
+  type ReceiptDraft,
+  receiptFailed,
+} from "./agent-receipts.js";
 import { tripGrant } from "./agent-trip.js";
 import { visibleResources } from "./oauth-introspect.js";
 import { oauthOf } from "./oauth-result.js";
@@ -76,7 +89,7 @@ export interface UseInput {
    * grant, and a tainted grant denies each write with `grant_tainted`.
    */
   source?: UseSource;
-  /** A short text for the receipt: 1 to `AGENT_SUMMARY_MAX` characters, the text rule of `purpose`. */
+  /** A short text for the receipt: 1 to `AGENT_SUMMARY_MAX` (200) UTF-16 code units, the text rule of `purpose`. */
   summary?: string;
   /**
    * The arguments of the call: a JSON value whose canonical JSON (RFC 8785)
@@ -119,33 +132,24 @@ export const AGENT_RATE_SECONDS = 60;
 export const AGENT_USE_PER_IP = { seconds: 60, max: 600 };
 export const AGENT_USE_PER_CLIENT = { seconds: 60, max: 600 };
 
+/** The state of one run of the rules: the spend of the rule `budget`, once it ran (ruling C38). */
+interface UseRun {
+  spend: UseSpend | null;
+}
+
 type UseRuleCheck = (
   config: ResolvedConfig,
   row: AgentGrantRow,
   use: CheckedUse,
+  run: UseRun,
 ) => Promise<UseDenyReason | null>;
-
-/**
- * The spend of one use, always with a step. `ReturnType` of `spendUnits`
- * reads its last overload, the form with no step and four answers. A call
- * through this function picks the form with a step, so its type holds the
- * five answers.
- */
-const spendWithStep = (
-  config: ResolvedConfig,
-  row: AgentGrantRow,
-  units: number,
-  step: SpendStep,
-) => spendUnits(config, row, units, step);
 
 /**
  * The deny of each answer of the spend. `"busy"` is no empty budget, so it is
  * `rate_limited` (ruling R22). `"tainted"`: the grant became tainted after the
  * read, and the use is a write (ruling P-R6).
  */
-const SPEND_DENY: Readonly<
-  Record<Awaited<ReturnType<typeof spendWithStep>>, UseDenyReason | null>
-> = {
+const SPEND_DENY: Readonly<Record<UseSpend["answer"], UseDenyReason | null>> = {
   spent: null,
   exhausted: "budget_exhausted",
   ended: "grant_ended",
@@ -223,9 +227,21 @@ const USE_RULES: { readonly [R in UseRule]: UseRuleCheck } = {
       ? null
       : "rate_limited",
   // The spend checks the row again in its update, so an end or a taint after the read moves no
-  // unit. The one update also takes the receipt number and sets the taint (ruling C6).
-  budget: async (config, row, use) =>
-    SPEND_DENY[await spendWithStep(config, row, use.units, stepOf(config, row, use))],
+  // unit. The one update also takes the receipt number and sets the taint (ruling C6). A
+  // receipt of the spend that a fault lost writes the line `agents.receipt_failed` (ruling
+  // C33): "busy", or a throw, which then goes to the caller.
+  budget: async (config, row, use, run) => {
+    const step = stepOf(config, row, use);
+    try {
+      run.spend = await spendOfUse(config, row, use.units, step);
+    } catch (e) {
+      if (step.receipt !== null) receiptFailed(config, row.id, e);
+      throw e;
+    }
+    if (run.spend.answer === "busy" && step.receipt !== null)
+      receiptFailed(config, row.id, new ReceiptBusyError());
+    return SPEND_DENY[run.spend.answer];
+  },
 };
 
 /** The answer of a deny, with its one event. */
@@ -243,43 +259,59 @@ function denied(config: ResolvedConfig, reason: UseDenyReason): UseAnswer {
  * `agents-deny:grant` first (ruling C20): past the cap the deny writes no
  * receipt and takes no number, and the event `agents.use` still counts it.
  * Without the cap, a flood of denied calls of one hijacked agent writes one
- * row for each call. A receipt that `appendReceipt` cannot write (`"busy"`
- * or `"gone"`) leaves the deny as it is. A throw goes to the caller.
+ * row for each call.
+ *
+ * One use has one query budget for its tries (ruling C38): after the spend
+ * of the rule `budget`, the receipt gets `floor((USE_TRY_QUERIES - used) /
+ * 3)` tries, the row that the spend read last, and the actors that it read.
+ * With no try left: no limiter call, no receipt, and `agents.receipt_failed`.
+ * A receipt that cannot be written (`"busy"`, `"gone"`, or a throw) leaves the
+ * deny as it is and writes the line `agents.receipt_failed` (ruling C33).
  */
 async function denyReceipt(
   config: ResolvedConfig,
   row: AgentGrantRow,
   use: CheckedUse,
   reason: UseDenyReason,
+  run: UseRun,
 ): Promise<void> {
   const agents = config.agents;
   if (agents === null || agents.receipts === null) return;
   if (reason === "invalid_token" || reason === "rate_limited") return;
   if (reason === "canary" && agents.canary !== null) return;
+  const spend = run.spend;
+  const left = USE_TRY_QUERIES - (spend?.used ?? 0);
+  const tries = Math.min(RECEIPT_TRIES, Math.floor(left / RECEIPT_TRY_QUERIES));
+  if (tries <= 0) {
+    receiptFailed(config, row.id, new ReceiptBusyError());
+    return;
+  }
   if (!(await limit(config, "agents-deny:grant", row.id, AGENT_DENY_RECEIPTS))) return;
-  await appendReceipt(config, row, draftOf(use, "deny", reason, 0));
+  await appendOrReport(config, spend?.row ?? row, draftOf(use, "deny", reason, 0), {
+    tries,
+    ...(spend?.actors ? { actors: spend.actors } : {}),
+  });
 }
 
 /**
  * Runs each rule of `USE_RULE_ORDER` on `row`, the grant row as the caller
  * read it, and answers the first deny or allow. A deny writes its receipt
- * (`denyReceipt`). An allow of an untrusted use on a clean row set the taint
- * in the one update of the spend, so it emits `agents.taint`. A throw of a
- * rule or of storage goes to the caller: it is a failed call, never an allow.
+ * (`denyReceipt`). The spend emits `agents.taint` from the try that wrote the
+ * mark. A throw of a rule or of storage goes to the caller: it is a failed
+ * call, never an allow.
  */
 async function useRow(
   config: ResolvedConfig,
   row: AgentGrantRow,
   use: CheckedUse,
 ): Promise<UseAnswer> {
+  const run: UseRun = { spend: null };
   for (const rule of USE_RULE_ORDER) {
-    const reason = await USE_RULES[rule](config, row, use);
+    const reason = await USE_RULES[rule](config, row, use, run);
     if (reason === null) continue;
-    await denyReceipt(config, row, use, reason);
+    await denyReceipt(config, row, use, reason, run);
     return denied(config, reason);
   }
-  if (stepOf(config, row, use).taint !== null)
-    config.observe.emit({ name: "agents.taint", change: "set" });
   config.observe.emit({ name: "agents.use", decision: "allow" });
   return { decision: "allow" };
 }

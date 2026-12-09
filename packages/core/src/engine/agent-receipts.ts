@@ -124,19 +124,27 @@ export async function takeNumber(
  * receipt of its deny. Each try is one transaction: the update of `seq`
  * alone, then the insert (`takeNumber`, `insertReceipt`). A lost try reads
  * again and tries with the new `seq`. Answers `"written"`, `"gone"` for a
- * grant that a delete removed, or `"busy"` after `RECEIPT_TRIES` lost tries,
+ * grant that a delete removed, or `"busy"` after `opts.tries` lost tries,
  * or for a loss with no change of `seq`. So a lost update never leaves a
  * number with no row. An error of the insert undoes the number and goes to
  * the caller.
+ *
+ * `opts.tries`: the most tries, default `RECEIPT_TRIES`. The use check passes
+ * the tries that stay in the query budget of the use (ruling C38). With 0 it
+ * answers `"busy"` with no storage call. `opts.actors`: the actors that the
+ * caller read already, so `actorsOf` runs one time for one use.
  */
 export async function appendReceipt(
   config: ResolvedConfig,
   row: AgentGrantRow,
   draft: ReceiptDraft,
+  opts: { tries?: number; actors?: string[] } = {},
 ): Promise<"written" | "gone" | "busy"> {
-  const actors = await actorsOf(config, row);
+  const most = opts.tries ?? RECEIPT_TRIES;
+  if (most <= 0) return "busy";
+  const actors = opts.actors ?? (await actorsOf(config, row));
   let seq = row.seq;
-  for (let tries = 0; tries < RECEIPT_TRIES; tries++) {
+  for (let tries = 0; tries < most; tries++) {
     const now = config.clock.now();
     const got = await config.storage.transaction(async (tx) => {
       const taken = await takeNumber(tx, row.id, seq);
@@ -150,4 +158,58 @@ export async function appendReceipt(
     seq = got.seq;
   }
   return "busy";
+}
+
+/**
+ * A receipt lost each number try that it had (`appendReceipt` or the spend
+ * answered "busy", or the query budget of the use left no try). Its name goes
+ * to the line `agents.receipt_failed`.
+ */
+export class ReceiptBusyError extends Error {
+  constructor() {
+    super("the receipt lost each number try");
+    this.name = "ReceiptBusyError";
+  }
+}
+
+/** The grant row was gone at the receipt (`appendReceipt` answered "gone"). Its name goes to the log line. */
+export class ReceiptGoneError extends Error {
+  constructor() {
+    super("appendReceipt answered gone");
+    this.name = "ReceiptGoneError";
+  }
+}
+
+/**
+ * The fault line of one receipt that was not written (ruling C33): a trip
+ * receipt, a deny receipt, or the receipt of a recorded spend. `failure` is
+ * the thrown value or a `Receipt...Error`. A deny past the cap of C20 is a
+ * rule, not a fault: it does not come here.
+ */
+export function receiptFailed(config: ResolvedConfig, grantId: string, failure: unknown): void {
+  config.observe.emit({ name: "agents.receipt_failed", rowId: grantId, errorName: failure });
+}
+
+/**
+ * `appendReceipt` for a receipt that follows a decision already made: a trip
+ * (ruling C27) or a deny. A receipt that cannot be written (`"busy"`,
+ * `"gone"`, or a throw) leaves the decision as it is and writes the line
+ * `agents.receipt_failed`; nothing throws to the caller. The numbers keep no
+ * gap: the insert and its number are one transaction.
+ */
+export async function appendOrReport(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  draft: ReceiptDraft,
+  opts: { tries?: number; actors?: string[] } = {},
+): Promise<void> {
+  let failure: unknown = null;
+  try {
+    const answer = await appendReceipt(config, row, draft, opts);
+    if (answer === "busy") failure = new ReceiptBusyError();
+    else if (answer === "gone") failure = new ReceiptGoneError();
+  } catch (e) {
+    failure = e;
+  }
+  if (failure !== null) receiptFailed(config, row.id, failure);
 }

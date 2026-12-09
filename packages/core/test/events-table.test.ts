@@ -125,7 +125,8 @@ const START_LIST: readonly string[] = [
   // Plan 16a Task 5: a passkey key algorithm outside `passkey.algorithms`.
   "authtempo: passkey algorithm refused",
   // Plan 14b Task 4 (ruling C27): the receipt of a canary trip after the commit of its action.
-  "authtempo: the receipt of a canary trip failed",
+  // Task 5 (ruling C33): each receipt that a fault lost, so the text names no trip.
+  "authtempo: an agent receipt was not written",
   // Plan 14b Task 6 (ruling C35): the canary lookup of a reader, or its trip, threw.
   "authtempo: a canary lookup failed",
 ];

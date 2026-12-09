@@ -2358,7 +2358,7 @@ describe("the SSO lines (plan 12d)", () => {
       }),
     ).toEqual({ signal: true, action: "end" });
     expect(log.mock.calls).toEqual([
-      ["authtempo: the receipt of a canary trip failed", g.id, "Error"],
+      ["authtempo: an agent receipt was not written", g.id, "Error"],
     ]);
   });
 

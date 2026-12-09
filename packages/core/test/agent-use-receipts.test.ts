@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { RECEIPT_TRIES } from "../src/engine/agent-budget.js";
-import { AGENT_DENY_RECEIPTS } from "../src/engine/agent-receipts.js";
+import { AGENT_DENY_RECEIPTS, insertReceipt } from "../src/engine/agent-receipts.js";
+import type { UseInput } from "../src/engine/agent-use.js";
+import type { Caller } from "../src/engine/tokens.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
+import { RIVAL_DENY } from "./agent-receipts-world.js";
 import {
   answerOf,
   apiUse,
@@ -145,6 +148,120 @@ describe("the receipts of the use check (plan 14b Task 5)", () => {
     expect([row.unitsLeft, row.seq]).toEqual([100 - RECEIPT_TRIES, 0]);
     expect(RECEIPT_TRIES).toBe(11);
     expect(await receiptsOf(h, gid)).toEqual([]);
+    // Ruling C33: the receipt of the allow was lost by contention, so one fault event names it.
+    expect(await named(h, "agents.receipt_failed")).toMatchObject([
+      { rowId: gid, errorName: "ReceiptBusyError" },
+    ]);
+  });
+
+  it("a recorded spend whose receipt insert throws: one agents.receipt_failed, then the call rejects", async () => {
+    const { h, t, gid } = await grantWorld(null);
+    const caller = await callerOf(h, t.access_token);
+    h.meter.before = async (call) => {
+      if (call === "create:agentReceipt") throw new Error("insert fault");
+    };
+    await expect(apiUse(h, caller, { tool: "save", effect: "write" })).rejects.toThrow(
+      "insert fault",
+    );
+    h.meter.before = undefined;
+    expect(await named(h, "agents.receipt_failed")).toMatchObject([
+      { rowId: gid, errorName: "Error" },
+    ]);
+    // The transaction undid the number.
+    expect((await grantOf(h, gid)).seq).toBe(0);
+    expect(useEvents(await h.events())).toEqual([]);
+  });
+
+  it("a deny receipt that loses each number try: deny, no receipt, and one agents.receipt_failed", async () => {
+    const { h, t, gid } = await grantWorld(null);
+    await taint(h, t.access_token);
+    const caller = await callerOf(h, t.access_token);
+    // A rival receipt takes the number before each update of the append.
+    h.meter.before = async (call) => {
+      if (call !== "update:agentGrant") return;
+      const row = await grantOf(h, gid);
+      await h.storage.update("agentGrant", [{ field: "id", op: "eq", value: gid }], {
+        seq: row.seq + 1,
+      });
+      await insertReceipt(h.storage, row, row.seq + 1, ["rival"], RIVAL_DENY, h.clock.now());
+    };
+    expect(await apiUse(h, caller, { tool: "save", effect: "write" })).toEqual(
+      deny("grant_tainted"),
+    );
+    h.meter.before = undefined;
+    expect((await receiptsOf(h, gid)).map((r) => r.tool)).toEqual(
+      Array.from({ length: RECEIPT_TRIES }, () => "rival"),
+    );
+    expect(await named(h, "agents.receipt_failed")).toMatchObject([
+      { rowId: gid, errorName: "ReceiptBusyError" },
+    ]);
+  });
+
+  it("a deny receipt whose insert throws: the deny stands, and one agents.receipt_failed", async () => {
+    const { h, t, gid } = await grantWorld(null);
+    await taint(h, t.access_token);
+    const caller = await callerOf(h, t.access_token);
+    h.meter.before = async (call) => {
+      if (call === "create:agentReceipt") throw new Error("insert fault");
+    };
+    expect(await apiUse(h, caller, { tool: "save", effect: "write" })).toEqual(
+      deny("grant_tainted"),
+    );
+    h.meter.before = undefined;
+    expect(await receiptsOf(h, gid)).toEqual([]);
+    expect((await grantOf(h, gid)).seq).toBe(0);
+    expect(await named(h, "agents.receipt_failed")).toMatchObject([
+      { rowId: gid, errorName: "Error" },
+    ]);
+  });
+
+  // M4 of the review: the call list of each deny with a receipt, and of a deny past the cap.
+  it("the calls of each deny with a receipt, and of a deny past the cap (C20)", async () => {
+    const append = [
+      "limit:agents-deny:grant",
+      "transaction",
+      "update:agentGrant",
+      "create:agentReceipt",
+    ];
+    // The in-process base: the grant and the user of the caller. G is a root: no actorsOf read.
+    const base = ["findOne:agentGrant", "findOne:user"];
+    const calls = async (
+      w: Awaited<ReturnType<typeof grantWorld>>,
+      input: Partial<Record<keyof UseInput, unknown>>,
+      before?: Caller,
+    ) => {
+      const caller = before ?? (await callerOf(w.h, w.t.access_token));
+      w.h.meter.limits = true;
+      const r = await callsOf(w.h, () => apiUse(w.h, caller, input));
+      w.h.meter.limits = false;
+      return [r.value, r.calls];
+    };
+    // auth.caller refuses an ended grant, so the caller comes from before the end.
+    const ended_ = await grantWorld(null);
+    const early = await callerOf(ended_.h, ended_.t.access_token);
+    await ended(ended_.h, ended_.gid);
+    expect(await calls(ended_, {}, early)).toEqual([deny("grant_ended"), [...base, ...append]]);
+    const tainted = await grantWorld(null);
+    await taint(tainted.h, tainted.t.access_token);
+    expect(await calls(tainted, { effect: "write" })).toEqual([
+      deny("grant_tainted"),
+      [...base, ...append],
+    ]);
+    const off = await grantWorld(null, { agents: { canary: false } });
+    expect(await calls(off, { canary: true })).toEqual([deny("canary"), [...base, ...append]]);
+    // budget_exhausted at the first check of the spend: no spend call, then the append.
+    const empty = await grantWorld({ units: 1 });
+    await apiUse(empty.h, await callerOf(empty.h, empty.t.access_token));
+    expect(await calls(empty, { effect: "write" })).toEqual([
+      deny("budget_exhausted"),
+      [...base, ...append],
+    ]);
+    // Past the cap: the limiter only.
+    const capped = await deniedWrites(60);
+    expect(await calls(capped, { effect: "write" })).toEqual([
+      deny("grant_tainted"),
+      [...base, "limit:agents-deny:grant"],
+    ]);
   });
 
   it("unknown token: the route with the token x denies invalid_token and writes no receipt", async () => {

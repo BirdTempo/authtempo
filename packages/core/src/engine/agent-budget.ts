@@ -82,8 +82,47 @@ export const BUDGET_TRIES = 18;
  * read after a loss or the insert after a win. The bound is 49, not 50, so
  * that the undo of a failed insert still fits in 50. 15 + 3k <= 49 gives
  * k = 11.
+ *
+ * One use has one set of tries (rulings C32 and C38): the tries of its spend
+ * and of the deny receipt that can follow it share `USE_TRY_QUERIES`. So 11
+ * is the most tries of one spend with a receipt, and of one trip receipt, not
+ * a second full set after a lost spend.
  */
 export const RECEIPT_TRIES = 11;
+
+/**
+ * The D1 queries that the tries of one use can send (ruling C38 of plan
+ * 14b): the spend tries and the append tries of a deny receipt after them.
+ * A spend try with no receipt costs 2 (the update, and the read after a
+ * loss), a spend try with a receipt costs 3 (the undo read of the D1
+ * transaction, the update, and the read or the insert), and an append try of
+ * a deny receipt costs 3 (the undo read, the update of `seq`, and the read or
+ * the insert). The spend answers the queries that its tries used (`used` of
+ * `spendOfUse`); the deny receipt gets `floor((USE_TRY_QUERIES - used) / 3)`
+ * tries, at most `RECEIPT_TRIES`. With none left, the use writes no receipt
+ * and emits `agents.receipt_failed`.
+ *
+ * The derivation: the bound is 49 subrequests (the comment of
+ * `RECEIPT_TRIES`). The fixed queries of the worst recorded use are 15: the
+ * 13 of plan 14a outside the spend, +1 `actorsOf`, +1 the limiter
+ * `agents-deny:grant`. 49 - 15 = 34. The worst cases, with the core pins of
+ * test/agent-use-route.test.ts (port calls; D1 adds the schema check of a
+ * cold adapter and a `jwks_uri` fetch):
+ *
+ * - a recorded write that loses u tries and then denies: 11 + 1 + 3u + 1 +
+ *   3(11 - u) = 46 port calls, 48 subrequests;
+ * - a read under `"writes"` (no receipt) that loses 17 tries and then
+ *   denies: 11 + 34 = 45, and no receipt (0 tries left);
+ * - a read that loses 10 tries and then denies: 11 + 20 + 1 + 1 + 3 x 4 = 45.
+ *
+ * A start value: Task 12 of plan 14b measures the D1 worst rows and sets it.
+ * Before this bound, a read that lost 18 tries and then denied sent 52 to 82
+ * queries, and a second full set after a recorded spend sent up to 80: above
+ * the 50 of one Workers Free invocation, where a failed undo can leave a
+ * number with no row. The cost: a deny after a long contention can have no
+ * receipt; the event counts it.
+ */
+export const USE_TRY_QUERIES = 34;
 
 /**
  * The most tries of one reserve (ruling T5-R1 of plan 14a, tightened by
@@ -279,7 +318,7 @@ export async function spendUnits(
 ): Promise<"spent" | "exhausted" | "ended" | "tainted" | "busy"> {
   if (!whole(units, 0))
     throw new RangeError("spendUnits takes a whole number of units from 0 to 2147483647");
-  if (step !== undefined) return spendStep(config, row, units, step);
+  if (step !== undefined) return (await spendStep(config, row, units, step)).answer;
   let current = row;
   for (let tries = 0; tries < BUDGET_TRIES; tries++) {
     const now = config.clock.now();
@@ -330,6 +369,43 @@ export interface SpendStep {
 type StepTry = (s: StorageAdapter) => Promise<{ again: AgentGrantRow | null } | null>;
 
 /**
+ * The spend of one use with its costs (ruling C38). `answer`: as `spendUnits`
+ * with a step. `used`: the D1 queries that the tries used, 2 for a try with no
+ * receipt and 3 for a try with a receipt (a try that sends no storage call
+ * costs 0). `row`: the grant row as the spend read it last. `actors`: the
+ * actors that the spend read for its receipt, or null when it read none. A
+ * deny receipt that follows takes the tries that stay, the row, and the
+ * actors, so it reads `actorsOf` one time and starts from a fresh `seq`.
+ */
+export interface UseSpend {
+  answer: "spent" | "exhausted" | "ended" | "tainted" | "busy";
+  used: number;
+  row: AgentGrantRow;
+  actors: string[] | null;
+}
+
+/** The D1 queries of one spend try with no receipt: the update, and the read after a loss. */
+const TRY_QUERIES = 2;
+/** The D1 queries of one try with a receipt: the undo read, the update, and the read or the insert. */
+export const RECEIPT_TRY_QUERIES = 3;
+
+/**
+ * `spendUnits` with a step, for the use check: the answer and the costs.
+ * `units` is a whole number from 0 to 2147483647; another value throws a
+ * `RangeError`, as `spendUnits` does.
+ */
+export async function spendOfUse(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  units: number,
+  step: SpendStep,
+): Promise<UseSpend> {
+  if (!whole(units, 0))
+    throw new RangeError("spendUnits takes a whole number of units from 0 to 2147483647");
+  return spendStep(config, row, units, step);
+}
+
+/**
  * `spendUnits` with a step. First it checks the row as read, with no
  * storage call: `"ended"` for an ended or expired row, `"tainted"` for a
  * tainted row and a step that needs a clean grant, and `"exhausted"` for
@@ -352,27 +428,33 @@ type StepTry = (s: StorageAdapter) => Promise<{ again: AgentGrantRow | null } | 
  * the next try checks the new row. At most `RECEIPT_TRIES` tries with a
  * receipt, else `BUDGET_TRIES` (ruling C23). So a lost update never allows a
  * use, never takes a number with no row, and never sets a second mark.
+ *
+ * The try that wins with the mark emits `agents.taint` `set`: only the use
+ * whose update wrote the mark, so a use that lost to a rival mark emits none.
  */
 async function spendStep(
   config: ResolvedConfig,
   row: AgentGrantRow,
   units: number,
   step: SpendStep,
-): Promise<"spent" | "exhausted" | "ended" | "tainted" | "busy"> {
+): Promise<UseSpend> {
   const { receipt } = step;
   const most = receipt === null ? BUDGET_TRIES : RECEIPT_TRIES;
+  const cost = receipt === null ? TRY_QUERIES : RECEIPT_TRY_QUERIES;
   let actors: string[] | null = null;
   let current = row;
+  let used = 0;
+  const done = (answer: UseSpend["answer"]): UseSpend => ({ answer, used, row: current, actors });
   for (let tries = 0; tries < most; tries++) {
     const now = config.clock.now();
-    if (current.endedAt !== null) return "ended";
-    if (current.expiresAt.getTime() <= now.getTime()) return "ended";
-    if (step.clean && current.taintedAt !== null) return "tainted";
+    if (current.endedAt !== null) return done("ended");
+    if (current.expiresAt.getTime() <= now.getTime()) return done("ended");
+    if (step.clean && current.taintedAt !== null) return done("tainted");
     const left = current.unitsLeft;
     const spend = units > 0 && left !== null;
-    if (left !== null && left < units) return "exhausted";
+    if (left !== null && left < units) return done("exhausted");
     const mark = step.taint !== null && current.taintedAt === null;
-    if (!spend && receipt === null && !mark) return "spent";
+    if (!spend && receipt === null && !mark) return done("spent");
     const where: Where<"agentGrant">[] = [
       { field: "id", op: "eq", value: current.id },
       { field: "endedAt", op: "eq", value: null },
@@ -406,21 +488,27 @@ async function spendStep(
       return { again: await s.findOne("agentGrant", [{ field: "id", op: "eq", value: seen.id }]) };
     };
     if (receipt !== null) actors ??= await actorsOf(config, current);
+    used += cost;
     const lost =
       receipt === null ? await attempt(config.storage) : await config.storage.transaction(attempt);
-    if (lost === null) return "spent";
+    if (lost === null) {
+      if (mark) config.observe.emit({ name: "agents.taint", change: "set" });
+      return done("spent");
+    }
     const { again } = lost;
-    if (again === null || again.endedAt !== null) return "ended";
-    if (again.expiresAt.getTime() <= now.getTime()) return "ended";
-    if (step.clean && again.taintedAt !== null) return "tainted";
+    // A gone row keeps `current`: the deny receipt then finds no row ("gone").
+    if (again === null) return done("ended");
+    current = again;
+    if (again.endedAt !== null) return done("ended");
+    if (again.expiresAt.getTime() <= now.getTime()) return done("ended");
+    if (step.clean && again.taintedAt !== null) return done("tainted");
     // A loss with no change of a `where` term is no rival write, so a new try would lose again.
     if (
       (!spend || again.unitsLeft === left) &&
-      (receipt === null || again.seq === current.seq) &&
+      (receipt === null || again.seq === seen.seq) &&
       (!taintTerm || again.taintedAt === null)
     )
-      return "busy";
-    current = again;
+      return done("busy");
   }
-  return "busy";
+  return done("busy");
 }

@@ -796,10 +796,13 @@ export const EVENTS = {
     rowId: ROW_ID,
     errorName: ERROR_NAME,
   }),
-  // Plan 14b ruling C27: the receipt of a canary trip after the commit of its action. The trip
-  // stands with no receipt. `rowId` is the grant. `errorName` is `ReceiptBusyError` (each number
-  // try lost), `ReceiptGoneError` (no grant row), or the name of the thrown error.
-  "agents.receipt_failed": fault("error", "authtempo: the receipt of a canary trip failed", {
+  // Plan 14b rulings C27 and C33: a receipt that a fault lost. A trip receipt after the commit of
+  // its action (the trip stands), a deny receipt (the deny stands), or the receipt of a recorded
+  // spend (the use answers deny rate_limited, or the call rejects on a throw). `rowId` is the
+  // grant. `errorName` is `ReceiptBusyError` (each number try lost, or no try left in the query
+  // budget of the use, ruling C38), `ReceiptGoneError` (no grant row), or the name of the thrown
+  // error. A deny past the cap of C20 is a rule, not a fault, and emits none.
+  "agents.receipt_failed": fault("error", "authtempo: an agent receipt was not written", {
     rowId: ROW_ID,
     errorName: ERROR_NAME,
   }),

@@ -20,7 +20,7 @@ import type { RouteContract } from "./types.js";
  * units with no control character. `units` is a whole number from 0 to
  * 2147483647 in its one decimal form, default 1. Plan 14b Task 5 adds
  * `source` (default `trusted`), `summary` (the text rule of `tool`, 1 to 200
- * characters), `details` (a JSON text whose canonical JSON has at most 8192
+ * UTF-16 code units), `details` (a JSON text whose canonical JSON has at most 8192
  * UTF-8 bytes), and `canary` (the text `true` only). A wrong field answers
  * 400 `invalid_request`. The engine rules on each value.
  */

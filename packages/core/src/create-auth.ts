@@ -673,8 +673,8 @@ export interface AgentsApi {
    * caller of another kind, and a wrong field fail with `invalid_body`.
    * `tool` is 1 to 128 UTF-16 units with no control character. `units` is a
    * whole number from 0 to 2147483647, default 1. `source` is `"trusted"`
-   * (default) or `"untrusted"`. `summary` is 1 to 200 characters, with the
-   * rule of `tool`. `details` is a JSON value whose canonical JSON has at
+   * (default) or `"untrusted"`. `summary` is 1 to 200 UTF-16 code units, with
+   * the rule of `tool`. `details` is a JSON value whose canonical JSON has at
    * most 8192 UTF-8 bytes; core stores its SHA-256 only. `canary` is absent
    * or `true`. A failed storage call rejects: treat it as a deny.
    *
