@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { AgentsConfig, AuthConfig, ResolvedConfig } from "../src/config.js";
-import { spendUnits } from "../src/engine/agent-budget.js";
-import { AGENT_DENY_RECEIPTS, type ReceiptDraft } from "../src/engine/agent-receipts.js";
-import { type Trip, tripGrant } from "../src/engine/agent-trip.js";
+import { RECEIPT_TRIES, spendUnits } from "../src/engine/agent-budget.js";
+import {
+  AGENT_DENY_RECEIPTS,
+  insertReceipt,
+  type ReceiptDraft,
+} from "../src/engine/agent-receipts.js";
+import { TRIP_RECEIPT_TRIES, type Trip, tripGrant } from "../src/engine/agent-trip.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
 import { newId } from "../src/primitives/ids.js";
@@ -158,6 +162,47 @@ const numberLost: Around = (s) => ({
     return s.update(model, where, data);
   },
 });
+
+/**
+ * Ruling C41: before each try of a receipt number (an update of `seq` alone), a rival takes the
+ * number and writes its row while `lose(n)` answers true, so the try loses to a real change.
+ * `tries.n` counts the tries. The rival writes through the same store, as a parallel deny of
+ * another call does on D1, where a transaction has no isolation.
+ */
+const rivalNumbers =
+  (tries: { n: number }, lose: (n: number) => boolean): Around =>
+  (s) => ({
+    async update<M extends ModelName>(
+      model: M,
+      where: Where<M>[],
+      data: Partial<Omit<Models[M], "id">>,
+    ): Promise<number> {
+      if (model === "agentGrant" && Object.keys(data).join() === "seq") {
+        if (lose(tries.n++)) {
+          const id = (where.find((t) => t.field === "id")?.value ?? "") as string;
+          const row = await s.findOne("agentGrant", [{ field: "id", op: "eq", value: id }]);
+          if (row === null) throw new Error("no grant");
+          await s.update("agentGrant", [{ field: "id", op: "eq", value: id }], {
+            seq: row.seq + 1,
+          });
+          await insertReceipt(s, row, row.seq + 1, ["rival"], RIVAL_DENY, row.updatedAt);
+        }
+      }
+      return s.update(model, where, data);
+    },
+  });
+
+/** The receipt of a rival deny of another call. */
+const RIVAL_DENY: ReceiptDraft = {
+  tool: "search",
+  effect: "read",
+  source: "trusted",
+  units: 0,
+  detailsHash: null,
+  summary: null,
+  decision: "deny",
+  reason: "grant_ended",
+};
 
 /** The user `u_ada` with an address, G, its child C, and the canary K of G. */
 async function scene(w: Pick<ReceiptWorld, "mem" | "clock">) {
@@ -569,6 +614,46 @@ describe("a trip keeps its action (ruling C27)", () => {
     expect(await w.events("agents.receipt_failed")).toMatchObject([
       { rowId: g.id, errorName: "Error" },
     ]);
+  });
+
+  it("C41: a trip whose receipt loses each of its TRIP_RECEIPT_TRIES tries stands, takes no number, and emits one agents.receipt_failed", async () => {
+    expect(TRIP_RECEIPT_TRIES).toBeLessThan(RECEIPT_TRIES);
+    const tries = { n: 0 };
+    const w = tripWorld({ around: rivalNumbers(tries, () => true) });
+    const { g, c, k } = await scene(w);
+    const trip = viaCaller(k);
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: true, action: "end" });
+    for (const id of [g.id, c.id])
+      expect(await grantRow(w, id)).toMatchObject(endedBy(w.clock.now()));
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    // Each try of the trip lost to a rival number: each row is a rival's, each number has its row.
+    expect(tries.n).toBe(TRIP_RECEIPT_TRIES);
+    const rows = await receiptsOf(w, g.id);
+    expect(rows.map((r) => [r.seq, r.actors])).toEqual(
+      upTo(TRIP_RECEIPT_TRIES).map((n) => [n, ["rival"]]),
+    );
+    expect(await grantRow(w, g.id)).toMatchObject({ seq: TRIP_RECEIPT_TRIES });
+    expect(await w.events("agents.canary_tripped")).toHaveLength(1);
+    expect(w.hooks).toEqual([hookOf(g, trip, "end", w.clock.now())]);
+    expect(w.mail).toHaveLength(1);
+    expect(await w.events("agents.receipt_failed")).toMatchObject([
+      { rowId: g.id, errorName: "ReceiptBusyError" },
+    ]);
+  });
+
+  it("C41: a trip whose receipt wins at its last allowed try writes the receipt", async () => {
+    const tries = { n: 0 };
+    const w = tripWorld({ around: rivalNumbers(tries, (n) => n < TRIP_RECEIPT_TRIES - 1) });
+    const { g, k } = await scene(w);
+    expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: true, action: "end" });
+    expect(tries.n).toBe(TRIP_RECEIPT_TRIES);
+    expect((await receiptsOf(w, g.id)).at(-1)).toMatchObject({
+      seq: TRIP_RECEIPT_TRIES,
+      decision: "trip",
+      reason: "end",
+      actors: ["planner"],
+    });
+    expect(await w.events("agents.receipt_failed")).toEqual([]);
   });
 
   it("the type of a trip (ruling C29): a credential needs its canary row; a tool comes from the use check", async () => {

@@ -52,6 +52,30 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
   };
 }
 
+/**
+ * The most number tries of the receipt of a trip (ruling C41 of plan 14b), fewer than the
+ * `RECEIPT_TRIES` (11) of a use. A trip sends its action, the canary mark, the second run of the
+ * action, and `actorsOf` before the receipt, and the user read and the notice `fetch` after it.
+ * So 11 tries did not fit one Workers Free invocation in the worst trips.
+ *
+ * Measured on D1 (Miniflare) 2026-12-09 by Task 12 of plan 14b, head 0d77f6a92, Apple M5 Max, 18
+ * cores, with the count rule of the repository (each statement of a batch counts;
+ * adapter-d1/test/agent-receipts-budget.test.ts). With 11 tries, each lost but the last:
+ * - a credential trip at the token endpoint, introspection, or the use route, with a
+ *   `private_key_jwt` caller by `jwks_uri`: 52 subrequests, the receipt insert at 50;
+ * - the decoy tool with `"end"` on a child grant: 51, the insert at 49.
+ * Each try costs 3 (the undo read, the update of `seq`, and the read or the insert). The bound is
+ * 49, so that the undo of a failed insert fits in 50: 52 - 3k <= 49 gives k = 1 try fewer, so
+ * 10. Measured again with 10 (one-minute load 14.21): each credential trip sends 49
+ * subrequests with the insert at 47, and the decoy trip 48 with the insert at 46. So the undo of
+ * a failed insert fits, and the user read and the notice end at 49 or before.
+ *
+ * With no try left the trip stands with no receipt and emits `agents.receipt_failed` (rulings
+ * C27 and C33). The rivals of a trip receipt are few: after an `"end"` no spend takes a number,
+ * so only deny receipts of other calls race it, and `agents-deny:grant` bounds them.
+ */
+export const TRIP_RECEIPT_TRIES = 10;
+
 /** The event of each trip: also of a trip that does not signal (ruling P-R1). No `shape` for a tool (ruling C22). */
 function emitTripped(config: ResolvedConfig, trip: Trip, action: CanaryTripAction): void {
   config.observe.emit({
@@ -165,7 +189,8 @@ export async function tripGrant(
   }
   // Ruling C27: a receipt that cannot be written leaves the trip as it is, and writes the line
   // `agents.receipt_failed`. A storage limit never decides whether a trip ends a grant.
-  if (agents.receipts !== null) await appendOrReport(config, row, tripReceipt(trip, action));
+  if (agents.receipts !== null)
+    await appendOrReport(config, row, tripReceipt(trip, action), { tries: TRIP_RECEIPT_TRIES });
   emitTripped(config, trip, action);
   await runAfter(
     config.observe,

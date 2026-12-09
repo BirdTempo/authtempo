@@ -152,10 +152,8 @@ const MEASURED = {
   /**
    * The worst rows of the derivation of `USE_TRY_QUERIES` (agent-budget.ts). The derivation
    * counts port calls, and D1 adds the schema check and the `jwks_uri` fetch: 45 + 2, 46 + 2,
-   * 47 + 2, 45 + 2, and 47 + 2. Each measured count is the derived one. The decoy row is
-   * derived as 48 port calls with the user read, so 50 subrequests and 51 with the mail
-   * `fetch`: measured the same. The view counts the 2 statements of each transaction batch;
-   * D1 counts one `db.batch()` as one query, so D1 itself counts 12 less for the decoy row.
+   * 47 + 2, 45 + 2, and 47 + 2. Each measured count is the derived one. The worst trips are
+   * in "the worst trips" below (ruling C41).
    */
   worst: {
     writeAllow: {
@@ -187,12 +185,6 @@ const MEASURED = {
       fetches: 1,
       subrequests: 49,
       list: [...WORST_HEAD, LIMIT, ...READ_LOST(18)],
-    },
-    decoyEnd: {
-      queries: 49,
-      fetches: 2,
-      subrequests: 51,
-      list: [...WORST_HEAD, ...TX_UPDATE, UPDATE, GRANT, ...LOST(10), ...WON, USER],
     },
   },
   /** A credential trip at each reader, a tree of 3: [queries, subrequests with the mail fetch]. */
@@ -684,36 +676,34 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
       expect(await receiptsOf(w.gid)).toEqual([]);
       out.readNoTry = row(r);
     }
-    // The decoy tool with onTrip "end": the receipt loses 10 tries and wins at the last, then the
-    // user read and the notice by a mail `fetch`.
-    {
-      const w = await worstWorld(1000, { mailFetch: true });
-      const r = await worstCall(
-        w,
-        { tool: "export_all", canary: "true" },
-        onUpdate((n) => (n >= 2 && n < 12 ? rivalNumber(w.gid) : undefined)),
-      );
-      expect(r.body).toEqual({ decision: "deny", reason: "canary" });
-      expect((await receiptsOf(w.gid)).at(-1)).toMatchObject({ decision: "trip", reason: "end" });
-      expect(r.count.fetches.at(-1)).toBe(MAIL_API);
-      out.decoyEnd = row(r);
-    }
     for (const [name, v] of Object.entries(out))
       console.log(`MEASURED worst ${name} ${JSON.stringify(v)}`);
     expect(out).toEqual(MEASURED.worst);
   });
 
-  it("the worst credential trip at introspection, the use route, and the token endpoint: each append try lost but the last", async () => {
-    const out: Record<string, unknown> = {};
-    for (const reader of ["introspect", "use", "token"] as const) {
-      const w = await worstWorld(1000, { mailFetch: true });
+  /**
+   * One worst trip of `kind` in a new worst world: the decoy tool with "end" on the grant at
+   * depth 5, or an access token canary of that grant at a reader with a `private_key_jwt` caller
+   * by `jwks_uri` (and a DPoP proof at the token endpoint). The updates of a grant row: the end
+   * in the transaction (0), its second run (1), then the number tries of the receipt; a rival
+   * number makes try n lose while `lose(n)` answers true. `tries.n` counts the number tries.
+   */
+  async function worstTrip(
+    kind: "decoy" | "introspect" | "use" | "token",
+    lose: (n: number) => boolean,
+    tries: { n: number },
+  ) {
+    const w = await worstWorld(1000, { mailFetch: true });
+    let req: Request;
+    if (kind === "decoy")
+      req = await useForm(w.rs, w.token, { tool: "export_all", canary: "true" });
+    else {
       const made = await w.setup.api.agents?.canaries?.create({
         grantId: w.gid,
         shape: "access-token",
       });
       if (!made?.ok) throw new Error("no canary");
       const value = made.value.value;
-      // The token reader: a pairwise `private_key_jwt` client by `jwks_uri` with a DPoP proof.
       const kc = await clientOf(
         w.setup,
         {
@@ -726,28 +716,49 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
         true,
       );
       const proofKey = await esKey();
-      const req =
-        reader === "introspect"
+      req =
+        kind === "introspect"
           ? await clientPost(w.rs, "/oauth/introspect", { token: value })
-          : reader === "use"
+          : kind === "use"
             ? await useForm(w.rs, value)
             : await delegation(kc, value, {}, await proofKey.proof(TOKEN_URL));
-      // The updates of a grant: the end in the transaction (0), its second run (1), then the
-      // number tries of the receipt: 10 lose to rival numbers, the 11th wins.
-      const r = await invocation(
-        (auth) => auth.handle(req),
-        w.opts,
-        onUpdate((n) => (n >= 2 && n < 12 ? rivalNumber(w.gid) : undefined)),
-      );
-      expect((await grantOf(w.gid)).endReason).toBe("canary");
-      expect((await receiptsOf(w.gid)).at(-1)).toMatchObject({ decision: "trip", reason: "end" });
-      expect(r.count.fetches.at(-1)).toBe(MAIL_API);
-      out[reader] = {
+    }
+    const r = await invocation(
+      (auth) => auth.handle(req),
+      w.opts,
+      onUpdate((n) => {
+        if (n < 2) return undefined;
+        const k = tries.n++;
+        return lose(k) ? rivalNumber(w.gid) : undefined;
+      }),
+    );
+    expect((await grantOf(w.gid)).endReason).toBe("canary");
+    expect(r.count.fetches.at(-1)).toBe(MAIL_API);
+    return { gid: w.gid, count: r.count };
+  }
+
+  it("C41: each worst trip with its receipt at the last allowed try stays at or under 49 subrequests, the insert at or before 47", async () => {
+    const out: Record<string, unknown> = {};
+    for (const kind of ["decoy", "introspect", "use", "token"] as const) {
+      // Each try lost: the trip stands with no receipt, and the tries show the count that core gives.
+      const all = { n: 0 };
+      const lost = await worstTrip(kind, () => true, all);
+      expect((await receiptsOf(lost.gid)).every((x) => x.decision === "deny")).toBe(true);
+      // Each try lost but the last: the receipt is written at its last allowed try.
+      const r = await worstTrip(kind, (n) => n < all.n - 1, { n: 0 });
+      expect((await receiptsOf(r.gid)).at(-1)).toMatchObject({ decision: "trip", reason: "end" });
+      // The `jwks_uri` fetch comes at the client auth, before each query of the trip.
+      const insertAt = listOf(r.count).indexOf(RECEIPT) + 1 + 1;
+      out[kind] = {
+        tries: all.n,
         queries: r.count.queries,
-        fetches: r.count.fetches.length,
         subrequests: subrequests(r.count),
+        insertAt,
         list: listOf(r.count),
       };
+      expect(subrequests(r.count)).toBeLessThanOrEqual(49);
+      // The undo of a failed insert, the user read, and the notice fit after it.
+      expect(insertAt).toBeLessThanOrEqual(47);
     }
     for (const [name, v] of Object.entries(out))
       console.log(`MEASURED tripWorst ${name} ${JSON.stringify(v)}`);
@@ -766,39 +777,49 @@ const tripWorstList = (head: string[]) => [
   ...TX_UPDATE,
   UPDATE,
   GRANT,
-  ...LOST(10),
+  ...LOST(9),
   ...WON,
   USER,
 ];
 const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_client"];
 
 /**
- * Measured 2026-12-09 17:15 (UTC+8), head 16cd88421 with the files of this task, Apple M5 Max,
- * 18 cores, one-minute load 4.73. Each worst credential trip sends 50 queries and 2 fetches (the
- * `jwks_uri` of the caller and the mail): 52 subrequests, above the 50 of Workers Free. The
- * receipt insert is subrequest 50, so the undo of a failed insert does not fit, the user read is
- * 51, and the notice is 52. The view counts each statement of a batch; D1 counts one
- * `db.batch()` as one query, 13 less here. This pin holds the measured fact; it is no bound.
- * The task report names it under "Needs a ruling".
+ * Ruling C41. Before it (TRIP_RECEIPT_TRIES was the RECEIPT_TRIES of 11; measured 2026-12-09
+ * 17:15 (UTC+8), head 16cd88421, load 4.73): each credential trip sent 52 subrequests with the
+ * insert at 50, and the decoy trip 51 with the insert at 49. With TRIP_RECEIPT_TRIES 10, each try
+ * lost but the last (measured 2026-12-09 17:47 (UTC+8), head 0d77f6a92 with the change, Apple M5
+ * Max, 18 cores, one-minute load 14.21 at the start): each credential trip sends 47 queries and
+ * 2 fetches, 49 subrequests, the insert at 47; the decoy trip 46 queries and 2 fetches, 48, the
+ * insert at 46. The bound above holds the 49 and the 47; this pin holds the lists.
  */
 const MEASURED_TRIP_WORST = {
+  decoy: {
+    tries: 10,
+    queries: 46,
+    subrequests: 48,
+    insertAt: 46,
+    list: [...WORST_HEAD, ...TX_UPDATE, UPDATE, GRANT, ...LOST(9), ...WON, USER],
+  },
   introspect: {
-    queries: 50,
-    fetches: 2,
-    subrequests: 52,
+    tries: 10,
+    queries: 47,
+    subrequests: 49,
+    insertAt: 47,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
   },
   use: {
-    queries: 50,
-    fetches: 2,
-    subrequests: 52,
+    tries: 10,
+    queries: 47,
+    subrequests: 49,
+    insertAt: 47,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
   },
   // The proof jti of DPoP takes the place of the client limit.
   token: {
-    queries: 50,
-    fetches: 2,
-    subrequests: 52,
+    tries: 10,
+    queries: 47,
+    subrequests: 49,
+    insertAt: 47,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
   },
 };
