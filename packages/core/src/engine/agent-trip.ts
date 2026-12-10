@@ -1,7 +1,10 @@
 import type { MailMessage, ResolvedConfig } from "../config.js";
 import { limit } from "../limiter/limit.js";
+import { agentText } from "../primitives/text.js";
 import {
   AGENT_CANARY_MARK,
+  AGENT_SUMMARY_MAX,
+  AGENT_TOOL_MAX,
   AGENT_TRIP_RESEND_SECONDS,
   type AgentGrantRow,
   CANARY_READERS,
@@ -10,13 +13,19 @@ import {
   type CanaryReader,
   type CanaryShape,
   type CanaryTripAction,
+  RECEIPT_DECISIONS,
   type TripOwed,
+  USE_DENY_REASONS,
+  USE_EFFECTS,
+  USE_SOURCES,
 } from "../schema.js";
 import type { StorageAdapter } from "../storage/port.js";
+import { APPROVAL_ID_RE } from "./agent-approval.js";
 import { endGrants, taintGrants } from "./agent-grants.js";
 import { appendOrReport, type ReceiptDraft, receiptFailed } from "./agent-receipts.js";
 import { runAfter } from "./hooks.js";
 import { sendNotice } from "./notices.js";
+import { COUNT_MAX } from "./token-use.js";
 
 /**
  * The trip of an agent grant (plan 14b, spec 6.6). A canary credential that
@@ -582,12 +591,44 @@ function owedForm(owed: unknown): TripOwed | null {
       text(o.canaryId)
       ? (owed as TripOwed)
       : null;
-  if (o.via === "tool" && o.reader === "use") {
-    const use = o.use as Record<string, unknown> | null;
-    return typeof use === "object" && use !== null && text(use.tool) ? (owed as TripOwed) : null;
-  }
+  if (o.via === "tool" && o.reader === "use")
+    return useDraftForm(o.use) ? (owed as TripOwed) : null;
   return null;
 }
+
+/** True when `v` is one of `values`. */
+const oneOf = (values: readonly unknown[], v: unknown): boolean => values.includes(v);
+
+/**
+ * True when `use` has the form of a `ReceiptDraft` of a use: each field with its type and its
+ * values, as the use check of agent-use.ts accepts them and `draftOf` writes them. A draft that
+ * fails would make the receipt of the resend fail or hold a wrong value, so the row is broken.
+ */
+function useDraftForm(use: unknown): boolean {
+  if (typeof use !== "object" || use === null) return false;
+  const u = use as Record<string, unknown>;
+  return (
+    agentText(u.tool, AGENT_TOOL_MAX) &&
+    oneOf(USE_EFFECTS, u.effect) &&
+    oneOf(USE_SOURCES, u.source) &&
+    typeof u.units === "number" &&
+    Number.isSafeInteger(u.units) &&
+    u.units >= 0 &&
+    u.units <= COUNT_MAX &&
+    (u.detailsHash === null ||
+      (typeof u.detailsHash === "string" && HASH_RE.test(u.detailsHash))) &&
+    (u.summary === null || agentText(u.summary, AGENT_SUMMARY_MAX)) &&
+    oneOf(RECEIPT_DECISIONS, u.decision) &&
+    (u.reason === null ||
+      oneOf(USE_DENY_REASONS, u.reason) ||
+      oneOf(CANARY_TRIP_ACTIONS, u.reason)) &&
+    (u.approvalId === null ||
+      (typeof u.approvalId === "string" && APPROVAL_ID_RE.test(u.approvalId)))
+  );
+}
+
+/** The form of `detailsHash`: SHA-256 as lower-case hex. */
+const HASH_RE = /^[0-9a-f]{64}$/;
 
 /** The trip of the owed facts `owed`, for a resend. */
 function tripOf(owed: TripOwed): Trip {

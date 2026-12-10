@@ -501,7 +501,7 @@ describe("resendTrip (plan 14c Task 8, rulings A20 and A21, plan rulings P-R8 an
     expect(w.mail[0]?.to).toBe("ada@example.com");
   });
 
-  it("resend marked: K marked by a trip that stopped before its signal; the resend does not stop at the mark", async () => {
+  it("resend marked: K marked at t0 by a trip that stopped before its signal; the mark of the resend changes no row, K keeps the mark of the trip, and the resend signals one time", async () => {
     const w = owedWorld({ probe: probe({ step: "act", nth: 2, kind: "stop" }) });
     const { g, k } = await scene(w);
     const t0 = w.clock.now();
@@ -511,7 +511,8 @@ describe("resendTrip (plan 14c Task 8, rulings A20 and A21, plan rulings P-R8 an
     w.probe.log.length = 0;
     expect(await resendTrip(w.config, await read(w, g.id))).toBe("sent");
     expect(w.probe.log.find((l) => l.step === "mark")).toEqual({ step: "mark", changed: 0 });
-    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: t0 });
+    // The trip wrote the mark at t0. The resend wrote no mark: `updatedAt` stays t0 too.
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: t0, updatedAt: t0 });
     expect((await receiptsOf(w, g.id)).map((r) => r.decision)).toEqual(["trip"]);
     expect(w.hooks).toMatchObject([{ at: t0, action: "end" }]);
     expect(w.mail).toHaveLength(1);
@@ -824,6 +825,91 @@ describe("a broken owed row (ruling A34 (2))", () => {
       expect(w.mail).toEqual([]);
     });
   }
+
+  // Final fix wave, parked item 1: a tool form checks each field of the use draft with its type
+  // and its values. The base is the draft that a decoy use writes (`draftOf(use, "trip", null,
+  // 0)` in agent-use.ts); each case changes one field, or keeps `tool` only.
+  const draft = {
+    tool: "export",
+    effect: "write",
+    source: "untrusted",
+    units: 0,
+    detailsHash: "d".repeat(64),
+    summary: "export the list",
+    decision: "trip",
+    reason: null,
+    approvalId: null,
+  };
+  for (const [name, use] of [
+    ["only use.tool", { tool: "export" }],
+    ["an empty tool", { ...draft, tool: "" }],
+    ["a tool of 129 characters", { ...draft, tool: "t".repeat(129) }],
+    ["an effect of null", { ...draft, effect: null }],
+    ["an unknown effect", { ...draft, effect: "delete" }],
+    ["an unknown source", { ...draft, source: "maybe" }],
+    ["units of -1", { ...draft, units: -1 }],
+    ["units of 1.5", { ...draft, units: 1.5 }],
+    ["units as text", { ...draft, units: "0" }],
+    ["a hash that is not 64 hex", { ...draft, detailsHash: "xyz" }],
+    ["an empty summary", { ...draft, summary: "" }],
+    ["a summary of 201 characters", { ...draft, summary: "s".repeat(201) }],
+    ["an unknown decision", { ...draft, decision: "maybe" }],
+    ["an unknown reason", { ...draft, reason: "boom" }],
+    ["an approval id of a wrong form", { ...draft, approvalId: "aa_bad" }],
+    ["no approvalId key", { ...draft, approvalId: undefined }],
+  ] as const) {
+    it(`tripOwed of the tool form with ${name}: cleared as a broken row, agents.trip_failed, and lost`, async () => {
+      const w = owedWorld();
+      const { g } = await scene(w);
+      const due = w.clock.now();
+      // The hand write that models a broken row: JSON drops a key of value undefined.
+      const owed = JSON.parse(
+        JSON.stringify({ at: due.toISOString(), action: "end", via: "tool", reader: "use", use }),
+      );
+      await w.mem.update("agentGrant", [{ field: "id", op: "eq", value: g.id }], {
+        tripDueAt: due,
+        tripOwed: owed as AgentGrantRow["tripOwed"],
+      });
+      w.clock.advance(RESEND_MS);
+      w.calls.length = 0;
+      await expect(resendTrip(w.config, await read(w, g.id))).resolves.toBe("lost");
+      expect(w.calls).toEqual(["update:agentGrant"]);
+      expect(await read(w, g.id)).toMatchObject({ ...live, tripDueAt: null, tripOwed: null });
+      expect(await w.events("agents.trip_failed")).toMatchObject([{ rowId: g.id }]);
+      expect(await w.events("agents.receipt_failed")).toEqual([]);
+      expect(w.hooks).toEqual([]);
+      expect(w.mail).toEqual([]);
+    });
+  }
+
+  it("tripOwed of the tool form with each field of the draft in its values: the resend sends it", async () => {
+    for (const use of [
+      draft,
+      { ...draft, effect: "read", source: "trusted", summary: null, detailsHash: null },
+      { ...draft, units: 3, decision: "deny", reason: "grant_tainted" },
+      { ...draft, reason: "read-only", approvalId: `aa_${"0".repeat(26)}` },
+    ]) {
+      const w = owedWorld();
+      const { g } = await scene(w);
+      const due = w.clock.now();
+      // The same hand write, with a draft whose fields each have a value of their type.
+      await w.mem.update("agentGrant", [{ field: "id", op: "eq", value: g.id }], {
+        tripDueAt: due,
+        tripOwed: {
+          at: due.toISOString(),
+          action: "end",
+          via: "tool",
+          reader: "use",
+          use,
+        } as AgentGrantRow["tripOwed"],
+      });
+      w.clock.advance(RESEND_MS);
+      expect({ use, answer: await resendTrip(w.config, await read(w, g.id)) }).toEqual({
+        use,
+        answer: "sent",
+      });
+    }
+  });
 });
 
 // Ruling A34 (1): in a resend the hook and the notice each have the wait bound
