@@ -739,10 +739,15 @@ async function familyMarks(): Promise<number> {
  * only while the steps before it use 25 calls or fewer. The last sweep of 7 families uses 26, so
  * it does not start (`agentTripSignalsLeft` true): 33 back to 32. The last sweep of 20 families
  * uses 24, so it still sends its read: 30.
+ * Ruling A48 (lane FC of the final fix wave, run of 2026-12-10 15:17 UTC+8 on D1 (Miniflare), base
+ * 2648a523c with the change of this commit, Apple M5 Max, 18 cores, load 19.60): the step comes
+ * after the two erase steps and reserves no call for them. The last sweep of 7 families uses 26
+ * before the agent steps, and 30 after the idle erase steps: 30 + 17 <= 50, so it sends its read
+ * again: 32 to 33. The other sweeps do not change.
  */
 const BAN_FAMILY_COUNTS: Record<number, [number, number, number, number[]]> = {
   0: [50, 28, 0, [45]],
-  7: [50, 14, 7, [49, 32]],
+  7: [50, 14, 7, [49, 33]],
   20: [50, 2, 13, [49, 50, 30]],
 };
 

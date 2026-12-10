@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { AgentsConfig, AuthConfig, ResolvedConfig } from "../src/config.js";
 import { endGrants } from "../src/engine/agent-grants.js";
 import { type Trip, tripGrant } from "../src/engine/agent-trip.js";
+import { ANONYMOUS_PAGE_CALLS } from "../src/engine/anonymous.js";
 import {
   AGENT_RECEIPT_SWEEP_CALLS,
   AGENT_SWEEP_CALLS,
@@ -9,6 +10,7 @@ import {
   AGENT_TRIP_SIGNAL_CALLS,
   AGENT_TRIP_SIGNALS_MAX,
   GONE_RECEIPT_CALLS,
+  GONE_RECEIPT_CURSOR,
   GONE_USER_CALLS,
   GONE_USER_CURSOR,
   SWEEP_CALL_BUDGET,
@@ -21,7 +23,9 @@ import type { AuthEvent } from "../src/observe/port.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
 import { newId } from "../src/primitives/ids.js";
 import {
+  AGENT_APPROVAL_PREFIX,
   AGENT_CANARY_PREFIX,
+  AGENT_RECEIPT_PREFIX,
   AGENT_TRIP_RESEND_SECONDS,
   type AgentCanaryRow,
   type AgentGrantRow,
@@ -47,9 +51,8 @@ import { makeAuth, recordAddress } from "./helpers.js";
 
 const RESOURCE = "https://mcp.example.com";
 const RESEND_MS = AGENT_TRIP_RESEND_SECONDS * 1000;
-/** The most calls of the agent steps after the trip step, each with its first page. */
-const LATER_CALLS =
-  GONE_USER_CALLS + GONE_RECEIPT_CALLS + AGENT_SWEEP_CALLS + AGENT_RECEIPT_SWEEP_CALLS;
+/** The most calls of the agent steps after the trip step (ruling A48): the old grants and the old receipts. */
+const RETENTION_CALLS = AGENT_SWEEP_CALLS + AGENT_RECEIPT_SWEEP_CALLS;
 
 /** The fault of the store double. */
 class StoreFaultError extends Error {
@@ -69,22 +72,40 @@ const isTripAction = (model: ModelName, data: object) =>
 const isLease = (model: ModelName, data: object) =>
   model === "agentGrant" && "tripDueAt" in data && !("tripOwed" in data);
 
+/** A clear of the owed fields: both to null. */
+const isClear = (model: ModelName, data: object) =>
+  model === "agentGrant" && "tripOwed" in data && (data as { tripOwed: unknown }).tripOwed === null;
+
+/** The first statement of each agent step of a sweep, in the order of the sweep. */
+type StepMark = "gone grants" | "gone receipts" | "trip" | "old grants" | "old receipts";
+
 /**
  * A memory store with a double on it. `acts`: the count of the next trip actions that throw.
- * `brokenRoot`: each trip action on this tree throws. `readThrows`: the read of the step throws.
- * `onRead`: runs before each read of the step. `extra`: statements that the counter adds after
- * the read of the outbox, as a busy outbox would send. Each read of the step, each lease, and
- * the cursor read of the gone users is logged with the counter value before it.
+ * `brokenRoot`: each trip action on this tree throws. `clearThrows`: each clear of the owed
+ * fields throws, so the row keeps the value of its lease and is due again after
+ * `AGENT_TRIP_RESEND_SECONDS`. `readThrows`: the read of the step throws. `onRead`: runs before
+ * each read of the step. `extra`: statements that the counter adds after each read of the
+ * outbox, as a busy outbox would send in each sweep. `resendPad`: statements that the counter
+ * adds at each lease of a resend; the memory store counts 6 for the resend of `owedChild`, where
+ * D1 sends 10 (MEASURED_WORST_TRIPS of adapter-d1), so a pad of 4 gives the meter the D1 cost.
+ * Each read of the step, each lease, and the cursor read of the gone users is logged with the
+ * counter value before it. `marks` logs the first statement of each agent step with the counter
+ * value before it. `anonymous`: the anonymous users are on, so each agent step keeps the share of
+ * the anonymous step.
  */
-function sweepWorld(opts: { agents?: AgentsConfig } = {}) {
+function sweepWorld(opts: { agents?: AgentsConfig; anonymous?: boolean } = {}) {
   const state = {
     acts: 0,
     brokenRoot: null as string | null,
+    clearThrows: false,
     readThrows: false,
     onRead: null as null | (() => Promise<void>),
     extra: 0,
-    jumped: false,
+    jumps: 0,
+    resendPad: 0,
+    padded: 0,
   };
+  const marks: { name: StepMark; at: number }[] = [];
   const reads: {
     where: Where<"agentGrant">[];
     options: FindManyOptions<"agentGrant"> | undefined;
@@ -94,7 +115,7 @@ function sweepWorld(opts: { agents?: AgentsConfig } = {}) {
   const goneAt: number[] = [];
   const batches: AuthEvent[][] = [];
   const around: Around = (s) => {
-    const sent = () => (s.statementsSent?.() ?? 0) + (state.jumped ? state.extra : 0);
+    const sent = () => (s.statementsSent?.() ?? 0) + state.jumps * state.extra + state.padded;
     return {
       statementsSent: () => sent(),
       async update<M extends ModelName>(
@@ -109,7 +130,11 @@ function sweepWorld(opts: { agents?: AgentsConfig } = {}) {
             throw new StoreFaultError();
           }
         }
-        if (isLease(model, data)) leases.push(sent());
+        if (isLease(model, data)) {
+          leases.push(sent());
+          state.padded += state.resendPad;
+        }
+        if (state.clearThrows && isClear(model, data)) throw new StoreFaultError();
         return s.update(model, where, data);
       },
       async findMany<M extends ModelName>(
@@ -117,7 +142,14 @@ function sweepWorld(opts: { agents?: AgentsConfig } = {}) {
         where: Where<M>[],
         options?: FindManyOptions<M>,
       ): Promise<Models[M][]> {
+        const by = (field: string, op: string) =>
+          where.some((x) => x.field === field && x.op === op);
+        if (model === "agentGrant" && by("expiresAt", "lt"))
+          marks.push({ name: "old grants", at: sent() });
+        if (model === "agentReceipt" && by("createdAt", "lt"))
+          marks.push({ name: "old receipts", at: sent() });
         if (model === "agentGrant" && where.some((x) => x.field === "tripDueAt")) {
+          marks.push({ name: "trip", at: sent() });
           reads.push({
             where: where as Where<"agentGrant">[],
             options: options as FindManyOptions<"agentGrant"> | undefined,
@@ -127,12 +159,16 @@ function sweepWorld(opts: { agents?: AgentsConfig } = {}) {
           if (state.readThrows) throw new StoreFaultError();
         }
         const out = await s.findMany(model, where, options);
-        if (model === "oauthLogout") state.jumped = true;
+        if (model === "oauthLogout") state.jumps++;
         return out;
       },
       async findOne<M extends ModelName>(model: M, where: Where<M>[]): Promise<Models[M] | null> {
-        if (model === "verification" && where.some((x) => x.value === GONE_USER_CURSOR))
+        if (model === "verification" && where.some((x) => x.value === GONE_USER_CURSOR)) {
           goneAt.push(sent());
+          marks.push({ name: "gone grants", at: sent() });
+        }
+        if (model === "verification" && where.some((x) => x.value === GONE_RECEIPT_CURSOR))
+          marks.push({ name: "gone receipts", at: sent() });
         return s.findOne(model, where);
       },
     };
@@ -146,6 +182,7 @@ function sweepWorld(opts: { agents?: AgentsConfig } = {}) {
     agents: opts.agents ?? {},
     limiter: { allow: async () => true },
     observe: { sink: { write: (b: readonly AuthEvent[]) => void batches.push([...b]) } },
+    ...(opts.anonymous ? { anonymous: { isolateLimiter: "allow" as const } } : {}),
   };
   const w = receiptWorld(extra, around);
   const configs: ResolvedConfig[] = [w.config];
@@ -165,7 +202,7 @@ function sweepWorld(opts: { agents?: AgentsConfig } = {}) {
     for (const config of configs) await config.observe.flush();
     return batches.flat().filter((e) => e.name === name);
   };
-  return { ...w, state, reads, leases, goneAt, events, withAgents };
+  return { ...w, state, reads, leases, goneAt, marks, events, withAgents };
 }
 type SweepWorld = ReturnType<typeof sweepWorld>;
 
@@ -236,8 +273,29 @@ async function owed(w: SweepWorld) {
   return { g, c, k, t0 };
 }
 
+/**
+ * As `owed`, but the canary K is of the child C, and C holds the owed fields: the worst resend
+ * that a trip with no rival reaches (`actorsOf` reads the root; MEASURED_WORST_TRIPS of adapter-d1).
+ */
+async function owedChild(w: SweepWorld) {
+  const t0 = w.clock.now();
+  const g = await seedRoot(w);
+  const c = await seedChild(w, g);
+  const k = await canaryOf(w, c);
+  w.state.acts = 1;
+  await expect(tripGrant(w.config, await read(w, c.id), viaCaller(k))).rejects.toThrow(
+    StoreFaultError,
+  );
+  expect(await read(w, c.id)).toMatchObject({
+    endedAt: null,
+    tripDueAt: new Date(t0.getTime() + RESEND_MS),
+  });
+  w.clock.advance(1);
+  return { g, c, k, t0 };
+}
+
 /** A world with u_ada and `n` owed rows, each 1 ms after the one before. */
-async function owedRows(n: number, opts: { agents?: AgentsConfig } = {}) {
+async function owedRows(n: number, opts: { agents?: AgentsConfig; anonymous?: boolean } = {}) {
   const w = sweepWorld(opts);
   await seedUser(w);
   const rows: Awaited<ReturnType<typeof owed>>[] = [];
@@ -319,9 +377,11 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
     expect(w.mail).toHaveLength(6);
   });
 
-  it("the share: the step starts while the read and one resend fit and leave GONE_USER_CALLS; at 1 call more it does not start", async () => {
+  it("the share: the step starts while the read and one resend fit after the erase steps; at 1 call more it does not start", async () => {
     // The counter double adds `extra` statements after the read of the outbox, so the calls
-    // used before the step are the calls of the steps before it plus `extra`.
+    // used before the step are the calls of the steps before it plus `extra`. Ruling A48: the
+    // erase steps run before the step, and the step reserves no call for them (A39 reserved
+    // `GONE_USER_CALLS` here).
     const run = async (extra: number) => {
       const { w, rows } = await owedRows(1);
       moveTo(w, due((rows[0] as Awaited<ReturnType<typeof owed>>).t0));
@@ -332,16 +392,18 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
     };
     const probe = await run(0);
     const before = (probe.w.reads[0]?.at ?? 0) - probe.start;
-    const most = SWEEP_CALL_BUDGET - GONE_USER_CALLS - AGENT_TRIP_SIGNAL_CALLS;
+    const most = SWEEP_CALL_BUDGET - AGENT_TRIP_SIGNAL_CALLS;
     expect(before).toBeLessThan(most);
     const fits = await run(most - before);
     expect((fits.w.reads[0]?.at ?? 0) - fits.start).toBe(most);
     expect(fits.result).toMatchObject({ agentTripSignals: 1, agentTripSignalsLeft: false });
-    // The step of the gone users still gets its full share after the step. The meter counts the
-    // limiter and the notice `fetch` of the resend too (2).
-    expect((fits.w.goneAt[0] ?? 0) - fits.start + 2 + GONE_USER_CALLS).toBeLessThanOrEqual(
-      SWEEP_CALL_BUDGET,
-    );
+    // The two erase steps ran before the step, each in full.
+    expect(fits.w.marks.map((m) => m.name).slice(0, 3)).toEqual([
+      "gone grants",
+      "gone receipts",
+      "trip",
+    ]);
+    expect(fits.result).toMatchObject({ goneUserGrantsLeft: false, goneUserReceiptsLeft: false });
     const over = await run(most + 1 - before);
     expect(over.w.reads).toEqual([]);
     expect(over.result).toMatchObject({
@@ -352,7 +414,9 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
     });
   });
 
-  it("no fit: the steps before use all but 15 calls; the step does not run, the flag is true, and the later agent steps run", async () => {
+  it("no fit: the steps before leave 16 calls; the step does not run, the flag is true, and the old grants and the old receipts run", async () => {
+    // Ruling A48: the erase steps run before the step. The steps before it leave 16 calls, one
+    // less than `AGENT_TRIP_SIGNAL_CALLS` (A39 checked 15 before the gone users).
     const { w, rows } = await owedRows(1);
     const [{ g, t0 }] = rows as [Awaited<ReturnType<typeof owed>>];
     moveTo(w, due(t0));
@@ -362,11 +426,12 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
     const probeStart = probe.w.storage.statementsSent?.() ?? 0;
     await sweepExpired(probe.w.config);
     const before = (probe.w.reads[0]?.at ?? 0) - probeStart;
-    w.state.extra = SWEEP_CALL_BUDGET - 15 - before;
+    w.state.extra = SWEEP_CALL_BUDGET - (AGENT_TRIP_SIGNAL_CALLS - 1) - before;
     const start = w.storage.statementsSent?.() ?? 0;
     const result = await sweepExpired(w.config);
     expect(w.reads).toEqual([]);
-    expect((w.goneAt[0] ?? 0) - start).toBe(SWEEP_CALL_BUDGET - 15);
+    const oldGrantsAt = w.marks.find((m) => m.name === "old grants")?.at ?? 0;
+    expect(oldGrantsAt - start).toBe(SWEEP_CALL_BUDGET - (AGENT_TRIP_SIGNAL_CALLS - 1));
     expect(result).toMatchObject({
       agentTripSignals: 0,
       agentTripSignalsLeft: true,
@@ -378,14 +443,16 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
     expect(await read(w, g.id)).toMatchObject({ endedAt: null, tripDueAt: due(t0) });
   });
 
-  it("each later row leaves the calls of the later agent steps: with callBudget 80 the step stops before the row that does not fit", async () => {
-    // With a budget of 80 the limit of the later rows (80 - 19 = 61) stops the step inside its
-    // page of 5 on the memory store.
+  it("each later row leaves the calls of the old grants and the old receipts: with callBudget 66 the step stops before the row that does not fit", async () => {
+    // Ruling A48: the step comes after the erase steps, and each later row leaves the most calls
+    // of the two retention steps only. With a budget of 66 the limit of the later rows (66 - 7 =
+    // 59) stops the step inside its page of 5 on the memory store (it was 80 - 22 with the step
+    // before the erase steps).
     const { w, rows } = await owedRows(5);
     moveTo(w, due((rows.at(-1) as Awaited<ReturnType<typeof owed>>).t0));
     const start = w.storage.statementsSent?.() ?? 0;
-    const result = await sweepExpired(w.config, { callBudget: 80 });
-    const limit = 80 - LATER_CALLS;
+    const result = await sweepExpired(w.config, { callBudget: 66 });
+    const limit = 66 - RETENTION_CALLS;
     const sent = result.agentTripSignals;
     expect(sent).toBeGreaterThan(1);
     expect(sent).toBeLessThan(5);
@@ -397,7 +464,8 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
       if (i > 0) expect(at - start + 2 * i + AGENT_TRIP_RESEND_CALLS).toBeLessThanOrEqual(limit);
     });
     // The next row did not fit, and the later agent steps each ran.
-    expect((w.goneAt[0] ?? 0) - start + 2 * sent + AGENT_TRIP_RESEND_CALLS).toBeGreaterThan(limit);
+    const oldGrantsAt = w.marks.find((m) => m.name === "old grants")?.at ?? 0;
+    expect(oldGrantsAt - start + 2 * sent + AGENT_TRIP_RESEND_CALLS).toBeGreaterThan(limit);
     expect(result).toMatchObject({
       goneUserGrantsLeft: false,
       goneUserReceiptsLeft: false,
@@ -554,6 +622,236 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
   it("the constants: 5 rows, 16 calls of a resend, and 17 for the read and the first resend", () => {
     expect([AGENT_TRIP_SIGNALS_MAX, AGENT_TRIP_RESEND_CALLS, AGENT_TRIP_SIGNAL_CALLS]).toEqual([
       5, 16, 17,
+    ]);
+  });
+});
+
+/**
+ * The rows of the user `id` after an account delete: the act took the user row and kept the
+ * agent rows for the sweep (ruling O-R7). Each of `grants` root grants has a canary and a pending
+ * approval that an ask wrote before the delete, and the first grant has `receipts` receipts.
+ */
+async function goneUser(w: SweepWorld, id: string, grants: number, receipts: number) {
+  for (let i = 0; i < grants; i++) {
+    const g = await seedRoot(w, { userId: id });
+    await canaryOf(w, g);
+    const now = w.clock.now();
+    await w.mem.create("agentApproval", {
+      id: AGENT_APPROVAL_PREFIX + newId(now),
+      grantId: g.id,
+      userId: id,
+      clientId: g.clientId,
+      tool: "send",
+      summary: null,
+      detailsHash: await sha256Hex("{}"),
+      state: "pending",
+      expiresAt: new Date(now.getTime() + 600_000),
+      decidedAt: null,
+      notifyDueAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    for (let seq = 1; i === 0 && seq <= receipts; seq++)
+      await w.mem.create("agentReceipt", {
+        id: AGENT_RECEIPT_PREFIX + newId(now),
+        grantId: g.id,
+        seq,
+        rootId: g.rootId,
+        userId: id,
+        clientId: g.clientId,
+        actors: [g.agentName],
+        tool: "send",
+        effect: "write",
+        source: "trusted",
+        units: 0,
+        detailsHash: null,
+        summary: null,
+        decision: "allow",
+        reason: null,
+        approvalId: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+  }
+}
+
+/** The agent rows of the user `id` that stay, by model. */
+async function rowsOf(w: SweepWorld, id: string) {
+  const of = { field: "userId", op: "eq", value: id } as const;
+  return {
+    grants: (await w.mem.findMany("agentGrant", [of])).length,
+    canaries: (await w.mem.findMany("agentCanary", [of])).length,
+    approvals: (await w.mem.findMany("agentApproval", [of])).length,
+    receipts: (await w.mem.findMany("agentReceipt", [of])).length,
+  };
+}
+const NO_ROWS = { grants: 0, canaries: 0, approvals: 0, receipts: 0 };
+
+/** The calls of the steps before the agent steps in a sweep of a world with no work. */
+async function callsBefore(): Promise<number> {
+  const w = sweepWorld();
+  await seedUser(w);
+  const start = w.storage.statementsSent?.() ?? 0;
+  await sweepExpired(w.config);
+  return (w.marks[0]?.at ?? 0) - start;
+}
+
+/** One sweep of `w` at `callBudget`: the result, the counter at its start, and its step marks. */
+async function sweepOf(w: SweepWorld, callBudget = SWEEP_CALL_BUDGET) {
+  const from = w.marks.length;
+  const start = w.storage.statementsSent?.() ?? 0;
+  const result = await sweepExpired(w.config, { callBudget });
+  const marks = w.marks.slice(from);
+  const at = (name: StepMark) => marks.find((m) => m.name === name)?.at;
+  const receiptsAt = marks.findIndex((m) => m.name === "gone receipts");
+  // The calls that the two erase steps left: the counter at the first statement after them.
+  const eraseEnd = receiptsAt < 0 ? undefined : marks[receiptsAt + 1]?.at;
+  return { result, start, marks, at, eraseEnd, tried: at("trip") !== undefined };
+}
+
+describe("the trip step after the erase steps (ruling A48)", () => {
+  it("the scene of the finding: one owed row due at each sweep, a deleted user, a budget of 50; the user's rows go, and the row is tried when the erase steps leave its calls", async () => {
+    // Final review part 3, M1: the clear of the owed row throws at each resend, so the lease keeps
+    // the row and it is due again after 300 s. The sweeps run at that pace. The steps before the
+    // agent steps send 25 (`anonymous` off) or 20 (on): the most with which the trip step of A39
+    // started before the gone users. There the trip step held the gone receipts at each sweep.
+    const before = await callsBefore();
+    for (const anonymous of [false, true]) {
+      const share = anonymous ? ANONYMOUS_PAGE_CALLS : 0;
+      const w = sweepWorld({ anonymous });
+      await seedUser(w);
+      const { t0 } = await owedChild(w);
+      await goneUser(w, "u_gone", 3, 3);
+      w.state.clearThrows = true;
+      w.state.resendPad = 4;
+      w.state.extra =
+        SWEEP_CALL_BUDGET - share - GONE_USER_CALLS - AGENT_TRIP_SIGNAL_CALLS - before;
+      moveTo(w, due(t0));
+      // Steps 11 and 12 of the account delete page: the sweep until `goneUserGrantsLeft` is false
+      // two times, then until `goneUserReceiptsLeft` is false two times after it.
+      const runs: Awaited<ReturnType<typeof sweepOf>>[] = [];
+      let grantFalses = 0;
+      let receiptFalses = 0;
+      while (receiptFalses < 2 && runs.length < 12) {
+        const run = await sweepOf(w);
+        runs.push(run);
+        if (grantFalses < 2) {
+          if (!run.result.goneUserGrantsLeft) grantFalses++;
+        } else if (!run.result.goneUserReceiptsLeft) receiptFalses++;
+        w.clock.advance(RESEND_MS);
+      }
+      // An erase step never loses a sweep to the trip step: each sweep starts both erase steps.
+      // With the trip step first (ruling A45 before A48), the first sweep had no gone receipts.
+      const erase = (r: (typeof runs)[number]) =>
+        r.marks.filter((m) => m.name === "gone grants" || m.name === "gone receipts").length;
+      expect({ anonymous, erase: runs.map(erase) }).toEqual({
+        anonymous,
+        erase: runs.map(() => 2),
+      });
+      expect({ anonymous, receiptFalses, rows: await rowsOf(w, "u_gone") }).toEqual({
+        anonymous,
+        receiptFalses: 2,
+        rows: NO_ROWS,
+      });
+      // Each sweep tries the row exactly when the calls that the erase steps left hold one resend.
+      const fits = runs.map(
+        (r) =>
+          r.eraseEnd !== undefined &&
+          r.eraseEnd - r.start + AGENT_TRIP_SIGNAL_CALLS <= SWEEP_CALL_BUDGET - share,
+      );
+      expect(runs.map((r) => r.tried)).toEqual(fits);
+      // The first sweep erases the rows and leaves too few calls; the next sweep tries the row.
+      expect(runs[0]?.result.goneUserGrants).toBe(3);
+      expect(runs[0]?.result.goneUserReceipts).toBe(3);
+      expect(runs.map((r) => r.tried).slice(0, 2)).toEqual([false, true]);
+      expect(runs.every((r, i) => i === 0 || r.tried)).toBe(true);
+    }
+  });
+
+  it("idle erase steps, a budget of 50, anonymous on: the trip step starts and sends one signal", async () => {
+    // D1 sends 18 calls before the agent steps (MEASURED_WORST of adapter-d1): one more here.
+    const { w, rows } = await owedRows(1, { anonymous: true });
+    moveTo(w, due((rows[0] as Awaited<ReturnType<typeof owed>>).t0));
+    w.state.extra = 18 - (await callsBefore());
+    const run = await sweepOf(w);
+    expect(run.result).toMatchObject({
+      goneUserGrants: 0,
+      goneUserReceipts: 0,
+      agentTripSignals: 1,
+      agentTripSignalsLeft: false,
+    });
+    expect(run.tried).toBe(true);
+    const tripAt = (run.at("trip") ?? 0) - run.start;
+    expect(tripAt + AGENT_TRIP_SIGNAL_CALLS).toBeLessThanOrEqual(
+      SWEEP_CALL_BUDGET - ANONYMOUS_PAGE_CALLS,
+    );
+    expect(w.mail).toHaveLength(1);
+  });
+
+  it("each erase step with a full first page: with anonymous off the trip step starts; with anonymous on it waits and starts in the next sweep", async () => {
+    for (const anonymous of [false, true]) {
+      const { w, rows } = await owedRows(1, { anonymous });
+      const [{ g, t0 }] = rows as [Awaited<ReturnType<typeof owed>>];
+      // 1000 deleted users before u_ada in the order of `userId`, each with one grant and one
+      // receipt: one full page of each erase step.
+      for (let i = 0; i < 1000; i++) await goneUser(w, `u_a${String(i).padStart(4, "0")}`, 1, 1);
+      moveTo(w, due(t0));
+      w.state.extra = 18 - (await callsBefore());
+      const first = await sweepOf(w);
+      const grantsAt = first.at("gone grants") ?? 0;
+      const receiptsAt = first.at("gone receipts") ?? 0;
+      expect({
+        anonymous,
+        grantCalls: receiptsAt - grantsAt,
+        receiptCalls: (first.eraseEnd ?? 0) - receiptsAt,
+        erased: [first.result.goneUserGrants, first.result.goneUserReceipts],
+      }).toEqual({
+        anonymous,
+        grantCalls: GONE_USER_CALLS,
+        receiptCalls: GONE_RECEIPT_CALLS,
+        erased: [1000, 1000],
+      });
+      // 18 + 8 + 7 = 33, and 33 + 17 = 50: the trip step fits only with no anonymous share.
+      expect((first.eraseEnd ?? 0) - first.start).toBe(18 + GONE_USER_CALLS + GONE_RECEIPT_CALLS);
+      expect(first.tried).toBe(!anonymous);
+      expect(first.result.agentTripSignals).toBe(anonymous ? 0 : 1);
+      expect(first.result.agentTripSignalsLeft).toBe(anonymous);
+      if (anonymous) {
+        const second = await sweepOf(w);
+        expect(second.tried).toBe(true);
+        expect(second.result).toMatchObject({ agentTripSignals: 1, agentTripSignalsLeft: false });
+      }
+      expect(await read(w, g.id)).toMatchObject({ endReason: "canary", ...owedNull });
+    }
+  });
+
+  it("a budget of 1000: a full page of owed rows and both erase steps in one sweep", async () => {
+    const { w, rows } = await owedRows(AGENT_TRIP_SIGNALS_MAX);
+    await goneUser(w, "u_gone", 3, 3);
+    moveTo(w, due((rows.at(-1) as Awaited<ReturnType<typeof owed>>).t0));
+    const run = await sweepOf(w, 1000);
+    expect(run.result).toMatchObject({
+      goneUserGrants: 3,
+      goneUserReceipts: 3,
+      agentTripSignals: AGENT_TRIP_SIGNALS_MAX,
+      agentTripSignalsLeft: true,
+    });
+    expect(await rowsOf(w, "u_gone")).toEqual(NO_ROWS);
+    for (const r of rows) expect(await read(w, r.g.id)).toMatchObject(owedNull);
+    expect(w.mail).toHaveLength(AGENT_TRIP_SIGNALS_MAX);
+  });
+
+  it("the order: gone user grants, gone user receipts, trip signals, old grants, old receipts", async () => {
+    const { w, rows } = await owedRows(1);
+    await goneUser(w, "u_gone", 1, 1);
+    moveTo(w, due((rows[0] as Awaited<ReturnType<typeof owed>>).t0));
+    const run = await sweepOf(w, 1000);
+    expect(run.marks.map((m) => m.name)).toEqual([
+      "gone grants",
+      "gone receipts",
+      "trip",
+      "old grants",
+      "old receipts",
     ]);
   });
 });

@@ -41,6 +41,11 @@ import { countingD1, type Read } from "./d1-counter.js";
 // first of the agent steps. Idle it sends 1 query, the read by `trip_due_at`, while `agents` and
 // `agents.canary` are on, so each such sweep sends 1 more. With due rows it sends the read and one
 // resend at the default budget, and leaves the 8 calls of the gone users (core `sweepExpired`).
+// Ruling A48 (lane FC of the final fix wave, measured 2026-12-10 15:17 UTC+8 on D1 (Miniflare),
+// base 2648a523c with the change of this commit, Apple M5 Max, 18 cores, one-minute load 19.60;
+// the query counts do not depend on the load): the step of the owed trip signals runs after the
+// two erase steps, in the calls that they left, with no reserve for them. It starts while its 17
+// calls fit. So with an erase backlog it does not start, and it sends no read.
 
 const BASE = "https://api.example.com";
 const DAY = 86_400_000;
@@ -500,16 +505,21 @@ const MEASURED_WORST_OFF = {
  * The same seed with `agents.canary` on and no owed row: the idle read of the trip step (1) comes
  * before the walk, so it starts at 27: 1 + floor((16 - 7) / 5) = 2 pages, 12. Then 5 and 2:
  * 18 + 1 + 8 + 12 + 5 + 2 = 46. Task 10 measured 50 here, with no trip step.
+ * Ruling A48 (the conditions of the file header): the trip step comes after the walk. The walk
+ * starts at 26 again and reads 3 pages (17), as in MEASURED_WORST_OFF. Then the trip step needs
+ * 43 + 17 <= 50 and does not start: no read, and `agentTripSignalsLeft` is true (a skip counts as
+ * rows left). Then 5 and 2: 18 + 8 + 17 + 5 + 2 = 50. Was [1, 8, 12, 5, 2], 2000 receipts, the
+ * flag false, and 46.
  */
 const MEASURED_WORST = {
-  steps: [1, 8, 12, 5, 2],
+  steps: [0, 8, 17, 5, 2],
   counts: {
     ...FULL_PAGES,
     agentTripSignals: 0,
-    agentTripSignalsLeft: false,
-    goneUserReceipts: 2000,
+    agentTripSignalsLeft: true,
+    goneUserReceipts: 3000,
   },
-  queries: 46,
+  queries: 50,
 };
 
 /**
@@ -520,18 +530,21 @@ const MEASURED_WORST = {
  * row needs 31 + 16 <= 50 - 22: no. The gone users send 8 (39). The walk starts while 39 + 7 <= 50:
  * the cursor read, one page of 5, and the cursor write: 7 (46). The old grants need 5 and do not
  * start (51); the old receipts send 2: the meter ends at 48, and the queries at 46.
+ * Ruling A48 (the conditions of the file header): the erase steps come first and take the calls
+ * that they took with no owed row: 18 + 8 + 17 = 43. The trip step needs 43 + 17 <= 50 and does
+ * not start: the 5 owed rows wait until the erase backlog ends. The old grants (5) and the old
+ * receipts (2) run: 50. This scene now sends what MEASURED_WORST sends. Was [11, 8, 7, 0, 2], one
+ * signal, 1000 receipts, no old grants, and 46.
  */
 const MEASURED_WORST_TRIPS = {
-  steps: [11, 8, 7, 0, 2],
+  steps: [0, 8, 17, 5, 2],
   counts: {
     ...FULL_PAGES,
-    agentTripSignals: 1,
+    agentTripSignals: 0,
     agentTripSignalsLeft: true,
-    goneUserReceipts: 1000,
-    agentGrants: 0,
-    agentGrantsLeft: true,
+    goneUserReceipts: 3000,
   },
-  queries: 46,
+  queries: 50,
 };
 
 /**
@@ -546,8 +559,21 @@ const MEASURED_WORST_TRIPS = {
  * Plan 14c Task 9 (after the rebase on Task 10): with `canary` on, the idle trip read moves the
  * walk to S = 28 here: 2 pages, the walk ends at 40, then 5 and 2: 47. MEASURED_WORST_OFF is the
  * scene at the bound (S = 26).
+ * Ruling A48 (the conditions of the file header): the trip step comes after the walk, so S = 27
+ * again: 2 pages, the walk ends at 39. The trip step needs 39 + 17 <= 50 and does not start. Then
+ * 5 and 2: 19 + 8 + 12 + 5 + 2 = 46. Was [1, 8, 12, 5, 2], the flag false, and 47.
+ * MEASURED_WORST and MEASURED_WORST_OFF are the scenes at the bound (S = 26).
  */
-const MEASURED_BOUND = { ...MEASURED_WORST, queries: 47 };
+const MEASURED_BOUND = {
+  steps: [0, 8, 12, 5, 2],
+  counts: {
+    ...FULL_PAGES,
+    agentTripSignals: 0,
+    agentTripSignalsLeft: true,
+    goneUserReceipts: 2000,
+  },
+  queries: 46,
+};
 
 /**
  * The seed of MEASURED_WORST_TRIPS with the owned D1 limiter. Its sweep is one query before the
@@ -555,11 +581,44 @@ const MEASURED_BOUND = { ...MEASURED_WORST, queries: 47 };
  * 12. The meter reads 19 + 11 + 2 (the limiter and the `fetch` of the resend) = 32 after it, the
  * gone users 40, the walk one page (47). The old grants need 5 and do not start; the old receipts
  * send 2: the meter ends at 49 (it also counts the `fetch`), and the queries at 48.
+ * Ruling A48 (the conditions of the file header): the erase steps come first, as in
+ * MEASURED_BOUND: 19 + 8 + 12 = 39. The trip step needs 39 + 17 <= 50 and does not start. Then 5
+ * and 2: 46. This scene now sends what MEASURED_BOUND sends. Was [12, 8, 7, 0, 2], one signal,
+ * 1000 receipts, no old grants, and 48.
  */
 const MEASURED_BOUND_TRIPS = {
-  steps: [12, 8, 7, 0, 2],
-  counts: MEASURED_WORST_TRIPS.counts,
-  queries: 48,
+  steps: [0, 8, 12, 5, 2],
+  counts: MEASURED_BOUND.counts,
+  queries: 46,
+};
+
+/**
+ * Ruling A48: the trip step in the calls that one full first page of each erase step leaves.
+ * 1000 grant rows of gone users (a full page, so the cursor write too) and 1000 receipts of gone
+ * users (a full page, then the empty page that ends the round), and a full page of owed trip
+ * signals of `uz`, whose rows sort after both pages. Measured 2026-12-10 15:19 UTC+8 on D1
+ * (Miniflare), base 2648a523c with the change of this commit, Apple M5 Max, 18 cores, one-minute
+ * load 11.93; the first run had the pin at 0 and failed. The steps before send 18, the gone users
+ * 8 (26), the walk 7: the cursor read, one page of 5, and the empty page (33). The trip step
+ * starts while 33 + 17 <= 50 and sends the read and one resend of 10 (44); the meter adds 2 for
+ * the limiter and the `fetch` (46). A second row needs 46 + 16 <= 43: no. The old grants need 5
+ * and do not start (51); the idle old receipts send 1: 45 queries, and the meter ends at 47.
+ */
+const MEASURED_FIRST_PAGES_TRIPS = {
+  steps: [11, 8, 7, 0, 1],
+  counts: {
+    agentTripSignals: 1,
+    agentTripSignalsLeft: true,
+    goneUserGrants: 1000,
+    goneUserGrantsLeft: true,
+    goneUserReceipts: 1000,
+    goneUserReceiptsLeft: false,
+    agentGrants: 0,
+    agentGrantsLeft: true,
+    agentReceipts: 0,
+    agentReceiptsLeft: false,
+  },
+  queries: 45,
 };
 
 /**
@@ -570,9 +629,12 @@ const MEASURED_BOUND_TRIPS = {
  * 41, and the flag is false. The second sweep runs after the first, so it finds only the 4 rows
  * that the first left. Measured again 2026-12-10 14:11 (UTC+8) on Miniflare, base 455235233 with
  * the change of this commit, Apple M5 Max, 18 cores, one-minute load 7.15: the same.
+ * Ruling A48 (the conditions of the file header): the first sweep 37 to 36. The walk of the gone
+ * receipts now runs before the resend writes its receipt, so it reads an empty page and no user
+ * (2, was 3). The second sweep finds that receipt in both orders: 67 stays.
  */
 const MEASURED_TRIP_PAGE: [number, number, number, boolean][] = [
-  [37, 11, 1, true],
+  [36, 11, 1, true],
   [67, 41, 4, false],
 ];
 
@@ -665,9 +727,13 @@ const MEASURED_MANY_CANARIES = {
  * Plan 14c Task 9 (measured 2026-12-10 after the rebase on Task 10): the idle read of the owed
  * trip signals comes before the walk, so it starts at 21 with 22 free calls:
  * 1 + floor((22 - 7) / 5) = 4 pages still. 43 to 44, and 34 to 35.
+ * Ruling A48 (the conditions of the file header): the trip step comes after the walk. The first
+ * sweep walks 4 pages from 20 to 41; the trip step needs 41 + 17 <= 50 and does not start, so it
+ * sends no read: 44 to 43. The second sweep walks 3 pages to 32 and the trip step sends its idle
+ * read there: 35 stays.
  */
 const MEASURED_DEFAULT_PAGES: [number, boolean, number, number][] = [
-  [4000, true, 4, 44],
+  [4000, true, 4, 43],
   [2000, false, 3, 35],
 ];
 
@@ -1313,8 +1379,9 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
   /**
    * The agent steps, the counts, and the queries of one sweep of the seed of `seedWorst`. Plan
    * 14c Task 10: the walk of the owned-limiter scene reads one page less, so each scene names its
-   * steps and its counts. Plan 14c Task 9 adds the step of the owed trip signals first. The page
-   * of the gone users holds the 6 rows of u1, who stands, and 994 gone rows.
+   * steps and its counts. Plan 14c Task 9 adds the step of the owed trip signals, the first item
+   * of `steps`; ruling A48 runs it after the two erase steps (the second and third items). The
+   * page of the gone users holds the 6 rows of u1, who stands, and 994 gone rows.
    */
   function worstOf(s: Awaited<ReturnType<typeof sweep>>) {
     return {
@@ -1374,12 +1441,12 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     const worst = worstOf(s);
     console.log(`MEASURED worstTrips ${JSON.stringify(worst)}`);
     expect(worst).toEqual(MEASURED_WORST_TRIPS);
-    // The owed row that the step took is the oldest one, and its signal went.
-    expect(await grantOf("ag_t4_c")).toMatchObject({ endReason: "canary", tripDueAt: null });
-    expect(await grantOf("ag_t3_c")).toMatchObject({
-      endedAt: null,
-      tripDueAt: new Date(NOW.getTime() - 3),
-    });
+    // Ruling A48: the erase backlog took the calls, so each owed row waits with its due time.
+    for (let i = 0; i < 5; i++)
+      expect(await grantOf(`ag_t${i}_c`)).toMatchObject({
+        endedAt: null,
+        tripDueAt: new Date(NOW.getTime() - i),
+      });
   });
 
   it("plan 14c Task 9: the same with the owned D1 limiter stays inside the call budget", async () => {
@@ -1392,6 +1459,25 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(s.swept.limits).toBe(0);
     // The view refuses query 51, as D1 Free does: 50 is the budget, and no scene sends more.
     expect(bound).toEqual(MEASURED_BOUND_TRIPS);
+  });
+
+  it("ruling A48: after one full first page of each erase step the trip step starts and sends one signal, inside 50 queries", async () => {
+    await seedUser("uz");
+    const gone = (i: number) => `ug${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    for (let i = 0; i < 1000; i++) await goneGrant(`ag_g${String(i).padStart(4, "0")}`, gone(i));
+    const goneReceiptUser = (i: number) => `ur${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    await createD1Adapter(env.DB).createMany(
+      "agentReceipt",
+      Array.from({ length: 1000 }, (_, i) => receiptRow(`ar_r${i}`, goneReceiptUser(i), NOW)),
+    );
+    for (let i = 0; i < 5; i++) await owedTrip(i);
+    const s = await sweep(true);
+    const first = worstOf(s);
+    console.log(`MEASURED firstPagesTrips ${JSON.stringify(first)}`);
+    expect(first).toEqual(MEASURED_FIRST_PAGES_TRIPS);
+    // The oldest owed row went; the next waits.
+    expect(await grantOf("ag_t4_c")).toMatchObject({ endReason: "canary", tripDueAt: null });
+    expect(await grantOf("ag_t3_c")).toMatchObject({ endedAt: null });
   });
 
   it("plan 14c Task 9: a full page of owed trip signals alone, at the default budget and at 1000", async () => {

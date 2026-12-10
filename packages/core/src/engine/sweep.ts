@@ -1432,42 +1432,27 @@ export async function sweepExpired(
       "sso expiry",
       sweepExpiry(config, kind, now, meter, budget - anonymousShare),
     );
-  // The owed trip signals (plan 14c, ruling A14), the first agent step (plan ruling P-R10): a trip
-  // signal is a security notice that a person waits for. It runs while `agents` is on and
-  // `agents.canary` is not null; else the owed rows stay until their grant rows go (ruling A21).
-  // It keeps the share of the anonymous step, and it starts only while the read and one resend
-  // fit and leave `GONE_USER_CALLS`: the step of the gone users keeps the promise of an account
-  // erasure, so this step never takes its calls. The first resend reserves the calls of that step
-  // only (ruling A39). So a sweep with a due row can skip the gone receipts, the old grants, or
-  // the old receipts one time: one owed signal takes one sweep from them, and its lease then
-  // moves the row out of the due set for `AGENT_TRIP_RESEND_SECONDS`. Each later row also leaves
-  // the most calls of the first page of each later agent step. A skip or a stop counts as rows
-  // left.
-  const tripsOn = config.agents !== null && config.agents.canary !== null;
-  const tripRoom = budget - anonymousShare - GONE_USER_CALLS;
-  const tripsFit = tripsOn && meter.used + AGENT_TRIP_SIGNAL_CALLS <= tripRoom;
-  let agentTripSignalsLeft = tripsOn;
-  const agentTripSignals = tripsFit
-    ? await softStep(
-        config.observe,
-        "agent trip signals",
-        sweepTripSignals(
-          config,
-          storage,
-          now,
-          meter,
-          tripRoom - GONE_RECEIPT_CALLS - AGENT_SWEEP_CALLS - AGENT_RECEIPT_SWEEP_CALLS,
-        ).then(({ sent, full }) => {
-          agentTripSignalsLeft = full;
-          return sent;
-        }),
-      )
-    : 0;
-  // The agent grants of deleted users (ruling O-R7 of plan 14a), with `agents` on or off, in the
-  // calls that stay, and it keeps the share of the anonymous step. It comes before the old
-  // grants: a person asked to erase these rows. It starts only while its most calls fit, and it
-  // takes no calls from the steps before it. So a busy sweep can skip it: then
-  // `goneUserGrantsLeft` is true, and the caller runs the sweep again.
+  // The agent steps, in this order. Each keeps the share of the anonymous step, starts only while
+  // its most calls fit, and takes no calls from the steps before it. A skip or a stop counts as
+  // rows left, so the caller runs the sweep again.
+  // 1. Gone user grants, and 2. gone user receipts: the erase of the rows of deleted users, the
+  //    promise of an account erasure. They come first, so no later agent step takes a call from
+  //    them. They run with `agents` on or off. Each later page of the receipt walk leaves the
+  //    most calls of steps 4 and 5, so a backlog of receipts never stops the old rows.
+  // 3. Owed trip signals: a security notice that a person waits for. A trip sends its own signal
+  //    in the normal case; this step only covers a trip that stopped before its clear. It uses
+  //    the calls that steps 1 and 2 really left, with no reserve for them: a reserve of both
+  //    erase steps (15 calls) left no start on a call budget of 50 with `anonymous` on, because
+  //    the steps before the agent steps send at least 18 on D1. The first resend reserves no
+  //    call of steps 4 and 5; each later row leaves their most calls.
+  // 4. Old grants, and 5. old receipts: retention. No person waits for them.
+  // The walk of step 2 leaves no calls for step 3. It cannot know whether a row is due, so that
+  // room would cut its pages in each sweep, also with no owed row. So with an erase backlog, an
+  // owed signal waits until the backlog ends: at most the sweeps of the bound of the erase.
+  //
+  // The agent grants of deleted users (ruling O-R7 of plan 14a), in the calls that stay. A person
+  // asked to erase these rows. A busy sweep can skip it: then `goneUserGrantsLeft` is true, and
+  // the caller runs the sweep again.
   const goneFit = meter.used + GONE_USER_CALLS <= budget - anonymousShare;
   let goneUserGrantsLeft = true;
   const goneUserGrants = goneFit
@@ -1503,6 +1488,30 @@ export async function sweepExpired(
         ).then(({ deleted, full }) => {
           goneUserReceiptsLeft = full;
           return deleted;
+        }),
+      )
+    : 0;
+  // The owed trip signals (plan 14c, ruling A14). It runs while `agents` is on and
+  // `agents.canary` is not null; else the owed rows stay until their grant rows go (ruling A21).
+  // It starts while the read and one resend fit (`AGENT_TRIP_SIGNAL_CALLS`). Each later row
+  // leaves the most calls of the old grants and the old receipts. A row that a lease took leaves
+  // the due set for `AGENT_TRIP_RESEND_SECONDS`.
+  const tripsOn = config.agents !== null && config.agents.canary !== null;
+  const tripsFit = tripsOn && meter.used + AGENT_TRIP_SIGNAL_CALLS <= budget - anonymousShare;
+  let agentTripSignalsLeft = tripsOn;
+  const agentTripSignals = tripsFit
+    ? await softStep(
+        config.observe,
+        "agent trip signals",
+        sweepTripSignals(
+          config,
+          storage,
+          now,
+          meter,
+          budget - anonymousShare - laterAgentCalls,
+        ).then(({ sent, full }) => {
+          agentTripSignalsLeft = full;
+          return sent;
         }),
       )
     : 0;

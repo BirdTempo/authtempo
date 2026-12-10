@@ -241,10 +241,13 @@ const sent = (w: W) => w.storage.statementsSent?.() ?? 0;
  * Plan 14c Task 9 (measured 2026-12-10 after the rebase on Task 10): the idle read of the owed
  * trip signals comes before the walk, so the steps before it send 20, F = 23, and
  * 1 + floor((23 - 7) / 5) = 4 pages still. Each sweep 42 to 43.
+ * Ruling A48 (lane FC of the final fix wave, 2026-12-10): the step of the owed trip signals comes
+ * after the walk. The walk starts at 19 again and reads 4 pages (it ends at 40). The trip step
+ * then does not start (40 + 17 > 50), so it sends no read. Each sweep 43 to 42.
  */
 const MEASURED_DEFAULT_RUNS: [number, boolean, number][] = [
-  [4000, true, 43],
-  [4000, true, 43],
+  [4000, true, 42],
+  [4000, true, 42],
 ];
 
 /** A view of `store` that records each data call as `method:model`, inside a transaction too. */
@@ -528,6 +531,9 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     // Plan 14c Task 9: the idle read of the owed trip signals comes first, so the walk starts at
     // 27 and reads 5 pages in each sweep (the cursor "ur_e", was "ur_f"). 9 live users, was 11:
     // the second sweep reads the last 4 pages and the empty page that ends the round.
+    // Ruling A48 (lane FC of the final fix wave): the trip step comes after the walk, so the walk
+    // starts at 26 again and reads 6 pages (the cursor "ur_f", was "ur_e"). The second sweep reads
+    // the last 3 pages and the empty page that ends the round.
     for (let i = 0; i <= GONE_RECEIPT_PAGE; i++)
       await w.storage.create("agentGrant", rootRow(w, `ug${pad(i)}`));
     const live = Array.from({ length: 9 }, (_, i) => `ur_${String.fromCharCode(97 + i)}`);
@@ -543,7 +549,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     });
     expect(await cursors(w)).toEqual({
       [GONE_USER_CURSOR]: `ug${pad(GONE_RECEIPT_PAGE - 1)}`,
-      [GONE_RECEIPT_CURSOR]: "ur_e",
+      [GONE_RECEIPT_CURSOR]: "ur_f",
     });
     expect(
       await w.storage.findMany("verification", [
