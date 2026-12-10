@@ -37,6 +37,17 @@ export function noScriptPagePolicy(config: ResolvedConfig): string {
 }
 
 /**
+ * The policy of a page with one script under `nonce` (plan 14d ruling D-R6): the policy of the
+ * sign-in page with no captcha source (`sign-in-response.ts`). `script-src` holds only the
+ * nonce, so no other script runs. `connect-src 'self'` lets the script fetch from this origin
+ * only. `form-action` is the list of `noScriptPagePolicy`. The caller makes a new nonce for each
+ * answer with `randomBase64Url(16)`.
+ */
+export function noncePagePolicy(config: ResolvedConfig, nonce: string): string {
+  return `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; form-action ${formAction(config)}; base-uri 'none'; frame-ancestors 'none'`;
+}
+
+/**
  * The source that lets `form-action` follow a dev redirect: the origin of a
  * loopback http(s) URL, or the scheme of any other URL (`exp:`). It is null
  * when the URL does not parse, and for an IPv6 host, because a CSP

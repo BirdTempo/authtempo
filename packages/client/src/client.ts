@@ -3,6 +3,7 @@ import type {
   AgentGrantNode,
   AgentReceiptJson,
   ApiTokenSummary,
+  AuthenticationResponseJSON,
   ConnectionFields,
   IdentityEntry,
   InvitationSummary,
@@ -480,6 +481,22 @@ export interface Client {
      * Needs a session. Registers a new passkey for the signed-in user.
      * `hints` (WebAuthn Level 3, plan 12i) replace the server's list for
      * this ceremony: `security-key`, `client-device`, or `hybrid`.
+     *
+     * While the server sets `agents.approval.presence: "passkey"` and the
+     * account has a passkey, the server answers `passkey_proof_required`.
+     * The call then runs the proof by itself: one prompt with a passkey of
+     * the account, and the options again. So the person sees two prompts:
+     * first the proof, then the creation of the new passkey. The call
+     * proves one time only: a second `passkey_proof_required`, or
+     * `passkey_proof_failed`, is the answer. A dismissed prompt is
+     * `cancelled`, and `passkey.abort()` ends the proof prompt too. It does
+     * not end the create prompt.
+     *
+     * The verify answers `passkey_proof_required` when the registration
+     * started before the account had a passkey, and the account has one
+     * now. The call does not retry there. Run `register` again from the
+     * start. The authenticator can keep a credential that the server does
+     * not know. The person can remove it in the authenticator.
      */
     register(input?: {
       name?: string | undefined;
@@ -525,11 +542,26 @@ export interface Client {
      * nothing to the server and never throws.
      */
     signalUnknown(input: { rpId: string; credentialId: string }): Promise<boolean>;
-    /** Ends a waiting passkey ceremony, the autofill or another. It answers `cancelled`. */
+    /**
+     * Ends a waiting passkey ceremony, the autofill or another. It answers `cancelled`.
+     * It ends a sign-in prompt and a proof prompt. It does not end the create prompt of a
+     * registration.
+     */
     abort(): void;
   };
   passkeys: {
     list(): Promise<ClientResult<PasskeySummaryJSON[]>>;
+    /**
+     * Needs a fresh session. Deletes one passkey of the caller. While the
+     * server sets `agents.approval.presence: "passkey"` and the account has
+     * a passkey, the server answers `passkey_proof_required`. The call then
+     * runs the proof by itself: one prompt with a passkey of the account,
+     * and the delete again. The passkey of the proof can be the passkey
+     * that the call deletes. The call proves one time only: a second
+     * `passkey_proof_required`, or `passkey_proof_failed`, is the answer.
+     * A dismissed prompt is `cancelled`, and `passkey.abort()` ends the
+     * proof prompt too.
+     */
     delete(input: { id: string }): Promise<ClientResult<{ ok: true }>>;
     /**
      * Renames one passkey of the caller (plan 12a). A name has 1 to 64
@@ -925,6 +957,19 @@ export interface Client {
      * for an unknown id, and `not_found` while the server has `agents.taint` off.
      */
     clearTaint(input: { grantId: string }): Promise<ClientResult<{ ok: true }>>;
+    /**
+     * The passkey proof of one approval (plan 14d), for an app with its own decide screen
+     * while the server has `agents.approval.presence` `"passkey"`. It posts `{ id }` to the
+     * options route, runs the assertion in the browser, and answers the assertion. It decides
+     * nothing: send `passkey` to your server, and pass it as `proof: { passkey }` to
+     * `auth.api.oauth.decideApproval`. One assertion proves one allow of this approval only.
+     * It answers `not_found` for an unknown id, an id of another person, and a decided id,
+     * and also while the mode is not `"passkey"`. A person with no passkey gets
+     * `approval_presence_unavailable`. A dismissed prompt answers `cancelled`.
+     */
+    approvalPasskey(input: {
+      id: string;
+    }): Promise<ClientResult<{ passkey: AuthenticationResponseJSON }>>;
   };
   /**
    * The TOTP second factor (plan 9f). Every call but `verify` needs a
@@ -1266,7 +1311,11 @@ export interface Client {
    * Runs `op`. On `session_not_fresh` it runs `reauth`, a prompt of the app's
    * own page, and after its success it runs `op` once more. A second
    * `session_not_fresh` is the answer: the function never loops. A failed
-   * `reauth` is the answer, and `op` does not run again.
+   * `reauth` is the answer, and `op` does not run again. With
+   * `reauth.passkey` around `passkeys.delete`, a person can see two passkey
+   * prompts: the re-authentication, then the passkey proof of the call.
+   * Around `passkey.register` a person can see three: the
+   * re-authentication, the proof, and the new passkey.
    */
   withFresh<T>(
     op: () => Promise<ClientResult<T>>,
@@ -1960,6 +2009,28 @@ export function createClient(options: ClientOptions): Client {
       return ok({ url: r.value.url });
     },
   };
+  /**
+   * Rule B of core applies while `agents.approval.presence` is "passkey". Then a change of
+   * the passkeys of an account with a passkey needs one assertion by one of its passkeys.
+   * `run` sends the call with no proof first. On `passkey_proof_required` this runs one get ceremony over
+   * the options of the re-authentication, then `run` one more time with that assertion. A
+   * second refusal is the answer: the proof runs one time only. A dismissed or aborted prompt
+   * is `cancelled`, and `run` does not run again. The proof does not make the session fresh.
+   */
+  async function withPasskeyProof<T>(
+    run: (passkey?: AuthenticationResponseJSON) => Promise<ClientResult<T>>,
+  ): Promise<ClientResult<T>> {
+    const first = await run();
+    if (first.ok || first.code !== "passkey_proof_required") return first;
+    // The shared get ceremony of reauth.passkey, so passkey.abort() ends this prompt too.
+    const proof = await assertion(() =>
+      shaped(send<unknown>("reauth.passkey.options", {}), isRequestOptions),
+    );
+    if (!proof.ok) return proof;
+    // The server writes the options, so it can ask for a PRF output or a large blob. These
+    // outputs stay in the browser (plan 12i).
+    return run(splitExtensionResults(proof.value).response);
+  }
   async function withFresh<T>(
     op: () => Promise<ClientResult<T>>,
     again: () => Promise<ClientResult<unknown>>,
@@ -2070,15 +2141,22 @@ export function createClient(options: ClientOptions): Client {
         // A browser refuses a create while a get waits, so end a waiting autofill first (plan 11d Task 6 re-review, N3).
         pending?.abort();
         pending = null;
-        const options = await send<PublicKeyCredentialCreationOptionsJSON>(
-          "passkey.register.options",
-          input.hints !== undefined ? { hints: input.hints } : {},
+        // Rule B: the proof prompt, when the server asks for it, comes before the create prompt.
+        const options = await withPasskeyProof((passkey) =>
+          send<PublicKeyCredentialCreationOptionsJSON>("passkey.register.options", {
+            ...(input.hints !== undefined ? { hints: input.hints } : {}),
+            ...(passkey !== undefined ? { passkey } : {}),
+          }),
         );
         if (!options.ok) return options;
         const response = await ceremony(() => webauthn.create(options.value));
         if (!response.ok) return response;
         // A PRF output or a large blob stays in the browser (plan 12i).
         const sent = splitExtensionResults(response.value).response;
+        // The verify answers `passkey_proof_required` when the registration started before the
+        // account had a passkey, and the account has one now (P34). The client does not retry
+        // here: the app starts the registration again. The authenticator can keep a credential
+        // that the server does not know, and the person can remove it there.
         return part<{ passkey: PasskeySummaryJSON }, "passkey.register.verify">(
           "passkey.register.verify",
           { response: sent, ...(input.name !== undefined ? { name: input.name } : {}) },
@@ -2138,7 +2216,10 @@ export function createClient(options: ClientOptions): Client {
     },
     passkeys: {
       list: () => part<{ passkeys: PasskeySummaryJSON[] }, "passkeys.list">("passkeys.list"),
-      delete: (input) => send<{ ok: true }>("passkeys.delete", input),
+      delete: ({ id }) =>
+        withPasskeyProof((passkey) =>
+          send<{ ok: true }>("passkeys.delete", passkey !== undefined ? { id, passkey } : { id }),
+        ),
       rename: ({ id, name }) => part("passkeys.rename", { id, name }, undefined, isPasskeyAnswer),
       async sync() {
         const r = await shaped(send<unknown>("passkeys.sync"), isSignalInputs);
@@ -2397,6 +2478,13 @@ export function createClient(options: ClientOptions): Client {
           isReceiptPage,
         ),
       clearTaint: ({ grantId }) => send<{ ok: true }>("oauth.clearTaint", { grantId }),
+      async approvalPasskey({ id }) {
+        // The shared get ceremony of reauth.passkey: it ends a waiting autofill first.
+        const response = await assertion(() =>
+          shaped(send<unknown>("oauth.approvalPasskey", { id }), isRequestOptions),
+        );
+        return response.ok ? ok({ passkey: response.value }) : response;
+      },
     },
     totp,
     secondFactor: {

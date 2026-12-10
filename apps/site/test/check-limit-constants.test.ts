@@ -102,6 +102,10 @@ describe("checkLimitConstants", () => {
       "AGENT_APPROVAL_RENOTIFY_SECONDS",
       "AGENT_APPROVAL_TTL_MINUTES",
       "WAIT_RECEIPT_TRIES",
+      // Plan 14d: the skew of `freshAt` at an allow (a count row that the check holds to the
+      // code), and the window of a fresh session (in the table of the lives).
+      "AGENT_APPROVAL_FRESH_SKEW_SECONDS",
+      "AGENT_APPROVAL_PRESENCE_MINUTES",
       // Plan 14c Task 9: the owed signal of a trip, its resend, and the sweep step.
       "AGENT_TRIP_SIGNALS_MAX",
       "AGENT_TRIP_SIGNAL_CALLS",

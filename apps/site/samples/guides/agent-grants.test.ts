@@ -444,6 +444,45 @@ describe("give an agent a narrow part of a user grant", () => {
     expect(JSON.stringify(receipts)).not.toContain("msg-7f3a");
   });
 
+  it("counts an allow only with a fresh session while presence is fresh, and a deny with none", async () => {
+    const h = harness();
+    const auth = createAgentsAuth({ ...h, presence: "fresh" });
+    const route = mcpRoute(auth);
+    const host = await createAgentHost(auth);
+    const user = await userToken(auth, h, host);
+    const root = await delegate(sendTo(auth), host, {
+      subjectToken: user.token,
+      scope: "mail:read",
+      purpose: "Forward the mail of this week",
+      agentName: "forwarder",
+      budget: { units: 10 },
+    });
+    const args = { messageId: "msg-7f3a", to: "bob@example.com" };
+    const first = (await (
+      await route(toolCall(root.access_token, "forward_mail", args))
+    ).json()) as WaitBody;
+    expect(first.reason).toBe("approval_required");
+
+    // An allow with no proof does not count, and the approval stays open.
+    expect(await decideAgentAction(auth, user.userId, first.approval_id, "allow")).toBe(
+      "not_present",
+    );
+    // The session of the request: the person signed in just now, so it is fresh.
+    const read = await auth.session(new Request(`${API}/me`, { headers: { cookie: user.cookie } }));
+    if (!read) throw new Error("no session");
+    const proof = { session: read.session };
+    expect(await decideAgentAction(auth, user.userId, first.approval_id, "allow", { proof })).toBe(
+      "approved",
+    );
+    const ran = await route(toolCall(root.access_token, "forward_mail", args));
+    expect(await ran.json()).toEqual({ jsonrpc: "2.0", id: 1, result: { ran: "forward_mail" } });
+
+    // A deny needs no proof.
+    const again = await route(toolCall(root.access_token, "forward_mail", args));
+    const second = (await again.json()) as WaitBody;
+    expect(await decideAgentAction(auth, user.userId, second.approval_id, "deny")).toBe("denied");
+  });
+
   it("mails one approval one time, also when core sends it two times", async () => {
     const h = harness();
     const port = approvalMailer(h.mail);

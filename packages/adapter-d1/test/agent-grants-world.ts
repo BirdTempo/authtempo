@@ -183,6 +183,17 @@ export interface Options {
    * 12). The `fetch` counts on the subrequest limit with the D1 queries.
    */
   mailFetch?: boolean;
+  /**
+   * The `passkey` block of core (plan 14d Task 5): the decide path of `agents.approval.presence`
+   * `"passkey"` needs it. Absent: the passkey feature is off, as before.
+   */
+  passkey?: { rpID: string; rpName: string; origins: string[] };
+  /**
+   * More keys of the core config, set last (extension of plan 14d, Task 13). The worst case of a
+   * passkey delete needs `password` and `totp`: the passkey method of the second factor adds the
+   * factor hold and the read of the passkeys left. Absent: no key more, as before.
+   */
+  config?: Partial<AuthConfig>;
 }
 
 /** The URL of the mail API of `mailFetch`. */
@@ -237,6 +248,7 @@ export function engineOn(db: D1Database, opts: Options = {}, hooks: Hooks = {}) 
       fetch: fetchStub,
     },
     ...(opts.rotateEvery !== undefined ? { jwtMint: { rotateEvery: opts.rotateEvery } } : {}),
+    ...(opts.passkey !== undefined ? { passkey: opts.passkey } : {}),
     ...(opts.maxDepth !== undefined || opts.agents !== undefined
       ? {
           agents: {
@@ -245,6 +257,7 @@ export function engineOn(db: D1Database, opts: Options = {}, hooks: Hooks = {}) 
           } as NonNullable<AuthConfig["agents"]>,
         }
       : {}),
+    ...opts.config,
   };
   return createAuth(input);
 }

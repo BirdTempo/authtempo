@@ -62,6 +62,16 @@ export const MENTIONS: readonly { anchor: string; route: string; why: string }[]
     route: "POST /social/:provider/link",
     why: "the cell names the start of the link flow; its callbacks answer the code",
   },
+  {
+    anchor: "approval_presence_required",
+    route: "POST /oauth/approve",
+    why: "the route answers the page step prove, not the JSON code",
+  },
+  {
+    anchor: "approval_presence_failed",
+    route: "POST /oauth/approve",
+    why: "the route answers the page step prove, not the JSON code",
+  },
 ];
 
 /**

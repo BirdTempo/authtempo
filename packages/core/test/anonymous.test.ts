@@ -78,6 +78,7 @@ const REFUSED: readonly RouteKey[] = [
   "POST /oauth/authorize",
   "POST /oauth/device",
   "POST /oauth/approve",
+  "POST /oauth/approve/passkey/options",
 ];
 
 afterEach(() => {
@@ -105,6 +106,8 @@ function features(extra: Partial<AuthConfig> = {}): Partial<AuthConfig> {
     username: {},
     phone: { sms: createRecordingSms(), regions: ["+1"], isolateLimiter: "allow" },
     anonymous: { isolateLimiter: "allow" },
+    // Plan 14d Task 2: the passkey options of the approve step mount only with this mode.
+    agents: { approval: { presence: "passkey" } },
     ...extra,
   };
 }
@@ -447,7 +450,10 @@ describe("ANONYMOUS_REFUSED (plan 12i Task 6)", () => {
     expect([...DECLARING].sort()).toEqual([...ANONYMOUS_REFUSED].sort());
   });
 
-  it.each([...REFUSED])("refuses each listed route to an anonymous session: %s", async (key) => {
+  // Each key of REFUSED has a row. `UNMOUNTED_ROUTES` is empty, so no key needs a skip (final
+  // review of plan 14d, part 2 M6). A key that is listed and not mounted answers 404, and its row
+  // fails.
+  it.each(REFUSED)("refuses each listed route to an anonymous session: %s", async (key) => {
     const w = world();
     const a = await anonymous(w);
     for (const credential of [{ cookie: a.cookie }, { authorization: `Bearer ${a.token}` }]) {

@@ -221,6 +221,15 @@ export const BETTER_AUTH_CODES = {
   // code for it. So the name is better-call's status name (better-call 1.4.0
   // dist/error.mjs:64, read 2026-10-30).
   body_timeout: "REQUEST_TIMEOUT",
+  // Plan 14d: the proof of presence of an agent approval. Better Auth 1.7.x has no agent
+  // approval, so the names are core's own, in upper case. The statuses stay core's.
+  approval_presence_required: "APPROVAL_PRESENCE_REQUIRED",
+  approval_presence_failed: "APPROVAL_PRESENCE_FAILED",
+  approval_presence_unavailable: "APPROVAL_PRESENCE_UNAVAILABLE",
+  // The extension of plan 14d, rule B: the passkey proof of a passkey change. Better Auth 1.7.x
+  // has no such proof, so the names are core's own, in upper case. The statuses stay core's.
+  passkey_proof_required: "PASSKEY_PROOF_REQUIRED",
+  passkey_proof_failed: "PASSKEY_PROOF_FAILED",
   network: "NETWORK_ERROR",
   unexpected: "UNEXPECTED_RESPONSE",
   cancelled: "AUTH_CANCELLED",

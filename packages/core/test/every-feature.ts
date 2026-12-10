@@ -79,6 +79,8 @@ export function everyFeature(
       registration: { cimd: false, dynamic: true },
       device: {},
     },
+    // Plan 14d Task 2: the passkey options of the approve step mount only with this mode.
+    agents: { approval: { presence: "passkey" } },
     // A secret with every scope, the user tools, and the impersonation of plan 12f.
     operator: {
       secrets: [

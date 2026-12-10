@@ -664,6 +664,20 @@ export interface OAuthApi {
    * of the user of that session. An unknown id, an approval of another
    * user, a decided row, a row at or past its end, and a grant that is not
    * live each answer `not_found`. A wrong field answers `invalid_body`.
+   *
+   * `proof` is the optional proof of presence of an allow (plan 14d). With
+   * `agents.approval.presence` `"fresh"` or `"passkey"`, an allow with no
+   * valid proof is refused, and the row stays `pending` (ruling P6). Mode
+   * `"fresh"` takes `{ session }`, the session of the request; another
+   * answers `session_not_fresh`. Mode `"passkey"` takes `{ passkey }`, the
+   * assertion of `client.oauth.approvalPasskey`; no proof or a `session`
+   * proof answers `approval_presence_required`, and a bad assertion answers
+   * `approval_presence_failed`. A deny needs no proof. `ip` is the IP of the
+   * request, for the limiter of a passkey proof. A call with no `ip` is not
+   * counted: pass the IP of the browser request. With an `ip`, a passkey
+   * proof counts on `passkey-verify:ip`, 20 in 900 seconds. Past the limit,
+   * an allow answers `approval_presence_failed`, spends no challenge, and the
+   * approval stays `pending`.
    */
   decideApproval?: (
     input: DecideApprovalInput,
@@ -891,7 +905,9 @@ export interface AnonymousApi {
  * `api.tokens.create`, `api.passkeyRegistrationOptions`,
  * `api.deletePasskey`, `api.totp.disableWithCode`, or
  * `api.totp.regenerateBackupCodesWithCode` in process. Those calls apply
- * no fresh rule; their routes apply it.
+ * no fresh rule; their routes apply it. The passkey calls also apply no
+ * rule B: while `agents.approval.presence` is "passkey", the passkey routes
+ * need a passkey proof, and the in-process calls do not (the support path).
  */
 export interface SessionApi {
   /** `session_not_fresh` unless a sign-in or a re-authentication is younger than `session.freshMinutes`. */
@@ -999,11 +1015,22 @@ export interface AuthApi {
    * Takes the session, not a bare user (plan 12p): a session made before the
    * proof of its address registers nothing. `hints` replaces
    * `passkey.hints.register` for this ceremony (plan 12i). Applies no fresh
-   * rule: call `api.session.requireFresh` first (plan 12a).
+   * rule and no proof of rule B (the passkey proof of the passkey routes):
+   * call `api.session.requireFresh` first (plan 12a), and check the person.
+   * Its challenge is not marked proved. So in mode "passkey", while the
+   * account has an admitted passkey, `POST /passkey/register/verify` refuses
+   * it with `passkey_proof_required`. An app that registers through the
+   * in-process calls finishes with `api.verifyPasskeyRegistration`, after its
+   * own check of the person.
    */
   passkeyRegistrationOptions(
     input: PasskeyRegistrationOptionsInput,
   ): Promise<Result<PublicKeyCredentialCreationOptionsJSON>>;
+  /**
+   * Applies no fresh rule and no proof of rule B (the passkey proof of the
+   * passkey routes): an app that calls it for a browser request checks the
+   * person first.
+   */
   verifyPasskeyRegistration(input: PasskeyRegistrationInput): Promise<Result<PasskeySummary>>;
   /**
    * `hints` replaces `passkey.hints.signIn` for this ceremony (plan 12i).
@@ -1021,7 +1048,11 @@ export interface AuthApi {
     userAgent: string | null;
   }): Promise<Result<{ token: string; user: UserRow; session: SessionRow }>>;
   listPasskeys(input: { user: UserRow }): Promise<Result<PasskeySummary[]>>;
-  /** Applies no fresh rule: call `api.session.requireFresh` first (plan 12a). */
+  /**
+   * Applies no fresh rule and no proof of rule B (the passkey proof of the
+   * passkey routes): call `api.session.requireFresh` first (plan 12a), and
+   * check the person.
+   */
   deletePasskey(input: { user: UserRow; id: string }): Promise<Result<{ ok: true }>>;
   /** The rename of `POST /passkeys/rename`. A name is no way in, so it needs no fresh session (plan 12a). */
   renamePasskey(input: {

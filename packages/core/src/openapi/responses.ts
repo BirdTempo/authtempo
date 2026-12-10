@@ -92,9 +92,9 @@ function answerOf(kind: AnswerKind, schemaOf: SchemaOf): [string, OpenApiRespons
         String(kind.status ?? 200),
         {
           description:
-            kind.status === 404
-              ? "A page of core that refuses the request with no code."
-              : "A page of core.",
+            kind.status === undefined
+              ? "A page of core."
+              : "A page of core that refuses the request with no code.",
           content: { "text/html": { schema: { type: "string" } } },
         },
       ];

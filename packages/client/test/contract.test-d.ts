@@ -1,3 +1,4 @@
+import type { AuthenticationResponseJSON } from "@authtempo/core";
 import type { AnswerOf, BodyOf, QueryOf } from "@authtempo/core/openapi";
 import type { RouteKey } from "@authtempo/core/routes";
 import type { CLIENT_CALLS, ClientCall, ClientOperation, Selected } from "../src/calls.js";
@@ -388,7 +389,6 @@ export const noFailingAnswer: [FailingAnswer] extends [never] ? true : FailingAn
 export const BODY_AS_INPUT = [
   "magicLink.verify",
   "handoff.redeem",
-  "passkeys.delete",
   "passkeys.rename",
   "password.resendVerification",
   "password.verifyEmail",
@@ -466,7 +466,6 @@ type BodyAsInput = (typeof BODY_AS_INPUT)[number];
 export const BODY_ROWS: { readonly [O in BodyAsInput]: BodyEqual<O> } = {
   "magicLink.verify": true,
   "handoff.redeem": true,
-  "passkeys.delete": true,
   "passkeys.rename": true,
   "password.resendVerification": true,
   "password.verifyEmail": true,
@@ -552,6 +551,18 @@ export type _revokeFormsAreBodies = Expect<RevokeInput extends RevokeBody ? true
 export type _revokeKeys = Expect<Equal<keyof RevokeInput, keyof RevokeBody>>;
 
 /**
+ * `passkeys.delete` sends its input as the body, and the client fills the field `passkey` of
+ * the body itself: the proof of a passkey change (the extension of plan 14d, Task 12). So the
+ * input equals the body with no `passkey`.
+ */
+export type _passkeysDeleteBody = Expect<
+  Equal<
+    Flat<Input<Method<"passkeys.delete">>>,
+    Flat<Omit<BodyOf<KeyOf<"passkeys.delete">>, "passkey">>
+  >
+>;
+
+/**
  * `oauth.receipts` sends its input as the query (plan 14b Task 11), so the
  * input type equals the query type of the route.
  */
@@ -565,6 +576,18 @@ type ApprovalJSON = AgentGrantNodeJSON["approvals"][number];
 export type _approvalCreatedAtText = Expect<Equal<ApprovalJSON["createdAt"], string>>;
 export type _approvalExpiresAtText = Expect<Equal<ApprovalJSON["expiresAt"], string>>;
 export type _approvalsTruncated = Expect<Equal<OAuthGrantJSON["approvalsTruncated"], boolean>>;
+
+/**
+ * `oauth.approvalPasskey` (plan 14d Task 4) sends its input as the body of the options route,
+ * and answers the assertion of the browser, the type of `reauth.passkey` (ruling P13). The
+ * app passes it as `proof: { passkey }` to `auth.api.oauth.decideApproval`.
+ */
+export type _approvalPasskeyBody = Expect<
+  Equal<Flat<Input<Method<"oauth.approvalPasskey">>>, Flat<BodyOf<KeyOf<"oauth.approvalPasskey">>>>
+>;
+export type _approvalPasskeyAnswer = Expect<
+  Equal<Unwrap<Method<"oauth.approvalPasskey">>, { passkey: AuthenticationResponseJSON }>
+>;
 
 /**
  * The rows whose method sends the id in the query and the other fields in
@@ -617,6 +640,10 @@ export const NOT_COMPARED = [
     reason: "the first call of the passkey verify ceremony",
   },
   { operation: "reauth.passkey.options", reason: "the first call of the passkey proof" },
+  {
+    operation: "oauth.approvalPasskey",
+    reason: "answers the assertion of the browser, not the options of the route (plan 14d)",
+  },
   { operation: "sso.start", reason: "a browser navigation to a redirect; no JSON answer" },
 ] as const satisfies readonly { operation: ClientOperation; reason: string }[];
 /** The two lists name every operation of the table, and no other. */

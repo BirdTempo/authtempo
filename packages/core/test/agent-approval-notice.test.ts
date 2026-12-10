@@ -686,7 +686,15 @@ describe("noticeAllowed (ruling A11 (3))", () => {
 
   it("no port: notify null answers refused with no limiter call and no storage call", async () => {
     const w = noticeWorld({ agents: { approval: {} } });
-    expect(w.config.agents?.approval).toEqual({ ttlMinutes: 10, notify: null });
+    expect(w.config.agents?.approval).toEqual({
+      ttlMinutes: 10,
+      notify: null,
+      // Plan 14d Task 0: the presence keys at their defaults. Task 9 of the extension: the
+      // passkey age at its default.
+      presence: "none",
+      presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
+    });
     const { r } = await scene(w);
     expect(await noticeAllowed(w.config, r)).toBe("refused");
     expect(w.limits.keys).toEqual([]);

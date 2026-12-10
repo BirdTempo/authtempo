@@ -13,7 +13,7 @@ import {
   USE_SOURCES,
 } from "../../schema.js";
 import type { RouteKey } from "../route-list.js";
-import { OkAnswer } from "./shapes.js";
+import { OkAnswer, RequestOptionsJson } from "./shapes.js";
 import type { RouteContract } from "./types.js";
 
 /**
@@ -127,11 +127,22 @@ export const approveQuery = z.object({ id: z.string().regex(APPROVAL_ID_RE) });
  * Each field comes once. No `id`, or a `decision` other than `allow` and
  * `deny`, answers 400 `invalid_request`. An `id` of another form, and an id
  * that the user cannot decide, show the page `gone`.
+ *
+ * Plan 14d (contract a3d section 5) adds `passkey`: the JSON text of one passkey assertion, at
+ * most 16 384 bytes. A longer text, or a text that is not JSON, answers 400 `invalid_request`.
+ * The page form posts it empty with a deny (ruling D-R4).
  */
 export const approveBody = z.object({
   id: z.string().regex(APPROVAL_ID_RE),
   decision: z.enum(["allow", "deny"]),
+  passkey: z.string().optional(),
 });
+
+/**
+ * The body of the passkey options of the approve step (plan 14d, ruling P13): the approval
+ * id (`APPROVAL_ID_RE`), and no other key.
+ */
+export const approvePasskeyOptionsBody = z.strictObject({ id: z.string().regex(APPROVAL_ID_RE) });
 
 /** The contract of `routes/agents.ts` (plan 14a). */
 export const AGENTS_CONTRACT = {
@@ -155,9 +166,18 @@ export const AGENTS_CONTRACT = {
     answer: { kind: "html" },
     alt: [{ kind: "redirect" }, { kind: "html", status: 404 }],
   },
+  // Plan 14d adds the page `prove` with 403: an allow with no valid proof of presence.
   "POST /oauth/approve": {
     body: { schema: approveBody, media: ["form"], parsedBy: "hand" },
     answer: { kind: "html" },
-    alt: { kind: "html", status: 404 },
+    alt: [
+      { kind: "html", status: 404 },
+      { kind: "html", status: 403 },
+    ],
+  },
+  // Plan 14d: the options of one passkey assertion for one approval of the session's user.
+  "POST /oauth/approve/passkey/options": {
+    body: { schema: approvePasskeyOptionsBody, media: ["json"], parsedBy: "zod" },
+    answer: { kind: "json", schema: RequestOptionsJson },
   },
 } as const satisfies Partial<Record<RouteKey, RouteContract>>;

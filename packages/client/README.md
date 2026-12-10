@@ -91,11 +91,11 @@ more request headers go in the fifth.
 | `client.signIn.password({ email \| username \| phone, password, trustDevice?, next?, captchaToken? })` | `POST /password/sign-in`, then `POST /totp/verify` through `verify` | `ClientResult<PasswordSignIn>`. The second factor step has `methods`, and `verify` takes `{ code }`, `{ backupCode }`, or `{ emailCode }`. For the passkey method, call `secondFactor.passkey.verify` |
 | `client.magicLink.request({ email, next? })` | `POST /magic-link/request` | `ClientResult<{ sent: true }>` |
 | `client.magicLink.verify({ token, trustDevice? })` | `POST /magic-link/verify` | `ClientResult<PublicSession \| TwoFactorChallengeJSON>` |
-| `client.passkey.register({ name?, hints? })` | `POST /passkey/register/options`, then `/passkey/register/verify` | `ClientResult<PasskeySummaryJSON>` |
+| `client.passkey.register({ name?, hints? })` | `POST /passkey/register/options`, then `/passkey/register/verify`. With the passkey proof: the options, `POST /reauth/passkey/options`, the options again, then the verify | `ClientResult<PasskeySummaryJSON>`. While the server needs the passkey proof, the call runs it by itself. The person then sees two prompts: first the proof with a passkey of the account, then the new passkey. A `passkey_proof_required` of the verify is the answer: call `register` again from the start. See "The passkey proof" |
 | `client.passkey.signIn({ autofill?, hints?, extensions?, onExtensionResults? })` | `POST /passkey/authenticate/options`, then `/passkey/authenticate/verify` | `ClientResult<PublicSession>`. With `autofill: true` the browser waits for the autofill of a field with `autocomplete="username webauthn"`; with no conditional mediation it answers `cancelled` and sends nothing. `extensions` takes PRF salts and a `largeBlob` read (plan 12i). After a sign-in that succeeded, `onExtensionResults` gets the PRF output and the large blob; the client never sends them |
-| `client.passkey.abort()` | none | Ends a waiting passkey ceremony, which answers `cancelled`. A new passkey ceremony also ends the waiting one, because a browser refuses a second pending request |
+| `client.passkey.abort()` | none | Ends a waiting passkey ceremony, which answers `cancelled`. A new passkey ceremony also ends the waiting one, because a browser refuses a second pending request. `passkey.abort()` ends a sign-in prompt and a proof prompt. It does not end the create prompt of a registration |
 | `client.passkeys.list()` | `GET /passkeys` | `ClientResult<PasskeySummaryJSON[]>` |
-| `client.passkeys.delete({ id })` | `POST /passkeys/delete` | `ClientResult<{ ok: true }>` |
+| `client.passkeys.delete({ id })` | `POST /passkeys/delete`. With the passkey proof: the delete, `POST /reauth/passkey/options`, then the delete again | `ClientResult<{ ok: true }>`. While the server needs the passkey proof, the call runs it by itself, with one prompt. The passkey of the proof can be the passkey that the call deletes. See "The passkey proof" |
 | `client.passkeys.rename({ id, name })` | `POST /passkeys/rename` | `ClientResult<PasskeySummaryJSON>`. No fresh session is needed |
 | `client.handoff.redeem({ code, verifier })` | `POST /handoff/redeem` | `ClientResult<{ token } & PublicSession>` |
 
@@ -227,6 +227,7 @@ runs without `oauth`.
 | `client.oauth.revoke({ clientId \| grantId })` | `POST /oauth/grants/revoke` | `ClientResult<{ ok: true }>`, with exactly one key |
 | `client.oauth.receipts({ grantId, after? })` | `GET /oauth/grants/receipts` | `ClientResult<{ receipts: AgentReceiptJSON[]; next: string \| null; head: string \| null }>`. Pass `next` as `after` for the next page. `head` is the signed head of the page, null for an empty page. `checkReceiptHead` of a `@authtempo/verify` verifier checks a head against its page. `not_found` while `agents.receipts` is off |
 | `client.oauth.clearTaint({ grantId })` | `POST /oauth/grants/clear-taint` | `ClientResult<{ ok: true }>`. Needs a fresh session. The grant can write again; a grant below it keeps its own taint. `not_found` while `agents.taint` is off |
+| `client.oauth.approvalPasskey({ id })` | `POST /oauth/approve/passkey/options`, then the passkey prompt | `ClientResult<{ passkey: AuthenticationResponseJSON }>`, for a decide screen of your own while the server has `agents.approval.presence` `"passkey"`. It decides nothing: send `passkey` to your server, and pass it as `proof: { passkey }`, with the `ip` of the request, to `auth.api.oauth.decideApproval`. A call with no `ip` is not counted on the limiter of the passkey proof. One assertion proves one allow of this approval only. The call works from the origin of the app only when that origin is a `trustedOrigins` entry and a `passkey.origins` entry. The options route takes the `Origin` of `baseURL` or of a `trustedOrigins` entry, and core checks the assertion against `passkey.origins`. With the origin only in `trustedOrigins`, the prompt runs, and each allow answers `approval_presence_failed`. `not_found` for an unknown id, an id of another person, a decided id, and while the mode is not `"passkey"`. `approval_presence_unavailable` when the person has no passkey that `passkey.algorithms` admits and that is at least `agents.approval.passkeyAgeMinutes` old; `cancelled` when the person dismisses the prompt. The route can also answer `origin_not_trusted`, `unauthorized`, `invalid_body` (an id that is not of the approval id form), `rate_limited`, `impersonation_session`, and `anonymous_refused` |
 
 `revoke` deletes the consent and every refresh token of the client, and
 answers `{ ok: true }` also when the client had none. An access token that
@@ -522,6 +523,34 @@ again. A second `session_not_fresh` is the answer too, so `withFresh`
 never loops. A re-authentication keeps the session token. Core checks
 the rule of `secondFactor.passkey.enable` after its passkey prompt. So
 under `withFresh`, that call can show the prompt two times.
+
+**The passkey proof.** This rule applies while the server sets
+`agents.approval.presence: "passkey"`. Then a change of the passkeys of
+an account with a passkey needs a proof by one of its passkeys. Without
+the proof, `passkey.register` and `passkeys.delete` get
+`passkey_proof_required` (403). Each call then runs the proof by itself.
+It loads the options of `POST /reauth/passkey/options`, shows one passkey
+prompt, and sends the same request again with the proof. The call proves
+one time only. A second `passkey_proof_required` is the answer, and so is
+`passkey_proof_failed` (403). A dismissed prompt is `cancelled`, and
+`passkey.abort()` ends the proof prompt. `passkey.abort()` does not end
+the prompt that creates the new passkey. The proof does not make the
+session fresh. A PRF output or a large blob of the proof stays in the
+browser.
+
+For `passkey.register`, the proof prompt comes before the prompt that
+creates the new passkey, so the person sees two prompts. The verify of a
+registration can also answer `passkey_proof_required`. This occurs when
+the registration started before the account had a passkey, and the
+account has one now. The client does not retry there. Call
+`passkey.register` again from the start. The authenticator can keep a
+credential that the server does not know. The person can remove it in the
+authenticator.
+
+Under `withFresh` with `reauth.passkey`, a person can see two passkey
+prompts for `passkeys.delete`: the re-authentication, then the proof. For
+`passkey.register` the person can see three: the re-authentication, the
+proof, and the new passkey.
 
 **The link of a provider.** `identities.link` posts the start. Then it
 sends the browser to the provider through `navigate`. The client

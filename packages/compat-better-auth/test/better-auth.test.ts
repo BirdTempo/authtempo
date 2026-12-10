@@ -512,6 +512,10 @@ describe("betterAuth", () => {
       body_busy: "SERVICE_UNAVAILABLE",
       // 12j ruling 59: better-call's status name, since Better Auth names no code.
       body_timeout: "REQUEST_TIMEOUT",
+      // Plan 14d extension, Task 9: Better Auth has no proof of a passkey change, so the
+      // names are core's own, in upper case.
+      passkey_proof_required: "PASSKEY_PROOF_REQUIRED",
+      passkey_proof_failed: "PASSKEY_PROOF_FAILED",
     });
     expect([
       passwordPolicyCode("1234567", 8),

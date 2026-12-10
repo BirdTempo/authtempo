@@ -578,6 +578,8 @@ export const ROUTES = Object.freeze([
       "unauthorized",
       "session_not_fresh",
       "invalid_body",
+      "passkey_proof_required",
+      "passkey_proof_failed",
       "email_unverified",
       "impersonation_session",
       "anonymous_refused",
@@ -595,6 +597,7 @@ export const ROUTES = Object.freeze([
       "email_unverified",
       "invalid_token",
       "token_expired",
+      "passkey_proof_required",
       "passkey_failed",
       "passkey_algorithm",
       "impersonation_session",
@@ -682,6 +685,8 @@ export const ROUTES = Object.freeze([
       "unauthorized",
       "session_not_fresh",
       "invalid_body",
+      "passkey_proof_required",
+      "passkey_proof_failed",
       "last_credential",
       "second_factor_last_method",
       "conflict",
@@ -2460,6 +2465,24 @@ export const ROUTES = Object.freeze([
     auth: ["session"],
     codes: ["unauthorized", "impersonation_session", "anonymous_refused"],
     oauthCodes: ["invalid_request", "rate_limited"],
+  },
+  {
+    // Plan 14d: the options of the passkey proof of one allow. Mounted while
+    // `agents.approval.presence` is `"passkey"`. Its 404 `not_found` and 403
+    // `origin_not_trusted` are router codes (`ROUTER_CODES`), so no entry lists them.
+    method: "POST",
+    path: "/oauth/approve/passkey/options",
+    feature: "agents",
+    auth: ["session"],
+    codes: [
+      "unauthorized",
+      "invalid_body",
+      "rate_limited",
+      "impersonation_session",
+      "anonymous_refused",
+      "approval_presence_unavailable",
+    ],
+    oauthCodes: [],
   },
   {
     method: "GET",

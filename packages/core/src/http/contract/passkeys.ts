@@ -34,8 +34,18 @@ const hintsField = z
   .max(PASSKEY_HINTS.length)
   .refine((list) => new Set(list).size === list.length, "a hint twice")
   .optional();
-/** The body of the registration options. It is optional: an empty body is `{}`. */
-export const optionsBody = z.strictObject({ hints: hintsField });
+/**
+ * The proof of rule B (the extension of plan 14d, contract a3d 11.2): an assertion over the
+ * options of `POST /reauth/passkey/options`, by a passkey of the account. While
+ * `agents.approval.presence` is "passkey", a session needs it to add or delete a passkey of an
+ * account that has one. The engine checks it; zod checks only the form.
+ */
+const passkeyProofField = credentialJson.optional();
+/**
+ * The body of the registration options. It is optional: an empty body is `{}`. `passkey`: the
+ * proof of rule B.
+ */
+export const optionsBody = z.strictObject({ hints: hintsField, passkey: passkeyProofField });
 /** A PRF salt: the base64url of 32 bytes. The engine checks the bytes again. */
 const prfSalt = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 /**
@@ -59,7 +69,8 @@ export const authenticateOptionsBody = z.strictObject({
  */
 export const signUpOptionsBody = z.strictObject({ name: z.string(), hints: hintsField });
 export const signUpVerifyBody = z.strictObject({ response: credentialJson });
-export const deleteBody = z.object({ id: z.string().min(1).max(64) });
+/** The body of a passkey delete. `passkey`: the proof of rule B (`passkeyProofField`). */
+export const deleteBody = z.object({ id: z.string().min(1).max(64), passkey: passkeyProofField });
 export const renameBody = z.strictObject({ id: z.string().min(1).max(64), name: z.string() });
 
 const passkeyAnswer = z.strictObject({ passkey: PasskeySummary });

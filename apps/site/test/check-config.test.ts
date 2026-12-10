@@ -10,7 +10,8 @@ const table = (keys: string[]) =>
  * read it, so the title cannot drift from the pin (plan 12n). The comments in
  * that test name the keys of each addend.
  */
-const KEYS = 255 + 12 + 4 + 5 + 1 + 5 + 2 + 1 + 4 + 2 + 4 + 3 + 3 + 1 + 3 + 3 + 1 + 6 + 4 + 7 + 3;
+const KEYS =
+  255 + 12 + 4 + 5 + 1 + 5 + 2 + 1 + 4 + 2 + 4 + 3 + 3 + 1 + 3 + 3 + 1 + 6 + 4 + 7 + 3 + 2 + 1;
 
 describe("checkConfig", () => {
   it(`lists ${KEYS} keys, the nested ones by their path`, () => {
@@ -67,7 +68,12 @@ describe("checkConfig", () => {
     // agents.receipts, agents.receipts.record, agents.receipts.retainDays, and hooks.agents.
     // Plan 14c Task 0 adds agents.approval, agents.approval.ttlMinutes, and
     // agents.approval.notify.
+    // Plan 14d Task 0 adds agents.approval.presence and agents.approval.presenceMinutes.
+    // Task 9 of the extension of plan 14d adds agents.approval.passkeyAgeMinutes.
     expect(keys.length).toBe(KEYS);
+    expect(keys).toContain("agents.approval.passkeyAgeMinutes");
+    expect(keys).toContain("agents.approval.presence");
+    expect(keys).toContain("agents.approval.presenceMinutes");
     expect(keys).toContain("agents.approval.ttlMinutes");
     expect(keys).toContain("agents.approval.notify");
     expect(keys).toContain("agents.canary.onTrip");

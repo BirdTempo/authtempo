@@ -110,6 +110,8 @@ Each operation has one response for each status of its codes, with an `enum` of 
 
 With `openapi: true`, core serves [`GET <basePath>/openapi.json`](/docs/reference/routes/#get-openapi-json). It answers the document of the routes that the config turns on, with `baseURL` as the server. The key is off by default. The answer carries the CORS headers of the router: a trusted origin gets them with credentials, and another origin gets none.
 
+The document follows the routes that core mounts, also for a route that a sub-key turns on. So it lists `POST /oauth/approve/passkey/options` only while `agents.approval.presence` is `"passkey"`. The reference file of this site lists that route always. Each document that lists `POST /oauth/approve` lists its 403 page, in each mode of `presence`. It also lists the optional form field `passkey` of that route, in each mode. Each document that lists `POST /passkey/register/options` and `POST /passkeys/delete` lists their optional body field `passkey`, the passkey proof, in each mode. Their 403 responses list `passkey_proof_required` and `passkey_proof_failed` in each mode. The 403 response of `POST /passkey/register/verify` lists `passkey_proof_required` in each mode too.
+
 ## The token exchange
 
 The feature `agents` owns the parts of the token exchange (RFC 8693) in the document. The reference document of this site, [`/docs/reference/openapi.json`](/docs/reference/openapi.json), has each feature on, so it holds all of them.

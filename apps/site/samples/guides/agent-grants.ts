@@ -2,6 +2,8 @@ import {
   type AgentReceiptJson,
   type ApprovalNotice,
   type ApprovalNotifyPort,
+  type ApprovalPresence,
+  type ApprovalProof,
   type Auth,
   createAuth,
   type MailPort,
@@ -32,6 +34,8 @@ export function createAgentsAuth(deps: {
   secret: string;
   /** The port that tells the person of a new approval. With none, only the tree view shows it. */
   notify?: ApprovalNotifyPort;
+  /** The proof of presence that an allow needs. The default `"none"` asks for no proof. */
+  presence?: ApprovalPresence;
 }) {
   return createAuth({
     baseURL: "https://api.example.com",
@@ -45,8 +49,8 @@ export function createAgentsAuth(deps: {
       registration: { cimd: false },
     },
     // On by default while `oauth` is on. Each key here is its default but
-    // `maxDepth` (a root and one level of children) and `approval.notify`.
-    // `false` turns agents off.
+    // `maxDepth` (a root and one level of children), `approval.notify`, and
+    // `approval.presence` when the caller gives one. `false` turns agents off.
     agents: {
       accessTtlMinutes: 5,
       maxDepth: 2,
@@ -58,7 +62,13 @@ export function createAgentsAuth(deps: {
       // person's approval, or gets grant_tainted with `approval: false`.
       taint: true,
       // The approval of one action: the person decides before it ends, 10 minutes after the ask.
-      approval: { ttlMinutes: 10, ...(deps.notify ? { notify: deps.notify } : {}) },
+      // With `presence: "fresh"`, an allow counts only with a session that a sign-in or a
+      // re-authentication proved in the last `presenceMinutes` (5 by default).
+      approval: {
+        ttlMinutes: 10,
+        presence: deps.presence ?? "none",
+        ...(deps.notify ? { notify: deps.notify } : {}),
+      },
       // A receipt for each write, each deny, each new approval (the first wait of an action), and
       // each use of an approval. The sweep deletes it after 90 days.
       receipts: { record: "writes", retainDays: 90 },
@@ -392,21 +402,37 @@ export async function pendingApprovals(auth: Auth, userId: string): Promise<Pend
   return out;
 }
 
+/** The codes of an allow that did not count for want of a proof of presence. */
+const NOT_PRESENT = new Set([
+  "session_not_fresh",
+  "approval_presence_required",
+  "approval_presence_failed",
+]);
+
 /**
  * The decision of the person on one approval, from a screen of your own app. The call applies
  * no session rule: read the session of the request first, and pass its user id, so that a
  * person decides only an approval of their own. `"not_open"`: the id is unknown, of another
  * person, decided, past its end, or of a grant that is not live.
+ *
+ * With `agents.approval.presence` `"fresh"` or `"passkey"`, an allow needs `proof`: the session
+ * that your session check gave for this request, or the passkey of `client.oauth.approvalPasskey`.
+ * Core does not read the session row again, so never build `session` from data of the request.
+ * Pass `ip`, the IP of the request: without it, the limiter of a passkey proof does not count.
+ * `"not_present"`: the allow did not count, and the approval stays open. Ask the person to
+ * confirm that it is them, then try again. A deny needs no proof.
  */
 export async function decideAgentAction(
   auth: Auth,
   userId: string,
   approvalId: string,
   decision: "allow" | "deny",
-): Promise<"approved" | "denied" | "not_open"> {
-  const r = await auth.api.oauth?.decideApproval?.({ userId, approvalId, decision });
+  presence: { proof?: ApprovalProof; ip?: string | null } = {},
+): Promise<"approved" | "denied" | "not_open" | "not_present"> {
+  const r = await auth.api.oauth?.decideApproval?.({ userId, approvalId, decision, ...presence });
   if (!r) throw new Error("agents.approval is off");
   if (r.ok) return r.value.state;
   if (r.code === "not_found") return "not_open";
+  if (NOT_PRESENT.has(r.code)) return "not_present";
   throw new Error(`no decision: ${r.code}`);
 }

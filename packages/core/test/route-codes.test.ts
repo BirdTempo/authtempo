@@ -406,6 +406,8 @@ function world(extra: Partial<AuthConfig> = {}) {
       registration: { cimd: false, dynamic: true },
       device: {},
     },
+    // Plan 14d Task 2: the passkey options of the approve step mount only with this mode.
+    agents: { approval: { presence: "passkey" } },
     // A secret with every scope, and the user tools of plan 12f. The hash admits no secret.
     operator: {
       secrets: [
@@ -1785,6 +1787,17 @@ async function addPasskey(w: World, user: UserRow) {
   return { id: added.id, soft };
 }
 
+/**
+ * The proof of rule B (the extension of plan 14d, Task 11): the assertion of `soft` over the
+ * options of `POST /reauth/passkey/options`. The world sets `presence: "passkey"`, so a session
+ * adds or deletes a passkey of an account that has one only with it.
+ */
+async function passkeyProof(w: World, cookie: Record<string, string>, soft: SoftAuthenticator) {
+  const res = await w.handle(requestOf("POST /reauth/passkey/options", cookie, {}));
+  const { challenge } = (await res.json()) as { challenge: string };
+  return soft.authenticate(challenge);
+}
+
 describe("the codes of the provider callbacks (plan 11g)", () => {
   for (const provider of ["google", "apple"] as const) {
     it(`${CALLBACK_OF[provider]} answers each code of completeSocial through the router`, async () => {
@@ -1938,9 +1951,23 @@ describe("the hook codes of a linked identity and a passkey sign-in (plan 11g)",
         response: await soft.authenticate(options.challenge),
       }),
     ).toEqual({ status: 200, code: null });
-    expect(await call(w, "POST /passkeys/delete", cookie, { id })).toEqual({
+    // Rule B: the world sets presence "passkey", so the delete carries the proof.
+    const passkey = await passkeyProof(w, cookie, soft);
+    expect(await call(w, "POST /passkeys/delete", cookie, { id, passkey })).toEqual({
       status: 409,
       code: "second_factor_last_method",
+    });
+    // A delete that the engine refuses after a good proof leaves the proof spent (review M3).
+    const reauth = (
+      await w.auth.storage.findMany("verification", [
+        { field: "identifier", op: "eq", value: me.user.id },
+        { field: "purpose", op: "eq", value: "passkey-challenge" },
+      ])
+    ).filter((v) => (v.data as { kind?: unknown }).kind === "reauth");
+    expect(reauth.map((v) => v.consumedAt)).toEqual([w.auth.clock.now()]);
+    expect(await call(w, "POST /passkeys/delete", cookie, { id, passkey })).toEqual({
+      status: 403,
+      code: "passkey_proof_failed",
     });
   });
 
@@ -1968,8 +1995,11 @@ describe("the hook codes of a linked identity and a passkey sign-in (plan 11g)",
     ).toEqual({ status: 200, code: null });
     const descriptors = (answer: Record<string, unknown>, key: string) =>
       answer[key] as { id: string; transports?: string[] }[];
+    // Rule B: the account now has a passkey, so the options carry the proof.
     const again = descriptors(
-      await optionsOf("POST /passkey/register/options"),
+      await optionsOf("POST /passkey/register/options", {
+        passkey: await passkeyProof(w, cookie, soft),
+      }),
       "excludeCredentials",
     );
     expect(again).toEqual([{ id: registration.id, type: "public-key" }]);

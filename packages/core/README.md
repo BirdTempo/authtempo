@@ -39,12 +39,12 @@ The estimate of a secret is its length times log2 of its distinct characters. `c
 | GET | `/multi-session` | session cookie only, no Bearer scheme | `{ sessions }`: the active session and each live session of the bag, each with `sessionId`, `active`, and `user`. No token. A bag session never slides. 401 to a Bearer request (plan 12i) |
 | POST | `/multi-session/switch` | session cookie, `{ sessionId }` | `{ user, session }` of the new active session; the old one moves into the bag. 404 `not_found` for an id outside the browser (plan 12i) |
 | POST | `/multi-session/sign-out` | session cookie, `{ sessionId }` | `{ ok: true }`; only that session ends. 404 `not_found` for an id outside the browser (plan 12i) |
-| POST | `/passkey/register/options` | session (fresh) | the creation options JSON for `navigator.credentials.create`; 401; 403 `email_unverified`, `session_not_fresh` |
-| POST | `/passkey/register/verify` | session, `{ response, name? }` | `{ passkey }`; 400 `invalid_body`, `invalid_token`, `token_expired`, `passkey_failed`, `passkey_algorithm` (a key outside `passkey.algorithms`); 401; 403 `email_unverified`. A credential id that is already registered answers `passkey_failed`. A `name` that is blank after the trim, or that breaks the passkey name rule, is stored as no name (see "Passkeys") |
+| POST | `/passkey/register/options` | session (fresh), `{ hints?, passkey? }` | the creation options JSON for `navigator.credentials.create`; 400 `invalid_body`; 401; 403 `email_unverified`, `session_not_fresh`, `passkey_proof_required`, `passkey_proof_failed`. `passkey` is the passkey proof: see "The two passkey rules" |
+| POST | `/passkey/register/verify` | session, `{ response, name? }` | `{ passkey }`; 400 `invalid_body`, `invalid_token`, `token_expired`, `passkey_failed`, `passkey_algorithm` (a key outside `passkey.algorithms`); 401; 403 `email_unverified`, `passkey_proof_required` (a registration that started with no proof, see "The two passkey rules"). A credential id that is already registered answers `passkey_failed`. A `name` that is blank after the trim, or that breaks the passkey name rule, is stored as no name (see "Passkeys") |
 | POST | `/passkey/authenticate/options` | `{ hints?, extensions? }` | the request options JSON for `navigator.credentials.get`; 400 `invalid_body` (a PRF salt that is not 32 bytes, or an extension that `passkey.extensions` does not turn on); 429 `rate_limited` |
 | POST | `/passkey/authenticate/verify` | `{ response }` | `{ user, session }` with the session cookie; 400 `invalid_body`, `invalid_token`, `token_expired`, `passkey_failed` (an unknown credential or a bad signature), `passkey_algorithm` (a stored key outside `passkey.algorithms`); 429 `rate_limited` |
 | GET | `/passkeys` | session | `{ passkeys: [{ id, credentialId, name, deviceType, backedUp, discoverable, prf, largeBlob, createdAt }], rpId, userHandle, userName, userDisplayName }`; 401 |
-| POST | `/passkeys/delete` | session (fresh), `{ id }` | `{ ok: true }`; 400 `invalid_body`; 401; 403 `session_not_fresh`; 404 `not_found`; 409 `last_credential` (the last way in, see "The last-credential guard"), `second_factor_last_method`, `conflict` |
+| POST | `/passkeys/delete` | session (fresh), `{ id, passkey? }` | `{ ok: true }`; 400 `invalid_body`; 401; 403 `session_not_fresh`, `passkey_proof_required`, `passkey_proof_failed` (see "The two passkey rules"); 404 `not_found`; 409 `last_credential` (the last way in, see "The last-credential guard"), `second_factor_last_method`, `conflict` |
 | POST | `/passkeys/rename` | session, `{ id, name }` | `{ passkey }` in the shape of `GET /passkeys` (plan 12a). No fresh rule: a name is no way in. 400 `invalid_body` (a `name` that breaks the passkey name rule, or any other field); 401; 404 `not_found` (an unknown id, or an id of another user); 429 `rate_limited` |
 | POST | `/password/sign-up` | `{ email, password, name? }` | `{ sent: true, signUpProof }` with no session cookie for every address (`password.uniformSignUp`, the default); with `uniformSignUp: false`, `{ token, user, session, signUpProof }` with the cookie, or `{ user, verifyRequired: true, signUpProof }` with no session cookie under `requireVerified` or `signUp: "invited"`. Every answer sets the proof cookie `__Host-tempo_signup` (see "The confirm of a sign-up"); 400 `invalid_body`, `password_policy`, `password_breached`, `captcha_required`; 403 `sign_up_closed`, `captcha_failed`; 409 `email_taken`, `email_taken_unverified` (only with `uniformSignUp: false`); 429 `rate_limited`; 503 `breach_check_unavailable`, `captcha_unavailable`. The captcha codes come only with `captcha` (see "Captcha"). The user is unverified until the mail link is confirmed |
 | POST | `/password/sign-in` | `{ email, password, signUpProof? }` | `{ token, user, session }` with the cookie; 400 `invalid_body`; 401 `invalid_credentials`; 429 `rate_limited`; 404 without a `password` config |
@@ -609,6 +609,66 @@ A key whose algorithm the seam cannot read is refused the same way. The
 re-authentication answers `passkey_failed`, and the second factor answers its
 own failure. The event fires on each path.
 
+**The two passkey rules.** These rules apply only while
+`agents.approval.presence` is `"passkey"`. Without them, a holder of the
+session cookie alone could add a passkey of its own, and that passkey would
+confirm each allow of an agent action.
+
+- The age rule: a passkey confirms an allow only when it is at least
+  `agents.approval.passkeyAgeMinutes` old, an integer from 0 to 10080, 1440
+  by default. 0 turns the rule off. The age counts from the time that core
+  stored the passkey, so an imported passkey counts from the import. Core
+  checks the age at the proof, and a younger passkey answers
+  `approval_presence_failed`. With no passkey that is old enough, the
+  approval options answer 409 `approval_presence_unavailable`. The approve
+  page then shows the time at which the first passkey can confirm an allow.
+- The passkey proof: while the account has a passkey that
+  `passkey.algorithms` admits, of any age, two routes need a proof. They are
+  `POST /passkey/register/options` and `POST /passkeys/delete`. The proof is
+  one assertion over the options of `POST /reauth/passkey/options`, in the
+  body field `passkey`. Core reads its user-present and user-verified flags. No proof answers 403
+  `passkey_proof_required`, and a failed proof, or a proof past the limit of
+  `passkey-verify:ip`, answers 403 `passkey_proof_failed`. The checks run in
+  this order: the session, the fresh rule, the body, the proof, and then the
+  change. The proof does not make the session fresh.
+- `POST /passkey/register/verify` answers 403 `passkey_proof_required` when
+  the registration started with no proof and the account has such a passkey
+  now. A user with no such passkey adds the first one with the fresh rule
+  alone.
+
+`api.passkeyRegistrationOptions`, `api.verifyPasskeyRegistration`, and
+`api.deletePasskey` apply no fresh rule and no passkey proof.
+They are the support path for a person who lost each authenticator, or
+whose account holds a passkey that they did not add. Do the steps in this
+order:
+
+1. Check the person by your own means. The calls apply no proof.
+2. Let the person sign in by a way in that is left.
+3. Read the passkey ids with `api.listPasskeys({ user })`.
+4. Register a new passkey with `api.passkeyRegistrationOptions({ session })`
+   and `api.verifyPasskeyRegistration({ session, response })`. The route
+   `POST /passkey/register/verify` refuses this registration with
+   `passkey_proof_required`.
+5. Delete each lost passkey with `api.deletePasskey({ user, id })`. The new
+   passkey keeps a way in, so the delete succeeds.
+6. The age rule holds the new passkey from an allow for
+   `passkeyAgeMinutes`.
+
+A delete before step 4 can fail. It answers `last_credential` when the
+passkey is the last way in. It answers 409 `second_factor_last_method` when
+the passkey method of the second factor is on and no other passkey is left.
+Then register first, or call `api.totp.disable({ userId })`. That call turns
+each method of the second factor off, so the person sets it up again.
+
+Warning: do not call these functions for a browser request with only a
+session check. Such an endpoint goes around the passkey proof. No in-process
+call applies the proof, so an app that changes passkeys from its own server
+code sends the person through the routes, or applies a check that is as
+strong. The notice `passkey_added` goes through the
+mail port `mail` while `account.notices` is on and the user has an address,
+so keep the notices on. [The two passkey rules](https://authtempo.com/docs/guides/agent-grants/#the-two-passkey-rules)
+gives each rule and its limits.
+
 ## Passwords
 
 Set `password: {}` to turn on password sign-in. The fields are all
@@ -1080,6 +1140,7 @@ export default {
 - Release note (plan 12e): a switch over `Caller.kind` gains one case, `oauth-client`. An exhaustive switch fails to compile until it handles it. Code that reads `c.user` of any caller must first refuse that kind.
 - PKCE (plan 12e, owner decision 3): a public client sends S256 on every code. A confidential client may omit PKCE only when it asks `openid` with a non-empty `nonce` (RFC 9700 section 2.1.1). A code with a challenge needs its verifier, and a code with no challenge refuses a verifier.
 - The device grant (plan 12e, RFC 8628): `oauth.device: {}` turns it on. A client with the grant `urn:ietf:params:oauth:grant-type:device_code` asks at `POST /oauth/device_authorization` with the client auth of the token route. The answer holds an `od_` device code and a user code `XXXX-XXXX` of the letters `BCDFGHJKLMNPQRSTVWXZ`, 10 minutes long by default. The person opens `GET /oauth/device`, signed in, and types the code. `verification_uri_complete` fills the field, and the person still submits it. The page shows the client, the scopes, and the line "Approve only a device that is in front of you." The device polls `/oauth/token` with `device_code`. A poll before the decision answers `authorization_pending`. A poll within `interval` seconds answers `slow_down`, and the interval grows by 5. A deny answers `access_denied`, and an expired code `expired_token`. An approved code gives the tokens of the code exchange once, then `invalid_grant`. Only the client that asked may poll. A DPoP proof at the device request binds the code to its key. The table holds a SHA-256 of the device code and an HMAC of the user code under the app secret, never a code. A pairwise client cannot take the grant: it has no redirect that ties a sector to the client. A reset, a password change, and a grant revoke delete the device codes that the user decided, so an approved code gives no token after them.
+- The approve page of an agent action (`GET /oauth/approve`) has a proof of presence option, `agents.approval.presence`. The default `"none"` asks for no proof. `"fresh"` asks for a session that a sign-in or a re-authentication proved within `agents.approval.presenceMinutes`. `"passkey"` asks for one passkey assertion bound to the approval. It needs `passkey`, with the origin of each `baseURL` entry in `passkey.origins`, else `createAuth` throws. A deny needs no proof. `auth.api.oauth.decideApproval` enforces the same rule, with its `proof` and `ip` fields. The page has no script in each state but one. In mode `"passkey"`, a person with a passkey that can confirm an allow gets one script under a nonce, with `script-src 'nonce-…'` and `connect-src 'self'`. The script holds no value that a client or an agent chose. [The proof of presence](https://authtempo.com/docs/guides/agent-grants/#the-proof-of-presence) gives each rule and the limits of each mode.
 - Not in this version: CORS on the revoke and register endpoints for an origin that is not trusted, and a token exchange.
 - A browser client on another origin gets 403 `origin_not_trusted` from the Fetch Metadata rule (plan 12b) on its form post to `POST /oauth/revoke`, and on a `POST /oauth/userinfo` with no body. This holds also for a trusted origin. At `POST /oauth/token` a cross-site form post with no Origin gets the same 403. A post with an Origin skips the rule there (plan 11d, below).
 - A browser client on another origin (plan 11d): `POST /oauth/token` accepts a web origin of the public client that its form names. A confidential client gets 403 `origin_not_trusted` and no preflight answer: a secret in a browser is not a secret (plan 12e). A web origin is the origin of an `https` redirect URI, or of an `http` redirect URI on `127.0.0.1` or `localhost`. The answer carries `access-control-allow-origin: <origin>` and `Vary: Origin`. It carries no `access-control-allow-credentials`. Every other foreign origin gets 403 `origin_not_trusted`, and nothing is spent. A trusted origin gets the credentialed CORS of the router. The token endpoint reads no cookie, so a post with an Origin skips the Fetch Metadata rule there. A post with no Origin keeps the rule. Core answers a preflight from a web origin only for `?client_id=cl_…` of a registered client. That preflight allows the headers `content-type` and `x-captcha-response`. A client metadata document URL gets no preflight answer. A browser client of that kind sends a CORS-safelisted request: a form body and `accept`. The check counts on `oauth-token-origin:ip:<ip>`, 60 per 15 minutes. The revoke and register endpoints keep the 403. Two risks stay open. A person who registers a client with an origin of their own gets CORS for that client only. A script on a client's own origin can read that client's tokens.
@@ -1299,7 +1360,7 @@ The routes of a settings page (plan 12a, spec 8.15). Each needs a session: a `tk
 
 The fresh rule also holds on routes of other sections. The passkey and token routes are `POST /passkey/register/options`, `POST /passkeys/delete`, and `POST /tokens`. The factor routes are `POST /totp/enable`, `POST /totp/disable`, `POST /totp/backup-codes`, `POST /second-factor/passkey/enable`, `POST /second-factor/email/enable`, and `POST /second-factor/disable`. `POST /password/change` needs a fresh session for a first password, and while the second factor is on. With a password and no second factor, the current password is the proof. A sign-in is fresh for `session.freshMinutes`, so a "register a passkey now" step after a sign-in works. The rule answers before any limit counts a try, so a stale session fills no limit key. `POST /totp/setup` has no fresh rule: it turns nothing on, and the enable after it applies the rule.
 
-Some in-process calls apply no fresh rule. `api.tokens.create` and `api.passkeyRegistrationOptions` take a session, and read only its `proved` flag. `api.deletePasskey`, `api.totp.disableWithCode`, and `api.totp.regenerateBackupCodesWithCode` take a user. The app's server code calls `api.session.requireFresh(resolved)` first. `api.totp.enable` and `api.password.change` take a session and apply the rule themselves.
+Some in-process calls apply no fresh rule. `api.tokens.create` and `api.passkeyRegistrationOptions` take a session, and read only its `proved` flag. `api.deletePasskey`, `api.totp.disableWithCode`, and `api.totp.regenerateBackupCodesWithCode` take a user. The app's server code calls `api.session.requireFresh(resolved)` first. `api.passkeyRegistrationOptions`, `api.verifyPasskeyRegistration`, and `api.deletePasskey` also apply no passkey proof (see "The two passkey rules"). `api.totp.enable` and `api.password.change` take a session and apply the rule themselves.
 
 | Method | Path | Body or query | Answer |
 | --- | --- | --- | --- |

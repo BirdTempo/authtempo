@@ -228,7 +228,7 @@ The page:
 - Each value that a client, an agent, or a resource server chose stands in its own frame and `<bdi>` element. A label outside the frame says who chose it.
 - The end is `ttlMinutes` after the ask, or the end of the grant when that comes first.
 - It never shows the arguments of the call. Core stores only their hash, and the page says so.
-- It has no script, and uses the policy and headers of each page of core. No hook of the app replaces it in this release.
+- It has no script, and uses the policy and headers of each page of core. One state is the exception. With `agents.approval.presence: "passkey"`, a person with a passkey that can confirm an allow gets one script under a nonce ([The proof of presence](/docs/guides/agent-grants/#the-proof-of-presence)). No hook of the app replaces the page in this release.
 - The POST needs an `Origin` equal to `baseURL`, else 403 [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted).
 - An impersonation session cannot open or post the page. An anonymous user cannot post it.
 - An id that the person cannot decide answers 404 with one page. That is an unknown id, or an approval of another person, decided, ended, or of a grant that is not live.

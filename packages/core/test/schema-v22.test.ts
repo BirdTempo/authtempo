@@ -321,9 +321,14 @@ describe("schema version 22 (plan 14c)", () => {
       summary: string | null;
       expiresAt: Date;
     }>();
+    // Plan 14d Task 0 adds presence and presenceMinutes (contract a3d section 2). Task 9 of
+    // the extension adds passkeyAgeMinutes (contract a3d 11.1).
     expectTypeOf<ResolvedAgents["approval"]>().toEqualTypeOf<{
       ttlMinutes: number;
       notify: ApprovalNotifyPort | null;
+      presence: "none" | "fresh" | "passkey";
+      presenceMinutes: number;
+      passkeyAgeMinutes: number;
     } | null>();
     expectTypeOf<ApprovalPageInput>().toEqualTypeOf<
       | {
@@ -340,15 +345,35 @@ describe("schema version 22 (plan 14c)", () => {
           summary: string | null;
           expiresAt: Date;
           fields: Record<string, string>;
+          // Plan 14d Task 0 (ruling P13): the proof of presence and the nonce of the script.
+          presence: {
+            mode: "none" | "fresh" | "passkey";
+            ready: boolean;
+            hasPasskey: boolean;
+            until: Date | null;
+            // Task 9 of the extension (contract a3d 11.1): the time of rule A.
+            passkeyReadyAt: Date | null;
+          };
+          nonce: string | null;
         }
       // Final review, item 21: the done step gives the end of the approval from its row.
       | { step: "done"; appName: string; decision: "allow" | "deny"; expiresAt: Date }
       | { step: "gone"; appName: string }
+      // Plan 14d Task 0 (ruling P13): an allow that did not count.
+      | { step: "prove"; appName: string; mode: "fresh" | "passkey"; retry: string }
     >();
   });
 
   it("default on (A19): oauth on and no agents resolves approval with ttlMinutes 10 and no port", () => {
-    expect(configOf({}).agents?.approval).toEqual({ ttlMinutes: 10, notify: null });
+    // Plan 14d Task 0 adds the presence keys at their defaults (ruling P1). Task 9 of the
+    // extension adds passkeyAgeMinutes at its default.
+    expect(configOf({}).agents?.approval).toEqual({
+      ttlMinutes: 10,
+      notify: null,
+      presence: "none",
+      presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
+    });
   });
 
   it("off: approval false resolves null", () => {
@@ -356,7 +381,13 @@ describe("schema version 22 (plan 14c)", () => {
   });
 
   it.each([1, 60])("ttl: ttlMinutes %i is accepted", (ttlMinutes) => {
-    expect(agentsOf({ approval: { ttlMinutes } })?.approval).toEqual({ ttlMinutes, notify: null });
+    expect(agentsOf({ approval: { ttlMinutes } })?.approval).toEqual({
+      ttlMinutes,
+      notify: null,
+      presence: "none",
+      presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
+    });
   });
 
   it.each([0, 61, 1.5, "10"])("ttl: ttlMinutes %j throws a ConfigError", (ttlMinutes) => {
@@ -386,7 +417,9 @@ describe("schema version 22 (plan 14c)", () => {
   it.each([
     [
       { approval: { ttl: 1 } },
-      "agents.approval.ttl is not an option; core has ttlMinutes and notify",
+      // Plan 14d Task 0 adds presence and presenceMinutes; Task 9 of the extension adds
+      // passkeyAgeMinutes.
+      "agents.approval.ttl is not an option; core has ttlMinutes, notify, presence, presenceMinutes, and passkeyAgeMinutes",
     ],
     [
       { x: 1 },
@@ -402,7 +435,11 @@ describe("schema version 22 (plan 14c)", () => {
   it("events: agents.approval, agents.approval_notify_failed, agents.use with wait, and the sweep stop", () => {
     expect(EVENTS["agents.approval"]).toEqual({
       level: "info",
-      fields: { change: { kind: "enum", values: ["asked", "approved", "denied", "used"] } },
+      fields: {
+        change: { kind: "enum", values: ["asked", "approved", "denied", "used"] },
+        // Plan 14d Task 0: the mode of the proof of presence, on an allow and a deny.
+        presence: { kind: "enum", values: ["none", "fresh", "passkey"], optional: true },
+      },
     });
     expect(EVENTS["agents.approval_notify_failed"]).toMatchObject({
       level: "error",

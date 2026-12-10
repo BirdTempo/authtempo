@@ -674,6 +674,35 @@ export type ApprovalState = (typeof APPROVAL_STATES)[number];
 export const AGENT_APPROVAL_PREFIX = "aa_";
 /** The bounds and the default of `agents.approval.ttlMinutes` (ruling A9). */
 export const AGENT_APPROVAL_TTL_MINUTES = { min: 1, max: 60, default: 10 } as const;
+/**
+ * The proofs of presence that an allow of an approval can need (`agents.approval.presence`, plan
+ * 14d contract section 2). `"none"`: no proof, the behaviour of 0.7.0 and the default (ruling P1).
+ * `"fresh"`: a session of the user with a recent `freshAt`. `"passkey"`: one passkey assertion
+ * that is bound to the approval.
+ */
+export const APPROVAL_PRESENCE = ["none", "fresh", "passkey"] as const;
+/**
+ * The bounds and the default of `agents.approval.presenceMinutes` (ruling P4): with `"fresh"`, the
+ * age limit of `session.freshAt` at an allow. `session.freshMinutes` has the default 1440, so the
+ * global rule proves nothing about presence.
+ */
+export const AGENT_APPROVAL_PRESENCE_MINUTES = { min: 1, max: 60, default: 5 } as const;
+/**
+ * With `"fresh"`, the most seconds that `session.freshAt` can stand after now at an allow
+ * (ruling P17). Two servers of one app can have clocks that differ by a few seconds, so a
+ * session opened on one server can show a `freshAt` in the future on another. A `freshAt`
+ * further in the future is a clock fault or a bad row, and with no bound it would open the
+ * window for longer than `presenceMinutes`.
+ */
+export const AGENT_APPROVAL_FRESH_SKEW_SECONDS = 60;
+/**
+ * The bounds and the default of `agents.approval.passkeyAgeMinutes` (rule A, contract a3d 11.1):
+ * with `"passkey"`, a passkey confirms an allow only when it is at least this old. Why: an agent
+ * with only the cookie of the person can register its own passkey, so a new passkey proves no
+ * presence until the person had time to see the notice `passkey_added`. 0 turns the rule off.
+ * The most is one week.
+ */
+export const AGENT_APPROVAL_PASSKEY_AGE_MINUTES = { min: 0, max: 10080, default: 1440 } as const;
 /** The `interval` of a `wait` answer: the seconds that the agent waits before it asks again. */
 export const AGENT_APPROVAL_INTERVAL_SECONDS = 5;
 /**

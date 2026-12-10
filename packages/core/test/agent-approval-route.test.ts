@@ -213,6 +213,15 @@ describe("GET /oauth/approve (plan 14c Task 6)", () => {
           summary: "<b>x</b>",
           expiresAt: r.expiresAt,
           fields: { id: r.id },
+          // Plan 14d Task 0: the default mode "none" gives the page of 0.7.0.
+          presence: {
+            mode: "none",
+            ready: true,
+            hasPasskey: false,
+            until: null,
+            passkeyReadyAt: null,
+          },
+          nonce: null,
         },
         200,
       ),
@@ -264,6 +273,15 @@ describe("GET /oauth/approve (plan 14c Task 6)", () => {
         summary: "<b>x</b>",
         expiresAt: r.expiresAt,
         fields: { id: r.id },
+        // Plan 14d Task 0: the default mode "none" gives the page of 0.7.0.
+        presence: {
+          mode: "none",
+          ready: true,
+          hasPasskey: false,
+          until: null,
+          passkeyReadyAt: null,
+        },
+        nonce: null,
       }),
     );
     expect(res.text).toContain("This client gave no name.");
@@ -860,5 +878,8 @@ describe("the route lists (plan 14c Task 6, ruling P-R12)", () => {
     expect(IMPERSONATION_REFUSED.has("POST /oauth/approve")).toBe(true);
     expect(ANONYMOUS_REFUSED.has("POST /oauth/approve")).toBe(true);
     expect(ANONYMOUS_REFUSED.has("GET /oauth/approve" as never)).toBe(false);
+    // Plan 14d Task 2: the passkey options of the approve step, a session POST.
+    expect(IMPERSONATION_REFUSED.has("POST /oauth/approve/passkey/options")).toBe(true);
+    expect(ANONYMOUS_REFUSED.has("POST /oauth/approve/passkey/options")).toBe(true);
   });
 });

@@ -57,6 +57,7 @@ import { ENTROPY_WARN_BITS } from "../primitives/keyring.js";
 import { appErrorName, FIELD_KINDS, type FieldKind, REJECT } from "../redact.js";
 import {
   AGENT_END_REASONS,
+  APPROVAL_PRESENCE,
   AUDIT_ACTOR_KINDS,
   CANARY_READERS,
   CANARY_SHAPES,
@@ -934,10 +935,14 @@ export const EVENTS = {
     },
   },
   // Plan 14c: one change of the state of an approval (contract section 3.1). No tool name, no
-  // summary, no hash, and no id.
+  // summary, no hash, and no id. Plan 14d adds `presence`, the mode of
+  // `agents.approval.presence`, on the changes `approved` and `denied` (contract section 3).
   "agents.approval": {
     level: "info",
-    fields: { change: enumOf(["asked", "approved", "denied", "used"]) },
+    fields: {
+      change: enumOf(["asked", "approved", "denied", "used"]),
+      presence: { ...enumOf(APPROVAL_PRESENCE), optional: true },
+    },
   },
   // Plan 14b: a canary trip (spec 6.6). `shape` is the form of a canary credential; a trip of a
   // decoy tool (`via: "tool"`) has no shape, so the field is absent (ruling C22). No value, no

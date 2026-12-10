@@ -122,9 +122,12 @@ import { isResourceUrl } from "./primitives/resource.js";
 import { hasControlChar } from "./primitives/text.js";
 import { secretParts } from "./redact.js";
 import {
+  AGENT_APPROVAL_PASSKEY_AGE_MINUTES,
   AGENT_APPROVAL_PREFIX,
+  AGENT_APPROVAL_PRESENCE_MINUTES,
   AGENT_APPROVAL_TTL_MINUTES,
   AGENT_DEPTH_MAX,
+  APPROVAL_PRESENCE,
   CANARY_TRIP_ACTIONS,
   type CanaryTripAction,
   RECEIPT_RECORDS,
@@ -1361,6 +1364,13 @@ export interface ApprovalNotice {
 }
 
 /**
+ * The proof of presence that an allow of an approval needs (plan 14d, contract section 2):
+ * `"none" | "fresh" | "passkey"`. The type comes from `APPROVAL_PRESENCE`, so the list of the
+ * start check and the type are one fact.
+ */
+export type ApprovalPresence = (typeof APPROVAL_PRESENCE)[number];
+
+/**
  * The agent grants (plan 14a). Plan 14b adds `canary`, `taint`, and
  * `receipts`. Plan 14c adds `approval`.
  */
@@ -1402,8 +1412,27 @@ export interface AgentsConfig {
    * with `approval: "always"` is then a wrong input, and a write on a
    * tainted grant denies `grant_tainted` (ruling A5). Default on (ruling
    * A19): a write on a tainted grant then waits for an approval.
+   *
+   * Plan 14d: `presence` is the proof of presence that an allow needs.
+   * `"none"` (default): no proof. `"fresh"`: the session of the user has a
+   * `freshAt` less than `presenceMinutes` ago (1 to 60, default 5; only with
+   * `"fresh"`). `"passkey"`: one passkey assertion for this approval; it
+   * needs `passkey`. A deny needs no proof.
+   *
+   * `passkeyAgeMinutes` (only with `"passkey"`): a passkey confirms an allow
+   * only when it is at least this old (0 to 10080, default 1440; 0 turns the
+   * rule off). Also with `"passkey"`, a session that adds or deletes a passkey
+   * of an account that has one needs the proof of a passkey of the account.
    */
-  approval?: false | { ttlMinutes?: number; notify?: ApprovalNotifyPort };
+  approval?:
+    | false
+    | {
+        ttlMinutes?: number;
+        notify?: ApprovalNotifyPort;
+        presence?: ApprovalPresence;
+        presenceMinutes?: number;
+        passkeyAgeMinutes?: number;
+      };
   /**
    * The receipts of the use check (plan 14b, spec 6.9). `record`:
    * `"writes"` (default) records each use with `effect: "write"`, and
@@ -1423,8 +1452,18 @@ export interface ResolvedAgents {
   /** Null: `canary` is `false` (plan 14b). */
   canary: { onTrip: CanaryTripAction } | null;
   taint: boolean;
-  /** Null: `approval` is `false` (plan 14c). `notify` null: no port. */
-  approval: { ttlMinutes: number; notify: ApprovalNotifyPort | null } | null;
+  /**
+   * Null: `approval` is `false` (plan 14c). `notify` null: no port. `presence` and
+   * `presenceMinutes`: plan 14d; `presenceMinutes` holds its default outside `"fresh"`.
+   * `passkeyAgeMinutes`: the extension of plan 14d; it holds its default outside `"passkey"`.
+   */
+  approval: {
+    ttlMinutes: number;
+    notify: ApprovalNotifyPort | null;
+    presence: ApprovalPresence;
+    presenceMinutes: number;
+    passkeyAgeMinutes: number;
+  } | null;
   /** Null: `receipts` is `false` (plan 14b). */
   receipts: { record: ReceiptRecord; retainDays: number } | null;
 }
@@ -2416,6 +2455,26 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
   }
   const agents = resolveAgents(input.agents, oauthOn);
   if (agents?.approval) checkApprovalUrl(baseURLs, basePath);
+  // Plan 14d contract section 2: the passkey proof needs the passkey feature of core. Without it
+  // no user can hold a passkey, and no allow could count. `resolveApproval` has no passkey input.
+  if (agents?.approval?.presence === "passkey" && passkey === null)
+    throw new ConfigError('agents.approval.presence "passkey" needs passkey');
+  // Ruling P21: the approval URL of each wait answer points to the page of core on a `baseURL`
+  // entry, and the passkey prompt of that page runs on that origin. The assertion is checked
+  // against `passkey.origins` (engine/passkeys.ts, `expectedOrigin: rp.origins`). Without the
+  // origin the options route answers 200, the prompt runs, and each allow fails with
+  // `approval_presence_failed`. A trusted app origin can stay out: only the page of core needs it.
+  if (agents?.approval?.presence === "passkey" && passkey !== null) {
+    // `passkey.origins` holds exact origins (the check above), so the origin of each entry
+    // compares as a string, as `pickBase` compares the origin of a request.
+    const lacking = baseURLs
+      .map((b) => new URL(b).origin)
+      .find((o) => !passkey.origins.includes(o));
+    if (lacking !== undefined)
+      throw new ConfigError(
+        `agents.approval.presence "passkey" needs the origin of baseURL in passkey.origins: ${lacking}`,
+      );
+  }
   return {
     basePath,
     baseURL,
@@ -4093,10 +4152,19 @@ function checkApprovalUrl(baseURLs: readonly string[], basePath: string): void {
   }
 }
 
-/** The keys of `agents.approval` (plan 14c). */
+/**
+ * The keys of `agents.approval` (plan 14c). Plan 14d adds `presence` and `presenceMinutes`; its
+ * extension adds `passkeyAgeMinutes`, last, so the error text names it last.
+ */
 const APPROVAL_KEYS: Readonly<
   Record<keyof Exclude<AgentsConfig["approval"], false | undefined>, true>
-> = { ttlMinutes: true, notify: true };
+> = {
+  ttlMinutes: true,
+  notify: true,
+  presence: true,
+  presenceMinutes: true,
+  passkeyAgeMinutes: true,
+};
 /** The keys of `agents.canary` (plan 14b). */
 const CANARY_KEYS: Readonly<
   Record<keyof Exclude<AgentsConfig["canary"], false | undefined>, true>
@@ -4155,9 +4223,17 @@ function resolveReceipts(input: unknown): ResolvedAgents["receipts"] {
 }
 
 /**
- * `agents.approval` (plan 14c). Absent: `{ ttlMinutes: 10, notify: null }` (ruling A19).
- * `false`: null. A `notify` is any object with a function `send`, also an instance of a class.
- * Only an absent `notify` means no port: a `null` is a ConfigError (contract section 4).
+ * `agents.approval` (plan 14c). Absent: `{ ttlMinutes: 10, notify: null, presence: "none",
+ * presenceMinutes: 5 }` (ruling A19; plan 14d ruling P1). `false`: null. A `notify` is any object
+ * with a function `send`, also an instance of a class. Only an absent `notify` means no port: a
+ * `null` is a ConfigError (contract section 4).
+ *
+ * Plan 14d: a `presenceMinutes` with a `presence` other than `"fresh"` is a ConfigError, as a
+ * key that does nothing. The check of `"passkey"` against the passkey feature runs in
+ * `resolveConfig`, beside the call of `checkApprovalUrl`.
+ *
+ * The extension of plan 14d (contract a3d 11.1): a `passkeyAgeMinutes` with a `presence` other
+ * than `"passkey"` is a ConfigError for the same reason. Absent, it holds 1440 in each mode.
  */
 function resolveApproval(input: unknown): ResolvedAgents["approval"] {
   if (input === false) return null;
@@ -4178,9 +4254,31 @@ function resolveApproval(input: unknown): ResolvedAgents["approval"] {
       typeof (notify as { send?: unknown }).send !== "function")
   )
     throw new ConfigError("agents.approval.notify must be an object with a send function");
+  const presence = given.presence === undefined ? "none" : given.presence;
+  if (!(APPROVAL_PRESENCE as readonly unknown[]).includes(presence))
+    throw new ConfigError('agents.approval.presence must be "none", "fresh", or "passkey"');
+  const minutesPath = "agents.approval.presenceMinutes";
+  const bounds = AGENT_APPROVAL_PRESENCE_MINUTES;
+  if (given.presenceMinutes !== undefined && presence !== "fresh")
+    throw new ConfigError(`${minutesPath} needs agents.approval.presence "fresh"`);
+  const minutes = given.presenceMinutes === undefined ? bounds.default : given.presenceMinutes;
+  if (typeof minutes !== "number")
+    throw new ConfigError(`${minutesPath} must be an integer from ${bounds.min} to ${bounds.max}`);
+  const agePath = "agents.approval.passkeyAgeMinutes";
+  const ageBounds = AGENT_APPROVAL_PASSKEY_AGE_MINUTES;
+  if (given.passkeyAgeMinutes !== undefined && presence !== "passkey")
+    throw new ConfigError(`${agePath} needs agents.approval.presence "passkey"`);
+  const age = given.passkeyAgeMinutes === undefined ? ageBounds.default : given.passkeyAgeMinutes;
+  if (typeof age !== "number")
+    throw new ConfigError(
+      `${agePath} must be an integer from ${ageBounds.min} to ${ageBounds.max}`,
+    );
   return {
     ttlMinutes: integerIn(path, ttl, min, max),
     notify: notify === undefined ? null : (notify as ApprovalNotifyPort),
+    presence: presence as ApprovalPresence,
+    presenceMinutes: integerIn(minutesPath, minutes, bounds.min, bounds.max),
+    passkeyAgeMinutes: integerIn(agePath, age, ageBounds.min, ageBounds.max),
   };
 }
 

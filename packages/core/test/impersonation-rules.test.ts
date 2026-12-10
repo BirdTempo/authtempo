@@ -45,6 +45,8 @@ async function featureConfig(): Promise<Partial<AuthConfig>> {
       registration: { cimd: false, dynamic: true },
       device: {},
     },
+    // Plan 14d Task 2: the passkey options of the approve step mount only with this mode.
+    agents: { approval: { presence: "passkey" } },
     openapi: true,
     // The role and team routes of plan 12k mount with their two features.
     organizations: {

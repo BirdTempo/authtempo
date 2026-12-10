@@ -67,7 +67,8 @@ describe("the call table of the client (plan 11d)", () => {
     // Plan 13b Task 7 adds the organization audit list. The export calls the same row.
     // sessions.revokeAll adds one call.
     // Plan 14b Task 11 adds oauth.receipts and oauth.clearTaint.
-    expect(CLIENT_CALLS).toHaveLength(147);
+    // Plan 14d Task 4 adds oauth.approvalPasskey.
+    expect(CLIENT_CALLS).toHaveLength(148);
   });
 
   it("calls exactly the routes of its table when every operation runs once", async () => {
@@ -177,6 +178,7 @@ describe("the call table of the client (plan 11d)", () => {
     await c.oauth.revoke({ clientId: "cl" });
     await c.oauth.receipts({ grantId: "ag_X" });
     await c.oauth.clearTaint({ grantId: "ag_X" });
+    await c.oauth.approvalPasskey({ id: "aa_X" });
     await c.totp.setup({ password: "p" });
     await c.totp.setup({ emailCode: "123456" });
     await c.totp.enable({ code: "1" });
@@ -268,7 +270,8 @@ describe("the call table of the client (plan 11d)", () => {
     // sessions.revokeAll adds one compared row.
     // Plan 14b Task 11 adds oauth.receipts and oauth.clearTaint.
     expect(COMPARED).toHaveLength(137);
-    expect(NOT_COMPARED).toHaveLength(10);
+    // Plan 14d Task 4 adds oauth.approvalPasskey: it answers the assertion, not the options.
+    expect(NOT_COMPARED).toHaveLength(11);
     for (const row of NOT_COMPARED) expect(row.reason.length, row.operation).toBeGreaterThan(0);
     // A body row is a compared row.
     // Plan 12i Task 2 adds username.set. Task 5 adds phone.verify, phone.add, and phone.verifyAdd.
@@ -277,7 +280,9 @@ describe("the call table of the client (plan 11d)", () => {
     // Plan 13a Task 11 adds six: revoke, activate, open, domains add and verify, connection.
     // Plan 14a Task 11 takes out oauth.revoke: its input is a union of two forms.
     // Plan 14b Task 11 adds oauth.clearTaint.
-    expect(BODY_AS_INPUT).toHaveLength(73);
+    // Task 9 of the extension of plan 14d takes out passkeys.delete: the client fills the
+    // field passkey of its body (the proof of a passkey change).
+    expect(BODY_AS_INPUT).toHaveLength(72);
     for (const op of BODY_AS_INPUT) expect(COMPARED, op).toContain(op);
     // A row that sends its id in the query is a compared row and no body row (plan 12l).
     // The two SSO connection writes and the mint of a setup link are these rows.
