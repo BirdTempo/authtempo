@@ -316,9 +316,11 @@ describe("a second import of a deleted user before the sweep (ruling I1A-R4)", (
     const c = await client(w);
     await consent(w.storage, userId, c.id, w.now());
     const grantId = await rootGrant(w.storage, userId, c.id, w.now());
-    // 2 pending approvals of two actions of the grant, as the ask of the use check writes them
-    // with `receipts: false` (plan 14c): no receipt. No engine of this lane writes them yet (Task
-    // 4 adds the ask), so the rows go in by hand in that form.
+    // 2 pending approvals of two actions of the grant. This world models the database BEFORE an
+    // import: it writes each source row by a storage call, and the grant has no token that could
+    // reach the use check. Each row has the fields and the id form that the ask writes with no
+    // notice port: `aa_` and the 26 characters of `newId`, a null `summary`, a null `notifyDueAt`,
+    // and no receipt.
     for (let i = 0; i < 2; i++)
       await w.storage.create("agentApproval", {
         id: `aa_${newId(new Date(w.now().getTime() + i))}`,

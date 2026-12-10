@@ -5,6 +5,7 @@ import {
   createAuth,
   createPbkdf2PasswordHash,
   type MailMessage,
+  newId,
 } from "@authtempo/core";
 import { createLegacyPasswordHash } from "@authtempo/legacy-hashes";
 import { describe, expect, it } from "vitest";
@@ -1253,9 +1254,9 @@ describe("the D1 queries of one record", () => {
   // its delete, and the receipt read; it writes no user row. The receipt delete outside it (3):
   // the user read, the page read, and one delete. The second transaction (9): the 3 plan reads,
   // the 3 reads of the agent rows, the user, the identity, and the password.
-  // Ruling A29 (2) of plan 14c (Task 10, measured 2026-12-10 12:22 (UTC+8) on the binding, head
-  // 402857a55 with the files of the fix round, Apple M5 Max, 18 cores, one-minute load 11.89; each
-  // value as derived): a new user also reads one approval of its id: 17, 18, 11, and 13. A repair
+  // Ruling A29 (2) of plan 14c (Task 10, measured 2026-12-10 12:22 (UTC+8) on the binding, on the
+  // base 855abe13b with the change of this commit, Apple M5 Max, 18 cores, one-minute load 11.89;
+  // each value as derived): a new user also reads one approval of its id: 17, 18, 11, and 13. A repair
   // stays 16. `reused` 24: the first transaction ends at the receipt read (9), the clear outside
   // it adds the approval delete (4), and the second transaction reads the approvals too (10).
   // `approvals` 23: a re-import of a deleted verified user with a grant row and 2 approvals and no
@@ -1498,10 +1499,13 @@ async function deletedWithRows(
       createdAt: at,
       updatedAt: at,
     });
-  // Pending approvals of the grant, as the ask writes them with `receipts: false` (plan 14c).
+  // Pending approvals of the grant. This world models the database BEFORE an import, so it writes
+  // each source row by a storage call, and no use check runs here. Each row has the fields and the
+  // id form that the ask writes with no notice port: `aa_` and the 26 characters of `newId`, a
+  // null `summary`, and a null `notifyDueAt`.
   for (let i = 0; i < (opts.approvals ?? 0); i++)
     await store.create("agentApproval", {
-      id: `aa_${grantId}_${i}`,
+      id: `aa_${newId(new Date(at.getTime() + i))}`,
       grantId,
       userId: made.id,
       clientId: "cl_C",
