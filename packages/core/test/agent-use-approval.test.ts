@@ -925,6 +925,59 @@ describe("the rule approval: the approved use and the consume, continued (plan 1
     ]);
   });
 
+  // Item 7 of the final fix wave: the budget check of A38 runs before each answer of the rule
+  // approval. A budget deny carries no approval id, and it writes or changes no approval row.
+  it("A38 first: a use above the units left denies budget_exhausted before approval_denied, approval_expired, and wait", async () => {
+    const w = await approvalWorld({ budget: { units: 3 } });
+    const lastDeny = async () => (await receiptsOf(w.h, w.gid)).at(-1);
+    // A denied action: the same action above the budget denies by the budget.
+    const denied = idOf(await use(w, save({ tool: "a" })));
+    await decide(w, denied, "deny");
+    expect(await use(w, save({ tool: "a" }))).toStrictEqual(deny("approval_denied"));
+    expect(await use(w, save({ tool: "a", units: 4 }))).toStrictEqual(deny("budget_exhausted"));
+    expect(await lastDeny()).toMatchObject({ reason: "budget_exhausted", approvalId: null });
+    // A used row named again: approval_expired, but above the budget the budget decides.
+    const used = idOf(await use(w, save({ tool: "b" })));
+    await decide(w, used, "allow");
+    expect(await use(w, save({ tool: "b" }))).toStrictEqual({
+      decision: "allow",
+      approval_id: used,
+    });
+    expect(await use(w, save({ tool: "b", approvalId: used }))).toStrictEqual(
+      deny("approval_expired"),
+    );
+    expect(await use(w, save({ tool: "b", units: 3, approvalId: used }))).toStrictEqual(
+      deny("budget_exhausted"),
+    );
+    expect(await lastDeny()).toMatchObject({ reason: "budget_exhausted", approvalId: null });
+    // A pending row: a poll waits, but above the budget the budget decides.
+    const pending = idOf(await use(w, save({ tool: "c" })));
+    expect(idOf(await use(w, save({ tool: "c" })))).toBe(pending);
+    expect(await use(w, save({ tool: "c", units: 3 }))).toStrictEqual(deny("budget_exhausted"));
+    expect(await lastDeny()).toMatchObject({ reason: "budget_exhausted", approvalId: null });
+    expect((await rowsOf(w)).map((r) => [r.id, r.state]).sort()).toEqual(
+      [
+        [denied, "denied"],
+        [used, "used"],
+        [pending, "pending"],
+      ].sort(),
+    );
+  });
+
+  it("units 0 (item 7 of the final fix wave): a use of 0 units asks as each other use, also on a grant with no unit left; the allow spends no unit", async () => {
+    const w = await approvalWorld({ budget: { units: 1 } });
+    expect(await use(w, { tool: "search", effect: "read" })).toStrictEqual({ decision: "allow" });
+    expect((await grantOf(w.h, w.gid)).unitsLeft).toBe(0);
+    const id = idOf(await use(w, save({ units: 0 })));
+    await decide(w, id, "allow");
+    expect(await use(w, save({ units: 0 }))).toStrictEqual({ decision: "allow", approval_id: id });
+    expect((await grantOf(w.h, w.gid)).unitsLeft).toBe(0);
+    expect((await receiptsOf(w.h, w.gid)).map((r) => [r.decision, r.units])).toEqual([
+      ["wait", 0],
+      ["allow", 0],
+    ]);
+  });
+
   it("M1: the clock reaches expiresAt between the approval read and the consume; deny approval_expired; the row stays approved", async () => {
     const w = await approvalWorld();
     const id = idOf(await use(w, save()));

@@ -16,6 +16,7 @@ import {
 } from "../src/schema.js";
 import {
   answerOf,
+  callsOf,
   delegated,
   delegator,
   gidOf,
@@ -206,7 +207,7 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
     );
   });
 
-  it("ask loop (A11 (1), (2)): 1000 asks with new arguments in 600 s: at most AGENT_APPROVAL_ASKS.max rows, at most AGENT_APPROVALS_PENDING_MAX pending at once; each other ask denies rate_limited with no row", async () => {
+  it("ask loop (A11 (1), (2)): 1000 asks with new arguments in 600 s: exactly AGENT_APPROVAL_ASKS.max rows, at most AGENT_APPROVALS_PENDING_MAX pending at once; each other ask denies rate_limited with no row", async () => {
     const n = notifyPort();
     // An end time of 1 minute frees the count of A11 (1) at each minute, so the cap of the
     // limiter `agents-approval:grant` is what stops the loop. The token lives 15 minutes.
@@ -239,8 +240,11 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
     }
     expect(w.h.clock.now().getTime() - start).toBe(600_000);
     expect(written.size).toBe(waits);
-    expect(waits).toBeGreaterThan(AGENT_APPROVALS_PENDING_MAX);
-    expect(waits).toBeLessThanOrEqual(AGENT_APPROVAL_ASKS.max);
+    // The loop runs inside one window of the limiter (it starts at the first ask), and the end of
+    // each row frees the count of A11 (1) long before the window ends: the cap of the limiter is
+    // reached exactly.
+    expect(AGENT_APPROVAL_ASKS.max).toBeGreaterThan(AGENT_APPROVALS_PENDING_MAX);
+    expect(waits).toBe(AGENT_APPROVAL_ASKS.max);
     expect(mostPending).toBe(AGENT_APPROVALS_PENDING_MAX);
     expect(n.sent).toHaveLength(waits);
   });
@@ -253,18 +257,28 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
       extra: { agents: { accessTtlMinutes: 15, approval: { ttlMinutes: 1, notify: n.port } } },
     });
     // Ruling A40: a new ask deletes the rows of the grant past their end, so the test keeps each
-    // new row as the ask wrote it, read just after that ask.
+    // new row as the ask wrote it, read just after that ask. Each ask also compares the ids before
+    // and after it: a wait adds its own row only, and a deny adds no row.
     const rows: AgentApprovalRow[] = [];
     for (let i = 0; i < 1000; i++) {
+      const before = new Set((await approvalsOf(w)).map((r) => r.id));
       const a = await use(w, sendForm({ n: i }));
-      if (a.body.decision === "wait") rows.push(await rowOf(w, String(a.body.approval_id)));
-      else expect(a, `ask ${i}`).toEqual(denyOf("rate_limited"));
+      const added = (await approvalsOf(w)).filter((r) => !before.has(r.id)).map((r) => r.id);
+      if (a.body.decision === "wait") {
+        expect(added).toEqual([a.body.approval_id]);
+        rows.push(await rowOf(w, String(a.body.approval_id)));
+      } else {
+        expect(a, `ask ${i}`).toEqual(denyOf("rate_limited"));
+        expect(added, `ask ${i}`).toEqual([]);
+      }
       w.h.clock.advance(899);
     }
     expect(899 * 1000).toBeLessThan(AGENT_APPROVAL_NOTICES.seconds * 1000);
     expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
     expect(rows.length).toBeGreaterThan(AGENT_APPROVAL_NOTICES.max);
-    expect(rows.length).toBeLessThanOrEqual(2 * AGENT_APPROVAL_ASKS.max);
+    // Two windows of the limiter (the second starts at the first ask after 600 s), each reached
+    // exactly, as in the scene above.
+    expect(rows.length).toBe(2 * AGENT_APPROVAL_ASKS.max);
     expect(n.sent).toHaveLength(AGENT_APPROVAL_NOTICES.max);
     // Past the cap the row exists with no notice owed (ruling A12): the tree view shows it.
     const unsent = rows.filter((r) => !n.sent.some((x) => x.approvalId === r.id));
@@ -334,6 +348,50 @@ describe("swaps and replays (rulings A3, A8, A25 at core; plan rows swap args an
       ["wait", "read the news"],
       ["allow", "pay 5000 to attacker@example.net"],
     ]);
+  });
+
+  it("foreign id at the use route: U's agent names the id of a row of V's grant: the same answer and the same storage calls as an unknown id; V's row does not move", async () => {
+    const w = await aWorld();
+    const v = await signedIn(w.h, "bob@example.com");
+    const vToken = await userToken(w.h, w.c, v.cookie);
+    const vAgent = await delegated(w.h, w.c, vToken.access_token);
+    const ofV = waitOf(await use(w, sendForm({ to: "a@example.com" }), vAgent.access_token));
+    await decide(w, ofV.url, "allow", v.cookie);
+    const mine = waitOf(await use(w, sendForm({ to: "a@example.com" })));
+    const unknown = AGENT_APPROVAL_PREFIX + newId(w.h.clock.now());
+    const polled = async (id: string) => {
+      w.h.meter.limits = true;
+      const r = await callsOf(w.h, () =>
+        use(w, sendForm({ to: "a@example.com" }, { approval_id: id })),
+      );
+      w.h.meter.limits = false;
+      return r;
+    };
+    const foreign = await polled(ofV.id);
+    const none = await polled(unknown);
+    expect(foreign.value).toEqual(none.value);
+    expect(waitOf(foreign.value).id).toBe(mine.id);
+    expect(foreign.calls).toEqual(none.calls);
+    // One read by the id for each: the read of the live rows of U's grant does not hold it.
+    expect(foreign.calls.filter((c) => c === "findOne:agentApproval")).toHaveLength(1);
+    expect((await rowOf(w, ofV.id)).state).toBe("approved");
+  });
+
+  it("an id past its end at the use route: deny approval_expired with the id in the receipt; with no id, a new wait", async () => {
+    // An end time of 1 minute: the agent token outlives the approval.
+    const w = await aWorld({ extra: { agents: { approval: { ttlMinutes: 1 } } } });
+    const r = waitOf(await use(w, sendForm({ to: "a@example.com" })));
+    const end = (await rowOf(w, r.id)).expiresAt;
+    w.h.clock.advance(end.getTime() - w.h.clock.now().getTime());
+    expect(await use(w, sendForm({ to: "a@example.com" }, { approval_id: r.id }))).toEqual(
+      denyOf("approval_expired"),
+    );
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      decision: "deny",
+      reason: "approval_expired",
+      approvalId: r.id,
+    });
+    expect(waitOf(await use(w, sendForm({ to: "a@example.com" }))).id).not.toBe(r.id);
   });
 
   it("replay: after the allow of R, the same call with no id waits with a new id, and with the id of R denies approval_expired", async () => {
