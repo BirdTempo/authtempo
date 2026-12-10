@@ -102,6 +102,13 @@ describe("checkLimitConstants", () => {
       "AGENT_APPROVAL_RENOTIFY_SECONDS",
       "AGENT_APPROVAL_TTL_MINUTES",
       "WAIT_RECEIPT_TRIES",
+      // Plan 14c Task 9: the owed signal of a trip, its resend, and the sweep step.
+      "AGENT_TRIP_SIGNALS_MAX",
+      "AGENT_TRIP_SIGNAL_CALLS",
+      "AGENT_TRIP_RESEND_CALLS",
+      "AGENT_TRIP_RESEND_SECONDS",
+      "AGENT_TRIP_STEP_MS",
+      "RESEND_RECEIPT_TRIES",
     ])
       expect([name, named.has(name)]).toEqual([name, true]);
   });
