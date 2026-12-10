@@ -7,6 +7,7 @@ import {
 } from "../src/engine/agent-approval.js";
 import {
   approvalPasskeyChallenge,
+  hasApprovalPasskey,
   passkeyAuthenticationOptions,
   passkeyRegistrationOptions,
   reauthPasskeyChallenge,
@@ -696,5 +697,16 @@ describe("the presence rule: the fix round of Task 1 (review M1, M2, M5, M6)", (
     );
     expect(out).toEqual({ value: DENIED, calls: ALLOW_CALLS });
     expect((await challengeRowOf(h, passkey)).consumedAt).toBeNull();
+  });
+
+  it("hasApprovalPasskey (M4): one storage read and no limiter count; true with a passkey of U, false for V", async () => {
+    const { h, u, v } = await presenceWorld("passkey");
+    await registered(h, u);
+    h.meter.limits = true;
+    const mine = await callsOf(h, () => hasApprovalPasskey(h.config, u.id));
+    const other = await callsOf(h, () => hasApprovalPasskey(h.config, v.user.id));
+    h.meter.limits = false;
+    expect(mine).toEqual({ value: true, calls: ["findMany:passkey"] });
+    expect(other).toEqual({ value: false, calls: ["findMany:passkey"] });
   });
 });

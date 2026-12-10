@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
+import { type ResolvedConfig, resolveConfig } from "../src/config.js";
 import {
   approvalPasskeyChallenge,
+  hasApprovalPasskey,
   passkeyRegistrationOptions,
   verifyPasskeyRegistration,
 } from "../src/engine/passkeys.js";
 import { newId } from "../src/primitives/ids.js";
 import { AGENT_APPROVAL_PREFIX, type UserRow } from "../src/schema.js";
-import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
-import { APP_ORIGIN, makeAuth, sessionFor } from "./helpers.js";
+import {
+  SoftAuthenticator,
+  type SoftAuthenticatorOptions,
+  TEST_SECRET,
+} from "../src/testing/soft-authenticator.js";
+import { APP_ORIGIN, BASE_URL, makeAuth, sessionFor } from "./helpers.js";
 
 /**
  * The options of the passkey proof of one approval (plan 14d Task 1, contract section 4):
@@ -20,9 +26,31 @@ const IP = "203.0.113.7";
 const CHALLENGE_TTL_MS = 5 * 60_000;
 
 type Auth = ReturnType<typeof makeAuth>;
+type Algorithm = NonNullable<SoftAuthenticatorOptions["algorithm"]>;
 
-async function registered(auth: Auth, user: UserRow): Promise<SoftAuthenticator> {
-  const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: APP_ORIGIN });
+/**
+ * A config on the store and the clock of `auth` with `passkey.algorithms` [-8, -7] (plan 16a):
+ * an app that sets the list after its users registered, as `passkey-algorithms.test.ts` does.
+ * An RS256 passkey of `auth` is then a passkey of a removed algorithm.
+ */
+function listed(auth: Auth): ResolvedConfig {
+  return resolveConfig({
+    baseURL: BASE_URL,
+    secret: TEST_SECRET,
+    trustedOrigins: [APP_ORIGIN],
+    storage: auth.storage,
+    clock: auth.clock,
+    mail: { send: async () => {} },
+    passkey: { ...RP, algorithms: [-8, -7] },
+  });
+}
+
+async function registered(
+  auth: Pick<Auth, "config">,
+  user: UserRow,
+  algorithm: Algorithm = "ES256",
+): Promise<SoftAuthenticator> {
+  const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: APP_ORIGIN, algorithm });
   const options = await passkeyRegistrationOptions(auth.config, {
     session: await sessionFor(auth.config, user),
   });
@@ -101,5 +129,43 @@ describe("approvalPasskeyChallenge (plan 14d Task 1)", () => {
       { ok: false, code: "not_found", status: 404 },
     );
     expect(await approvalRows(auth)).toEqual([]);
+  });
+
+  it("removed algorithm (M4): U's only passkey is RS256 and the list is [-8, -7]: approval_presence_unavailable; no row; hasApprovalPasskey false", async () => {
+    const auth = makeAuth({ passkey: RP });
+    const u = await auth.seedUser("ada@example.com");
+    await registered(auth, u, "RS256");
+    const config = listed(auth);
+    const r = AGENT_APPROVAL_PREFIX + newId(auth.clock.now());
+    // With no list the same passkey counts.
+    expect(await hasApprovalPasskey(auth.config, u.id)).toBe(true);
+    expect(await hasApprovalPasskey(config, u.id)).toBe(false);
+    expect(await approvalPasskeyChallenge(config, { user: u, approvalId: r, ip: IP })).toEqual({
+      ok: false,
+      code: "approval_presence_unavailable",
+      status: 409,
+    });
+    expect(await approvalRows(auth)).toEqual([]);
+  });
+
+  it("one admitted (M4): U has an RS256 passkey and an ES256 passkey, the list is [-8, -7]: allowCredentials holds the ES256 one only; hasApprovalPasskey true", async () => {
+    const auth = makeAuth({ passkey: RP });
+    const u = await auth.seedUser("ada@example.com");
+    await registered(auth, u, "RS256");
+    const es = await registered(auth, u, "ES256");
+    const config = listed(auth);
+    const r = AGENT_APPROVAL_PREFIX + newId(auth.clock.now());
+    expect(await hasApprovalPasskey(config, u.id)).toBe(true);
+    const out = await approvalPasskeyChallenge(config, { user: u, approvalId: r, ip: IP });
+    if (!out.ok) throw new Error(out.code);
+    expect(out.value.allowCredentials?.map((c) => c.id)).toEqual([es.credentialId]);
+  });
+
+  it("hasApprovalPasskey: false with no passkey and with no passkey config", async () => {
+    const auth = makeAuth({ passkey: RP });
+    const u = await auth.seedUser("ada@example.com");
+    expect(await hasApprovalPasskey(auth.config, u.id)).toBe(false);
+    const off = makeAuth();
+    expect(await hasApprovalPasskey(off.config, u.id)).toBe(false);
   });
 });

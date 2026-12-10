@@ -881,12 +881,36 @@ export async function provePasskeyOf(
 }
 
 /**
+ * The passkeys of the user that can prove an allow of an approval (plan 14d, review M4): the
+ * admitted ones (`admittedPasskeys`, plan 16a ruling F-R1). `checkAssertion` refuses a passkey
+ * of a removed algorithm in each ceremony, so the options do not offer it, and a user with
+ * only such passkeys has none. One storage read. The one source of the rule for
+ * `approvalPasskeyChallenge` and `hasApprovalPasskey`.
+ */
+async function approvalPasskeys(config: ResolvedConfig, userId: string): Promise<PasskeyRow[]> {
+  const rows = await config.storage.findMany("passkey", [
+    { field: "userId", op: "eq", value: userId },
+  ]);
+  return admittedPasskeys(config, rows);
+}
+
+/**
+ * True when `approvalPasskeyChallenge` would find at least one passkey of the user (plan 14d,
+ * review M4), so the approve page and the options route agree on the state "no passkey". One
+ * storage read and no limiter count. False with no read while the passkey feature is off.
+ */
+export async function hasApprovalPasskey(config: ResolvedConfig, userId: string): Promise<boolean> {
+  if (!config.passkey) return false;
+  return (await approvalPasskeys(config, userId)).length > 0;
+}
+
+/**
  * WebAuthn request options for the proof of presence of one allow of the approval
  * `approvalId` (plan 14d contract section 4): a challenge row for the user id of kind
- * `approval`, with `data.approvalId`, and the user's passkeys in `allowCredentials`, as
- * `reauthPasskeyChallenge`. The per-IP limit of the sign-in options applies. A user with no
- * passkey gets `approval_presence_unavailable`, and no row is written. The caller checks that
- * the user can decide the approval (`approvalView`).
+ * `approval`, with `data.approvalId`, and the user's admitted passkeys (`approvalPasskeys`) in
+ * `allowCredentials`. The per-IP limit of the sign-in options applies. A user with no
+ * admitted passkey gets `approval_presence_unavailable`, and no row is written. The caller
+ * checks that the user can decide the approval (`approvalView`).
  */
 export async function approvalPasskeyChallenge(
   config: ResolvedConfig,
@@ -895,9 +919,7 @@ export async function approvalPasskeyChallenge(
   if (!config.passkey) return fail("not_found");
   if (!(await limit(config, "passkey-options:ip", ipKey(input.ip), OPTIONS_LIMIT)))
     return fail("rate_limited");
-  const keys = await config.storage.findMany("passkey", [
-    { field: "userId", op: "eq", value: input.user.id },
-  ]);
+  const keys = await approvalPasskeys(config, input.user.id);
   if (keys.length === 0) return fail("approval_presence_unavailable");
   const { bytes } = await issueChallenge(config, input.user.id, "approval", {
     approvalId: input.approvalId,
