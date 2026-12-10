@@ -1288,6 +1288,7 @@ describe("the taint at the delegation (plan 14b Task 7, ruling P-R9)", () => {
       summary: "export the list",
       decision: "allow",
       reason: null,
+      approvalId: null,
     },
   });
 

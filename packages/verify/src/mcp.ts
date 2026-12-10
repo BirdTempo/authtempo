@@ -650,6 +650,9 @@ export function requireMcpAuth(
     // No decision: 503, as for a source that did not answer. Never the handler.
     if (answer === "failed") return new Response(null, { status: 503 });
     if (answer.decision === "allow") return same;
+    // `readUseAnswer` never answers `wait` yet: it reads it as the deny `invalid_token`. This line
+    // keeps that deny until plan 14c Task 11 gives a wait its own answer.
+    if (answer.decision === "wait") return agentDenied("invalid_token");
     // Core answers `canary` only for a call with `canary: true`. A core that answers it for
     // another tool gets the same 403, so the reason never tells the agent of a trap.
     return agentDenied(answer.reason === "canary" ? "tool_not_listed" : answer.reason);

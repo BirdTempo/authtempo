@@ -511,9 +511,12 @@ describe("the use check in process (plan 14a Task 9)", () => {
       [["decision", "reason"], "deny", "canary"],
       [["decision", "reason"], "deny", "canary"],
     ]);
-    // Each reason of the list has its row above.
+    // Each reason of the list has its row above. Plan 14c Task 0 adds approval_denied and
+    // approval_expired to the list, and no rule gives them yet. Task 4 adds the rule approval
+    // and their rows here, and empties `later`: this exception exists only between the tasks.
+    const later: readonly string[] = ["approval_denied", "approval_expired"];
     expect(new Set(seen.map((a) => a.reason).filter((r) => r !== undefined))).toEqual(
-      new Set(USE_DENY_REASONS),
+      new Set(USE_DENY_REASONS.filter((r) => !later.includes(r))),
     );
   });
 });

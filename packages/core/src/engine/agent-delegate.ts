@@ -754,6 +754,9 @@ async function delegateSteps(
     seq: 0,
     taintedAt: tainted ? now : null,
     taintedBy: tainted ? (matched?.taintedBy ?? null) : null,
+    // Schema version 22 (plan 14c): no trip signal is owed.
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: now,
     updatedAt: now,
   };

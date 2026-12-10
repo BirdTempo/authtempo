@@ -356,8 +356,9 @@ describe("Verifier.agentUse, the fields of plan 14b (Task 10)", () => {
     expect(forms[4]?.get("details")).toBe(JSON.stringify(at));
   });
 
-  it("old reasons: a reason of no release, such as approval_denied, reads as deny invalid_token (T12-R2)", () => {
-    for (const reason of ["approval_denied", "approval_needed", "tainted", "Canary"])
+  it("old reasons: a reason of no release, such as approval_needed, reads as deny invalid_token (T12-R2)", () => {
+    // Plan 14c makes approval_denied a reason of core, so the row below reads it as itself.
+    for (const reason of ["approval_needed", "approval_required", "tainted", "Canary"])
       expect(readUseAnswer({ decision: "deny", reason })).toEqual({
         decision: "deny",
         reason: "invalid_token",
@@ -370,10 +371,16 @@ describe("Verifier.agentUse, the fields of plan 14b (Task 10)", () => {
       decision: "deny",
       reason: "canary",
     });
+    expect(readUseAnswer({ decision: "deny", reason: "approval_denied" })).toEqual({
+      decision: "deny",
+      reason: "approval_denied",
+    });
   });
 
-  it("list: AGENT_DENY_REASONS equals core's list, with the two reasons of plan 14b at the end", () => {
+  it("list: AGENT_DENY_REASONS equals core's list, with the two reasons of plan 14c at the end", () => {
     expect([...AGENT_DENY_REASONS]).toEqual([...USE_DENY_REASONS]);
-    expect(AGENT_DENY_REASONS.slice(-2)).toEqual(["grant_tainted", "canary"]);
+    expect(AGENT_DENY_REASONS).toHaveLength(8);
+    expect(AGENT_DENY_REASONS.slice(4, 6)).toEqual(["grant_tainted", "canary"]);
+    expect(AGENT_DENY_REASONS.slice(-2)).toEqual(["approval_denied", "approval_expired"]);
   });
 });

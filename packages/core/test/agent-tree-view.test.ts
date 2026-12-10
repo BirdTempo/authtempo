@@ -310,6 +310,7 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
       summary: null,
       decision: "allow",
       reason: null,
+      approvalId: null,
     } as const;
     const step = { receipt: use, taint: "fetch", clean: false };
     expect(await spendUnits(h.config, await grantOf(h, ids.R), 0, step)).toBe("spent");
@@ -744,6 +745,8 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
           seq: 0,
           taintedAt: null,
           taintedBy: null,
+          tripDueAt: null,
+          tripOwed: null,
           createdAt: new Date(at),
           updatedAt: new Date(at),
         })

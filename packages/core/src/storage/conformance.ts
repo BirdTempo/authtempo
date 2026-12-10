@@ -5,6 +5,7 @@ import { decodeJws } from "../primitives/jwk.js";
 import { base32Decode, totpCode } from "../primitives/totp.js";
 import type { Result } from "../result.js";
 import type {
+  AgentApprovalRow,
   AgentCanaryRow,
   AgentGrantRow,
   AgentReceiptRow,
@@ -3834,6 +3835,9 @@ export function runAdapterConformance(
         seq: 0,
         taintedAt: null,
         taintedBy: null,
+        // Schema version 22 (plan 14c): no trip signal is owed.
+        tripDueAt: null,
+        tripOwed: null,
         createdAt: at,
         updatedAt: at,
       };
@@ -4047,6 +4051,160 @@ export function runAdapterConformance(
           db.create("agentCanary", { ...canary, id: "ac_2", shape: "access-token" }),
         ).rejects.toMatchObject({ code: "unique_violation", fields: ["valueHash"] });
         expect(await db.findMany("agentCanary", [])).toHaveLength(1);
+      });
+    });
+
+    describe("agent approvals and owed trips (schema version 22, plan 14c)", () => {
+      const at = new Date("2026-12-10T00:00:00.000Z");
+      const end = new Date(at.getTime() + 10 * 60_000);
+      const byId = (id: string) => [{ field: "id" as const, op: "eq" as const, value: id }];
+      // A new approval of a write of a child grant, as the ask writes it: pending, with the
+      // notice owed until the port resolves.
+      const pending: AgentApprovalRow = {
+        id: "aa_1",
+        grantId: "ag_C",
+        userId: "u1",
+        clientId: "cl_2",
+        tool: "send_mail",
+        summary: "Send the weekly report",
+        detailsHash: "d".repeat(64),
+        state: "pending",
+        expiresAt: end,
+        decidedAt: null,
+        notifyDueAt: new Date(at.getTime() + 30_000),
+        createdAt: at,
+        updatedAt: at,
+      };
+      // An approval of another action of the same grant that the user denied, with no summary.
+      const denied: AgentApprovalRow = {
+        ...pending,
+        id: "aa_2",
+        tool: "delete_mail",
+        summary: null,
+        detailsHash: "e".repeat(64),
+        state: "denied",
+        decidedAt: new Date(at.getTime() + 60_000),
+        notifyDueAt: null,
+      };
+      // A root grant with no budget and no owed trip signal.
+      const grant: AgentGrantRow = {
+        id: "ag_T",
+        rootId: "ag_T",
+        parentId: null,
+        path: "ag_T/",
+        depth: 1,
+        userId: "u1",
+        clientId: "cl_1",
+        rootClientId: "cl_1",
+        agentName: "sorter",
+        purpose: "sort mail",
+        scopes: ["read"],
+        resource: "https://api.example.com/mcp",
+        expiresAt: new Date(at.getTime() + 24 * 3_600_000),
+        endedAt: null,
+        endReason: null,
+        endedBy: null,
+        dpopJkt: null,
+        unitsTotal: null,
+        unitsLeft: null,
+        perMinute: null,
+        children: 0,
+        seq: 0,
+        taintedAt: null,
+        taintedBy: null,
+        tripDueAt: null,
+        tripOwed: null,
+        createdAt: at,
+        updatedAt: at,
+      };
+
+      it("round-trips a pending and a denied approval with every field", async () => {
+        await db.create("agentApproval", pending);
+        await db.create("agentApproval", denied);
+        expect(await db.findOne("agentApproval", byId("aa_1"))).toEqual(pending);
+        expect(await db.findOne("agentApproval", byId("aa_2"))).toEqual(denied);
+      });
+
+      it("decides a pending approval once by eq on the state", async () => {
+        await db.create("agentApproval", pending);
+        const where = [
+          ...byId("aa_1"),
+          { field: "state" as const, op: "eq" as const, value: "pending" },
+        ];
+        // The user decides one minute after the ask, before the end of the approval.
+        const minute = new Date(at.getTime() + 60_000);
+        const decided = { state: "approved" as const, decidedAt: minute, updatedAt: minute };
+        expect(await db.update("agentApproval", where, decided)).toBe(1);
+        expect(await db.update("agentApproval", where, decided)).toBe(0);
+        expect(await db.findOne("agentApproval", byId("aa_1"))).toEqual({ ...pending, ...decided });
+      });
+
+      it("reads the live approvals of one grant by grantId and expiresAt after now", async () => {
+        await db.create("agentApproval", pending);
+        await db.create("agentApproval", denied);
+        await db.create("agentApproval", { ...pending, id: "aa_3", grantId: "ag_D" });
+        const live = (now: Date) =>
+          db.findMany("agentApproval", [
+            { field: "grantId", op: "eq", value: "ag_C" },
+            { field: "expiresAt", op: "gt", value: now },
+          ]);
+        expect((await live(at)).map((r) => r.id).sort()).toEqual(["aa_1", "aa_2"]);
+        // At expiresAt the rows are past their end (ruling A9).
+        expect(await live(end)).toEqual([]);
+      });
+
+      it("writes the owed signal of a trip once by eq null, and clears it by eq on its value", async () => {
+        await db.create("agentGrant", grant);
+        const due = new Date(at.getTime() + 300_000);
+        // A tool trip of a decoy call with its receipt draft, and a credential trip.
+        const tool: AgentGrantRow["tripOwed"] = {
+          at: at.toISOString(),
+          action: "end",
+          via: "tool",
+          reader: "use",
+          use: {
+            tool: "decoy",
+            effect: "write",
+            source: "trusted",
+            units: 0,
+            detailsHash: null,
+            summary: null,
+            decision: "trip",
+            reason: "end",
+            approvalId: null,
+          },
+        };
+        const credential: AgentGrantRow["tripOwed"] = {
+          at: at.toISOString(),
+          action: "read-only",
+          via: "credential",
+          reader: "token",
+          shape: "access-token",
+          canaryId: "ac_1",
+        };
+        const free = [
+          ...byId("ag_T"),
+          { field: "tripDueAt" as const, op: "eq" as const, value: null },
+        ];
+        expect(await db.update("agentGrant", free, { tripDueAt: due, tripOwed: tool })).toBe(1);
+        expect(await db.update("agentGrant", free, { tripDueAt: due, tripOwed: credential })).toBe(
+          0,
+        );
+        expect(await db.findOne("agentGrant", byId("ag_T"))).toEqual({
+          ...grant,
+          tripDueAt: due,
+          tripOwed: tool,
+        });
+        const owned = [
+          ...byId("ag_T"),
+          { field: "tripDueAt" as const, op: "eq" as const, value: due },
+        ];
+        expect(await db.update("agentGrant", owned, { tripDueAt: null, tripOwed: null })).toBe(1);
+        expect(await db.findOne("agentGrant", byId("ag_T"))).toEqual(grant);
+        expect(await db.update("agentGrant", free, { tripDueAt: due, tripOwed: credential })).toBe(
+          1,
+        );
+        expect((await db.findOne("agentGrant", byId("ag_T")))?.tripOwed).toEqual(credential);
       });
     });
   });

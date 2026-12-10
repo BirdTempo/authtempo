@@ -14,7 +14,7 @@ sources:
 
 **For:** an operator who deploys a new core, or a developer who reads the tables.
 
-**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 21 needs the migrations up to `0021_schema_v21`.
+**What it does:** this page lists the tables that each schema version adds, and how each adapter applies its migrations. Core at version 22 needs the migrations up to `0022_schema_v22`.
 
 ## Before you start
 
@@ -45,8 +45,9 @@ sources:
 | 19 | `0019_schema_v19` | `ta_agent_grant`. It also adds `grant_id` to `ta_oauth_token`, with an index, and `delegate_at` to `ta_oauth_consent`, with no index. This is the schema of the agent grants (plan 14a). |
 | 20 | `0020_schema_v20` | No table. It adds `client` to `ta_session`: the client label of a handoff session (plan 16a). |
 | 21 | `0021_schema_v21` | `ta_agent_receipt`, `ta_agent_canary`. It also adds `seq`, `tainted_at`, and `tainted_by` to `ta_agent_grant`. This is the schema of the receipts, the canaries, and the taint of the agent grants (plan 14b). |
+| 22 | `0022_schema_v22` | `ta_agent_approval`. It also adds `trip_due_at` and `trip_owed` to `ta_agent_grant`, with an index on `trip_due_at`. This is the schema of the approval of an agent action, and of the owed signal of a canary trip (plan 14c). |
 
-`SCHEMA_VERSION` of `@authtempo/core` is 21.
+`SCHEMA_VERSION` of `@authtempo/core` is 22.
 
 Version 9 adds `secret_version` to `ta_totp`, `ta_second_factor`, `ta_verification`, and `ta_jwk` (plan 12b). Its migration is `0009_schema_v9` in both adapters and `0006_compat_schema_v9` in the compatibility package. Every row of today reads as version 1. A Worker at version 8 that still runs after the migration writes the default 1. That is correct while the app has one secret: add a second secret version only after every Worker runs core at version 9.
 
@@ -192,6 +193,16 @@ Version 21 comes from the `0021_schema_v21` migration of D1 and Postgres, from `
 | `agentCanary` | `ta_agent_canary` | table | One canary of an agent grant: the SHA-256 of the value, never the value. A unique index on `value_hash`, and indexes on `grant_id` and `user_id`. A canary lives as long as its grant row. The account delete keeps the rows of the user, and the sweep deletes them. |
 
 On MySQL, the ids, `grant_id`, `user_id`, and `value_hash` of the two tables are `VARCHAR(64)` ascii. Core at version 21 refuses a database at version 20 with `schema_mismatch`. Apply the migration before you deploy core at version 21.
+
+Version 22 comes from the `0022_schema_v22` migration of D1 and Postgres (plan 14c). MySQL and the compatibility package each have a migration of version 22 too. It adds one table and two columns of `ta_agent_grant`. The migration leaves both columns null in each grant row of version 21, so no grant owes a trip signal.
+
+| Field | Column | Type | What it holds |
+| --- | --- | --- | --- |
+| `agentGrant.tripDueAt` | `ta_agent_grant.trip_due_at` | date, nullable | Null: no trip signal is owed. Else the time from which the sweep may send the owed signal of a canary trip. An index on it serves the sweep. |
+| `agentGrant.tripOwed` | `ta_agent_grant.trip_owed` | JSON, nullable | The facts of the owed trip: its time, the action that it applied, and the reader. Null while `trip_due_at` is null. |
+| `agentApproval` | `ta_agent_approval` | table | One approval of one agent action: the grant, the tool, and the SHA-256 of the arguments. Its state is `pending`, `approved`, `denied`, or `used`. A row past `expires_at` is expired, and no writer changes its state for that. Indexes on (`grant_id`, `expires_at`) and (`user_id`, `expires_at`), and no unique key. The account delete keeps the rows of the user, and the sweep deletes them. |
+
+On MySQL, the id, `grant_id`, and `user_id` of the table are `VARCHAR(64)` ascii. Core at version 22 refuses a database at version 21 with `schema_mismatch`. Apply the migration before you deploy core at version 22.
 
 The counts are `integer` on Postgres, as every count of core is, except the passkey `counter` and the TOTP `lastStep`.
 

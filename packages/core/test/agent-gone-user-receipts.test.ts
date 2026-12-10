@@ -57,6 +57,7 @@ const TRIP: ReceiptDraft = {
   summary: null,
   decision: "trip",
   reason: "report",
+  approvalId: null,
 };
 
 async function user(w: W, id: string): Promise<void> {
@@ -109,6 +110,8 @@ function rootRow(w: W, userId: string): AgentGrantRow {
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: at,
     updatedAt: at,
   };

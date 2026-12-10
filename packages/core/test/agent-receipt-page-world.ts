@@ -23,6 +23,7 @@ async function draftOf(n: number): Promise<ReceiptDraft> {
       summary: `save note ${n}`,
       decision: "allow",
       reason: null,
+      approvalId: null,
     };
   if (n % 3 === 1)
     return {
@@ -34,6 +35,7 @@ async function draftOf(n: number): Promise<ReceiptDraft> {
       summary: null,
       decision: "allow",
       reason: null,
+      approvalId: null,
     };
   return {
     tool: "save",
@@ -44,6 +46,7 @@ async function draftOf(n: number): Promise<ReceiptDraft> {
     summary: null,
     decision: "deny",
     reason: "budget_exhausted",
+    approvalId: null,
   };
 }
 

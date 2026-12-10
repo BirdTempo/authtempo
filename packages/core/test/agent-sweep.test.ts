@@ -74,6 +74,8 @@ function grant(
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: times.createdAt,
     updatedAt: endedAt ?? times.createdAt,
     ...over,

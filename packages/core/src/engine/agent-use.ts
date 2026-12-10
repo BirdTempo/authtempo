@@ -11,6 +11,7 @@ import {
   type ReceiptDecision,
   USE_EFFECTS,
   USE_SOURCES,
+  type UseApproval,
   type UseDenyReason,
   type UseEffect,
   type UseSource,
@@ -71,8 +72,22 @@ export type UseRule = (typeof USE_RULE_ORDER)[number];
  * key and reads an unknown decision as a deny, so a resource server can run
  * an older verifier than core. The test "seam T12-R2" of
  * `test/agent-use.test.ts` pins the key set of each answer.
+ *
+ * Plan 14c (contract section 5): an allow that used an approval carries
+ * `approval_id`, which does not narrow the allow. A `wait` waits for the
+ * user's approval at `approval_url`: the agent asks again after `interval`
+ * seconds, and the approval ends in `expires_in` whole seconds, at least 1.
  */
-export type UseAnswer = { decision: "allow" } | { decision: "deny"; reason: UseDenyReason };
+export type UseAnswer =
+  | { decision: "allow"; approval_id?: string }
+  | { decision: "deny"; reason: UseDenyReason }
+  | {
+      decision: "wait";
+      approval_id: string;
+      approval_url: string;
+      interval: number;
+      expires_in: number;
+    };
 
 /**
  * One tool call. `units` is a whole number from 0 to 2147483647, default 1.
@@ -99,6 +114,14 @@ export interface UseInput {
   details?: unknown;
   /** Marks a call of a decoy tool (ruling C7). The use answers deny `canary`. */
   canary?: true;
+  /**
+   * Plan 14c (contract section 5). Absent: an approval only for a write on
+   * a tainted grant. `"always"`: each use waits for an approval. `"never"`:
+   * no approval, and a write on a tainted grant denies `grant_tainted`.
+   */
+  approval?: UseApproval;
+  /** The approval that the caller waits for, from an earlier `wait` (ruling A3). */
+  approvalId?: string;
 }
 
 /** A use with each field checked, `units` and `source` set, and the hash of `details`. */
@@ -173,6 +196,8 @@ function draftOf(
     summary: use.summary,
     decision,
     reason,
+    // Task 4 of plan 14c sets the id of an approved use.
+    approvalId: null,
   };
 }
 

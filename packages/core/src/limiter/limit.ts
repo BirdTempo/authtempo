@@ -115,6 +115,10 @@ export const LIMIT_FAMILIES = Object.freeze([
   // Plan 14b ruling C44: the trip mails of one user, by user id. Without it a client with the
   // refresh token of the user could make a grant, trip it, and send one mail for each loop.
   "agents-trip:user",
+  // Plan 14c ruling A11: the new approvals of one grant, by grant id, and the notices of the
+  // approvals of one user, by user id.
+  "agents-approval:grant",
+  "agents-approval:user",
   // Plan 12d: the SSO manager routes, the domain proof, the sign-in, and the SCIM server.
   "sso-manage:user",
   // Ruling 69 of the 12j lane: the large body reads of one person at the SSO connection writes.

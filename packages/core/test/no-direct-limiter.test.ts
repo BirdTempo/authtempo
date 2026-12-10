@@ -65,6 +65,10 @@ describe("the limiter families (plan 12h Task 7)", () => {
     const unused = LIMIT_FAMILIES.filter(
       (family) => !others.some(({ text }) => text.includes(`"${family}"`)),
     );
-    expect(unused).toEqual([]);
+    // Plan 14c Task 0 adds the two approval families before their call sites. Task 3 calls
+    // agents-approval:user and Task 4 calls agents-approval:grant; each removes its family
+    // here. This exception exists only between the tasks.
+    const later: readonly string[] = ["agents-approval:grant", "agents-approval:user"];
+    expect(unused).toEqual(later);
   });
 });

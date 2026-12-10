@@ -49,6 +49,8 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
     units: 0,
     decision: "trip",
     reason: action,
+    // A trip uses no approval (plan 14c).
+    approvalId: null,
   };
 }
 

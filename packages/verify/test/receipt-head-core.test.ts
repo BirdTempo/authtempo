@@ -48,6 +48,7 @@ async function receipts(server: Server, grantId: string, count: number) {
       summary: n % 2 === 0 ? `save ${n}` : null,
       decision: n % 2 === 0 ? "allow" : "deny",
       reason: n % 2 === 0 ? null : "budget_exhausted",
+      approvalId: null,
     });
     if (got !== "written") throw new Error(`receipt ${n} answered ${got}`);
   }

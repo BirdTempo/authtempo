@@ -120,6 +120,7 @@ import { isResourceUrl } from "./primitives/resource.js";
 import { hasControlChar } from "./primitives/text.js";
 import { secretParts } from "./redact.js";
 import {
+  AGENT_APPROVAL_TTL_MINUTES,
   AGENT_DEPTH_MAX,
   CANARY_TRIP_ACTIONS,
   type CanaryTripAction,
@@ -1324,9 +1325,34 @@ export interface OAuthConfig {
 }
 
 /**
+ * The port that sends the notice of a new approval to the user (plan 14c,
+ * ruling A12): by mail, push, or chat. Core calls `send` after the ask, and
+ * again on a later poll when an earlier send threw or did not end (ruling
+ * A13). So one approval can come two times: key the send on `approvalId`.
+ * A throw never changes the answer of the use.
+ */
+export interface ApprovalNotifyPort {
+  send(notice: ApprovalNotice): Promise<void>;
+}
+
+/** One notice of a new approval (plan 14c, contract section 4). */
+export interface ApprovalNotice {
+  approvalId: string;
+  /** The approve page of core: `${baseURL}${basePath}/oauth/approve?id=<approvalId>`. */
+  url: string;
+  user: { id: string; email: string | null };
+  grantId: string;
+  clientId: string;
+  agentName: string;
+  purpose: string;
+  tool: string;
+  summary: string | null;
+  expiresAt: Date;
+}
+
+/**
  * The agent grants (plan 14a). Plan 14b adds `canary`, `taint`, and
- * `receipts`. The key `approval` comes with plan 14c. Until then it throws a
- * `ConfigError`, because a key that does nothing looks done (ruling R10).
+ * `receipts`. Plan 14c adds `approval`.
  */
 export interface AgentsConfig {
   /** The life of an access token of an agent grant: 1 to 15 minutes, default 5. */
@@ -1358,6 +1384,17 @@ export interface AgentsConfig {
    */
   taint?: boolean;
   /**
+   * The approval of one agent action (plan 14c, spec 6.8). A use that
+   * needs an approval answers `wait`, and the user allows or denies the
+   * action on the approve page of core. `ttlMinutes`: the life of one
+   * approval, 1 to 60, default 10. `notify`: the port that tells the user of
+   * a new approval; with no port the tree view shows it. `false`: off; a use
+   * with `approval: "always"` is then a wrong input, and a write on a
+   * tainted grant denies `grant_tainted` (ruling A5). Default on (ruling
+   * A19): a write on a tainted grant then waits for an approval.
+   */
+  approval?: false | { ttlMinutes?: number; notify?: ApprovalNotifyPort };
+  /**
    * The receipts of the use check (plan 14b, spec 6.9). `record`:
    * `"writes"` (default) records each use with `effect: "write"`, and
    * `"all"` each use. `retainDays`: 1 to 3650, default 90. `false`: no
@@ -1376,6 +1413,8 @@ export interface ResolvedAgents {
   /** Null: `canary` is `false` (plan 14b). */
   canary: { onTrip: CanaryTripAction } | null;
   taint: boolean;
+  /** Null: `approval` is `false` (plan 14c). `notify` null: no port. */
+  approval: { ttlMinutes: number; notify: ApprovalNotifyPort | null } | null;
   /** Null: `receipts` is `false` (plan 14b). */
   receipts: { record: ReceiptRecord; retainDays: number } | null;
 }
@@ -4004,9 +4043,14 @@ const AGENTS_KEYS: Readonly<Record<keyof AgentsConfig, true>> = {
   budget: true,
   canary: true,
   taint: true,
+  approval: true,
   receipts: true,
 };
 
+/** The keys of `agents.approval` (plan 14c). */
+const APPROVAL_KEYS: Readonly<
+  Record<keyof Exclude<AgentsConfig["approval"], false | undefined>, true>
+> = { ttlMinutes: true, notify: true };
 /** The keys of `agents.canary` (plan 14b). */
 const CANARY_KEYS: Readonly<
   Record<keyof Exclude<AgentsConfig["canary"], false | undefined>, true>
@@ -4065,6 +4109,33 @@ function resolveReceipts(input: unknown): ResolvedAgents["receipts"] {
 }
 
 /**
+ * `agents.approval` (plan 14c). Absent: `{ ttlMinutes: 10, notify: null }` (ruling A19).
+ * `false`: null. A `notify` is any object with a function `send`, also an instance of a class.
+ */
+function resolveApproval(input: unknown): ResolvedAgents["approval"] {
+  if (input === false) return null;
+  const given: unknown = input === undefined ? {} : input;
+  if (!isPlainObject(given)) throw new ConfigError("agents.approval must be an object or false");
+  refuseOtherKeys("agents.approval", given, APPROVAL_KEYS);
+  const path = "agents.approval.ttlMinutes";
+  const { min, max } = AGENT_APPROVAL_TTL_MINUTES;
+  const ttl =
+    given.ttlMinutes === undefined ? AGENT_APPROVAL_TTL_MINUTES.default : given.ttlMinutes;
+  if (typeof ttl !== "number")
+    throw new ConfigError(`${path} must be an integer from ${min} to ${max}`);
+  const notify = given.notify === undefined ? null : given.notify;
+  if (
+    notify !== null &&
+    (typeof notify !== "object" || typeof (notify as { send?: unknown }).send !== "function")
+  )
+    throw new ConfigError("agents.approval.notify must be an object with a send function");
+  return {
+    ttlMinutes: integerIn(path, ttl, min, max),
+    notify: notify as ApprovalNotifyPort | null,
+  };
+}
+
+/**
  * `agents` (plan 14a). Absent: on while `oauth` is on (ruling R1). `false`:
  * off. An object with `oauth` off is a config error, not a key that does
  * nothing.
@@ -4077,7 +4148,6 @@ function resolveAgents(
   // Not `??`: `null` must reach the check and be refused, as `oauth: null` is.
   const given: unknown = input === undefined ? {} : input;
   if (!isPlainObject(given)) throw new ConfigError("agents must be an object or false");
-  // The key `approval` comes with plan 14c (ruling C10): until then this message refuses it.
   refuseOtherKeys("agents", given, AGENTS_KEYS);
   if (!oauthOn)
     throw new ConfigError(
@@ -4112,6 +4182,7 @@ function resolveAgents(
     budget,
     canary,
     taint,
+    approval: resolveApproval(given.approval),
     receipts: resolveReceipts(given.receipts),
   };
 }

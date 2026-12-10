@@ -208,6 +208,7 @@ const RIVAL_DENY: ReceiptDraft = {
   summary: null,
   decision: "deny",
   reason: "grant_ended",
+  approvalId: null,
 };
 
 /** The user `u_ada` with an address, G, its child C, and the canary K of G. */
@@ -265,6 +266,7 @@ async function exportUse(): Promise<ReceiptDraft> {
     summary: "export the list",
     decision: "allow",
     reason: null,
+    approvalId: null,
   };
 }
 

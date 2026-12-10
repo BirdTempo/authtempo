@@ -49,6 +49,7 @@ const TRIP: ReceiptDraft = {
   summary: null,
   decision: "trip",
   reason: "report",
+  approvalId: null,
 };
 
 function world(extra: Partial<AuthConfig> = {}): W {
@@ -108,6 +109,8 @@ function grant(
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: now,
     updatedAt: now,
   };

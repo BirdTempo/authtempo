@@ -241,6 +241,11 @@ export const MYSQL_STRINGS: Readonly<Record<string, MysqlString>> = {
   "agentCanary.grantId": ascii(64, `the id of the agent grant: ag_ and ${NEW_ID}`),
   "agentCanary.userId": ascii(64, ROW_ID),
   "agentCanary.valueHash": ascii(64, HASH),
+  // Schema version 22 (plan 14c): the approvals of the agent actions. No key holds detailsHash
+  // or state (ruling A22), so they have no row, as agentReceipt.detailsHash has none.
+  "agentApproval.id": ascii(64, `aa_ and ${NEW_ID}`),
+  "agentApproval.grantId": ascii(64, `the id of the agent grant: ag_ and ${NEW_ID}`),
+  "agentApproval.userId": ascii(64, ROW_ID),
 };
 
 function fieldType(model: ModelName, field: string): FieldType {

@@ -70,7 +70,8 @@ Each event has these fields too:
 | `oauth.revoke` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code` | A token of a client is revoked. |
 | `agents.delegate` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code`, `depth?: count` | A client asks for a narrower agent grant at the token endpoint, and gets it or a refusal. A refusal has `code`. `depth` is 1 for a grant below the user grant, and a refusal before the read of the subject token has no `depth`. The event holds no purpose, no agent name, and no token. |
 | `agents.end` | info | `reason: enum`, `count: count` | Agent grants end. `count` is the count of grants that the update ended. |
-| `agents.use` | info | `decision: enum`, `reason?: enum` | One answer of the use check, in process or at `POST /oauth/agents/use`. A deny has `reason`. A wrong input and a refused client auth emit none. The event holds no tool name, no grant id, and no token. |
+| `agents.use` | info | `decision: enum`, `reason?: enum` | One answer of the use check, in process or at `POST /oauth/agents/use`. A deny has `reason`. A `wait` waits for the user's approval of the action. A wrong input and a refused client auth emit none. The event holds no tool name, no grant id, and no token. |
+| `agents.approval` | info | `change: enum` | An approval of an agent action changed. A use asked for it (`asked`), or the user allowed it (`approved`) or denied it (`denied`). Or a use spent it (`used`). The event holds no tool name, no summary, no hash, and no id. |
 | `agents.canary_tripped` | warn | `via: enum`, `reader: enum`, `action: enum`, `shape?: enum` | A canary of an agent grant tripped: a canary credential at a reader, or a decoy tool at the use check. `action` is the `onTrip` rule that core applied. A trip of a decoy tool has no `shape`. A later trip of the same credential emits this event only. The event holds no value, no hash, and no tool name. |
 | `agents.taint` | info | `change: enum` | A grant got the taint (`set`), or the user cleared it (`clear`). A child that copies the taint of its parent at the delegation emits none. |
 | `oauth.client_register` | info | `clientRef?: clientRef`, `outcome: enum`, `code?: code` | An OAuth client is registered, or its registration is refused. |
@@ -183,9 +184,11 @@ Each event has these fields too:
 | `sweep.gone_user_grants_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep gone user grants step stopped` |
 | `sweep.gone_user_receipts_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep gone user receipts step stopped` |
 | `sweep.agent_receipts_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep agent receipts step stopped` |
+| `sweep.agent_trip_signals_stopped` | error | `errorClass: errorClass` | `authtempo: the sweep agent trip signals step stopped` |
 | `anonymous.cleanup_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: the anonymous upgrade cleanup failed` |
 | `agents.receipt_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: an agent receipt was not written` |
 | `agents.trip_failed` | error | `rowId?: id`, `errorName: errorName` | `authtempo: a canary lookup or a trip failed` |
+| `agents.approval_notify_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: an approval notice was not sent` |
 | `sso.guard_refused` | error | `step: enum` | `authtempo: sso guard refused` |
 | `sso.failed` | error | `connectionId: id`, `organizationId?: id`, `step: enum` | `authtempo: sso failed` |
 | `sso.denied` | error | `connectionId: id`, `organizationId?: id` | `authtempo: sso denied` |
@@ -197,6 +200,8 @@ Each event has these fields too:
 | `sso.domain_lost` | error | `rowId: id` | `authtempo: sso domain lost` |
 
 `agents.trip_failed` names a row in `rowId`. For a canary value it is the canary, once the lookup read its row; a fault before that read has no `rowId`. For a decoy tool call it is the grant of the call. Use it to find the grant tree.
+
+`agents.approval_notify_failed` names the approval in `rowId`. The notify port of `agents.approval` threw. The answer of the use does not change, and a later poll of the agent sends the notice again.
 
 `passkey.algorithm_refused` fires when a key algorithm is outside `passkey.algorithms`. At registration, two checks can refuse. When the seam's pre-check refuses, the algorithm is the value that the response claims. No library check has verified it yet, so the event can come from a forged response. Each such response spends one challenge. When core's check after the seam refuses, the library has verified the response. At an assertion, the algorithm is the one of the stored key.
 
@@ -258,8 +263,9 @@ An enum field takes only the values of its list. A long list names its count and
 | `oauth.revoke.outcome` | `success`, `failure` |
 | `agents.delegate.outcome` | `success`, `failure` |
 | `agents.end.reason` | `holder`, `user`, `consent`, `ban`, `deprovision`, `operator`, `reset`, `reuse`, `canary` |
-| `agents.use.decision` | `allow`, `deny` |
-| `agents.use.reason` | `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, `canary` |
+| `agents.use.decision` | `allow`, `deny`, `wait` |
+| `agents.use.reason` | `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, `canary`, `approval_denied`, `approval_expired` |
+| `agents.approval.change` | `asked`, `approved`, `denied`, `used` |
 | `agents.canary_tripped.via` | `credential`, `tool` |
 | `agents.canary_tripped.reader` | `caller`, `token`, `introspect`, `use`, `userinfo` |
 | `agents.canary_tripped.action` | `end`, `read-only`, `report` |
@@ -272,7 +278,7 @@ An enum field takes only the values of its list. A long list names its count and
 | `operator.action.actorKind` | `secret`, `user`, `app`, `scim` |
 | `operator.refused.action` | 48 values, the action of each audit row. `ban`, `unban`, `platform_role_grant`, `platform_role_revoke`, `second_factor_disable`, `sessions_end_user`, `sessions_end_all`, `impersonation_start`, `impersonation_stop`, `create_admin`, `user_create`, `user_update`, `user_delete`, `sso_connection_create`, `sso_connection_update`, `sso_connection_delete`, `sso_domain_add`, `sso_domain_verify`, `sso_domain_update`, `sso_domain_delete`, `sso_domain_lost`, `sso_enforce_off`, `scim_token_create`, `scim_token_revoke`, `scim_user_create`, `scim_user_update`, `scim_user_deactivate`, `scim_user_delete`, `scim_group_create`, `scim_group_update`, `scim_group_delete`, `sso_setup_link_create`, `sso_setup_link_open`, `sso_setup_link_revoke`, `sso_setup_link_activate`, `sso_test_run`, `sso_setup_link_ready`, `organization_member_add`, `organization_member_remove`, `organization_member_role_change`, `organization_invitation_create`, `organization_invitation_accept`, `organization_invitation_revoke`, `organization_token_create`, `organization_token_revoke`, `organization_role_create`, `organization_role_update`, `organization_role_delete` |
 | `operator.refused.actorKind` | `secret`, `user`, `app`, `scim` |
-| `limit.hit.family` | 116 values: each family of [Limits](/docs/reference/limits/). |
+| `limit.hit.family` | 118 values: each family of [Limits](/docs/reference/limits/). |
 | `sso.setup_refused.step` | 19 values: `open_token_form`, `open_link_invalid`, `open_ip_limit`, `open_link_limit`, `open_lost`, `page_ip_limit`, `session_cookie`, `session_ended`, `session_link`, `draft_step`, `draft_limit`, `test_caller`, `test_limit`, `test_site`, `test_credential`, `test_connection`, `test_link`, `test_setup_off`, `domain_row` |
 | `sso.test_run.outcome` | `passed`, `failed` |
 | `sso.test_run.step` | 30 values: each refused step of an OIDC start or callback, and of a SAML post. [Errors](/docs/reference/errors/) names the steps under `sso_failed`. |

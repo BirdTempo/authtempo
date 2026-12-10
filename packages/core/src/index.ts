@@ -16,6 +16,8 @@ export type {
   AccountNoticesConfig,
   AgentsConfig,
   AnonymousConfig,
+  ApprovalNotice,
+  ApprovalNotifyPort,
   AuthConfig,
   DraftSummary,
   DynamicRolesConfig,
@@ -382,11 +384,13 @@ export type { Keyring, SecretVersion } from "./primitives/keyring.js";
 export { PASSKEY_HINTS, type PasskeyHint } from "./primitives/passkey-hints.js";
 export type { Result } from "./result.js";
 export {
+  type AgentApprovalRow,
   type AgentCanaryRow,
   type AgentGrantRow,
   type AgentReceiptJson,
   type AgentReceiptRow,
   type ApiTokenRow,
+  type ApprovalState,
   type CanaryReader,
   type CanaryShape,
   type CanaryTripAction,
@@ -425,7 +429,10 @@ export {
   type TeamMemberRow,
   type TeamRow,
   type TotpRow,
+  type TripOwed,
   type TrustedDeviceRow,
+  type UseApproval,
+  type UseDecision,
   type UserRow,
   type UseSource,
   type VerificationRow,
