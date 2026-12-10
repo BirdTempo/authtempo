@@ -100,7 +100,7 @@ A client can change its token into a narrower agent grant. [Give an agent a narr
 - The example route sets no `tools`, so it answers 403 `tool_not_listed` to each agent token.
 - To serve agent tokens, pass `tools` with the `effect` and the `units` of each tool. The guard then asks the use check at each `tools/call`.
 - Give `source: "untrusted"` to a tool that reads text of other people. A use of it taints the grant. The next write then waits for the approval of the person, or gets 403 `grant_tainted` with approvals off.
-- After a canary trip with `onTrip: "read-only"`, each write gets 403 `grant_tainted`, and no approval opens it. Only the person clears that taint.
+- After a canary trip with `onTrip: "read-only"`, each write gets 403 `grant_tainted`, also on a grant that an untrusted read tainted first. No approval opens it. Only the person clears that taint.
 - Give `summary` to a tool for its receipts and for the approve page. Keep personal data out of it.
 - The guard sends the `arguments` of a call as `details`, when their canonical JSON has at most `AGENT_DETAILS_MAX_BYTES` (8192) bytes. Core keeps only their hash.
 - An entry with `canary: true` is a decoy tool. For an agent token the guard never runs its handler: each call gets 403 `tool_not_listed`, and it trips the grant while `agents.canary` is on.

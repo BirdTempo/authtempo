@@ -224,8 +224,8 @@ These are the limits of the taint:
 - So a taint that commits after that read does not stop that one write.
 - An untrusted use of a tainted grant sets no new mark. A clear that commits during that use leaves the grant clean, also after the use.
 - A new root grant starts clean. A client that holds a user token can make a new root after a taint.
-- A canary taint reaches a child that a delegation inserts during the trip. A taint by a use does not, because the reserve of the child came first.
-- One double race stays open. A use taints the parent after the reserve, and then a `read-only` trip runs. When both come before the child insert, the child stays clean.
+- A canary taint reaches a child that a delegation inserts during the trip. The child gets the mark also when it copied the taint of an untrusted read from its parent.
+- A taint by a use after the reserve of a child does not reach the child, because the reserve came first.
 
 ## The approval of one action
 
@@ -296,6 +296,7 @@ A `notify` that is not an object with a function `send` makes `createAuth` throw
 | `approved` | `approved` | The rule `rate` denies the next call. | The use gets `rate_limited`, and the approval stays for the call after it. |
 | `approved` | `used` | The next call of the action passes the rule `rate`. | One update marks it `used` before the spend. The call is allowed one time, with a receipt that holds the id. |
 | `approved` | `used` by another call | Two calls race for one approval. | One call wins. The other gets `approval_expired`. |
+| `approved` | `used` | A canary trip taints the grant after the call read it, before its spend. | The call gets `grant_tainted`, and the write does not run. The approval stays used. |
 | `denied` | `denied` | A call of the action before the end. | The call gets `approval_denied`, and core asks the person nothing. |
 | `used`, or past its end | unchanged | A call that names this approval, before a new ask of the grant removes it. | The call gets `approval_expired`. |
 | past its end | unchanged | The person opens the page, or the app decides. | The page shows "This approval is not open", and `decideApproval` answers `not_found`. |
@@ -323,6 +324,7 @@ An approval binds to the action: the grant, the tool, the SHA-256 of the canonic
 - So a summary function must give the same text for the same arguments. Else each retry asks the person again.
 - A deploy that changes a summary text between an ask and its retry costs the person one more approval.
 - One approval allows one call. The next call of the same action with no id waits for a new approval.
+- The call uses the approval before its spend. So a deny of the spend uses the approval too, such as `grant_tainted` after a canary trip in that instant.
 - A call that still names the used approval gets `approval_expired`. So drop the id after the allow.
 - After a later ask of the grant removed the used approval, the id names no approval. A call that names it then gets a new wait.
 - A retry with no id finds its approval by the action. A client of MCP revision 2025-11-25 retries so.
@@ -556,10 +558,12 @@ A reader looks a value up as a canary only after the real check fails. Five read
 - The trip first writes its signal as owed on the grant row ([The owed signal of a trip](#the-owed-signal-of-a-trip)).
 - Then the action commits, and then the mark of a canary value. Then the trip writes a receipt with the `decision` `trip`, emits `agents.canary_tripped`, and runs `hooks.agents.tripped`.
 - The receipt needs `agents.receipts`. A trip can stand with no receipt: a failed receipt never undoes the action.
+- The receipt of a trip gets `TRIP_RECEIPT_TRIES` tries for its number. When other receipts of the grant take each of them first, the trip writes no receipt, and `agents.receipt_failed` counts it.
 - Then the person gets the notice `agent_tripped`, unless `account.notices` is false. A decoy call sends it only when its action changed a grant. Past `AGENT_TRIP_NOTICES` of the person, no notice goes.
 - A trip of a canary value marks the canary. A later use of the value emits `agents.canary_tripped` only. It writes nothing and sends no mail.
 - A decoy call has no mark, so each call trips again. A decoy call whose action changed no grant passes `agents-trip:grant` first (`AGENT_TOOL_TRIPS`).
 - Inside that cap it writes the receipt and runs the hook, with no mail. Past the cap it emits `agents.canary_tripped` only.
+- Each run of a `"read-only"` action sends two updates: one for the clean grants, and one for the grants that an untrusted read tainted.
 - A `"read-only"` trip emits `agents.taint` with `change: "set"` once for each of its two runs that changed a row. So one trip emits none, one, or two. Count the trips by `agents.canary_tripped`, not by `agents.taint`.
 - After the last signal step, the trip clears its owed signal.
 
@@ -575,7 +579,7 @@ A trip writes its signal as owed on its grant row before its action. It clears t
 The rules of an owed signal:
 
 - A credential trip that is not a repeat owes its signal.
-- A decoy call owes its signal when its action can still change the grant. That is `"end"` on a grant that has not ended, or `"read-only"` on a grant that is not ended or tainted.
+- A decoy call owes its signal when its action can still change the grant. That is `"end"` on a grant that has not ended, or `"read-only"` on a grant that has not ended and has no canary mark. A grant that an untrusted read tainted owes the signal too.
 - Each other decoy call changes no row and owes nothing. It signals at most one time, under `AGENT_TOOL_TRIPS`.
 - The owed fields are `tripDueAt` and `tripOwed` of the grant row. `tripDueAt` is the time of the trip plus `AGENT_TRIP_RESEND_SECONDS`.
 - One grant has one owed slot. A second trip of a grant with an owed signal writes no owed signal, and signals at most one time.
@@ -592,7 +596,7 @@ The sweep step `agentTripSignals` sends each owed signal past its due time:
 - Each signal step runs at least one time. A step that runs and faults is not run again: its fault event reports it, and the clear follows.
 - So a mail that the port refuses is lost, and `notice.mail_failed` counts it. A hook that throws writes `hook.after_failed`.
 - In a resend, the hook and each step of the notice wait at most `AGENT_TRIP_STEP_MS`. A slower step counts as a fault, and the resend goes on to the clear.
-- A resend has fewer receipt tries than a trip, `RESEND_RECEIPT_TRIES`. Under contention it writes no receipt, and `agents.receipt_failed` counts it.
+- A resend has one receipt try, `RESEND_RECEIPT_TRIES`. When another receipt of the grant takes the number first, the resend writes no receipt, and `agents.receipt_failed` counts it.
 - A row whose owed fields have an unknown form gets them cleared, with the event `agents.trip_failed`.
 - The step runs only while `agents.canary` is on. With `agents.canary: false`, the owed rows stay until their grant rows go.
 - A resend that fails in its action or its mark keeps the owed signal. Its lease moved the due time, so the row waits `AGENT_TRIP_RESEND_SECONDS`. When the lease itself fails, the next sweep takes the row again.
@@ -747,8 +751,10 @@ The bind and the life of an approval:
 - A deny stays to the end of its approval: the person cannot change it, and only a call with other arguments asks again.
 - A deny holds only for a call that needs an approval. After a clear of the taint, a call of a write tool with no `approval` key runs with no approval.
 - A deny of the spend after a call used its approval uses up that approval, so the person must approve again.
+- A canary trip between the read and the spend of an approved write denies it with `grant_tainted`. The approval is used first, so the person sees an approved action that did not run.
+- After the person clears that taint, the agent must ask again, and the person must approve again.
 - A use that the budget already refuses asks the person nothing: `budget_exhausted` comes before `approval_denied`, `approval_expired`, and a wait.
-- An ask on a grant that ends at the same moment answers deny `grant_ended` and leaves no approval.
+- An ask on a grant that reaches its end before the ask writes its row answers deny `grant_ended` and writes no approval.
 - Two parallel asks of one action make two rows; core takes a denied row, then the named row, the oldest approved, or the newest pending.
 - A fault of `JSON.parse` in V8 on Node 24.21.0 and 26.10.0 can give two argument objects one hash. A tool that reads named fields is not affected.
 - A row past its end stays until a new ask of its grant or until its grant row goes; each live read skips it.
@@ -835,7 +841,7 @@ The owed signal of a trip:
 - The notices of the approvals of one person in one window, in the row of `agents-approval:user` (`AGENT_APPROVAL_NOTICES`).
 - The pending approvals of one tree view, `AGENT_APPROVALS_VIEW_MAX`, and the seconds between two calls of a wait, `AGENT_APPROVAL_INTERVAL_SECONDS`.
 - The wait for the notify port, `AGENT_APPROVAL_NOTIFY_MS`, and the time before a notice goes again, `AGENT_APPROVAL_RENOTIFY_SECONDS`.
-- The receipt tries of a wait, `WAIT_RECEIPT_TRIES`, and of a resend of a trip, `RESEND_RECEIPT_TRIES`.
+- The receipt tries of a wait, `WAIT_RECEIPT_TRIES`, of a trip, `TRIP_RECEIPT_TRIES`, and of a resend of a trip, `RESEND_RECEIPT_TRIES`.
 - The time before the sweep sends an owed trip signal, `AGENT_TRIP_RESEND_SECONDS`, and the wait of one step of a resend, `AGENT_TRIP_STEP_MS`.
 - The owed trip signals of one sweep, `AGENT_TRIP_SIGNALS_MAX`.
 
