@@ -748,7 +748,8 @@ The bind and the life of an approval:
 - That end is `ttlMinutes` after the ask, or the end of the grant when that comes first.
 - An approval binds to the summary too, so a summary function that gives another text at a retry asks the person again.
 - No approval opens a write on a grant that a canary trip tainted: only the clear of the taint from a fresh session.
-- A deny stays to the end of its approval: the person cannot change it, and only a call with other arguments asks again.
+- A deny stays to the end of its approval: the person cannot change it, and on the same grant only a call with other arguments asks again.
+- A deny binds to one grant. A child grant that this grant delegates to can ask for the same call, and the deny page says so.
 - A deny holds only for a call that needs an approval. After a clear of the taint, a call of a write tool with no `approval` key runs with no approval.
 - A deny of the spend after a call used its approval uses up that approval, so the person must approve again.
 - A canary trip between the read and the spend of an approved write denies it with `grant_tainted`. The approval is used first, so the person sees an approved action that did not run.

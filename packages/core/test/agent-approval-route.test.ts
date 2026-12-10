@@ -569,7 +569,7 @@ describe("POST /oauth/approve (plan 14c Task 6)", () => {
       ),
     );
     expect(res.text).toContain(
-      `${h.config.appName} does not ask you again for this call before ${r.expiresAt.toUTCString()}.`,
+      `For this access of the agent, ${h.config.appName} does not ask you again for this call before ${r.expiresAt.toUTCString()}.`,
     );
     expect((await rowOf(h, r.id)).state).toBe("denied");
   });

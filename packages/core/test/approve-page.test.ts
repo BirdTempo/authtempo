@@ -324,7 +324,11 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
     expect(allow).toContain("<h1>You allowed the action.</h1>");
     expect(allow).toContain(`<p>The agent can run this call one time, before ${END}.</p>`);
     expect(deny).toContain("<h1>You denied the action.</h1>");
-    expect(deny).toContain(`<p>Example does not ask you again for this call before ${END}.</p>`);
+    // Ruling A55 (3): a deny binds to one grant, "this access of the agent". A child grant that
+    // this grant delegates to can ask for the same call, so the page says so.
+    expect(deny).toContain(
+      `<p>For this access of the agent, Example does not ask you again for this call before ${END}. An agent that this agent gives work to has its own access, and it can ask you for the same call.</p>`,
+    );
     // A deny holds to its end only. A clear of the taint, `approval: "never"`, or a call with no
     // details needs no approval and never reads the denied row: no line says that the call is
     // denied or cannot run.

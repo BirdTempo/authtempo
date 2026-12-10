@@ -597,6 +597,20 @@ describe("the rule approval: the approved use and the consume (plan 14c Task 4)"
     expect((await rowsOf(w)).map((r) => [r.id, r.state])).toEqual([[next, "pending"]]);
   });
 
+  it("denied, then a child grant (A55 (3)): the deny binds to G only; a child that G delegates to asks for the same call with its own row, as the deny page says", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "deny");
+    expect(await use(w, save())).toStrictEqual(deny("approval_denied"));
+    const child = gidOf((await delegated(w.h, w.c, w.t.access_token)).access_token);
+    const asked = idOf(await use(w, save(), child));
+    expect(asked).not.toBe(id);
+    expect((await rowOf(w, asked)).state).toBe("pending");
+    expect(w.p.calls.map((n) => n.approvalId)).toEqual([id, asked]);
+    // G still denies before the end of its approval.
+    expect(await use(w, save())).toStrictEqual(deny("approval_denied"));
+  });
+
   it("changed args: an approval for D does not allow { path: b.txt }: wait with a new id; the first row stays approved", async () => {
     const w = await approvalWorld();
     const id = idOf(await use(w, save()));

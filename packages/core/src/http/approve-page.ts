@@ -88,7 +88,9 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
     // A deny holds only to the end of the approval: until then a use that needs an approval of
     // this call gets the deny, and no new request goes to the person. A use that needs no
     // approval never reads the row: after a clear of the taint, with `approval: "never"`, or
-    // with no `details`. So the page says only that no new request comes.
+    // with no `details`. So the page says only that no new request comes. An approval belongs to
+    // one grant, and the page calls the grant "this access of the agent". A child grant that
+    // this grant delegates to has no row of the deny, so it can ask for the same call.
     return page(
       input.decision === "allow" ? "Action allowed" : "Action denied",
       `${
@@ -96,7 +98,7 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
           ? `<h1>You allowed the action.</h1>
 <p>The agent can run this call one time, before ${end}.</p>`
           : `<h1>You denied the action.</h1>
-<p>${appName} does not ask you again for this call before ${end}.</p>`
+<p>For this access of the agent, ${appName} does not ask you again for this call before ${end}. An agent that this agent gives work to has its own access, and it can ask you for the same call.</p>`
       }
 <p>You can close this page and go back to the agent.</p>`,
     );
