@@ -54,8 +54,12 @@ ${FRAME_STYLE}
 button { font: inherit; padding: 0.75rem 1.5rem; border: 0; border-radius: 0.375rem; background: #111; color: #fff; cursor: pointer; margin-right: 0.5rem; }
 button[value="deny"] { background: #ddd; color: #111; }`;
 
-/** The document of one step: the meta tags `referrer` and `robots` of the device page, and no script. */
-function page(title: string, body: string): string {
+/**
+ * The document of one step: the meta tags `referrer` and `robots` of the
+ * device page. `script` is the one script element of the passkey state, or
+ * empty: with no script the bytes are the bytes of 0.7.0.
+ */
+function page(title: string, body: string, script = ""): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -72,15 +76,129 @@ ${STYLE}
 <main>
 ${body}
 </main>
-</body>
+${script}</body>
 </html>
 `;
 }
 
 /**
+ * The script of the passkey state (plan 14d, contract section 6). It is
+ * fixed text: no value of the page input enters it (ruling A37). The script
+ * reads the approval id from the hidden field `id` and derives the options
+ * path from the `action` of the form at run time. The nonce stands only in
+ * the attribute of the script tag.
+ *
+ * The flow follows the passkey button of the sign-in page: the feature check
+ * of `PublicKeyCredential.parseRequestOptionsFromJSON` and `toJSON`, the
+ * options as JSON, `navigator.credentials.get`, and `toJSON` of the result.
+ * The script writes the JSON text into the hidden field `passkey`, adds the
+ * decision `allow`, and sends the form. On a failure it writes one fixed
+ * line with `textContent` and does not change the form, so the person can
+ * try again or deny. The Deny button is a submit button and needs no script.
+ */
+const PASSKEY_SCRIPT = `(function () {
+  var form = document.querySelector("form");
+  var allow = document.getElementById("allow");
+  var status = document.getElementById("status");
+  function say(text) { status.textContent = text; }
+  if (typeof PublicKeyCredential === "undefined" || typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function" || typeof PublicKeyCredential.prototype.toJSON !== "function") {
+    allow.hidden = true;
+    say("This browser cannot use a passkey on this page. You can deny.");
+    return;
+  }
+  function fail() {
+    allow.disabled = false;
+    say("The passkey did not confirm the allow. Try again, or deny.");
+  }
+  allow.addEventListener("click", function () {
+    allow.disabled = true;
+    say("");
+    var id = form.elements.namedItem("id").value;
+    fetch(form.getAttribute("action") + "/passkey/options", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: id })
+    }).then(function (res) {
+      if (res.status !== 200) throw new Error("options");
+      return res.json();
+    }).then(function (options) {
+      return navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+    }).then(function (cred) {
+      if (!cred) throw new Error("no credential");
+      form.elements.namedItem("passkey").value = JSON.stringify(cred.toJSON());
+      var decision = document.createElement("input");
+      decision.type = "hidden";
+      decision.name = "decision";
+      decision.value = "allow";
+      form.appendChild(decision);
+      form.submit();
+    }).catch(fail);
+  });
+})();`;
+
+/**
+ * The controls of the form of the step `ask` in each state of contract
+ * section 6, and the script of the passkey state. `lead` is the line or
+ * paragraph before the form; `controls` are the fields and buttons after
+ * the hidden fields; `after` is the text after the form.
+ */
+function askState(input: Extract<ApprovalPageInput, { step: "ask" }>, appName: string) {
+  const allow = '<button type="submit" name="decision" value="allow">Allow one time</button>';
+  const deny = '<button type="submit" name="decision" value="deny">Deny</button>';
+  const denyOnly = (why: string) => ({
+    lead: `\n<p>${why} You can deny now.</p>`,
+    controls: deny,
+    after: "",
+    script: "",
+  });
+  const { mode, ready, hasPasskey, until } = input.presence;
+  if (mode === "fresh") {
+    if (!ready)
+      return denyOnly(
+        `An allow needs a recent confirmation that it is you. Confirm that it is you in ${appName}: sign in again, or confirm with your password or passkey. Then load this page again.`,
+      );
+    const line =
+      until === null
+        ? ""
+        : `\n<p class="small">You can allow with no new sign-in before ${escapeHtml(until.toUTCString())}.</p>`;
+    return { lead: line, controls: `${allow}\n${deny}`, after: "", script: "" };
+  }
+  if (mode === "passkey") {
+    if (!hasPasskey)
+      return denyOnly(
+        `An allow needs a passkey of your account. Add a passkey in ${appName}, then load this page again.`,
+      );
+    // Ruling D-R6: the route gives a nonce only for the script state. With no nonce the page
+    // writes no script, so it shows no Allow button that cannot work.
+    if (input.nonce === null)
+      return denyOnly(
+        "An allow needs your passkey, and this page cannot ask for it now. Load this page again.",
+      );
+    // The Allow button is not a submit button: with scripts off it sends nothing, so no allow
+    // goes with no proof. Only the script sends an allow.
+    return {
+      lead: "",
+      controls: `<input type="hidden" name="passkey" value="">
+<button type="button" id="allow">Allow with a passkey</button>
+${deny}`,
+      after: `
+<noscript><p>An allow with a passkey needs scripts in your browser. You can deny with no scripts.</p></noscript>
+<p class="small" id="status" role="status"></p>`,
+      script: `<script nonce="${escapeHtml(input.nonce)}">
+${PASSKEY_SCRIPT}
+</script>
+`,
+    };
+  }
+  return { lead: "", controls: `${allow}\n${deny}`, after: "", script: "" };
+}
+
+/**
  * The approve page of core (plan 14c Task 6, rulings A17 and A37): the one
- * surface of a decision in this release, with no app replacement. No script:
- * the form posts back to core.
+ * surface of a decision in this release, with no app replacement. The form
+ * posts back to core. Only the step `ask` in mode `"passkey"` with a passkey
+ * and a nonce has a script (plan 14d); each other step and state has none.
  *
  * Core's own facts come first: the account, then the client lines and the
  * tool. The summary and the claims of the agent come after them. Each value
@@ -143,6 +261,7 @@ ${why}
   const fields = Object.entries(input.fields)
     .map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`)
     .join("\n");
+  const state = askState(input, appName);
   // Ruling A37 (1): core keeps only the hash of the arguments, so the page says what it does not show.
   return page(
     `Allow an agent action on your ${appName} account?`,
@@ -154,11 +273,11 @@ ${summary}
 ${framed("The agent calls itself:", input.agentName)}
 ${framed("The agent states its purpose:", input.purpose)}
 <p>This page shows the tool and a summary of the call that the app gave. This page does not show the arguments of the call. An allow is for one call with the arguments that the agent sent. Another call needs a new approval.</p>
-<p class="small">Decide before ${escapeHtml(input.expiresAt.toUTCString())}.</p>
+<p class="small">Decide before ${escapeHtml(input.expiresAt.toUTCString())}.</p>${state.lead}
 <form method="post" action="${escapeHtml(input.action)}">
 ${fields}
-<button type="submit" name="decision" value="allow">Allow one time</button>
-<button type="submit" name="decision" value="deny">Deny</button>
-</form>`,
+${state.controls}
+</form>${state.after}`,
+    state.script,
   );
 }

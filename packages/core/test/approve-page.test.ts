@@ -294,14 +294,38 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
     expect(html).toContain(`value="${ESCAPED}"`);
   });
 
-  it("no script: no step has a script, an event handler, a link, a frame, or a remote source", () => {
+  it("no script outside the passkey state (plan 14d Task 3): each other step and state has no script, no event handler, no link, no frame, and no remote source; the passkey state has none outside its one script", () => {
     const at = ASK.expiresAt;
+    const until = new Date("2026-12-10T10:05:00.000Z");
     const pages = [
       defaultApprovalPage(ASK),
+      defaultApprovalPage({
+        ...ASK,
+        presence: { mode: "fresh", ready: true, hasPasskey: false, until },
+      }),
+      defaultApprovalPage({
+        ...ASK,
+        presence: { mode: "fresh", ready: false, hasPasskey: false, until },
+      }),
+      defaultApprovalPage({
+        ...ASK,
+        presence: { mode: "passkey", ready: false, hasPasskey: false, until: null },
+      }),
+      defaultApprovalPage({
+        ...ASK,
+        presence: { mode: "passkey", ready: true, hasPasskey: true, until: null },
+      }),
       defaultApprovalPage({ step: "done", appName: "Example", decision: "allow", expiresAt: at }),
       defaultApprovalPage({ step: "done", appName: "Example", decision: "deny", expiresAt: at }),
       defaultApprovalPage({ step: "gone", appName: "Example" }),
     ];
+    const passkey = defaultApprovalPage({
+      ...ASK,
+      presence: { mode: "passkey", ready: true, hasPasskey: true, until: null },
+      nonce: "N0",
+    });
+    expect(passkey.match(/<script/g)).toHaveLength(1);
+    pages.push(passkey.replace(/<script[\s\S]*?<\/script>/, ""));
     for (const html of pages) {
       expect(html.toLowerCase()).not.toContain("<script");
       expect(html).not.toMatch(/\son[a-z]+=/i);
@@ -394,3 +418,211 @@ describe("defaultApprovalPage, the step prove (plan 14d Task 0, ruling P13)", ()
     expect(html).toContain('<a href="/a?x=&quot;&gt;&lt;b&gt;">');
   });
 });
+
+describe("defaultApprovalPage, the presence states of the step ask (plan 14d Task 3, contract section 6)", () => {
+  const UNTIL = new Date("2026-12-10T10:05:00.000Z");
+  const FRESH: Extract<ApprovalPageInput, { step: "ask" }> = {
+    ...ASK,
+    presence: { mode: "fresh", ready: true, hasPasskey: false, until: UNTIL },
+  };
+  const STALE: Extract<ApprovalPageInput, { step: "ask" }> = {
+    ...ASK,
+    presence: { mode: "fresh", ready: false, hasPasskey: false, until: UNTIL },
+  };
+  const PASSKEY: Extract<ApprovalPageInput, { step: "ask" }> = {
+    ...ASK,
+    presence: { mode: "passkey", ready: true, hasPasskey: true, until: null },
+    nonce: "N0",
+  };
+  const NO_PASSKEY: Extract<ApprovalPageInput, { step: "ask" }> = {
+    ...ASK,
+    presence: { mode: "passkey", ready: false, hasPasskey: false, until: null },
+  };
+  const ALLOW = '<button type="submit" name="decision" value="allow">Allow one time</button>';
+  const DENY = '<button type="submit" name="decision" value="deny">Deny</button>';
+  const UNTIL_LINE =
+    '<p class="small">You can allow with no new sign-in before Thu, 10 Dec 2026 10:05:00 GMT.</p>';
+
+  /** The text from the open tag of the one script to the end of its close tag. */
+  function scriptOf(html: string): string {
+    const start = html.indexOf("<script");
+    const end = html.indexOf("</script>");
+    if (start < 0 || end < start) throw new Error("no script");
+    return html.slice(start, end + "</script>".length);
+  }
+
+  /** The frames and labels of ruling A37 hold in each state: six frames, each label outside. */
+  function expectFrames(html: string, label: string): void {
+    expect(
+      framesOf(html).map((f) => f.inner),
+      label,
+    ).toEqual([
+      "<bdi>Mail app</bdi>",
+      "<code><bdi>cl_mail</bdi></code>",
+      "<code><bdi>save</bdi></code>",
+      "<bdi>Save the draft</bdi>",
+      "<bdi>sorter</bdi>",
+      "<bdi>sort mail</bdi>",
+    ]);
+    for (const l of LABELS) expect(outsideFrames(html).split(l), `${label}: ${l}`).toHaveLength(2);
+  }
+
+  it("fresh ready: the page of mode none with one more line that gives the end of the window in the toUTCString form; the two buttons; no script", () => {
+    const html = defaultApprovalPage(FRESH);
+    expect(html).toContain(ALLOW);
+    expect(html).toContain(DENY);
+    expect(html.split(UNTIL_LINE)).toHaveLength(2);
+    expect(html.replace(`${UNTIL_LINE}\n`, "")).toBe(defaultApprovalPage(ASK));
+    expect(html.toLowerCase()).not.toContain("<script");
+    expectFrames(html, "fresh ready");
+  });
+
+  it("fresh not ready: no allow; one paragraph that says to confirm in the app and load the page again; the Deny button; no script", () => {
+    const html = defaultApprovalPage(STALE);
+    expect(html).not.toContain('value="allow"');
+    expect(html).not.toContain(UNTIL_LINE);
+    expect(
+      html.split(
+        "<p>An allow needs a recent confirmation that it is you. Confirm that it is you in Example: sign in again, or confirm with your password or passkey. Then load this page again. You can deny now.</p>",
+      ),
+    ).toHaveLength(2);
+    expect(html).toContain(DENY);
+    expect(html.match(/<form /g)).toHaveLength(1);
+    expect(html.toLowerCase()).not.toContain("<script");
+    expectFrames(html, "fresh not ready");
+  });
+
+  it("passkey: one script under the nonce; the Allow button needs the script; the hidden passkey field; a noscript block; the plain Deny button; a status line", () => {
+    const html = defaultApprovalPage(PASSKEY);
+    expect(html.split('<script nonce="N0">')).toHaveLength(2);
+    expect(html.match(/<script/g)).toHaveLength(1);
+    expect(html.match(/<\/script>/g)).toHaveLength(1);
+    // The nonce stands only in the nonce attribute of the one script tag.
+    expect(html.split("N0")).toHaveLength(2);
+    // A button of the type "button" sends nothing with no script: only the script sends an allow.
+    expect(html).toContain('<button type="button" id="allow">Allow with a passkey</button>');
+    expect(html).not.toContain('value="allow"');
+    expect(html.split('<input type="hidden" name="passkey" value="">')).toHaveLength(2);
+    expect(html).toContain(
+      "<noscript><p>An allow with a passkey needs scripts in your browser. You can deny with no scripts.</p></noscript>",
+    );
+    expect(html).toContain(DENY);
+    expect(html).toContain('<p class="small" id="status" role="status"></p>');
+    // The fields of the form stay: the script reads the id of the hidden field.
+    expect(html).toContain('<input type="hidden" name="id" value="aa_01KCM0000000000000000000AA">');
+    expect(html.match(/<form /g)).toHaveLength(1);
+    expectFrames(html, "passkey");
+  });
+
+  it("passkey none: no allow; one paragraph that says an allow needs a passkey that you add in the app; the Deny button; no script", () => {
+    const html = defaultApprovalPage(NO_PASSKEY);
+    expect(html).not.toContain('value="allow"');
+    expect(html).not.toContain('id="allow"');
+    expect(
+      html.split(
+        "<p>An allow needs a passkey of your account. Add a passkey in Example, then load this page again. You can deny now.</p>",
+      ),
+    ).toHaveLength(2);
+    expect(html).toContain(DENY);
+    expect(html).not.toContain('name="passkey"');
+    expect(html.toLowerCase()).not.toContain("<script");
+    expectFrames(html, "passkey none");
+  });
+
+  it("no nonce: a passkey and no nonce give no script and no allow (ruling D-R6: the route gives no nonce)", () => {
+    const html = defaultApprovalPage({ ...PASSKEY, nonce: null });
+    expect(html.toLowerCase()).not.toContain("<script");
+    expect(html).not.toContain('value="allow"');
+    expect(html).not.toContain('id="allow"');
+    expect(html).not.toContain('name="passkey"');
+    expect(
+      html.split(
+        "<p>An allow needs your passkey, and this page cannot ask for it now. Load this page again. You can deny now.</p>",
+      ),
+    ).toHaveLength(2);
+    expect(html).toContain(DENY);
+    expectFrames(html, "no nonce");
+  });
+
+  it("script fixed: two passkey inputs that differ in each value give the same script text", () => {
+    const other: Extract<ApprovalPageInput, { step: "ask" }> = {
+      ...PASSKEY,
+      action: "/other/oauth/approve",
+      appName: "Other",
+      email: "bob@example.com",
+      clientName: "Other app",
+      clientId: "cl_other",
+      agentName: "writer",
+      purpose: "write mail",
+      tool: "send",
+      summary: "Send the draft",
+      expiresAt: new Date("2026-02-02T00:00:00.000Z"),
+      fields: { id: "aa_01KCM0000000000000000000BB" },
+    };
+    const one = defaultApprovalPage(PASSKEY);
+    const two = defaultApprovalPage(other);
+    expect(one).not.toBe(two);
+    expect(scriptOf(two)).toBe(scriptOf(one));
+  });
+
+  it("script values (RF6): hostile client and agent values stay out of the script and stand escaped in their frames; the document holds one script", () => {
+    const values = {
+      clientName: "</script><script>alert(1)</script>",
+      agentName: "‮evil",
+      summary: `say "hi" and 'bye'`,
+      purpose: "nonce-N0",
+    };
+    const html = defaultApprovalPage({ ...PASSKEY, ...values });
+    const script = scriptOf(html);
+    for (const [field, value] of Object.entries(values)) {
+      expect(script, field).not.toContain(value);
+      expect(script, field).not.toContain(escapeText(value));
+    }
+    expect(script).not.toContain("‮");
+    expect(html.match(/<script/gi)).toHaveLength(1);
+    expect(html.match(/<\/script>/gi)).toHaveLength(1);
+    const inner = framesOf(html).map((f) => f.inner);
+    expect(inner).toEqual([
+      "<bdi>&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;</bdi>",
+      "<code><bdi>cl_mail</bdi></code>",
+      "<code><bdi>save</bdi></code>",
+      "<bdi>say &quot;hi&quot; and &#39;bye&#39;</bdi>",
+      "<bdi>‮evil</bdi>",
+      "<bdi>nonce-N0</bdi>",
+    ]);
+  });
+
+  it("script text: it posts the id as JSON to the options path, runs the get ceremony, writes the JSON of the credential, and shows a failure as text", () => {
+    const script = scriptOf(defaultApprovalPage(PASSKEY));
+    for (const text of [
+      '<script nonce="N0">',
+      'form.getAttribute("action") + "/passkey/options"',
+      'form.elements.namedItem("id")',
+      'method: "POST"',
+      'credentials: "same-origin"',
+      'headers: { "content-type": "application/json" }',
+      "body: JSON.stringify({ id: id })",
+      "res.status !== 200",
+      "PublicKeyCredential.parseRequestOptionsFromJSON",
+      "navigator.credentials.get",
+      "JSON.stringify(cred.toJSON())",
+      'form.elements.namedItem("passkey")',
+      "textContent",
+      "allow.hidden = true",
+      "form.submit()",
+    ])
+      expect(script, text).toContain(text);
+    for (const text of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval"])
+      expect(script, text).not.toContain(text);
+  });
+});
+
+/** The escaped form of a value, as the page writes it. */
+function escapeText(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
