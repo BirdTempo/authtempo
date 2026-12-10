@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { decideApproval } from "../src/engine/agent-approval.js";
-import { WAIT_RECEIPT_TRIES } from "../src/engine/agent-approval-ask.js";
+import { ASK_ENDED_QUERIES, WAIT_RECEIPT_TRIES } from "../src/engine/agent-approval-ask.js";
 import { BUDGET_TRIES, RECEIPT_TRIES, USE_TRY_QUERIES } from "../src/engine/agent-budget.js";
 import { insertReceipt } from "../src/engine/agent-receipts.js";
 import { AGENT_USE_PER_CLIENT, AGENT_USE_PER_IP } from "../src/engine/agent-use.js";
@@ -1059,11 +1059,7 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
       n < u - 1
         ? rivalSpend(w)
         : n === u - 1
-          ? w.h.storage.update("agentGrant", byGid(w), {
-              endedAt: w.h.clock.now(),
-              endReason: "user",
-              endedBy: null,
-            })
+          ? ended(w.h, w.gid)
           : n < 9
             ? rivalNumber(w)
             : undefined,
@@ -1123,15 +1119,7 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     await approved();
     const u = 4;
     onUpdate(w, (n) =>
-      n < u - 1
-        ? rivalSpend(w)
-        : n === u - 1
-          ? w.h.storage.update("agentGrant", byGid(w), {
-              endedAt: w.h.clock.now(),
-              endReason: "user",
-              endedBy: null,
-            })
-          : rivalNumber(w),
+      n < u - 1 ? rivalSpend(w) : n === u - 1 ? ended(w.h, w.gid) : rivalNumber(w),
     );
     const lost = await w.ask();
     w.h.meter.before = undefined;
@@ -1222,11 +1210,11 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
   );
 
   // Ruling A36 and its budget: the grant ends between the insert and the read. The ask counts
-  // ASK_ENDED_QUERIES (5: two limiters, the insert, the read, the delete) in run.used, so the
-  // deny receipt of grant_ended gets floor((34 - 2 - 5) / 3) = 9 tries. Port calls: 10 + 2 + 5 +
-  // 1 (agents-deny:grant) + 1 (actorsOf) + 3 x 9 = 46, 48 subrequests. Without the 5 the receipt
-  // took 10 tries: 49 port calls, 51 subrequests.
-  it("the worst ask on a grant that ends after the insert: the delete, then the deny receipt with 9 tries, each lost: 46 port calls", async () => {
+  // ASK_ENDED_QUERIES in run.used (the derivation is in the comment of the constant), so the deny
+  // receipt of grant_ended gets the rest of the budget after the 2 reads of the rule approval.
+  it("the worst ask on a grant that ends after the insert: the delete, then the deny receipt with the rest of the budget, each try lost: 46 port calls", async () => {
+    const tries = Math.floor((USE_TRY_QUERIES - 2 - ASK_ENDED_QUERIES) / 3);
+    expect(tries).toBe(9);
     const w = await worstWorld({
       child: true,
       form: APPROVE_FORM,
@@ -1238,29 +1226,30 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
       if (call === "create:agentApproval") inserted = true;
       if (call === "findOne:agentGrant" && inserted && n === 0) {
         n += 1;
-        await w.h.storage.update("agentGrant", byGid(w), {
-          endedAt: w.h.clock.now(),
-          endReason: "user",
-          endedBy: null,
-        });
+        await ended(w.h, w.gid);
       }
       if (call === "update:agentGrant") await rivalNumber(w);
     };
     const r = await w.ask({ approval_id: AGENT_APPROVAL_PREFIX + newId(w.h.clock.now()) });
     w.h.meter.before = undefined;
     expect(r.body).toEqual(deny("grant_ended"));
-    expect(r.calls).toEqual([
-      ...BEFORE_APPROVAL,
-      "findMany:agentApproval",
-      "findOne:agentApproval",
+    const ask = [
       "limit:agents-approval:grant",
       "limit:agents-approval:user",
       "create:agentApproval",
       "findOne:agentGrant",
       "delete:agentApproval",
+    ];
+    // The constant is the count of the calls of the ask on this path.
+    expect(ask).toHaveLength(ASK_ENDED_QUERIES);
+    expect(r.calls).toEqual([
+      ...BEFORE_APPROVAL,
+      "findMany:agentApproval",
+      "findOne:agentApproval",
+      ...ask,
       "limit:agents-deny:grant",
       "findMany:agentGrant",
-      ...APPEND_LOST(9),
+      ...APPEND_LOST(tries),
     ]);
     expect(r.calls.length).toBe(46);
     expect(r.calls.length + 2).toBeLessThanOrEqual(49);

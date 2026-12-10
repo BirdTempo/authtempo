@@ -153,12 +153,13 @@ export async function liveApproval(
  *    no count read, and a refused ask spends no window of the limiter;
  * 2. the limiter `agents-approval:grant` of ruling A11 (2). A throw goes to the caller;
  * 3. `noticeAllowed`: the limiter `agents-approval:user` of ruling A11 (3), only with a port;
- * 4. the insert: `pending`, the end at now plus `ttlMinutes`, and `notifyDueAt` now plus
- *    `AGENT_APPROVAL_RENOTIFY_SECONDS`, or null when `noticeAllowed` refused;
+ * 4. the insert: `pending`, the end at the earlier of now plus `ttlMinutes` and the `expiresAt`
+ *    of the grant row, and `notifyDueAt` now plus `AGENT_APPROVAL_RENOTIFY_SECONDS`, or null
+ *    when `noticeAllowed` refused;
  * 4a. the read of the grant by its id (ruling A36, `grantStands`). A gone or ended grant: the
  *    ask deletes its own row and answers `"ended"`, with no event, no receipt, and no notice;
  * 4b. the delete of the dead rows of the grant (ruling A40, `deleteDead`), only after 4a found
- *    the grant standing;
+ *    the grant standing, with the time of the insert;
  * 5. the event `agents.approval` `asked`;
  * 6. the receipt `wait` while `agents.receipts` is on, under each record mode, by
  *    `appendOrReport`: a receipt that cannot be written leaves the wait (ruling C33). Its tries:
@@ -183,6 +184,10 @@ export async function askApproval(
   if (!(await limit(config, "agents-approval:grant", row.id, AGENT_APPROVAL_ASKS)))
     return "bounded";
   const now = config.clock.now();
+  // An approval ends no later than its grant: after the grant ends, no person can decide it and
+  // no use can run it, so a later end would give the person a false time. The rule `live` ran
+  // first, so the end of the grant is after now.
+  const end = Math.min(now.getTime() + approval.ttlMinutes * 60_000, row.expiresAt.getTime());
   const draft: AgentApprovalRow = {
     id: AGENT_APPROVAL_PREFIX + newId(now),
     grantId: row.id,
@@ -192,7 +197,7 @@ export async function askApproval(
     summary: action.summary,
     detailsHash: action.detailsHash,
     state: "pending",
-    expiresAt: new Date(now.getTime() + approval.ttlMinutes * 60_000),
+    expiresAt: new Date(end),
     decidedAt: null,
     notifyDueAt: new Date(now.getTime() + AGENT_APPROVAL_RENOTIFY_SECONDS * 1000),
     createdAt: now,
@@ -205,7 +210,11 @@ export async function askApproval(
     notice === "refused" ? { ...draft, notifyDueAt: null } : draft,
   );
   if (!(await grantStands(config, asked))) return "ended";
-  await deleteDead(config, row.id);
+  await deleteDead(config, row.id, now);
+  // A window that no cheap step closes: a delete of the approval rows of the grant (a client
+  // delete, for one) that runs after the read of `grantStands` removes this new row. The use
+  // still answers `wait` with its id, and the port gets that id. The receipt `wait` then fails
+  // with `agents.receipt_failed`, the page of the id shows `gone`, and nothing is allowed.
   config.observe.emit({ name: "agents.approval", change: "asked" });
   if (config.agents?.receipts) {
     const tries = Math.min(
@@ -239,8 +248,9 @@ const WAIT_FIXED_QUERIES = 6;
 
 /**
  * Ruling A40: deletes each approval row of the grant `grantId` whose `expiresAt` is at or before
- * now, in one statement with no transaction, by the index `[grantId, expiresAt]`. The row that
- * the ask just inserted ends in the future, so it stays. So one grant holds only the rows of
+ * `now`, the time of the insert, in one statement with no transaction, by the index
+ * `[grantId, expiresAt]`. The row that the ask just inserted ends after `now`, so it stays, also
+ * when the clock moves past its end before this delete. So one grant holds only the rows of
  * about the last `ttlMinutes` at the ask cap, and each delete of the approvals of a page of
  * grants stays small. A throw does not change the answer, and it emits no event: no event of core
  * fits this fault (`agents.approval_notify_failed` names the notice, and `agents.receipt_failed`
@@ -248,11 +258,11 @@ const WAIT_FIXED_QUERIES = 6;
  * the delete of the approvals with the grant rows removes them (the sweep of old grants, the
  * client delete, or the sweep of a deleted user). Each read of live rows skips them by the end.
  */
-async function deleteDead(config: ResolvedConfig, grantId: string): Promise<void> {
+async function deleteDead(config: ResolvedConfig, grantId: string, now: Date): Promise<void> {
   try {
     await config.storage.delete("agentApproval", [
       { field: "grantId", op: "eq", value: grantId },
-      { field: "expiresAt", op: "lte", value: config.clock.now() },
+      { field: "expiresAt", op: "lte", value: now },
     ]);
   } catch {
     // No event. The dead rows stay until the next ask of the grant, or until the delete of the
@@ -276,7 +286,8 @@ export const ASK_ENDED_QUERIES = 5;
  * this read after the insert sees the end. Then the ask deletes its own row by id: else no step
  * removes a row of a gone grant while the user lives. A throw of the read also deletes the row
  * first (a throw of that delete is lost), and then the first throw goes to the caller: the
- * grant can be gone, and no later use reads that row.
+ * grant can be gone, and no later use reads that row. A throw of the delete after a read that
+ * found the grant gone or ended is lost too, so the use still denies `grant_ended`.
  */
 async function grantStands(config: ResolvedConfig, asked: AgentApprovalRow): Promise<boolean> {
   const drop = () =>
@@ -291,7 +302,10 @@ async function grantStands(config: ResolvedConfig, asked: AgentApprovalRow): Pro
     throw e;
   }
   if (grant !== null && grant.endedAt === null) return true;
-  await drop();
+  // A throw of this delete does not change the deny `grant_ended`: the row then stays `pending`
+  // to its end, and its grant is ended or gone, so no decide and no use can take it. The sweep
+  // of old grants, or of a deleted user, removes it with the grant rows.
+  await drop().catch(() => 0);
   return false;
 }
 
