@@ -755,8 +755,9 @@ function faultAt(call: `${"update" | "findOne"}:${ModelName}`, n: number) {
 // commit or inside the transaction still rejects, and leaves the canary to trip again.
 describe("each step of a trip after its commit stands alone (ruling C42)", () => {
   it("a throw at the second run of the end: the grant is ended, K is marked, and the receipt, the event, the hook, and the mail each run once", async () => {
-    // Call 1 of `update:agentGrant` is the end in the transaction; call 2 is the second run.
-    const fault = faultAt("update:agentGrant", 2);
+    // Call 1 of `update:agentGrant` is the owed write (plan 14c, ruling A14), call 2 the end, and
+    // call 3 the second run.
+    const fault = faultAt("update:agentGrant", 3);
     const w = tripWorld({ around: fault.around });
     const { g, c, k } = await scene(w);
     const trip = viaCaller(k);
@@ -827,12 +828,26 @@ describe("each step of a trip after its commit stands alone (ruling C42)", () =>
 
   it("a throw of the action (the end): tripGrant rejects, with no end, no mark, and no signal; the next trip signals", async () => {
     // Ruling C45: a fault of the action rejects with no mark. A fault of the mark is below.
-    const fault = faultAt("update:agentGrant", 1);
+    // Call 1 of `update:agentGrant` is the owed write (plan 14c, ruling A14); call 2 is the end.
+    const fault = faultAt("update:agentGrant", 2);
     const w = tripWorld({ around: fault.around });
     const { g, c, k } = await scene(w);
+    const t0 = w.clock.now();
     await expect(tripGrant(w.config, g, viaCaller(k))).rejects.toThrow(StoreFaultError);
     expect(fault.fired()).toBe(1);
-    expect(await grantRow(w, g.id)).toEqual(g);
+    // G holds the owed signal for the sweep (agent-trip-owed.test.ts), and nothing else changed.
+    const owed = {
+      tripDueAt: new Date(t0.getTime() + 300_000),
+      tripOwed: {
+        at: t0.toISOString(),
+        action: "end",
+        via: "credential",
+        reader: "caller",
+        shape: "api-token",
+        canaryId: k.id,
+      },
+    };
+    expect(await grantRow(w, g.id)).toEqual({ ...g, ...owed });
     expect(await grantRow(w, c.id)).toEqual(c);
     expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: null });
     expect(await receiptsOf(w, g.id)).toEqual([]);
@@ -841,9 +856,11 @@ describe("each step of a trip after its commit stands alone (ruling C42)", () =>
     expect(await w.events("agents.trip_failed")).toEqual([]);
     expect(w.hooks).toEqual([]);
     expect(w.mail).toEqual([]);
-    // The canary has no mark, so the next use trips again.
+    // The canary has no mark, so the next use trips again. It does not own the owed fields
+    // (ruling A15), so it leaves them for the sweep.
     expect(await tripGrant(w.config, g, viaCaller(k))).toEqual({ signal: true, action: "end" });
     expect(w.hooks).toHaveLength(1);
+    expect(await grantRow(w, g.id)).toMatchObject(owed);
   });
 });
 

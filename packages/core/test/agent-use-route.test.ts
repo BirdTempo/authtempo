@@ -902,6 +902,8 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     expect(r.calls).toEqual([
       // The rule canary runs before rate, so no limit:agents-rate:grant.
       ...WORST_BEFORE_SPEND.slice(0, -1),
+      // The owed write of the trip signal (plan 14c Task 8, ruling A14).
+      "update:agentGrant",
       // tripGrant: the end with no transaction (ruling C45), then its second run (ruling R18).
       "update:agentGrant",
       "update:agentGrant",
@@ -911,9 +913,12 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
       // The notice passes the limiter of the trip mails of the user (ruling C44), then reads the user.
       "limit:agents-trip:user",
       "findOne:user",
+      // The clear of the owed signal after the last signal step (ruling A14).
+      "update:agentGrant",
     ]);
-    // Ruling C45: 1 fewer, the transaction of the trip (19 before).
-    expect(r.calls.length).toBe(18);
+    // Ruling C45: 1 fewer, the transaction of the trip (19 before). Plan 14c Task 8: 2 more, the
+    // owed write and its clear (18 before).
+    expect(r.calls.length).toBe(20);
     expect((await receiptsOf(w.h, w.gid)).map((x) => [x.seq, x.decision, x.reason])).toEqual([
       [1, "trip", "end"],
     ]);

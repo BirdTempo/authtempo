@@ -2,10 +2,12 @@ import type { ResolvedConfig } from "../config.js";
 import { limit } from "../limiter/limit.js";
 import {
   AGENT_CANARY_MARK,
+  AGENT_TRIP_RESEND_SECONDS,
   type AgentGrantRow,
   type CanaryReader,
   type CanaryShape,
   type CanaryTripAction,
+  type TripOwed,
 } from "../schema.js";
 import type { StorageAdapter } from "../storage/port.js";
 import { endGrants, taintGrants } from "./agent-grants.js";
@@ -20,6 +22,11 @@ import { sendNotice } from "./notices.js";
  * below it. This file keeps the promise "a canary trip ends the grant": the
  * end is written before the mark, the receipt, the event, the hook, and the
  * notice, and none of them can undo it (rulings C27 and C45).
+ *
+ * It also keeps the promise "a trip signal is sent at least one time" (plan
+ * 14c, ruling A14): a trip writes the owed signal on its grant row before its
+ * action and clears it after its last signal step. When the process stops
+ * between the two writes, the sweep calls `resendTrip` after the due time.
  */
 
 /**
@@ -79,16 +86,21 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  *   With 9 tries (measured 2026-12-09 19:03 UTC+8, head 7fc445c22 with the change of lane FA of
  *   the final fix wave, load 15.10): the credential trip and the decoy trip each send 45. This
  *   round keeps 9.
+ * - Ruling A14 of plan 14c adds two updates of the grant row with no transaction, 1 statement
+ *   each: the owed write before the action, and the clear after the notice. Derived by hand by
+ *   Task 8 of plan 14c (2026-12-10; the D1 tests could not run before the migration of Task 1):
+ *   the worst trips send 47, the insert at 43. So 9 stays. Task 12 measures it.
  *
- * Where the end of the worst trip falls (after ruling C45). When the insert succeeds: the insert
- * at 42, the limiter at 43, the user read at 44, and the notice `fetch` at 45. When the insert
- * fails: its undo at 43, the limiter at 44, the user read at 45, and the notice at 46. So 5
- * subrequests of a hook or an event sink stay free before the notice is lost (4 after a failed
- * insert), and 7 before the insert, so that its undo still fits in 50.
+ * Where the end of the worst trip falls (after ruling A14, derived). When the insert succeeds:
+ * the insert at 43, the limiter at 44, the user read at 45, the notice `fetch` at 46, and the
+ * clear at 47. When the insert fails: its undo at 44, the limiter at 45, the user read at 46, the
+ * notice at 47, and the clear at 48. So 4 subrequests of a hook or an event sink stay free before
+ * the notice is lost (3 after a failed insert), and 6 before the insert, so that its undo still
+ * fits in 50. A clear past the limit leaves the owed fields, and the sweep sends the signal again.
  *
  * D1's own count is lower: one `db.batch()` counts as one query (Cloudflare "D1 limits" page,
- * read 2026-12-09). By that count the worst trips send 36 subrequests. The repository keeps the
- * stricter rule.
+ * read 2026-12-09). By that count the worst trips send 36 subrequests, and 38 with the two
+ * updates of ruling A14 (derived). The repository keeps the stricter rule.
  *
  * With no try left the trip stands with no receipt and emits `agents.receipt_failed` (rulings
  * C27 and C33). The rivals of a trip receipt are few: after an `"end"` no spend takes a number,
@@ -96,6 +108,19 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  * `AGENT_TOOL_TRIPS` (ruling C48) bounds the receipts of the tool trips that changed no row.
  */
 export const TRIP_RECEIPT_TRIES = 9;
+
+/**
+ * The most number tries of the receipt of a resend (plan 14c, ruling A20, plan ruling P-R8). A
+ * start value: Task 12 measures it. The sweep step of the owed trip signals gives one resend
+ * `AGENT_TRIP_RESEND_CALLS` (15) subrequests, by the count rule of `TRIP_RECEIPT_TRIES`. The
+ * worst resend, a credential trip of a child grant with `"end"`: the lease 1, the action 1, the
+ * mark 1, the second run 1, `actorsOf` 1, the receipt tries 2 x 3 = 6, the limiter
+ * `agents-trip:user` 1, the user read 1, the notice `fetch` 1, and the clear 1. That is 15. With
+ * the 9 tries of a trip one resend sends 36 and never fits a sweep. The rivals of the receipt of
+ * a resend are few: after an `"end"` no spend takes a number. A resend under contention has no
+ * receipt, and `agents.receipt_failed` counts it.
+ */
+export const RESEND_RECEIPT_TRIES = 2;
 
 /**
  * The window of the limiter family `agents-trip:user`, keyed by the user id (ruling C44 of plan
@@ -144,7 +169,16 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  * 1. A credential trip reads its canary row. A row with `trippedAt` set, or
  *    no row, is a repeat: the event only, and no write. So a flood of a
  *    stolen value writes no row and sends no mail.
- * 2. The action (`endGrants` with the reason `"canary"` and `endedBy` null,
+ * 2. The owed write (plan 14c, ruling A14), for a trip that owes its
+ *    signal (`owes`, plan ruling P-R9): one update of the grant row that
+ *    sets `tripDueAt` (now plus `AGENT_TRIP_RESEND_SECONDS`) and `tripOwed`
+ *    (the facts of the trip and the action that it applies, ruling A21),
+ *    where `id` is the row and `tripDueAt` is null. A throw rejects before
+ *    the action: nothing changed, and the next use trips again. An update
+ *    that changes 0 rows means that another trip owns the fields (ruling
+ *    A15): this trip owes nothing and clears nothing, and signals at most
+ *    one time, as before plan 14c.
+ * 3. The action (`endGrants` with the reason `"canary"` and `endedBy` null,
  *    `taintGrants` with the mark `AGENT_CANARY_MARK`, or nothing for
  *    `"report"`), then the mark of `trippedAt` (where null) of a credential:
  *    the order of ruling P-R10. They are two writes with no transaction
@@ -157,7 +191,7 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  *    the action and answers `signal: false`. On D1 and SQLite a transaction
  *    has no isolation, so an undo of a lost trip could undo an end that the
  *    winner needs (review C1, final review 2 I1).
- * 3. After the mark: the second run of the action (ruling R18 of plan
+ * 4. After the mark: the second run of the action (ruling R18 of plan
  *    14a), and `agents.end` or `agents.taint` when it changed rows, also
  *    for a trip that does not signal. For a signal: the receipt
  *    (`appendOrReport`, with `agents.receipts` on), the event
@@ -168,7 +202,16 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  *    emits `agents.trip_failed`. A limiter fault counts as past the cap.
  *    The call then answers as with no fault, and it never rejects after the
  *    mark. A throw before the mark rejects, and the canary has no mark, so
- *    the next use trips again.
+ *    the next use trips again. The owed fields stay: the sweep runs the
+ *    trip again from the action after the due time (`resendTrip`).
+ * 5. The clear (ruling A14), for the trip that wrote the owed fields: one
+ *    update to null and null, where `id` is the row and `tripDueAt` still
+ *    has the value that this trip wrote. It runs alone, after the last
+ *    step of 4, also for a trip that does not signal. A process that stops
+ *    before it leaves the fields, so the sweep signals (it closes ruling
+ *    C43). A clear that changes 0 rows means that the sweep took a lease:
+ *    the resend then signals again. No transaction joins the owed write,
+ *    the action, the mark, and the clear (ruling C45).
  *
  * A tool trip has no mark (ruling C28). One whose action changed a grant
  * row (in either run) signals with the notice. One whose action changed no
@@ -207,17 +250,15 @@ export async function tripGrant(
     }
   }
   const now = config.clock.now();
-  const tree = { rootId: row.rootId, path: row.path };
-  const act = (s: StorageAdapter): Promise<number> =>
-    action === "end"
-      ? endGrants(s, tree, { reason: "canary", by: null, at: now })
-      : action === "read-only"
-        ? taintGrants(s, tree, { at: now, by: AGENT_CANARY_MARK })
-        : Promise.resolve(0);
-  // `rowId`: the canary of a credential trip, else the grant of the decoy call, so that an
-  // operator can find the tree (a fault of the second run can leave a child live).
-  const tripFailed = (e: unknown) =>
-    config.observe.emit({ name: "agents.trip_failed", rowId: canaryId ?? row.id, errorName: e });
+  const act = actOf(row, action, now);
+  const tripFailed = tripFailedOf(config, row, canaryId);
+  // Ruling A14: the owed write comes before the action, so a stop at any later step leaves a
+  // signal for the sweep. `owned` is the `tripDueAt` that this trip wrote, or null: the trip owes
+  // nothing (plan ruling P-R9), or another trip owns the fields (ruling A15). A throw rejects
+  // before the action, and the canary has no mark, so the next use trips again.
+  const owned = owes(row, trip, action)
+    ? await oweTrip(config, row, owedOf(trip, action, now), now)
+    : null;
   // Ruling C45: the action and the mark are two writes with no transaction, the action first.
   // On D1 and SQLite a transaction gives no isolation, and its undo was the defect: the loser of
   // two trips ended the tree, the winner signalled, a store fault at the loser's mark undid the
@@ -262,18 +303,255 @@ export async function tripGrant(
     );
   if (!marked || capped) {
     await alone(() => emitTripped(config, trip, action), tripFailed);
+    // A lost mark: a parallel trip marked the canary first, and it signals. Only one trip owns
+    // the fields (ruling A15), so the owner clears them here, and the race signals one time.
+    if (owned !== null) await clearOwed(config, row.id, owned, tripFailed);
     return { signal: false, action };
   }
-  // Ruling C27: a receipt that cannot be written leaves the trip as it is, and writes the line
-  // `agents.receipt_failed`. A storage limit never decides whether a trip ends a grant.
-  if (agents.receipts !== null) {
+  await signalTrip(config, row, trip, action, {
+    at: now,
+    tries: TRIP_RECEIPT_TRIES,
+    notice: trip.via === "credential" || changed,
+    failed: tripFailed,
+  });
+  if (owned !== null) await clearOwed(config, row.id, owned, tripFailed);
+  return { signal: true, action };
+}
+
+/**
+ * Runs an owed trip again for the sweep (plan 14c, ruling A14, contract section 7). `row` is the
+ * grant row as the sweep read it, with `tripDueAt` at or before now. The steps:
+ *
+ * 1. The lease: one update of `tripDueAt` to now plus `AGENT_TRIP_RESEND_SECONDS`, where `id` is
+ *    the row and `tripDueAt` is the value as read. 0 rows: another run took the lease, the clear
+ *    of the trip came first, or the grant row is gone. The answer is then `"lost"`, with no
+ *    other write.
+ * 2. The action of `tripOwed.action`, the action that the trip applied, and not the `onTrip` of
+ *    the config at the resend (ruling A21): a trip with `"report"` must not end a grant days
+ *    later because the config changed.
+ * 3. The mark of the canary of a credential trip, where `trippedAt` is null. A mark that is set
+ *    does not stop the resend: the trip that set it did not signal.
+ * 4. As in `tripGrant`: the second run of the action, the receipt with `RESEND_RECEIPT_TRIES`
+ *    tries (ruling A20), the event, the hook with the time `at` of `tripOwed`, and the notice.
+ *    Each owed trip gets the notice, also a tool trip (plan ruling P-R13): a trip owes a signal
+ *    only when its action could change a row.
+ * 5. The clear, where `tripDueAt` is the value of the lease. The answer is then `"sent"`.
+ *
+ * A throw of the lease, the action, or the mark rejects, as a throw before the mark of a trip
+ * does (ruling C45). The row then keeps the value of the lease, so a later sweep runs the resend
+ * again from the action, and the promise "a canary trip ends the grant" holds. The steps after
+ * the mark each run alone (ruling C42), and a fault of one of them does not reject.
+ *
+ * With `agents` or `agents.canary` off the sweep does not call it (ruling A21). A call then, or
+ * with a row that owes nothing, writes nothing and answers `"lost"`.
+ */
+export async function resendTrip(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+): Promise<"sent" | "lost"> {
+  const agents = config.agents;
+  const owed = row.tripOwed;
+  if (agents === null || agents.canary === null || row.tripDueAt === null || owed === null)
+    return "lost";
+  const now = config.clock.now();
+  const lease = new Date(now.getTime() + AGENT_TRIP_RESEND_SECONDS * 1000);
+  const leased = await config.storage.update(
+    "agentGrant",
+    [
+      { field: "id", op: "eq", value: row.id },
+      { field: "tripDueAt", op: "eq", value: row.tripDueAt },
+    ],
+    { tripDueAt: lease },
+  );
+  if (leased !== 1) return "lost";
+  const trip = tripOf(owed);
+  const action = owed.action;
+  const canaryId = trip.via === "credential" ? trip.canaryId : null;
+  const act = actOf(row, action, now);
+  const tripFailed = tripFailedOf(config, row, canaryId);
+  const first = await act(config.storage);
+  await alone(() => emitChanged(config, action, first), tripFailed);
+  // A mark that is set does not stop the resend: the trip that set it did not signal.
+  if (canaryId !== null)
+    await config.storage.update(
+      "agentCanary",
+      [
+        { field: "id", op: "eq", value: canaryId },
+        { field: "trippedAt", op: "eq", value: null },
+      ],
+      { trippedAt: now, updatedAt: now },
+    );
+  const second =
+    action === "report" ? 0 : ((await alone(() => act(config.storage), tripFailed)) ?? 0);
+  await alone(() => emitChanged(config, action, second), tripFailed);
+  await signalTrip(config, row, trip, action, {
+    at: new Date(owed.at),
+    tries: RESEND_RECEIPT_TRIES,
+    notice: true,
+    failed: tripFailed,
+  });
+  await clearOwed(config, row.id, lease, tripFailed);
+  return "sent";
+}
+
+/**
+ * The action of a trip on the tree of `row`, at `now`: `endGrants` with the reason `"canary"` and
+ * `endedBy` null, `taintGrants` with the mark `AGENT_CANARY_MARK`, or nothing for `"report"`.
+ * Answers the count of rows that it changed. It is safe to run two times.
+ */
+function actOf(
+  row: AgentGrantRow,
+  action: CanaryTripAction,
+  now: Date,
+): (s: StorageAdapter) => Promise<number> {
+  const tree = { rootId: row.rootId, path: row.path };
+  return (s) =>
+    action === "end"
+      ? endGrants(s, tree, { reason: "canary", by: null, at: now })
+      : action === "read-only"
+        ? taintGrants(s, tree, { at: now, by: AGENT_CANARY_MARK })
+        : Promise.resolve(0);
+}
+
+/**
+ * The fault event `agents.trip_failed` of a trip. `rowId`: the canary of a credential trip, else
+ * the grant of the decoy call, so that an operator can find the tree (a fault of the second run
+ * can leave a child live).
+ */
+function tripFailedOf(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  canaryId: string | null,
+): (e: unknown) => void {
+  return (e) =>
+    config.observe.emit({ name: "agents.trip_failed", rowId: canaryId ?? row.id, errorName: e });
+}
+
+/**
+ * Plan ruling P-R9 (ruling A14): whether a trip owes its signal. A credential trip that is not a
+ * repeat (the caller read the canary first): its mark ends each later signal. A tool trip whose
+ * action can still change `row` as the caller read it: `"end"` on a row with no end, and
+ * `"read-only"` on a row with no end and no taint (`taintGrants` skips an ended row). Each other
+ * tool trip changes no row and keeps ruling C48: at most one signal, under its limiter.
+ */
+function owes(row: AgentGrantRow, trip: Trip, action: CanaryTripAction): boolean {
+  if (trip.via === "credential") return true;
+  if (action === "end") return row.endedAt === null;
+  if (action === "read-only") return row.endedAt === null && row.taintedAt === null;
+  return false;
+}
+
+/**
+ * The facts of `trip` at `at` for `tripOwed` (contract section 3.2). Each field of a use draft is
+ * copied by its name, so another key of the caller's object never reaches the row.
+ */
+function owedOf(trip: Trip, action: CanaryTripAction, at: Date): TripOwed {
+  if (trip.via === "credential")
+    return {
+      at: at.toISOString(),
+      action,
+      via: "credential",
+      reader: trip.reader,
+      shape: trip.shape,
+      canaryId: trip.canaryId,
+    };
+  const u = trip.use;
+  return {
+    at: at.toISOString(),
+    action,
+    via: "tool",
+    reader: "use",
+    use: {
+      tool: u.tool,
+      effect: u.effect,
+      source: u.source,
+      units: u.units,
+      detailsHash: u.detailsHash,
+      summary: u.summary,
+      decision: u.decision,
+      reason: u.reason,
+      approvalId: u.approvalId,
+    },
+  };
+}
+
+/** The trip of the owed facts `owed`, for a resend. */
+function tripOf(owed: TripOwed): Trip {
+  return owed.via === "credential"
+    ? { via: "credential", reader: owed.reader, shape: owed.shape, canaryId: owed.canaryId }
+    : { via: "tool", reader: "use", use: owed.use };
+}
+
+/**
+ * The owed write of ruling A14: one update of the grant row, where `tripDueAt` is null. Answers
+ * the `tripDueAt` that it wrote, or null when another trip owns the fields (ruling A15).
+ */
+async function oweTrip(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  owed: TripOwed,
+  now: Date,
+): Promise<Date | null> {
+  const due = new Date(now.getTime() + AGENT_TRIP_RESEND_SECONDS * 1000);
+  const n = await config.storage.update(
+    "agentGrant",
+    [
+      { field: "id", op: "eq", value: row.id },
+      { field: "tripDueAt", op: "eq", value: null },
+    ],
+    { tripDueAt: due, tripOwed: owed },
+  );
+  return n === 1 ? due : null;
+}
+
+/**
+ * The clear of ruling A14: one update of the grant row to null and null, where `tripDueAt` is
+ * `due`, the value that this run wrote. It runs alone: a throw emits `agents.trip_failed` and
+ * leaves the fields, so the sweep signals again. 0 rows: the sweep took a lease, and the fields
+ * stay for that resend.
+ */
+async function clearOwed(
+  config: ResolvedConfig,
+  grantId: string,
+  due: Date,
+  failed: (e: unknown) => void,
+): Promise<void> {
+  await alone(
+    () =>
+      config.storage.update(
+        "agentGrant",
+        [
+          { field: "id", op: "eq", value: grantId },
+          { field: "tripDueAt", op: "eq", value: due },
+        ],
+        { tripDueAt: null, tripOwed: null },
+      ),
+    failed,
+  );
+}
+
+/**
+ * The signal steps of a trip and of a resend, each alone (ruling C42): the receipt (with
+ * `agents.receipts` on), the event `agents.canary_tripped`, the hook `agents.tripped` with the
+ * time `opts.at`, and the notice when `opts.notice` is true. Ruling C27: a receipt that cannot be
+ * written leaves the trip as it is, and writes the line `agents.receipt_failed`. A storage limit
+ * never decides whether a trip ends a grant.
+ */
+async function signalTrip(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  trip: Trip,
+  action: CanaryTripAction,
+  opts: { at: Date; tries: number; notice: boolean; failed: (e: unknown) => void },
+): Promise<void> {
+  if (config.agents?.receipts) {
     const draft = tripReceipt(trip, action);
     await alone(
-      () => appendOrReport(config, row, draft, { tries: TRIP_RECEIPT_TRIES }),
+      () => appendOrReport(config, row, draft, { tries: opts.tries }),
       (e) => receiptFailed(config, row.id, e),
     );
   }
-  await alone(() => emitTripped(config, trip, action), tripFailed);
+  await alone(() => emitTripped(config, trip, action), opts.failed);
   await alone(
     () =>
       runAfter(
@@ -288,7 +566,7 @@ export async function tripGrant(
           via: trip.via,
           reader: trip.reader,
           action,
-          at: now,
+          at: opts.at,
         },
         row.id,
       ),
@@ -300,8 +578,7 @@ export async function tripGrant(
         errorName: e,
       }),
   );
-  if (trip.via === "credential" || changed) await noticeOf(config, row.userId, tripFailed);
-  return { signal: true, action };
+  if (opts.notice) await noticeOf(config, row.userId, opts.failed);
 }
 
 /**
