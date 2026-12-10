@@ -1,0 +1,719 @@
+import { canonicalJson } from "@authtempo/core/credentials";
+import { describe, expect, it } from "vitest";
+import { AGENT_DETAILS_MAX_BYTES } from "../../core/src/schema.js";
+import { createVerifier } from "../src/index.js";
+import { type McpSource, type McpTool, requireMcpAuth } from "../src/mcp.js";
+import {
+  agentToken,
+  ISSUER,
+  MCP,
+  makeServer,
+  type Server,
+  signedIn,
+  useClient,
+} from "./harness.js";
+
+/**
+ * The guard of plan 14c (Task 11): the key `approval`, the read of a retry,
+ * and the three forms of a wait (contract section 9, rulings A4, A6, A16,
+ * A25, A26, A30). Core is a double here: the rule `approval` of core is
+ * Task 4. The guard sees each answer of the use check as core sends it.
+ */
+
+const SCOPES = { "mcp:tools": "Use the tools" };
+const TOOLS = {
+  send: { effect: "write", approval: "always", summary: "send a mail" },
+  save: { effect: "write" },
+  peek: { effect: "read", approval: "never" },
+  export: { effect: "read", canary: true },
+} satisfies Record<string, McpTool>;
+const USE_PATH = `${ISSUER}/oauth/agents/use`;
+
+/** An approval id of core's form (`APPROVAL_ID_RE`): `aa_` and 26 Crockford base32 characters. */
+const ID = "aa_0123456789ABCDEFGHJKMNPQRS";
+const URL_OF_ID = `${ISSUER}/oauth/approve?id=${ID}`;
+const WAIT = {
+  decision: "wait",
+  approval_id: ID,
+  approval_url: URL_OF_ID,
+  interval: 5,
+  expires_in: 600,
+};
+const MESSAGE = 'Approve the call of the tool "send": send a mail.';
+/** Arguments with values that no answer of the guard may hold. */
+const A = { to: "zq-secret-recipient@example.test", body: "zq-secret-body-91" };
+
+const META_KEYS = {
+  version: "io.modelcontextprotocol/protocolVersion",
+  capabilities: "io.modelcontextprotocol/clientCapabilities",
+  approvalId: "com.authtempo/approval-id",
+} as const;
+/** The `_meta` of a request of revision 2026-07-28 that supports URL elicitation. */
+const META_2026 = {
+  [META_KEYS.version]: "2026-07-28",
+  [META_KEYS.capabilities]: { elicitation: { form: {}, url: {} } },
+};
+const H_2026 = { "mcp-protocol-version": "2026-07-28" };
+const H_2025 = { "mcp-protocol-version": "2025-11-25" };
+
+async function world() {
+  const server = makeServer({
+    oauth: { resources: [MCP], scopes: SCOPES, registration: { cimd: false, dynamic: true } },
+  });
+  const s = await signedIn(server);
+  const agent = await agentToken(server, s.cookie, { scope: "mcp:tools", budget: { units: 10 } });
+  const rs = await useClient(server, "mcp:tools");
+  return { server, agent, rs };
+}
+type World = Awaited<ReturnType<typeof world>>;
+
+/** The input of one use check, as the fields of the use route form. */
+type Form = Record<string, string>;
+
+/** The form of the use route that an in-process input stands for. */
+function formOf(input: Record<string, unknown>): Form {
+  const form: Form = {};
+  for (const [key, value] of Object.entries(input)) {
+    if (key === "caller") continue;
+    if (key === "details") form.details = canonicalJson(value) ?? "(no JSON)";
+    else if (key === "approvalId") form.approval_id = String(value);
+    else form[key] = String(value);
+  }
+  return form;
+}
+
+type SourceName = "core" | "verifier";
+
+/**
+ * A source whose use check answers the next entry of `answers`, or, for a
+ * function, its answer to the input. Each input is recorded as a form, with
+ * no caller and no token. A use check with no answer left throws.
+ */
+function doubleOf(
+  name: SourceName,
+  w: World,
+  answers: (unknown | ((form: Form) => Promise<unknown>))[],
+): { source: McpSource; forms: Form[] } {
+  const forms: Form[] = [];
+  const next = async (form: Form): Promise<unknown> => {
+    forms.push(form);
+    if (answers.length === 0) throw new Error("the double has no answer left");
+    const a = answers.shift();
+    return typeof a === "function" ? (a as (f: Form) => Promise<unknown>)(form) : a;
+  };
+  if (name === "core") {
+    const source: McpSource = {
+      caller: (r: Request) => w.server.auth.caller(r),
+      api: {
+        agents: {
+          async use(input: unknown) {
+            return { ok: true, value: await next(formOf(input as Record<string, unknown>)) };
+          },
+        },
+      },
+    };
+    return { source, forms };
+  }
+  const fetch: Server["fetch"] = async (input, init) => {
+    const r = new Request(input, init);
+    if (r.url !== USE_PATH) return w.server.fetch(input, init);
+    const { token: _token, ...form } = Object.fromEntries(
+      new URLSearchParams(await r.clone().text()),
+    );
+    return Response.json(await next(form));
+  };
+  const source = createVerifier({
+    issuer: ISSUER,
+    resources: [MCP],
+    accept: ["oauth"],
+    fetch,
+    clock: w.server.clock,
+    agentUse: { clientId: w.rs.id, clientSecret: w.rs.secret },
+  });
+  return { source, forms };
+}
+
+/**
+ * Core 0.6.0, which reads no `approval` and no `approval_id`. In process,
+ * `useOfCaller` (`v0.6.0:packages/core/src/engine/agent-use.ts:465` to
+ * `:484`) gives its input to `checkedUse` (`:347` to `:375`), which reads
+ * `tool`, `effect`, `units`, `source`, `summary`, `canary`, and `details`
+ * only. Over HTTP, `useFieldsOf` (`:503` to `:533`) reads `token`, `tool`,
+ * `effect`, `units`, `canary`, `source`, `summary`, and `details` only, and
+ * ignores each other form field. So the double gives the core of this tree
+ * those fields only.
+ */
+function core060(name: SourceName, w: World): { source: McpSource; forms: Form[] } {
+  const read060 = ["tool", "effect", "units", "source", "summary", "details", "canary"];
+  const forms: Form[] = [];
+  if (name === "core") {
+    const agents = w.server.auth.api.agents;
+    if (!agents) throw new Error("agents is off");
+    const source: McpSource = {
+      caller: (r: Request) => w.server.auth.caller(r),
+      api: {
+        agents: {
+          async use(input: unknown) {
+            const all = input as Record<string, unknown>;
+            forms.push(formOf(all));
+            const kept: Record<string, unknown> = { caller: all.caller };
+            for (const key of read060) if (Object.hasOwn(all, key)) kept[key] = all[key];
+            return agents.use(kept as unknown as Parameters<typeof agents.use>[0]);
+          },
+        },
+      },
+    };
+    return { source, forms };
+  }
+  const fetch: Server["fetch"] = async (input, init) => {
+    const r = new Request(input, init);
+    if (r.url !== USE_PATH) return w.server.fetch(input, init);
+    const form = new URLSearchParams(await r.clone().text());
+    const { token: _token, ...seen } = Object.fromEntries(form);
+    forms.push(seen);
+    const read = new URLSearchParams();
+    for (const key of ["token", ...read060]) {
+      const value = form.get(key);
+      if (value !== null) read.set(key, value);
+    }
+    return w.server.fetch(USE_PATH, { method: "POST", headers: r.headers, body: read.toString() });
+  };
+  const source = createVerifier({
+    issuer: ISSUER,
+    resources: [MCP],
+    accept: ["oauth"],
+    fetch,
+    clock: w.server.clock,
+    agentUse: { clientId: w.rs.id, clientSecret: w.rs.secret },
+  });
+  return { source, forms };
+}
+
+/** A handler that records each request that it gets. */
+function recorder() {
+  const seen: Request[] = [];
+  return {
+    seen,
+    handler: async (request: Request) => {
+      seen.push(request);
+      return new Response("tools", { status: 200 });
+    },
+  };
+}
+
+interface CallInput {
+  /** The JSON-RPC `id`. Default 1. `NO_ID` gives a body with no `id`. */
+  id?: unknown;
+  args?: unknown;
+  meta?: unknown;
+  headers?: Record<string, string>;
+  /** More members of `params`, such as `inputResponses`. */
+  params?: Record<string, unknown>;
+}
+const NO_ID = Symbol("no id");
+
+function bodyOf(name: string, input: CallInput = {}): string {
+  const params: Record<string, unknown> = { name };
+  if (input.args !== undefined) params.arguments = input.args;
+  if (input.meta !== undefined) params._meta = input.meta;
+  Object.assign(params, input.params ?? {});
+  const id = input.id === undefined ? 1 : input.id;
+  return JSON.stringify({
+    jsonrpc: "2.0",
+    ...(id === NO_ID ? {} : { id }),
+    method: "tools/call",
+    params,
+  });
+}
+
+function call(token: string, name: string, input: CallInput = {}): Request {
+  return new Request(MCP, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      ...input.headers,
+    },
+    body: bodyOf(name, input),
+  });
+}
+
+const JSON_HEADERS = [
+  ["cache-control", "no-store"],
+  ["content-type", "application/json"],
+];
+
+async function factsOf(res: Response) {
+  return { status: res.status, headers: [...res.headers], body: JSON.parse(await res.text()) };
+}
+
+const result2026 = (id: unknown, message = MESSAGE) => ({
+  status: 200,
+  headers: JSON_HEADERS,
+  body: {
+    jsonrpc: "2.0",
+    id,
+    result: {
+      resultType: "input_required",
+      inputRequests: {
+        "authtempo-approval": {
+          method: "elicitation/create",
+          params: { mode: "url", url: URL_OF_ID, message },
+        },
+      },
+    },
+  },
+});
+
+const error2025 = (id: unknown, message = MESSAGE) => ({
+  status: 200,
+  headers: JSON_HEADERS,
+  body: {
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code: -32042,
+      message: "This request requires more information.",
+      data: { elicitations: [{ mode: "url", elicitationId: ID, url: URL_OF_ID, message }] },
+    },
+  },
+});
+
+const PLAIN_WAIT = {
+  status: 403,
+  headers: JSON_HEADERS,
+  body: {
+    error: "agent_denied",
+    reason: "approval_required",
+    approval_id: ID,
+    approval_url: URL_OF_ID,
+    interval: 5,
+    expires_in: 600,
+  },
+};
+
+const denied = (reason: string) => ({
+  status: 403,
+  headers: JSON_HEADERS,
+  body: { error: "agent_denied", reason },
+});
+
+/** Arguments whose canonical JSON has exactly `bytes` UTF-8 bytes: `{"text":"aaa..."}`. */
+const argsOf = (bytes: number) => ({ text: "a".repeat(bytes - '{"text":""}'.length) });
+
+describe("the key approval and the option urlElicitation2025 (Task 11)", () => {
+  const handler = () => new Response();
+  const core = { caller: async () => null, api: { agents: { use: async () => null } } };
+  const build = (tools: unknown, more: Record<string, unknown> = {}) =>
+    requireMcpAuth(core, handler, {
+      resource: MCP,
+      tools: tools as Record<string, McpTool>,
+      ...more,
+    });
+
+  it("tool key: approval never and always build; another value throws with the entry name", () => {
+    expect(typeof build(TOOLS)).toBe("function");
+    for (const approval of ["sometimes", true, "Always", null, 1, ""])
+      expect(
+        () => build({ send: { effect: "write", approval } }),
+        JSON.stringify(approval),
+      ).toThrow(/ send /);
+  });
+
+  it("option: urlElicitation2025 is true or false, default false; another type throws at construction", () => {
+    expect(typeof build(TOOLS, { urlElicitation2025: true })).toBe("function");
+    expect(typeof build(TOOLS, { urlElicitation2025: false })).toBe("function");
+    for (const value of ["true", 1, null, {}, []])
+      expect(() => build(TOOLS, { urlElicitation2025: value }), JSON.stringify(value)).toThrow(
+        /urlElicitation2025/,
+      );
+  });
+});
+
+describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s source", (name) => {
+  const route = (w: World, answers: unknown[], more: { urlElicitation2025?: boolean } = {}) => {
+    const d = doubleOf(name, w, answers);
+    const r = recorder();
+    return {
+      ...d,
+      r,
+      route: requireMcpAuth(d.source, r.handler, { resource: MCP, tools: TOOLS, ...more }),
+    };
+  };
+
+  it("sent: send with arguments A sends approval=always and the canonical JSON of A as details", async () => {
+    const w = await world();
+    const g = route(w, [{ decision: "allow", approval_id: ID }, { decision: "allow" }]);
+    expect((await g.route(call(w.agent.token, "send", { args: A }))).status).toBe(200);
+    // A tool with approval never sends it too; core accepts never in each state (ruling A5).
+    expect((await g.route(call(w.agent.token, "peek", { args: {} }))).status).toBe(200);
+    expect(g.forms).toEqual([
+      {
+        tool: "send",
+        effect: "write",
+        units: "1",
+        summary: "send a mail",
+        details: canonicalJson(A),
+        approval: "always",
+      },
+      { tool: "peek", effect: "read", units: "1", details: "{}", approval: "never" },
+    ]);
+  });
+
+  it("wait, 2026-07-28: the result input_required with the id of the request; the handler does not run", async () => {
+    const w = await world();
+    for (const id of [7, "r-7", 0, ""]) {
+      const g = route(w, [WAIT]);
+      const res = await g.route(
+        call(w.agent.token, "send", { id, args: A, meta: META_2026, headers: H_2026 }),
+      );
+      expect({ id, facts: await factsOf(res) }).toEqual({ id, facts: result2026(id) });
+      expect(g.r.seen).toEqual([]);
+    }
+  });
+
+  it("wait, 2025-11-25: with the option, the error -32042 with the id of the request", async () => {
+    const w = await world();
+    for (const id of [7, "r-7"]) {
+      const g = route(w, [WAIT], { urlElicitation2025: true });
+      const res = await g.route(call(w.agent.token, "send", { id, args: A, headers: H_2025 }));
+      expect({ id, facts: await factsOf(res) }).toEqual({ id, facts: error2025(id) });
+      expect(g.r.seen).toEqual([]);
+    }
+  });
+
+  it("wait, other: no revision, 2025-06-18, 2025-03-26, and 2026-07-28 with no URL capability give the 403 form", async () => {
+    const w = await world();
+    const others: CallInput[] = [
+      {},
+      { headers: { "mcp-protocol-version": "2025-06-18" } },
+      { headers: { "mcp-protocol-version": "2025-03-26" } },
+      // 2026-07-28 with no capability of URL elicitation (ruling A30 (2)).
+      { headers: H_2026, meta: { [META_KEYS.version]: "2026-07-28" } },
+      { headers: H_2026, meta: { ...META_2026, [META_KEYS.capabilities]: {} } },
+      { headers: H_2026, meta: { ...META_2026, [META_KEYS.capabilities]: { elicitation: {} } } },
+      {
+        headers: H_2026,
+        meta: { ...META_2026, [META_KEYS.capabilities]: { elicitation: { form: {} } } },
+      },
+      // 2025-11-25 with the option off (the default).
+      { headers: H_2025 },
+      { headers: H_2025, meta: META_2026 },
+      // A header that differs from the _meta revision, or no header.
+      { headers: H_2025, meta: META_2026, id: 3 },
+      { meta: META_2026 },
+      { headers: { "mcp-protocol-version": "2026-07-28, 2026-07-28" }, meta: META_2026 },
+    ];
+    for (const input of others) {
+      const g = route(w, [WAIT]);
+      const res = await g.route(call(w.agent.token, "send", { args: A, ...input }));
+      expect({ input, facts: await factsOf(res) }).toEqual({ input, facts: PLAIN_WAIT });
+      expect(g.r.seen).toEqual([]);
+    }
+    // With the option on, a header of 2025-11-25 and a _meta revision of 2026-07-28 differ.
+    const g = route(w, [WAIT], { urlElicitation2025: true });
+    const res = await g.route(
+      call(w.agent.token, "send", { args: A, headers: H_2025, meta: META_2026 }),
+    );
+    expect(await factsOf(res)).toEqual(PLAIN_WAIT);
+  });
+
+  it("message: each wait form names the tool and its summary, and holds no value of the arguments", async () => {
+    const w = await world();
+    const forms: [CallInput, { urlElicitation2025?: boolean }][] = [
+      [{ meta: META_2026, headers: H_2026 }, {}],
+      [{ headers: H_2025 }, { urlElicitation2025: true }],
+      [{}, {}],
+    ];
+    const texts: string[] = [];
+    for (const [input, more] of forms) {
+      const g = route(w, [WAIT], more);
+      const text = await (await g.route(call(w.agent.token, "send", { args: A, ...input }))).text();
+      texts.push(text);
+      for (const value of Object.values(A)) expect(text).not.toContain(value);
+    }
+    const messages = [
+      JSON.parse(texts[0] ?? "").result.inputRequests["authtempo-approval"].params.message,
+      JSON.parse(texts[1] ?? "").error.data.elicitations[0].message,
+    ];
+    for (const message of messages) {
+      expect(message).toContain('"send"');
+      expect(message).toContain("send a mail");
+    }
+  });
+
+  it("retry meta: the _meta key com.authtempo/approval-id goes as the approval id; requestState is not read", async () => {
+    const w = await world();
+    const g = route(w, [WAIT, WAIT, WAIT]);
+    await g.route(call(w.agent.token, "send", { args: A, meta: { [META_KEYS.approvalId]: ID } }));
+    // Ruling A30 (1): the guard reads no requestState, also with a value of the id form.
+    await g.route(call(w.agent.token, "send", { args: A, params: { requestState: ID } }));
+    const res = await g.route(
+      call(w.agent.token, "send", {
+        args: A,
+        meta: { ...META_2026, [META_KEYS.approvalId]: ID },
+        headers: H_2026,
+        params: { requestState: "aa_ZZZZZZZZZZZZZZZZZZZZZZZZZZ" },
+      }),
+    );
+    expect(await factsOf(res)).toEqual(result2026(1));
+    expect(g.forms.map((f) => f.approval_id)).toEqual([ID, undefined, ID]);
+  });
+
+  it("retry meta: an approval id that is not a string of 1 to 64 characters is not sent", async () => {
+    const w = await world();
+    const wrong: unknown[] = [7, [ID], { id: ID }, null, true, "", "a".repeat(65)];
+    const g = route(w, [...wrong.map(() => WAIT), WAIT]);
+    for (const value of wrong)
+      await g.route(
+        call(w.agent.token, "send", { args: A, meta: { [META_KEYS.approvalId]: value } }),
+      );
+    // At 64 characters the value goes; core checks its form (ruling P-R4).
+    const long = `aa_${"A".repeat(61)}`;
+    await g.route(call(w.agent.token, "send", { args: A, meta: { [META_KEYS.approvalId]: long } }));
+    expect(g.forms.map((f) => f.approval_id)).toEqual([...wrong.map(() => undefined), long]);
+  });
+
+  it("unbound (A4): send with arguments of 9000 canonical bytes answers 403 approval_unbound with no call to core", async () => {
+    const w = await world();
+    const g = route(w, [{ decision: "allow", approval_id: ID }, { decision: "allow" }]);
+    const large = argsOf(9000);
+    expect(canonicalJson(large)?.length).toBe(9000);
+    for (const input of [{}, { meta: META_2026, headers: H_2026 }])
+      expect(
+        await factsOf(await g.route(call(w.agent.token, "send", { args: large, ...input }))),
+      ).toEqual(denied("approval_unbound"));
+    expect(g.forms).toEqual([]);
+    // At the limit exactly, the call goes with the details.
+    const edge = argsOf(AGENT_DETAILS_MAX_BYTES);
+    expect((await g.route(call(w.agent.token, "send", { args: edge }))).status).toBe(200);
+    // A tool with no approval key and large arguments goes on with no details (P-R4).
+    expect((await g.route(call(w.agent.token, "save", { args: large }))).status).toBe(200);
+    expect(g.forms.map((f) => [f.tool, f.details?.length])).toEqual([
+      ["send", AGENT_DETAILS_MAX_BYTES],
+      ["save", undefined],
+    ]);
+    expect(g.r.seen).toHaveLength(2);
+  });
+
+  it("no arguments (A25): a wait and then a retry with the _meta id both send details {}, and the handler runs one time", async () => {
+    const w = await world();
+    const g = route(w, [WAIT, { decision: "allow", approval_id: ID }]);
+    expect(await factsOf(await g.route(call(w.agent.token, "send")))).toEqual(PLAIN_WAIT);
+    expect(g.r.seen).toEqual([]);
+    const retry = await g.route(
+      call(w.agent.token, "send", { id: 2, meta: { [META_KEYS.approvalId]: ID } }),
+    );
+    expect(retry.status).toBe(200);
+    const first = {
+      tool: "send",
+      effect: "write",
+      units: "1",
+      summary: "send a mail",
+      details: "{}",
+      approval: "always",
+    };
+    expect(g.forms).toEqual([first, { ...first, approval_id: ID }]);
+    expect(g.r.seen).toHaveLength(1);
+  });
+
+  it("no key, no arguments (A25): save with no arguments sends details {} and no field approval", async () => {
+    const w = await world();
+    const g = route(w, [{ decision: "allow" }]);
+    expect((await g.route(call(w.agent.token, "save"))).status).toBe(200);
+    expect(g.forms).toEqual([{ tool: "save", effect: "write", units: "1", details: "{}" }]);
+    expect(Object.keys(g.forms[0] ?? {})).not.toContain("approval");
+  });
+
+  it("A6: core 0.6.0 answers allow with no approval_id, so send answers 403 approval_unsupported and the handler does not run", async () => {
+    const w = await world();
+    const d = core060(name, w);
+    const r = recorder();
+    const guard = requireMcpAuth(d.source, r.handler, { resource: MCP, tools: TOOLS });
+    expect(await factsOf(await guard(call(w.agent.token, "send", { args: A })))).toEqual(
+      denied("approval_unsupported"),
+    );
+    expect(r.seen).toEqual([]);
+    // The guard sent the key; 0.6.0 read no approval, so core allowed and spent the unit.
+    expect(d.forms.map((f) => f.approval)).toEqual(["always"]);
+    // A tool with no approval key keeps the allow of 0.6.0.
+    expect((await guard(call(w.agent.token, "save", { args: A }))).status).toBe(200);
+    expect(r.seen).toHaveLength(1);
+  });
+
+  it("allow with id: core answers allow with approval_id, and the handler runs one time with the same bytes", async () => {
+    const w = await world();
+    const g = route(w, [{ decision: "allow", approval_id: ID }]);
+    // A retry of 2026-07-28 holds inputResponses with the key of the guard (ruling A30).
+    const input: CallInput = {
+      id: 9,
+      args: A,
+      meta: META_2026,
+      headers: H_2026,
+      params: { inputResponses: { "authtempo-approval": { action: "accept" } } },
+    };
+    const res = await g.route(call(w.agent.token, "send", input));
+    expect(res.status).toBe(200);
+    expect(g.r.seen).toHaveLength(1);
+    expect(await g.r.seen[0]?.text()).toBe(bodyOf("send", input));
+  });
+
+  it("decline and cancel: a 2026-07-28 retry answers 403 approval_required with no call to core; accept asks core again", async () => {
+    const w = await world();
+    for (const action of ["decline", "cancel"]) {
+      const g = route(w, []);
+      const res = await g.route(
+        call(w.agent.token, "send", {
+          args: A,
+          meta: META_2026,
+          headers: H_2026,
+          params: { inputResponses: { "authtempo-approval": { action } } },
+        }),
+      );
+      expect({ action, facts: await factsOf(res) }).toEqual({
+        action,
+        facts: denied("approval_required"),
+      });
+      expect(g.forms).toEqual([]);
+      expect(g.r.seen).toEqual([]);
+    }
+    const g = route(w, [WAIT]);
+    const res = await g.route(
+      call(w.agent.token, "send", {
+        args: A,
+        meta: META_2026,
+        headers: H_2026,
+        params: { inputResponses: { "authtempo-approval": { action: "accept" } } },
+      }),
+    );
+    expect(await factsOf(res)).toEqual(result2026(1));
+    expect(g.forms).toHaveLength(1);
+  });
+
+  it("decline and an approval id on a decoy: the use check still runs with no approval id, so core trips the grant, and the answer is the 403 of an unknown tool", async () => {
+    const w = await world();
+    const g = route(w, [{ decision: "deny", reason: "canary" }]);
+    const res = await g.route(
+      call(w.agent.token, "export", {
+        // Core refuses an id of a wrong form before its rules, so the id would stop the trip.
+        meta: { ...META_2026, [META_KEYS.approvalId]: "not-an-id" },
+        headers: H_2026,
+        params: { inputResponses: { "authtempo-approval": { action: "decline" } } },
+      }),
+    );
+    expect(await factsOf(res)).toEqual(denied("tool_not_listed"));
+    expect(g.forms).toEqual([
+      { tool: "export", effect: "read", units: "0", details: "{}", canary: "true" },
+    ]);
+  });
+
+  it("tainted wait: save, core answers wait; the guard answers the wait form of the revision", async () => {
+    const w = await world();
+    const save = 'Approve the call of the tool "save".';
+    const g = route(w, [WAIT, WAIT]);
+    expect(
+      await factsOf(
+        await g.route(call(w.agent.token, "save", { args: A, meta: META_2026, headers: H_2026 })),
+      ),
+    ).toEqual(result2026(1, save));
+    expect(await factsOf(await g.route(call(w.agent.token, "save", { args: A })))).toEqual(
+      PLAIN_WAIT,
+    );
+    expect(g.r.seen).toEqual([]);
+  });
+
+  it("reasons: deny approval_denied and approval_expired answer 403 with that reason", async () => {
+    const w = await world();
+    for (const reason of ["approval_denied", "approval_expired"]) {
+      const g = route(w, [{ decision: "deny", reason }]);
+      expect(await factsOf(await g.route(call(w.agent.token, "send", { args: A })))).toEqual(
+        denied(reason),
+      );
+      expect(g.r.seen).toEqual([]);
+    }
+  });
+
+  it("no run: an unknown decision, a wait with a wrong key, and an allow with no id for send never run the handler", async () => {
+    const w = await world();
+    const answers: [unknown, unknown][] = [
+      [{ decision: "maybe" }, denied("invalid_token")],
+      [{ ...WAIT, approval_url: 5 }, denied("invalid_token")],
+      [{ ...WAIT, interval: "5" }, denied("invalid_token")],
+      [{ ...WAIT, approval_id: undefined }, denied("invalid_token")],
+      [{ decision: "allow" }, denied("approval_unsupported")],
+      [{ decision: "allow", approval_id: 7 }, denied("approval_unsupported")],
+    ];
+    for (const [answer, facts] of answers) {
+      const g = route(w, [answer]);
+      const res = await g.route(
+        call(w.agent.token, "send", { args: A, meta: META_2026, headers: H_2026 }),
+      );
+      expect({ answer, facts: await factsOf(res) }).toEqual({ answer, facts });
+      expect(g.r.seen).toEqual([]);
+    }
+  });
+
+  it("id: a request with no usable id gets the 403 form in each revision", async () => {
+    const w = await world();
+    for (const id of [NO_ID, null, 1.5, true, {}, [], 2 ** 53]) {
+      for (const [input, more] of [
+        [{ meta: META_2026, headers: H_2026 }, {}],
+        [{ headers: H_2025 }, { urlElicitation2025: true }],
+      ] as const) {
+        const g = route(w, [WAIT], more);
+        const res = await g.route(call(w.agent.token, "send", { args: A, id, ...input }));
+        expect({ id: String(id), facts: await factsOf(res) }).toEqual({
+          id: String(id),
+          facts: PLAIN_WAIT,
+        });
+        expect(g.r.seen).toEqual([]);
+      }
+    }
+  });
+
+  it("_meta of a wrong type falls to the 403 form, or is ignored, and never throws", async () => {
+    const w = await world();
+    const plain: unknown[] = [
+      { ...META_2026, [META_KEYS.version]: 20260728 },
+      { ...META_2026, [META_KEYS.capabilities]: [] },
+      { ...META_2026, [META_KEYS.capabilities]: { elicitation: [] } },
+      { ...META_2026, [META_KEYS.capabilities]: { elicitation: { url: "yes" } } },
+      { ...META_2026, [META_KEYS.capabilities]: { elicitation: { url: [] } } },
+      { ...META_2026, [META_KEYS.capabilities]: { elicitation: { url: null } } },
+      [META_2026],
+      "2026-07-28",
+      null,
+    ];
+    for (const meta of plain) {
+      const g = route(w, [WAIT]);
+      const res = await g.route(call(w.agent.token, "send", { args: A, meta, headers: H_2026 }));
+      expect({ meta, facts: await factsOf(res) }).toEqual({ meta, facts: PLAIN_WAIT });
+    }
+    // An input response of a wrong type is ignored: the guard asks core.
+    const ignored: unknown[] = [
+      [{ action: "decline" }],
+      { "authtempo-approval": [{ action: "decline" }] },
+      { "authtempo-approval": { action: 1 } },
+      { "authtempo-approval": { action: "Decline" } },
+      { "authtempo-approval": "decline" },
+      { other: { action: "decline" } },
+      "decline",
+    ];
+    for (const inputResponses of ignored) {
+      const g = route(w, [WAIT]);
+      const res = await g.route(
+        call(w.agent.token, "send", {
+          args: A,
+          meta: META_2026,
+          headers: H_2026,
+          params: { inputResponses },
+        }),
+      );
+      expect({ inputResponses, facts: await factsOf(res) }).toEqual({
+        inputResponses,
+        facts: result2026(1),
+      });
+      expect(g.forms).toHaveLength(1);
+    }
+  });
+});

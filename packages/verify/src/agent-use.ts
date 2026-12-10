@@ -14,8 +14,23 @@ import { basicAuth, type IntrospectOptions } from "./introspect.js";
  * logs one.
  */
 
-/** The longest answer of the use route. Core's longest answer is under 64 bytes. */
-export const USE_ANSWER_MAX_BYTES = 1024;
+/**
+ * The longest answer of the use route, in bytes (ruling A26, P-R14). The
+ * longest answer is a `wait`. Its `approval_url` is
+ * `${baseURL}${basePath}/oauth/approve?id=<id>` (contract section 5). With a
+ * `baseURL` of 2048 characters, the default `basePath` `/auth`, an id of 29
+ * characters, and `expires_in` 3600 (the top of `ttlMinutes`), the answer
+ * has 2214 bytes (`test/agent-use.test.ts`, "cap"). 4096 leaves 1882 bytes
+ * for a longer `basePath`. Before plan 14c the cap was 1024.
+ */
+export const USE_ANSWER_MAX_BYTES = 4096;
+
+/**
+ * The longest approval id that the guard reads and sends. Core's id has 29
+ * characters (`APPROVAL_ID_RE`: `aa_` and 26 characters); core checks the
+ * form. The cap stops a long value of a client before it goes to core.
+ */
+export const APPROVAL_ID_MAX = 64;
 
 /**
  * The deny reasons that this package knows: a copy of `USE_DENY_REASONS` of
@@ -49,12 +64,29 @@ const UNKNOWN: UseAnswer = { decision: "deny", reason: "invalid_token" };
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+/** A whole number from 1 to the top of a safe integer. */
+const wholeFromOne = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
+
+/** True for an absolute `https:` or `http:` URL: the `url` of an MCP URL elicitation must be a valid URL. */
+function webUrl(value: unknown): value is string {
+  if (typeof value !== "string" || !URL.canParse(value)) return false;
+  const { protocol } = new URL(value);
+  return protocol === "https:" || protocol === "http:";
+}
+
 /**
  * The read of a use answer (ruling T12-R2). `decision` `"allow"` is an
  * allow, and `"deny"` with a known reason is that deny; an extra key of
  * either is ignored. A deny with an unknown or no reason, an unknown or no
  * decision, and a value that is not one object are deny `invalid_token`.
  * So a decision of a newer core never reads as an allow.
+ *
+ * Plan 14c (contract section 9): an allow keeps `approval_id` when it is a
+ * string. A `wait` needs `approval_id` (1 to `APPROVAL_ID_MAX` characters),
+ * `approval_url` (an `https:` or `http:` URL), and `interval` and
+ * `expires_in` (whole numbers from 1). A wait with a key missing or of a
+ * wrong type is deny `invalid_token`, so the guard never runs a tool on it.
  *
  * THE SEAM RULE (plans 14b and 14c): core never adds a key to an allow
  * answer that narrows the allow. A new condition is a new decision value.
@@ -64,7 +96,23 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
  */
 export function readUseAnswer(value: unknown): UseAnswer {
   if (!isObject(value)) return UNKNOWN;
-  if (value.decision === "allow") return { decision: "allow" };
+  if (value.decision === "allow")
+    return typeof value.approval_id === "string"
+      ? { decision: "allow", approval_id: value.approval_id }
+      : { decision: "allow" };
+  if (value.decision === "wait") {
+    const { approval_id, approval_url, interval, expires_in } = value;
+    if (
+      typeof approval_id !== "string" ||
+      approval_id.length < 1 ||
+      approval_id.length > APPROVAL_ID_MAX ||
+      !webUrl(approval_url) ||
+      !wholeFromOne(interval) ||
+      !wholeFromOne(expires_in)
+    )
+      return UNKNOWN;
+    return { decision: "wait", approval_id, approval_url, interval, expires_in };
+  }
   const reason = AGENT_DENY_REASONS.find((r) => r === value.reason);
   if (value.decision === "deny" && reason !== undefined) return { decision: "deny", reason };
   return UNKNOWN;
@@ -106,6 +154,10 @@ export async function agentUseCall(
     if (text !== null) form.set("details", text);
   }
   if (input.canary === true) form.set("canary", "true");
+  // Plan 14c (contract section 5). Core 0.6.0 ignores both fields, so the guard denies an
+  // allow with no `approval_id` for a tool with `approval: "always"` (ruling A6).
+  if (input.approval !== undefined) form.set("approval", input.approval);
+  if (input.approvalId !== undefined) form.set("approval_id", input.approvalId);
   let res: Response;
   try {
     res = await fetch(url, {

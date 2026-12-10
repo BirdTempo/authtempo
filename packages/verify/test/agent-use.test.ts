@@ -384,3 +384,127 @@ describe("Verifier.agentUse, the fields of plan 14b (Task 10)", () => {
     expect(AGENT_DENY_REASONS.slice(-2)).toEqual(["approval_denied", "approval_expired"]);
   });
 });
+
+describe("Verifier.agentUse, the approval of plan 14c (Task 11)", () => {
+  const ID = "aa_0123456789ABCDEFGHJKMNPQRS";
+  const WAIT = {
+    decision: "wait",
+    approval_id: ID,
+    approval_url: `${ISSUER}/oauth/approve?id=${ID}`,
+    interval: 5,
+    expires_in: 600,
+  } as const;
+  const invalid = { decision: "deny", reason: "invalid_token" };
+
+  it("wait: a wait with each key of the right type reads as that wait; an extra key is dropped", () => {
+    expect(readUseAnswer(WAIT)).toEqual(WAIT);
+    expect(readUseAnswer({ ...WAIT, reason: "budget_exhausted", extra: 1 })).toEqual(WAIT);
+    expect(readUseAnswer({ ...WAIT, interval: 1, expires_in: 1 })).toEqual({
+      ...WAIT,
+      interval: 1,
+      expires_in: 1,
+    });
+  });
+
+  it("wrong wait: a key missing or of a wrong type reads as deny invalid_token", () => {
+    const { approval_url: _url, ...noUrl } = WAIT;
+    const wrong: unknown[] = [
+      // The row of the case table: no approval_url, and interval "5".
+      { ...noUrl, interval: "5" },
+      noUrl,
+      { ...WAIT, interval: "5" },
+      { ...WAIT, approval_id: undefined },
+      { ...WAIT, approval_id: 7 },
+      { ...WAIT, approval_id: "" },
+      { ...WAIT, approval_id: "a".repeat(65) },
+      { ...WAIT, approval_url: 5 },
+      { ...WAIT, approval_url: "not a url" },
+      { ...WAIT, approval_url: "javascript:alert(1)" },
+      { ...WAIT, interval: 0 },
+      { ...WAIT, interval: 1.5 },
+      { ...WAIT, interval: null },
+      { ...WAIT, expires_in: 0 },
+      { ...WAIT, expires_in: -1 },
+      { ...WAIT, expires_in: "600" },
+      { ...WAIT, decision: "WAIT" },
+    ];
+    for (const value of wrong)
+      expect({ value, r: readUseAnswer(value) }).toEqual({ value, r: invalid });
+  });
+
+  it("allow: approval_id is kept when it is a string, and dropped for another type", () => {
+    expect(readUseAnswer({ decision: "allow", approval_id: ID })).toEqual({
+      decision: "allow",
+      approval_id: ID,
+    });
+    for (const approval_id of [7, null, [ID], { id: ID }])
+      expect(readUseAnswer({ decision: "allow", approval_id })).toEqual({ decision: "allow" });
+  });
+
+  it("wire: approval and approval_id go as form fields, after the fields of plan 14b", async () => {
+    const { server, agent, rs } = await world();
+    const forms: URLSearchParams[] = [];
+    const fetch: Server["fetch"] = async (input, init) => {
+      const r = new Request(input, init);
+      if (r.url === `${ISSUER}/oauth/agents/use`) {
+        forms.push(new URLSearchParams(await r.clone().text()));
+        return Response.json(WAIT);
+      }
+      return server.fetch(input, init);
+    };
+    const v = verifierOf(server, rs, fetch);
+    const answer = await v.agentUse?.({
+      token: agent.token,
+      tool: "send",
+      effect: "write",
+      details: {},
+      approval: "always",
+      approvalId: ID,
+    });
+    expect(answer).toEqual({ ok: true, value: WAIT });
+    await v.agentUse?.({ token: agent.token, tool: "peek", effect: "read", approval: "never" });
+    expect(forms.map((f) => [...f])).toEqual([
+      [
+        ["token", agent.token],
+        ["tool", "send"],
+        ["effect", "write"],
+        ["details", "{}"],
+        ["approval", "always"],
+        ["approval_id", ID],
+      ],
+      [
+        ["token", agent.token],
+        ["tool", "peek"],
+        ["effect", "read"],
+        ["approval", "never"],
+      ],
+    ]);
+  });
+
+  it("cap (A26): a wait answer with a baseURL of 2048 characters reads as wait", async () => {
+    const { server, agent, rs } = await world();
+    // The longest wait: a baseURL of 2048 characters, the default basePath, an id of core's form,
+    // and expires_in of 60 minutes, the top of ttlMinutes.
+    const baseURL = `https://${"a".repeat(2048 - "https://".length - ".test".length)}.test`;
+    expect(baseURL).toHaveLength(2048);
+    const longest = {
+      decision: "wait",
+      approval_id: ID,
+      approval_url: `${baseURL}/auth/oauth/approve?id=${ID}`,
+      interval: 5,
+      expires_in: 3600,
+    };
+    const body = JSON.stringify(longest);
+    expect(body.length).toBe(2214);
+    expect(USE_ANSWER_MAX_BYTES).toBeGreaterThan(body.length);
+    const v = verifierOf(
+      server,
+      rs,
+      answering(server, () => new Response(body)),
+    );
+    expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: true,
+      value: longest,
+    });
+  });
+});

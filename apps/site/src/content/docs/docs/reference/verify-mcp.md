@@ -25,6 +25,7 @@ sources:
 | `scopes` | none | The scopes that every request needs. |
 | `challengeScopes` | `scopes` | The scopes that the 401 names, so a client asks for them. |
 | `tools` | none | The tools that an agent token may call, each with the `effect` and the `units` of the use check. Without it, an agent token gets 403. |
+| `urlElicitation2025` | `false` | `true` when each client of MCP revision 2025-11-25 of this route supports URL elicitation. A wait then answers such a client with the JSON-RPC error `-32042`. A value that is not a boolean throws at construction. |
 
 The name follows Better Auth 1.7.7. Its older name `withMcpAuth` is not an export.
 
@@ -64,24 +65,46 @@ A caller with `agent` not null holds a token of an agent grant. The rules above 
 | A `method` that reads as `tools/call` only after a Unicode normalization, a case change, or a trim | 403 `unreadable_request`. |
 | A `method` other than `tools/call` | The handler runs with the same body, and the guard asks no use check. |
 | A `tools/call` whose `params.name` is not a key of `tools` | 403 `tool_not_listed`. |
-| A `tools/call` of a listed tool | The use check decides, with the `effect`, `units`, `source`, `summary`, and `canary` of the entry, and the arguments of the call as `details`. An allow runs the handler with the same body. |
+| A retry of MCP revision 2026-07-28 of a tool with no `canary` where the user declined or cancelled the approval | 403 `approval_required`, with no use check. |
+| A `tools/call` of a tool with `approval: "always"` and arguments above 8192 canonical bytes | 403 `approval_unbound`, with no use check. An approval binds to the arguments, so such a call cannot get one. |
+| A `tools/call` of a listed tool | The use check decides, with the `effect`, `units`, `source`, `summary`, `canary`, and `approval` of the entry, and the arguments of the call as `details`. An allow runs the handler with the same body. |
+| An allow with no `approval_id` for a tool with `approval: "always"` | 403 `approval_unsupported`. Core 0.6.0 ignores `approval` and allows with no approval. |
+| A wait of the use check | The wait form of the client's MCP revision (see [An approval](#an-approval)). The handler does not run. |
 | A `tools/call` of a tool with `canary: true` | The use check runs, so core trips the grant. Then 403 `tool_not_listed` for each answer, an allow and a failed call too. The handler never runs for an agent token. A token of no grant reads no body, so the handler runs: make it answer a decoy name as an unknown tool, and do nothing. |
 | A deny of the use check | 403 with its reason. A deny `grant_tainted` gives that reason. A deny `canary` gives `tool_not_listed`, as for a tool that is not listed. |
 | A use check that gives no decision | 503 with no body. |
 
-- Each 403 of this table has the body `{"error":"agent_denied","reason":"<reason>"}`, `content-type: application/json`, and `cache-control: no-store`. It has no `WWW-Authenticate` header: a scope challenge makes a client start a new authorization, and that does not help.
+- Each 403 of this table has the body `{"error":"agent_denied","reason":"<reason>"}`, `content-type: application/json`, and `cache-control: no-store`. The 403 of a wait adds four keys (see [An approval](#an-approval)). It has no `WWW-Authenticate` header: a scope challenge makes a client start a new authorization, and that does not help.
 - Only `tools/call` asks the use check. A handler that runs a tool under another method name runs it with no check of the `tools` map.
 - The body read has a cap of size and no limit of time. A client that opens a body and sends nothing holds the request until the platform ends it.
-- `tools` is a map of a tool name to `{ effect, units?, source?, summary?, canary? }`. `effect` is `read` or `write`, and `units` is a whole number from 1 to 2147483647, 1 by default.
+- `tools` is a map of a tool name to `{ effect, units?, source?, summary?, canary?, approval? }`. `effect` is `read` or `write`, and `units` is a whole number from 1 to 2147483647, 1 by default.
+- `approval` is `"never"` or `"always"`. With `"always"`, each call waits for the user's approval of that exact call. With `"never"`, a call needs no approval, also on a marked grant. With no key, core asks for an approval only for a write on a marked grant.
 - `source` is `"trusted"` (the default) or `"untrusted"`. Give `"untrusted"` to a tool that reads content from outside, such as a web page or a mail. The first allowed use of such a tool marks the grant. A marked grant refuses each write with `grant_tainted` until the user clears the mark.
 - `summary` is a text for the receipt of the call: 1 to 200 UTF-16 code units with no control or format character. An emoji such as 🙂 counts 2.
 - `canary: true` makes a decoy: a tool that no real code serves. An agent that calls it trips the grant, and gets the answer of a tool that is not listed. Only `true` is a value; leave the key out for a real tool. The answer of a decoy takes one use check longer than the answer of a name that is not listed. With `onTrip: "report"`, an agent can tell them apart by time.
-- The guard sends the `params.arguments` of the call as `details` when their canonical JSON (RFC 8785) has at most 8192 UTF-8 bytes. Larger arguments go with no `details`, and the use goes on: its receipt then has no `detailsHash`. A call with no `arguments` sends no `details`.
+- The guard sends the `params.arguments` of the call as `details` when their canonical JSON (RFC 8785) has at most 8192 UTF-8 bytes. Larger arguments go with no `details`, and the use goes on: its receipt then has no `detailsHash`. A call with no `arguments` sends `{}` as `details`, for each tool: "no arguments" is an exact action that an approval can bind to.
 - Taint, receipts, and canary need core 0.6. Core 0.5.0 reads `token`, `tool`, `effect`, and `units` only and ignores each other field: it marks no grant, writes no receipt, and trips no grant. The guard still never runs a tool with `canary: true` for an agent token with such a core. The guard sends `units` 0 for a decoy, so a decoy call spends no unit there either. There it still counts one use on the `per_minute` of the grant, because that cap counts uses, not units.
 - A wrong name or entry of `tools` throws at construction, with the name of the entry in the message. So does `tools` with a `Verifier` that has no `agentUse`, or with core's `auth` while `agents` is off.
 - A token of no grant reads no body and asks no use check. So for such a token the guard runs the handler of a decoy name. Make the handler of a decoy do nothing.
 
 [Give an agent a narrow grant](/docs/guides/agent-grants/) tells which resource has which check.
+
+## An approval
+
+A wait of the use check means that the user must approve the call on the approve page of core. The guard answers in the form of the client's MCP revision. It reads the revision from the `MCP-Protocol-Version` header and from `params._meta["io.modelcontextprotocol/protocolVersion"]`. The MCP specification was read on 2026-12-10.
+
+| The request | The answer |
+| --- | --- |
+| Revision 2026-07-28 in the header and in `_meta`, and `_meta["io.modelcontextprotocol/clientCapabilities"].elicitation.url` is an object | 200 with the JSON-RPC result `{ "resultType": "input_required", "inputRequests": { "authtempo-approval": { "method": "elicitation/create", "params": { "mode": "url", "url", "message" } } } }` and the `id` of the request |
+| Revision 2025-11-25 in the header, and the option `urlElicitation2025` is `true` | 200 with the JSON-RPC error `-32042` and `data.elicitations` `[{ "mode": "url", "elicitationId": <approval id>, "url", "message" }]` |
+| Each other request: no revision, another revision, no URL capability, a `_meta` revision that differs from the header, or no `id` of a string or a whole number | 403 `{"error":"agent_denied","reason":"approval_required","approval_id","approval_url","interval","expires_in"}` |
+
+- `url` is the approve page of core. `message` names the tool and its `summary`. It holds no argument of the call.
+- The guard sends no `requestState` and reads none. Core finds the approval by the grant, the tool, and the arguments, so a retry needs no id.
+- A client can send the approval id of the wait in `params._meta["com.authtempo/approval-id"]`. The guard sends it to core when it is a string of 1 to 64 characters.
+- After the user decides, the client sends the same call again. A retry of revision 2026-07-28 with `params.inputResponses["authtempo-approval"].action` `"decline"` or `"cancel"` gets 403 `approval_required`, with no use check. With `"accept"`, the guard asks the use check again.
+- On an allow the handler gets the same body. A retry of revision 2026-07-28 holds `params.inputResponses` with the key `authtempo-approval`. A tool that did not ask for it can ignore it. The MCP TypeScript SDK 2.3.1 moves it to `ctx.mcpReq.inputResponses` and does not refuse it.
+- One approval allows one call. A tool with an approval that itself answers `input_required` needs a new approval at each retry.
 
 ## The two sources
 

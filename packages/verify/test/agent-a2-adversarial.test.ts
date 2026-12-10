@@ -185,13 +185,18 @@ describe.each(["core", "verifier"] as const)(
       ]);
     });
 
-    it("no arguments: save with no arguments runs the handler; the receipt has detailsHash null", async () => {
+    it("no arguments (plan 14c, ruling A25): save with no arguments runs the handler; the receipt has the detailsHash of {}", async () => {
       const w = await world();
       const g = guard(name, w);
       expect((await g.route(post(w.agent.token, callBody("save")))).status).toBe(200);
       expect(g.seen).toHaveLength(1);
       expect(await receiptsOf(w.server, w.agent.grantId)).toEqual([
-        expect.objectContaining({ seq: 1, tool: "save", decision: "allow", detailsHash: null }),
+        expect.objectContaining({
+          seq: 1,
+          tool: "save",
+          decision: "allow",
+          detailsHash: await hashOf({}),
+        }),
       ]);
     });
 

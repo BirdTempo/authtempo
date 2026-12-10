@@ -111,8 +111,10 @@ An `oauth` caller has `agent`: `{ grantId, purpose }` for a token of an agent gr
 - `verifier.agentUse({ token, tool, effect, units })` posts one tool call to `POST /oauth/agents/use`, with `client_secret_basic`.
 - The input also takes `source`, `summary`, `details`, and `canary: true`. Each goes as a form field only when it is set. `details` goes as its canonical JSON (RFC 8785), and only when that text has at most 8192 UTF-8 bytes. A larger value, or a value with no JSON form, sends no `details`, and the use goes on.
 - Taint, receipts, and canary need core 0.6. Core 0.5.0 ignores these fields.
-- The deny reasons are `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, and `canary`.
-- The answer is `{ ok: true, value }` with `{ decision: "allow" }` or `{ decision: "deny", reason }`, or a failure.
+- The input also takes `approval` (`"never"` or `"always"`) and `approvalId`. They go as the form fields `approval` and `approval_id`. An approval needs core 0.7. Core 0.6.0 ignores both fields and allows with no approval. An allow after an approval has `approval_id`, so check it.
+- The deny reasons are `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, `canary`, `approval_denied`, and `approval_expired`.
+- The answer is `{ ok: true, value }` with `{ decision: "allow", approval_id? }`, `{ decision: "deny", reason }`, or `{ decision: "wait", approval_id, approval_url, interval, expires_in }`, or a failure. A wait means that the user must approve the call at `approval_url`. Ask again after `interval` seconds. The approval ends in `expires_in` seconds.
+- A wait needs each of its four keys: `approval_id` of 1 to 64 characters, `approval_url` as an `https:` or `http:` URL, and `interval` and `expires_in` as whole numbers from 1. A wait with a key missing or of a wrong type reads as deny `invalid_token`.
 - A decision or a reason that the package does not know reads as deny `invalid_token`. An extra key of a known answer is ignored.
 - A 200 body that is not JSON, or longer than `USE_ANSWER_MAX_BYTES`, reads as deny `invalid_token`.
 - A status other than 200 gives `unexpected` with that status. A call with no answer gives `network`. Treat each failure as a deny.
@@ -182,7 +184,7 @@ The receipt read of core answers a page of receipts of one agent grant and a sig
 | `dpopChallenge` | The text of a `DPoP` challenge (RFC 9449 section 7.1). |
 | `memoryReplayStore`, `REPLAY_STORE_DEFAULT_MAX` | The default replay store of one isolate, and its default bound. |
 | `INTROSPECT_MAX_BYTES` | The longest introspection answer that the verifier reads: 64 KiB. |
-| `USE_ANSWER_MAX_BYTES` | The longest answer of the use check of an agent grant that the verifier reads: 1 KiB. |
+| `USE_ANSWER_MAX_BYTES` | The longest answer of the use check of an agent grant that the verifier reads: 4 KiB. A wait with a `baseURL` of 2048 characters fits. |
 
 | Area | Types |
 | --- | --- |
