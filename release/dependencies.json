@@ -209,6 +209,14 @@
     "seam": "packages/mcp/src/protocol.ts; examples/mcp-server/src/mcp.ts"
   },
   {
+    "name": "@modelcontextprotocol/server",
+    "kind": "dev",
+    "versions": ["2.3.1"],
+    "users": ["@authtempo/verify"],
+    "reason": "The guard test runs a tool of the MCP server SDK behind requireMcpAuth, so a retry of revision 2026-07-28 reaches a real SDK handler. The version is the runtime row's version: no new package; no install script (read 2026-12-10).",
+    "read": "2026-12-10"
+  },
+  {
     "name": "@nestjs/common",
     "kind": "runtime",
     "versions": ["12.1.3"],

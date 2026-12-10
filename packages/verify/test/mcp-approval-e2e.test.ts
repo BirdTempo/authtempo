@@ -1,10 +1,7 @@
 import type { AuthConfig } from "@authtempo/core";
 import { canonicalJson } from "@authtempo/core/credentials";
 import { describe, expect, it } from "vitest";
-import {
-  createMcpHandler,
-  McpServer,
-} from "../../mcp/node_modules/@modelcontextprotocol/server/dist/index.mjs";
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { agentUseCall, USE_ANSWER_MAX_BYTES } from "../src/agent-use.js";
 import { createVerifier } from "../src/index.js";
 import { type McpSource, type McpTool, requireMcpAuth } from "../src/mcp.js";
