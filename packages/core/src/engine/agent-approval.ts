@@ -1,10 +1,12 @@
 import type { ResolvedConfig } from "../config.js";
-import { AGENT_APPROVAL_PREFIX } from "../schema.js";
+import { fail, ok, type Result } from "../result.js";
+import { AGENT_APPROVAL_PREFIX, type AgentApprovalRow, type AgentGrantRow } from "../schema.js";
+import { grantLive } from "./agent-grants.js";
 
 /**
  * The approval of one agent action (plan 14c, spec 6.8). A use that needs an
  * approval answers `wait` with the url of the approve page, and the user
- * allows or denies the action there. Task 5 adds the decide engine here.
+ * allows or denies the action there, or the app calls `decideApproval`.
  */
 
 /** The form of an approval id: `aa_` and an id of `newId`, as `GRANT_ID_RE` (oauth-grants.ts). */
@@ -30,3 +32,122 @@ export const AGENT_APPROVAL_ASKS = { seconds: 600, max: 6 };
  * 12 measures it. Past it the approval exists, and no notice goes; the tree view shows it.
  */
 export const AGENT_APPROVAL_NOTICES = { seconds: 3600, max: 10 };
+
+/** A pending approval that the user can decide, its grant, and the claimed name of its client. */
+export interface ApprovalView {
+  approval: AgentApprovalRow;
+  grant: AgentGrantRow;
+  clientName: string | null;
+}
+
+/**
+ * The input of `decideApproval`: the user of the app's session, the approval, and the
+ * decision. A named type: the limiter source rule (no-direct-limiter.test.ts) reads an inline
+ * object type with the word allow, before an arrow, as a destructure of the limiter call.
+ */
+export interface DecideApprovalInput {
+  userId: string;
+  approvalId: string;
+  decision: "allow" | "deny";
+}
+
+/** True when `input` has a string `userId` and a string `approvalId`. */
+function idsOf(input: unknown): input is { userId: string; approvalId: string } {
+  const i = input as { userId?: unknown; approvalId?: unknown } | null | undefined;
+  return typeof i?.userId === "string" && typeof i.approvalId === "string";
+}
+
+/**
+ * The approval `approvalId` and its grant, while the user `userId` can decide it; else null.
+ * An id of another form reads nothing: no row can hold it. Else one read by id. An unknown
+ * row, a row of another user, a row that is not `pending`, and a row at or past `expiresAt`
+ * (ruling A9) stop after that read, so a row of another user costs the calls of an unknown
+ * id. Else one read of the grant: a gone grant, and a grant that is not live (`grantLive`),
+ * give null too. All these cases are one failure (contract section 6).
+ */
+async function decidable(
+  config: ResolvedConfig,
+  input: { userId: string; approvalId: string },
+): Promise<{ approval: AgentApprovalRow; grant: AgentGrantRow } | null> {
+  if (!APPROVAL_ID_RE.test(input.approvalId)) return null;
+  const approval = await config.storage.findOne("agentApproval", [
+    { field: "id", op: "eq", value: input.approvalId },
+  ]);
+  const now = config.clock.now();
+  if (
+    approval === null ||
+    approval.userId !== input.userId ||
+    approval.state !== "pending" ||
+    approval.expiresAt.getTime() <= now.getTime()
+  )
+    return null;
+  const grant = await config.storage.findOne("agentGrant", [
+    { field: "id", op: "eq", value: approval.grantId },
+  ]);
+  if (grant === null || grant.userId !== input.userId || !grantLive(grant, now)) return null;
+  return { approval, grant };
+}
+
+/**
+ * The decision of the user on one pending approval (plan 14c Task 5, contract sections 3.1
+ * and 6). `"allow"` changes the row to `approved`, `"deny"` to `denied`. The answer is the
+ * new state. `auth.api.oauth.decideApproval` and the approve page call it.
+ *
+ * A user id or an approval id that is not a string, or a decision other than `"allow"` and
+ * `"deny"`, is a fault of the caller: `invalid_body`, with no read. Each case of `decidable`
+ * answers `not_found`. Else one update to the state, with `decidedAt` and `updatedAt` now,
+ * where `id`, `userId`, `state` `pending`, and `expiresAt` after now. So of two decides at
+ * one time only one changes the row, and a decide that reaches the update at `expiresAt`
+ * changes nothing. Zero rows answers `not_found`. A changed row emits `agents.approval` with
+ * `approved` or `denied`.
+ *
+ * No transaction joins the read of the grant and the update (rulings C45 and A27). So an end
+ * of the grant between them can leave an `approved` row on an ended grant. No use consumes
+ * it: each use reads the grant first (the rule `live`), and the spend of an approved use
+ * writes the grant only where `endedAt` is null and `expiresAt` is after now (Task 4).
+ *
+ * It applies no session rule. The in-process caller checks its own session first.
+ */
+export async function decideApproval(
+  config: ResolvedConfig,
+  input: DecideApprovalInput,
+): Promise<Result<{ state: "approved" | "denied" }>> {
+  if (!idsOf(input) || (input.decision !== "allow" && input.decision !== "deny"))
+    return fail("invalid_body");
+  if ((await decidable(config, input)) === null) return fail("not_found");
+  const state = input.decision === "allow" ? "approved" : "denied";
+  // A new read of the clock: the time of the write, so a decide held past the end changes nothing.
+  const now = config.clock.now();
+  const n = await config.storage.update(
+    "agentApproval",
+    [
+      { field: "id", op: "eq", value: input.approvalId },
+      { field: "userId", op: "eq", value: input.userId },
+      { field: "state", op: "eq", value: "pending" },
+      { field: "expiresAt", op: "gt", value: now },
+    ],
+    { state, decidedAt: now, updatedAt: now },
+  );
+  if (n === 0) return fail("not_found");
+  config.observe.emit({ name: "agents.approval", change: state });
+  return ok({ state });
+}
+
+/**
+ * The facts of one pending approval for the approve page (plan 14c Task 5): the row, its
+ * grant, and the claimed name of the client that holds the grant (null when no client row
+ * has the id). The reads and the refusals of `decideApproval`, then one read of the client by
+ * the grant's `clientId`. It writes nothing. Each refusal answers `not_found`.
+ */
+export async function approvalView(
+  config: ResolvedConfig,
+  input: { userId: string; approvalId: string },
+): Promise<Result<ApprovalView>> {
+  if (!idsOf(input)) return fail("invalid_body");
+  const found = await decidable(config, input);
+  if (found === null) return fail("not_found");
+  const client = await config.storage.findOne("oauthClient", [
+    { field: "id", op: "eq", value: found.grant.clientId },
+  ]);
+  return ok({ ...found, clientName: client?.name ?? null });
+}

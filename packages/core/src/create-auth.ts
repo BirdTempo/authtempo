@@ -17,6 +17,7 @@ import {
   confirmAccountDelete,
   startAccountDelete,
 } from "./engine/account-delete.js";
+import { type DecideApprovalInput, decideApproval } from "./engine/agent-approval.js";
 import { mintCanary } from "./engine/agent-canary.js";
 import {
   listReceipts,
@@ -655,6 +656,18 @@ export interface OAuthApi {
    * `{ ok: true }` and changes nothing.
    */
   clearTaint?: (input: { userId: string; grantId: string }) => Promise<Result<{ ok: true }>>;
+  /**
+   * The decision of the user on one pending approval of an agent action
+   * (plan 14c Task 5, ruling A17): `"allow"` gives `approved`, `"deny"`
+   * gives `denied`. Present while `agents.approval` is on. It applies no
+   * session rule: the app checks its own session first, and passes the id
+   * of the user of that session. An unknown id, an approval of another
+   * user, a decided row, a row at or past its end, and a grant that is not
+   * live each answer `not_found`. A wrong field answers `invalid_body`.
+   */
+  decideApproval?: (
+    input: DecideApprovalInput,
+  ) => Promise<Result<{ state: "approved" | "denied" }>>;
   /** The clients of the provider (plan 12e). In process only: no route answers them. */
   clients: OAuthClientsApi;
 }
@@ -1970,6 +1983,12 @@ export function createAuth(input: AuthConfig): Auth {
               // Plan 14b Task 7: while `agents.taint` is on, as the route.
               ...(config.agents?.taint
                 ? { clearTaint: (i: { userId: string; grantId: string }) => clearTaint(config, i) }
+                : {}),
+              // Plan 14c Task 5: while `agents.approval` is on. No session rule (ruling A17).
+              ...(config.agents?.approval
+                ? {
+                    decideApproval: (i: DecideApprovalInput) => decideApproval(config, i),
+                  }
                 : {}),
               clients: {
                 create: (i) => createClient(config, i),
