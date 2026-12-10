@@ -271,3 +271,41 @@ The rules:
   challenge follows the `Bearer` one in a 401, and stands alone in a 403.
 - A token of the `client_credentials` grant gets 401: the wrapper needs a
   person.
+
+### Agent tokens and approvals
+
+An access token of an agent grant needs the `tools` option: a map of each
+tool name to `{ effect, units?, source?, summary?, canary?, approval? }`.
+The wrapper then asks the use check of core at each `tools/call`. With no
+`tools`, it answers 403 `tool_not_listed` to each agent token. A `Verifier`
+source needs its `agentUse` option.
+
+- `approval: "always"` makes each call of the tool wait for the approval of
+  the person. With no `approval` key, only a write on a tainted grant waits.
+  `approval: "never"` never waits.
+- The wrapper answers a wait in the form of the MCP revision of the client.
+  A client of revision 2026-07-28 with the capability `elicitation.url` gets
+  the result `input_required` with a URL elicitation.
+- A client of revision 2025-11-25 gets the error `-32042` only with the
+  option `urlElicitation2025: true`. Each other client gets 403
+  `approval_required` with `approval_url`.
+- The client of the agent opens the URL for the person. After the decision
+  it sends the same call again, with the same arguments.
+- `summary` is a text, or a synchronous function of the arguments of the
+  call. The approve page of core never shows the arguments, so the summary
+  is what the person reads. Make it name what the person must check, such as
+  a recipient or an amount.
+- The arguments come from the agent: check each field in the function, and
+  throw for a wrong one. A throw or a wrong result answers 503, and the
+  handler does not run. Keep other personal data out of the summary.
+- 403 `approval_unbound`: a tool with `approval: "always"` has arguments that
+  cannot bind, such as arguments above 8192 canonical bytes. Send each
+  integer above 2^53 as a string.
+- 403 `approval_unsupported`: core allowed such a call with no approval, as
+  core 0.6.0 does. An approval needs the core of this release.
+- The wrapper reads a wait only when its URL has the origin of the issuer.
+  Behind a proxy with another origin, each wait reads as 403
+  `invalid_token`.
+
+The site pages "Protect your MCP server" and "The verify MCP entry" give
+each rule.
