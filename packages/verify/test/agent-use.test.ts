@@ -357,21 +357,22 @@ describe("Verifier.agentUse, the fields of plan 14b (Task 10)", () => {
   });
 
   it("old reasons: a reason of no release, such as approval_needed, reads as deny invalid_token (T12-R2)", () => {
+    const origin = new URL(ISSUER).origin;
     // Plan 14c makes approval_denied a reason of core, so the row below reads it as itself.
     for (const reason of ["approval_needed", "approval_required", "tainted", "Canary"])
-      expect(readUseAnswer({ decision: "deny", reason })).toEqual({
+      expect(readUseAnswer({ decision: "deny", reason }, origin)).toEqual({
         decision: "deny",
         reason: "invalid_token",
       });
-    expect(readUseAnswer({ decision: "deny", reason: "grant_tainted" })).toEqual({
+    expect(readUseAnswer({ decision: "deny", reason: "grant_tainted" }, origin)).toEqual({
       decision: "deny",
       reason: "grant_tainted",
     });
-    expect(readUseAnswer({ decision: "deny", reason: "canary" })).toEqual({
+    expect(readUseAnswer({ decision: "deny", reason: "canary" }, origin)).toEqual({
       decision: "deny",
       reason: "canary",
     });
-    expect(readUseAnswer({ decision: "deny", reason: "approval_denied" })).toEqual({
+    expect(readUseAnswer({ decision: "deny", reason: "approval_denied" }, origin)).toEqual({
       decision: "deny",
       reason: "approval_denied",
     });
@@ -395,11 +396,12 @@ describe("Verifier.agentUse, the approval of plan 14c (Task 11)", () => {
     expires_in: 600,
   } as const;
   const invalid = { decision: "deny", reason: "invalid_token" };
+  const ORIGIN = new URL(ISSUER).origin;
 
   it("wait: a wait with each key of the right type reads as that wait; an extra key is dropped", () => {
-    expect(readUseAnswer(WAIT)).toEqual(WAIT);
-    expect(readUseAnswer({ ...WAIT, reason: "budget_exhausted", extra: 1 })).toEqual(WAIT);
-    expect(readUseAnswer({ ...WAIT, interval: 1, expires_in: 1 })).toEqual({
+    expect(readUseAnswer(WAIT, ORIGIN)).toEqual(WAIT);
+    expect(readUseAnswer({ ...WAIT, reason: "budget_exhausted", extra: 1 }, ORIGIN)).toEqual(WAIT);
+    expect(readUseAnswer({ ...WAIT, interval: 1, expires_in: 1 }, ORIGIN)).toEqual({
       ...WAIT,
       interval: 1,
       expires_in: 1,
@@ -429,16 +431,82 @@ describe("Verifier.agentUse, the approval of plan 14c (Task 11)", () => {
       { ...WAIT, decision: "WAIT" },
     ];
     for (const value of wrong)
-      expect({ value, r: readUseAnswer(value) }).toEqual({ value, r: invalid });
+      expect({ value, r: readUseAnswer(value, ORIGIN) }).toEqual({ value, r: invalid });
+  });
+
+  it("origin (A35 (3)): a wait reads only when approval_url has the origin of the issuer", () => {
+    const path = `/auth/oauth/approve?id=${ID}`;
+    const wrong = [
+      `https://evil.example${path}`,
+      `http://api.example.com${path}`,
+      `https://api.example.com@evil.example${path}`,
+      `https://user@api.example.com${path}`,
+      `https://api.example.com:8443${path}`,
+      `https://sub.api.example.com${path}`,
+      path,
+      `//evil.example${path}`,
+    ];
+    for (const approval_url of wrong)
+      expect({ approval_url, r: readUseAnswer({ ...WAIT, approval_url }, ORIGIN) }).toEqual({
+        approval_url,
+        r: invalid,
+      });
+    // The correct URL, also with the default port written out.
+    expect(readUseAnswer(WAIT, ORIGIN)).toEqual(WAIT);
+    const port = `https://api.example.com:443${path}`;
+    expect(readUseAnswer({ ...WAIT, approval_url: port }, ORIGIN)).toEqual({
+      ...WAIT,
+      approval_url: port,
+    });
+    // No origin to compare: a wait never reads; the other decisions still do.
+    expect(readUseAnswer(WAIT, null)).toEqual(invalid);
+    expect(readUseAnswer({ decision: "allow" }, null)).toEqual({ decision: "allow" });
+  });
+
+  it("origin (A35 (3)): Verifier.agentUse reads a wait of another origin as deny invalid_token", async () => {
+    const { server, agent, rs } = await world();
+    const other = { ...WAIT, approval_url: `https://evil.example/auth/oauth/approve?id=${ID}` };
+    for (const [body, value] of [
+      [other, invalid],
+      [WAIT, WAIT],
+    ] as const) {
+      const v = verifierOf(
+        server,
+        rs,
+        answering(server, () => Response.json(body)),
+      );
+      expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({ ok: true, value });
+    }
+  });
+
+  it("unsafe integers (A35 (2)): details with an integer outside the safe range go as no field", async () => {
+    const { server, agent, rs } = await world();
+    const forms: URLSearchParams[] = [];
+    const v = verifierOf(server, rs, async (input, init) => {
+      const r = new Request(input, init);
+      if (r.url !== `${ISSUER}/oauth/agents/use`) return server.fetch(input, init);
+      forms.push(new URLSearchParams(await r.text()));
+      return Response.json({ decision: "allow" });
+    });
+    for (const details of [{ n: 2 ** 53 }, [[{ n: -(2 ** 53) }]], 1e21, { n: 2 ** 53 - 1 }])
+      await v.agentUse?.({ token: agent.token, tool: "save", effect: "write", details });
+    expect(forms.map((f) => f.get("details"))).toEqual([
+      null,
+      null,
+      null,
+      '{"n":9007199254740991}',
+    ]);
   });
 
   it("allow: approval_id is kept when it is a string, and dropped for another type", () => {
-    expect(readUseAnswer({ decision: "allow", approval_id: ID })).toEqual({
+    expect(readUseAnswer({ decision: "allow", approval_id: ID }, ORIGIN)).toEqual({
       decision: "allow",
       approval_id: ID,
     });
     for (const approval_id of [7, null, [ID], { id: ID }])
-      expect(readUseAnswer({ decision: "allow", approval_id })).toEqual({ decision: "allow" });
+      expect(readUseAnswer({ decision: "allow", approval_id }, ORIGIN)).toEqual({
+        decision: "allow",
+      });
   });
 
   it("wire: approval and approval_id go as form fields, after the fields of plan 14b", async () => {
@@ -497,11 +565,19 @@ describe("Verifier.agentUse, the approval of plan 14c (Task 11)", () => {
     const body = JSON.stringify(longest);
     expect(body.length).toBe(2214);
     expect(USE_ANSWER_MAX_BYTES).toBeGreaterThan(body.length);
-    const v = verifierOf(
-      server,
-      rs,
-      answering(server, () => new Response(body)),
-    );
+    // The issuer of that app is `${baseURL}/auth`: a wait reads only of the issuer origin
+    // (ruling A35 (3)). The use route of this double answers the longest wait.
+    const v = createVerifier({
+      issuer: `${baseURL}/auth`,
+      resources: [MCP],
+      accept: ["oauth"],
+      fetch: async (input, init) =>
+        new Request(input, init).url === `${baseURL}/auth/oauth/agents/use`
+          ? new Response(body)
+          : server.fetch(input, init),
+      clock: server.clock,
+      agentUse: { clientId: rs.id, clientSecret: rs.secret },
+    });
     expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
       ok: true,
       value: longest,

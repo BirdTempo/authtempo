@@ -104,6 +104,8 @@ function doubleOf(
   if (name === "core") {
     const source: McpSource = {
       caller: (r: Request) => w.server.auth.caller(r),
+      // Core's `auth.baseURL`: the guard reads a wait only of that origin (ruling A35 (3)).
+      baseURL: w.server.auth.baseURL,
       api: {
         agents: {
           async use(input: unknown) {
@@ -151,6 +153,8 @@ function core060(name: SourceName, w: World): { source: McpSource; forms: Form[]
     if (!agents) throw new Error("agents is off");
     const source: McpSource = {
       caller: (r: Request) => w.server.auth.caller(r),
+      // Core's `auth.baseURL`: the guard reads a wait only of that origin (ruling A35 (3)).
+      baseURL: w.server.auth.baseURL,
       api: {
         agents: {
           async use(input: unknown) {
@@ -227,15 +231,20 @@ function bodyOf(name: string, input: CallInput = {}): string {
 }
 
 function call(token: string, name: string, input: CallInput = {}): Request {
+  return rawCall(token, bodyOf(name, input), input.headers);
+}
+
+function rawCall(token: string, body: string, headers: Record<string, string> = {}): Request {
   return new Request(MCP, {
     method: "POST",
-    headers: {
-      authorization: `Bearer ${token}`,
-      "content-type": "application/json",
-      ...input.headers,
-    },
-    body: bodyOf(name, input),
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json", ...headers },
+    body,
   });
+}
+
+/** A body whose `params.arguments` is the JSON text `args`, as a client wrote it. */
+function rawBody(name: string, args: string): string {
+  return bodyOf(name, { args: "@ARGS@" }).replace('"@ARGS@"', args);
 }
 
 const JSON_HEADERS = [
@@ -715,5 +724,113 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s 
       });
       expect(g.forms).toHaveLength(1);
     }
+  });
+
+  it("unsafe integers (A35 (2)): 2^53 and 2^53 + 1 parse to one value, so send answers approval_unbound for each with no call to core", async () => {
+    const w = await world();
+    const allow = { decision: "allow", approval_id: ID };
+    const g = route(w, [allow, allow]);
+    const responses: Response[] = [];
+    for (const n of ["9007199254740992", "9007199254740993"])
+      responses.push(await g.route(rawCall(w.agent.token, rawBody("send", `{"n":${n}}`))));
+    // Before rule (2) both bodies sent the one details text {"n":9007199254740992}.
+    expect(g.forms).toEqual([]);
+    expect(await Promise.all(responses.map(factsOf))).toEqual([
+      denied("approval_unbound"),
+      denied("approval_unbound"),
+    ]);
+    expect(g.r.seen).toEqual([]);
+  });
+
+  it("unsafe integers (A35 (2)): the edges of the safe range and a float bind; a nested big integer and 1e21 do not", async () => {
+    const w = await world();
+    const bound = [
+      '{"n":9007199254740991}',
+      '{"n":-9007199254740991}',
+      '{"n":1.5}',
+      '{"a":[{"b":[0.5,-0,9007199254740991]}]}',
+    ];
+    const unbound = [
+      '{"a":[{"b":9007199254740992}]}',
+      '{"a":[[[{"b":[-9007199254740992]}]]]}',
+      // 1e21 is an integer value outside the safe range (Number.isInteger is true).
+      '{"n":1e21}',
+      "[9007199254740993]",
+      "18446744073709551616",
+    ];
+    const allow = { decision: "allow", approval_id: ID };
+    const g = route(
+      w,
+      bound.map(() => allow),
+    );
+    for (const args of bound)
+      expect({
+        args,
+        status: (await g.route(rawCall(w.agent.token, rawBody("send", args)))).status,
+      }).toEqual({
+        args,
+        status: 200,
+      });
+    for (const args of unbound)
+      expect({
+        args,
+        facts: await factsOf(await g.route(rawCall(w.agent.token, rawBody("send", args)))),
+      }).toEqual({ args, facts: denied("approval_unbound") });
+    expect(g.forms.map((f) => f.details)).toEqual(
+      bound.map((args) => canonicalJson(JSON.parse(args))),
+    );
+  });
+
+  it("unsafe integers (A35 (2)): a tool with no approval key sends the call with no details", async () => {
+    const w = await world();
+    const g = route(w, [{ decision: "allow" }]);
+    const res = await g.route(rawCall(w.agent.token, rawBody("save", '{"n":9007199254740993}')));
+    expect(res.status).toBe(200);
+    expect(g.forms).toEqual([{ tool: "save", effect: "write", units: "1" }]);
+    expect(g.r.seen).toHaveLength(1);
+  });
+
+  it("wait origin (A35 (3)): a wait whose approval_url is not of the issuer origin reads as deny invalid_token", async () => {
+    const w = await world();
+    const path = `/auth/oauth/approve?id=${ID}`;
+    const wrong = [
+      `https://evil.example${path}`,
+      `http://api.example.com${path}`,
+      `https://api.example.com@evil.example${path}`,
+      `https://api.example.com:8443${path}`,
+      path,
+      "not a url",
+    ];
+    for (const approval_url of wrong) {
+      const g = route(w, [{ ...WAIT, approval_url }]);
+      const res = await g.route(call(w.agent.token, "send", { args: A }));
+      expect({ approval_url, facts: await factsOf(res) }).toEqual({
+        approval_url,
+        facts: denied("invalid_token"),
+      });
+      expect(g.r.seen).toEqual([]);
+    }
+    const g = route(w, [WAIT]);
+    expect(await factsOf(await g.route(call(w.agent.token, "send", { args: A })))).toEqual(
+      PLAIN_WAIT,
+    );
+  });
+});
+
+describe("wait origin (A35 (3)) with a core source of no baseURL", () => {
+  it("a wait reads as deny invalid_token; an allow still runs", async () => {
+    const w = await world();
+    const answers: unknown[] = [WAIT, { decision: "allow", approval_id: ID }];
+    const source: McpSource = {
+      caller: (r: Request) => w.server.auth.caller(r),
+      api: { agents: { use: async () => ({ ok: true, value: answers.shift() }) } },
+    };
+    const r = recorder();
+    const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
+    expect(await factsOf(await route(call(w.agent.token, "send", { args: A })))).toEqual(
+      denied("invalid_token"),
+    );
+    expect((await route(call(w.agent.token, "send", { args: A }))).status).toBe(200);
+    expect(r.seen).toHaveLength(1);
   });
 });

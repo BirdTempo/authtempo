@@ -6,15 +6,10 @@
  * For an agent token, the `tools` option asks the use check at each tool call (plan 14a).
  */
 import type { UseAnswer } from "@authtempo/core";
+import { isResourceUrl, readBearer, readDpopToken } from "@authtempo/core/credentials";
 import {
-  canonicalJson,
-  isResourceUrl,
-  readBearer,
-  readDpopToken,
-} from "@authtempo/core/credentials";
-import {
-  AGENT_DETAILS_MAX_BYTES,
   APPROVAL_ID_MAX,
+  detailsText,
   readUseAnswer,
   SUMMARY_MAX,
   summaryHolds,
@@ -30,7 +25,7 @@ import {
   unauthorizedResponse,
   unauthorizedWith,
 } from "./unauthorized.js";
-import type { Verifier } from "./verifier.js";
+import { issuerOriginOf, type Verifier } from "./verifier.js";
 
 /** The caller of an MCP request: an OAuth access token for the resource of the route. */
 export interface McpCaller {
@@ -62,6 +57,12 @@ export interface McpCaller {
 export interface McpCoreSource {
   caller(request: Request): Promise<unknown>;
   api?: { agents?: { use(input: unknown): Promise<unknown> } | undefined } | undefined;
+  /**
+   * Core's `auth.baseURL` (plan 14c, ruling A35 (3)). The guard reads a
+   * `wait` of the use check only when its `approval_url` has this origin.
+   * With no `baseURL`, a wait reads as the deny `invalid_token`.
+   */
+  baseURL?: string | undefined;
 }
 
 /** A `Verifier` of this package, or core's `auth`. */
@@ -107,9 +108,12 @@ export interface McpTool {
   /**
    * Plan 14c (spec 6.8, contract section 9). `"always"`: each call waits
    * for the user's approval of that exact call. The approval binds to the
-   * arguments, so a call whose arguments have more than 8192 bytes of
-   * canonical JSON is a deny `approval_unbound`, with no use check (ruling
-   * A4). `"never"`: no approval, also on a tainted grant. Absent: core asks
+   * arguments, so a call whose arguments cannot bind is a deny
+   * `approval_unbound`, with no use check (rulings A4, A35 (1)): arguments
+   * with no canonical JSON of at most 8192 bytes (too large, a lone
+   * surrogate, a depth above 64), or with an integer outside the safe range
+   * of a double, such as 2^53 or 1e21 (A35 (2)). Send such an integer as a
+   * string. `"never"`: no approval, also on a tainted grant. Absent: core asks
    * for an approval only for a write on a tainted grant. Needs core 0.7:
    * core 0.6.0 ignores the key and answers an allow with no `approval_id`,
    * and the guard then denies `approval_unsupported` (ruling A6).
@@ -771,6 +775,15 @@ export function requireMcpAuth(
   const challenge = { resource, scope: challengeScopes };
   // A Verifier writes its own 401 and 403: it knows the scheme of the request and its DPoP algs.
   const verifier = "verifyRequest" in source ? source : null;
+  // Ruling A35 (3): the origin of the issuer, so the guard reads a wait only with an
+  // `approval_url` of it. A Verifier of `createVerifier` knows its issuer; core's `auth` has
+  // `baseURL`. Null (another maker, or no `baseURL`): each wait reads as `invalid_token`.
+  const coreBaseURL = verifier ? undefined : (source as McpCoreSource).baseURL;
+  const issuerOrigin = verifier
+    ? issuerOriginOf(verifier)
+    : typeof coreBaseURL === "string" && URL.canParse(coreBaseURL)
+      ? new URL(coreBaseURL).origin
+      : null;
   const tools = options.tools === undefined ? null : toolsOf(options.tools);
   // Each tool call of an agent token needs a use check, so a source with none throws now.
   if (tools !== null && verifier && typeof verifier.agentUse !== "function")
@@ -806,8 +819,8 @@ export function requireMcpAuth(
    * got no decision. Core takes the caller that `auth.caller` answered, and
    * the use route takes the token only (ruling R12): the proof was checked.
    *
-   * `details` is the arguments of the call when their canonical JSON fits
-   * (`agentGate` checks it), else undefined: then no `details` go, and the
+   * `details` is the arguments of the call when they can bind (`agentGate`
+   * checks it with `detailsText`), else undefined: then no `details` go, and the
    * use goes on with no `detailsHash` (P-R4). `approvalId` is the approval
    * id of the retry, or null. The fields of `rule` go as they are, with
    * `approval` among them (plan 14c).
@@ -831,14 +844,14 @@ export function requireMcpAuth(
         const token = readDpopToken(request) ?? readBearer(request);
         if (token === null || !verifier.agentUse) return "failed";
         const r = await verifier.agentUse({ token, ...input });
-        return r.ok ? readUseAnswer(r.value) : "failed";
+        return r.ok ? readUseAnswer(r.value, issuerOrigin) : "failed";
       }
       const agents = (source as McpCoreSource).api?.agents;
       if (!agents) return "failed";
       const r: unknown = await agents.use({ caller: raw, ...input });
       // Core answers a Result. A failed Result (such as invalid_body) is a failed call.
       if (!isObject(r) || r.ok !== true) return "failed";
-      return readUseAnswer(r.value);
+      return readUseAnswer(r.value, issuerOrigin);
     } catch {
       return "failed";
     }
@@ -873,17 +886,18 @@ export function requireMcpAuth(
       return agentDenied("tool_not_listed");
     // Ruling A25: a call with no arguments is an exact action, the empty object, for each tool.
     const args = message.args === undefined ? {} : message.args;
-    // The one walk of the arguments in this package (ruling C26). It stops at the byte budget,
-    // so a later walk, in `agentUseCall` or in core, reads at most that many bytes.
-    const fits = canonicalJson(args, AGENT_DETAILS_MAX_BYTES) !== null;
+    // The one check of "bound or not" (ruling A35): no canonical JSON inside the byte budget,
+    // or an integer outside the safe range, cannot bind. The walk stops at the byte budget
+    // (ruling C26), so a later walk, in `agentUseCall` or in core, reads at most that many bytes.
+    const fits = detailsText(args) !== null;
     // A decoy skips the two rules of plan 14c below: the use check must run, so core trips
     // the grant. For the same reason it sends no approval id: core refuses a wrong id before
     // its rules, so an agent could stop the trip with one.
     if (rule.canary !== true) {
       // The user declined or cancelled the approval: no use check, and so no new approval.
       if (declined(request, message)) return agentDenied("approval_required");
-      // Ruling A4: an approval binds to the arguments. Arguments that core cannot hash
-      // cannot get one, so the guard asks for none.
+      // Rulings A4 and A35 (1): an approval binds to the arguments. Arguments that cannot
+      // bind (no canonical JSON inside 8192 bytes, or an unsafe integer) cannot get one.
       if (rule.approval === "always" && !fits) return agentDenied("approval_unbound");
     }
     const approvalId = rule.canary === true ? null : message.approvalId;
