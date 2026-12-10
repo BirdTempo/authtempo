@@ -30,7 +30,7 @@ import test from "../../../../../samples/guides/agent-grants.test.ts?raw";
 
 **What it does:** a client changes an access token of its own into an agent grant (RFC 8693). The grant has a purpose, a life, and a budget. A resource asks core about each tool call of the agent.
 
-Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, each new approval, and each trip. A grant that reads untrusted content gets a taint. A write on a tainted grant then waits for the approval of the person. A tool can also wait for the approval of the person at each call. A canary value or a decoy tool trips the grant of an agent that uses it. By default the trip ends the grant.
+Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, each new approval, and each trip. A grant that reads untrusted content gets a taint. A write on such a grant then waits for the approval of the person. A tool can also wait for the approval of the person at each call. A canary value or a decoy tool trips the grant of an agent that uses it. By default the trip ends the grant. A trip can also taint the grant, and then no approval opens a write.
 
 This page is about the grants of agents that act for your users. To let a coding agent add authtempo to a project, read [Set up an agent](/docs/guides/agents/).
 
@@ -55,8 +55,10 @@ This page is about the grants of agents that act for your users. To let a coding
 6. Wrap the MCP route in `requireMcpAuth` with a `tools` map. Without the map, the guard refuses each agent token.
 7. Give `source: "untrusted"` to each tool that reads text of other people. A use of it taints the grant.
 8. Add a decoy tool with `canary: true` to `tools`. Also list it in `tools/list`, so that an agent can find it.
+   - Give the decoy no `approval` key. The guard throws at construction for a decoy with one.
 9. Give `approval: "always"` to each tool whose every call the person must approve. Give it a `summary` function.
    - The function names what the person must check, such as a recipient. The approve page never shows the arguments.
+   - The function gives the same text for the same arguments. An approval binds to the text, so another text asks again.
 10. Set `agents.approval.notify` to a port that tells the person of a new approval. Key its send on `approvalId`.
     - Without a port, the person finds a pending approval only on the connected apps page.
 11. Mint a canary with `api.agents.canaries.create`. Put the value where only a hijacked agent reads it.
@@ -136,9 +138,9 @@ A resource asks core about each tool call of an agent token. The answer is `{ de
 | `invalid_token` | The token does not resolve, has no grant, or is of a resource that the caller does not see. |
 | `grant_ended` | The grant ended or expired. Over HTTP, a token of an ended grant does not resolve, so it gets `invalid_token` and no receipt. In process, a caller from before the end, inside its `exp`, gets `grant_ended` and a deny receipt. |
 | `canary` | The use has `canary: true`: a call of a decoy tool. Core trips the grant first, unless `agents.canary` is false. The guard answers it as `tool_not_listed`. |
-| `grant_tainted` | The grant is tainted, the use has `effect: "write"`, and it needs no approval. That is so with `approval: "never"`, with `agents.approval: false`, or with no `details`. |
+| `grant_tainted` | The grant is tainted, the use has `effect: "write"`, and it needs no approval. That is so with `approval: "never"`, with `agents.approval: false`, or with no `details`. A write on a grant that a canary trip tainted gets it with each `approval`. |
 | `approval_denied` | The person denied this action, and the approval is not past its end. |
-| `approval_expired` | `approvalId` names an approval of this action that is used or past its end. A call that lost the race for one approval gets it too. |
+| `approval_expired` | `approvalId` names an approval of this action that is used or past its end, and no later ask removed it. A call that lost the race for one approval gets it too. |
 | `rate_limited` | The grant used its `per_minute` in the window of 60 seconds, or the spend lost each of its tries. A new approval past a bound of the asks gets it too. |
 | `budget_exhausted` | The grant has fewer units left than the use asks. Such a use asks the person nothing. |
 
@@ -188,11 +190,14 @@ A tool result can hold text that a stranger wrote, such as a mail, a web page, o
 
 - Give `source: "untrusted"` to each tool that reads such text. The guard sends it with each call of the tool.
 - While `agents.taint` is on, an allowed use with `source: "untrusted"` taints a clean grant. That use goes through, also a write.
-- A write on a tainted grant waits for the approval of the person ([The approval of one action](#the-approval-of-one-action)). A read still goes through.
+- A write on a grant that such a use tainted waits for the approval of the person ([The approval of one action](#the-approval-of-one-action)). A read still goes through.
 - With `agents.approval: false`, or for a tool with `approval: "never"`, a write on a tainted grant gets `grant_tainted`.
 - An approved write runs on the tainted grant, and the grant stays tainted. Only the person clears the taint.
 - The grant holds `taintedAt` and `taintedBy`. `taintedBy` is the tool of the use, or `canary` for a trip with `onTrip: "read-only"`.
-- Do not give a tool the name `canary`. Core accepts the name, and its taint then shows `taintedBy` `canary`, as a canary trip does.
+- A write on a grant with the `taintedBy` `canary` gets `grant_tainted`, also with `approval: "always"`. No approval opens it: only the clear of the taint.
+- A trip is a sign that an attacker can hold the agent or its credential. An approval would ask the person to pass the attacker's writes one by one.
+- A `"read-only"` trip also marks a grant that an untrusted read tainted before. It writes `canary` in `taintedBy` and the time of the trip in `taintedAt`.
+- Do not give a tool the name `canary`. Core accepts the name, and its taint then shows `taintedBy` `canary`, as a canary trip does. Each write on that grant then gets `grant_tainted` with no approval.
 - The tree view of `GET /auth/oauth/grants` shows both for each grant. The event `agents.taint` fires with `change: "set"`.
 - No time clears a taint. Only the person clears it.
 - A child that a delegation makes from a tainted grant starts tainted, with the `taintedBy` of its parent. A child made before the taint stays clean.
@@ -224,25 +229,32 @@ These are the limits of the taint:
 
 ## The approval of one action
 
-An approval is the decision of the person on one exact action of an agent: one tool with its arguments, on one grant. While `agents.approval` is on, core asks for one in two cases:
+An approval is the decision of the person on one exact action of an agent: one tool, its arguments, and its summary, on one grant. While `agents.approval` is on, core asks for one in two cases:
 
 - The tool has `approval: "always"`. Each call of it waits for the person.
-- The call is a write on a tainted grant, `agents.taint` is on, and `approval` is not `"never"`.
+- The call is a write on a grant that an untrusted read tainted, `agents.taint` is on, and `approval` is not `"never"`.
 
 A use with no `details` never asks. With `approval: "always"` it is a wrong field. As a write on a tainted grant it gets `grant_tainted`.
+
+A write on a grant that a canary trip tainted never asks. It gets `grant_tainted`, also with `approval: "always"`. Only the clear of the taint from a fresh session opens the writes again.
+
+A decoy call never asks. The guard sends no `approval` for a decoy, and core lets the rule `canary` decide each decoy call. So a decoy trips also with arguments that cannot bind.
 
 The answer of a use that needs an approval is a wait: `{ decision: "wait", approval_id, approval_url, interval, expires_in }`.
 
 1. The agent sends the person to `approval_url`, the approve page of core.
 2. The agent calls again with the same arguments. It waits `interval` seconds (`AGENT_APPROVAL_INTERVAL_SECONDS`) between two calls.
 3. After the person allows it, the next call runs one time. Its answer is `{ decision: "allow", approval_id }`.
-4. After the allow, the agent drops the approval id. A later call that names it gets `approval_expired`, not a new wait.
+4. After the allow, the agent drops the approval id. A later call that names it gets `approval_expired`.
+   - After a later ask of the grant removed the used approval, a call that names it gets a new wait.
 
-`expires_in` is the whole seconds to the end of the approval, at least 1. The guard of `@authtempo/verify` gives the agent the wait in the form of its MCP revision. [Protect your MCP server](/docs/guides/mcp-server/#approvals) tells what the MCP client of the agent must do.
+`expires_in` is the whole seconds to the end of the approval, at least 1. An approval ends `ttlMinutes` after the ask, or at the end of its grant when that comes first. The guard of `@authtempo/verify` gives the agent the wait in the form of its MCP revision. [Protect your MCP server](/docs/guides/mcp-server/#approvals) tells what the MCP client of the agent must do.
 
 ### The upgrade from 0.6.0
 
-`agents.approval` is on by default. So after the upgrade, a write on a tainted grant answers a wait, where 0.6.0 answered `grant_tainted`. The guard then answers the agent with the approve page in place of 403 `grant_tainted`.
+`agents.approval` is on by default. So after the upgrade, a write on a grant that an untrusted read tainted answers a wait, where 0.6.0 answered `grant_tainted`. The guard then answers the agent with the approve page in place of 403 `grant_tainted`. A grant that a canary trip tainted keeps the deny.
+
+The guard of this release sends `{}` as `details` for a call with no `arguments`. So such a call of a write tool waits too, on a grant that an untrusted read tainted. The guard of 0.6 answered 403 `grant_tainted` for it.
 
 To keep the deny of 0.6.0:
 
@@ -250,6 +262,13 @@ To keep the deny of 0.6.0:
 - Or give `approval: "never"` to each write tool that must keep the deny. Core takes `"never"` with approvals on or off.
 
 With `agents.approval: false`, a tool with `approval: "always"` is a wrong field, and the guard answers 503 for each call of it.
+
+Two more changes can stop a deployment:
+
+- A core source of your own in `requireMcpAuth`, an object in place of `auth`, needs `baseURL`. Without it, each wait reads as 403 `invalid_token`. Set it to `auth.baseURL`.
+- While `agents.approval` is on, `createAuth` throws a `ConfigError` when `baseURL` and `basePath` together pass 3025 bytes. A longer approval URL would make each wait a deny at the guard. Use a shorter `basePath`, or set `agents.approval: false`.
+
+Do not run core 0.6.0 again on the database after this release used it. Core 0.6.0 deletes grant rows and keeps their approvals, and no later step deletes those rows. [Upgrades and schema versions](/docs/operations/upgrades/) gives the delete that removes them.
 
 When you keep the default, tell the person of each approval: set a notify port, or show the pending approvals on the connected apps page. Without either, the write waits until its approval ends, and the person never sees it.
 
@@ -260,7 +279,7 @@ The release adds schema version 22, with the table of approvals. Run the migrati
 | Key | Default | What it does |
 | --- | --- | --- |
 | `agents.approval` | `{ ttlMinutes: 10 }` | The approvals. `false` turns them off: the approve page answers 404, and `api.oauth.decideApproval` is absent. |
-| `agents.approval.ttlMinutes` | 10 | The life of one approval in minutes. The person decides, and the agent calls again, before it ends. [Agent grants](/docs/reference/config/#agent-grants) gives the range. |
+| `agents.approval.ttlMinutes` | 10 | The life of one approval in minutes, but never past the end of its grant. The person decides, and the agent calls again, before it ends. [Agent grants](/docs/reference/config/#agent-grants) gives the range. |
 | `agents.approval.notify` | none | The port that tells the person of a new approval. With none, the tree view is the one place of a pending approval. |
 
 A `notify` that is not an object with a function `send` makes `createAuth` throw.
@@ -278,7 +297,7 @@ A `notify` that is not an object with a function `send` makes `createAuth` throw
 | `approved` | `used` | The next call of the action passes the rule `rate`. | One update marks it `used` before the spend. The call is allowed one time, with a receipt that holds the id. |
 | `approved` | `used` by another call | Two calls race for one approval. | One call wins. The other gets `approval_expired`. |
 | `denied` | `denied` | A call of the action before the end. | The call gets `approval_denied`, and core asks the person nothing. |
-| `used`, or past its end | unchanged | A call that names this approval. | The call gets `approval_expired`. |
+| `used`, or past its end | unchanged | A call that names this approval, before a new ask of the grant removes it. | The call gets `approval_expired`. |
 | past its end | unchanged | The person opens the page, or the app decides. | The page shows "This approval is not open", and `decideApproval` answers `not_found`. |
 | past its end | deleted | A new approval of the same grant. | The new ask removes it. |
 | any | deleted | The grant row goes, or the user is gone. | The sweep or the delete of the grant removes it. |
@@ -288,23 +307,34 @@ A `notify` that is not an object with a function `send` makes `createAuth` throw
 - A call that names an approval past its end that no ask removed yet gets `approval_expired`.
 - A live approval is an approval of the action that is not `used` and not past its end.
 - Two parallel asks of one action can make two live approvals. Core then takes the first of these:
-  - the approval that `approvalId` names;
   - a `denied` approval;
+  - the approval that `approvalId` names;
   - the oldest `approved` approval;
   - the newest `pending` approval.
-- So a deny of one approval wins over an allow of another, unless the call names the allowed one.
+- So a deny of one approval wins over each other approval of the action, also over the one that the call names.
+- So an agent that raced two asks cannot name the second one after the person denied the first.
 
 ### What an approval binds to
 
-An approval binds to the action: the grant, the tool, and the SHA-256 of the canonical JSON of `details`. `approval_id` only names the approval that the agent waits for.
+An approval binds to the action: the grant, the tool, the SHA-256 of the canonical JSON of `details`, and the summary of the use. `approval_id` only names the approval that the agent waits for.
 
 - A call with other arguments is another action. It waits for its own approval.
+- A call with another summary, or with none, is another action too. So the approval binds to the text that the person saw.
+- So a summary function must give the same text for the same arguments. Else each retry asks the person again.
+- A deploy that changes a summary text between an ask and its retry costs the person one more approval.
 - One approval allows one call. The next call of the same action with no id waits for a new approval.
-- A call that still names the used approval gets `approval_expired`, not a new wait. So drop the id after the allow.
+- A call that still names the used approval gets `approval_expired`. So drop the id after the allow.
+- After a later ask of the grant removed the used approval, the id names no approval. A call that names it then gets a new wait.
 - A retry with no id finds its approval by the action. A client of MCP revision 2025-11-25 retries so.
 - An `approvalId` of another grant or of another action is ignored, as if no id came.
 - A call with no arguments binds to the empty object. The guard sends `{}` as `details` for each tool.
 - A use whose units are above the units left of the grant gets `budget_exhausted` first. Core asks the person nothing for an action that cannot run.
+- A fault of `JSON.parse` in V8 can give two argument objects one hash. They differ only in a key of one escaped control character or of one backslash. A tool that reads named fields is not affected. [The verify MCP entry](/docs/reference/verify-mcp/#an-agent-token) gives the exact case.
+
+### Two facts of the design
+
+- The approve step asks for no fresh session and no proof that a person is present. So an agent that drives the browser of the person can open `approval_url` and press Allow. Do not give such an agent a browser with the session of the person.
+- Each introspection client that sees a resource can ask the use check for the tokens of that resource. Two resource servers of one resource can then ask and use approvals of one grant. Where a deployment has more than one resource server, give each resource to one client in [`oauth.introspection`](/docs/reference/config/#oauth-provider).
 
 ### The bounds of the asks
 
@@ -333,6 +363,8 @@ Core sends no mail for an approval. It calls `agents.approval.notify.send(notice
 - A fault of the limiter `agents-approval:user` keeps the notice owed too, so a later call asks the limiter again.
 - A person whose account is gone gets no notice.
 - With no port, core sends nothing. The person finds the approval only in the tree view.
+- A client delete at the same moment as an ask can remove the new approval after core read the grant. The port then gets the id of a removed approval.
+- Its link then shows the page "This approval is not open", and nothing is allowed. So a notice can name an approval that no longer exists.
 
 `approvalMailer` of the sample keys the mail on the id, and holds the text of the agent in quotes after a label.
 
@@ -341,12 +373,15 @@ Core sends no mail for an approval. It calls `agents.approval.notify.send(notice
 `GET /auth/oauth/approve?id=<id>` is the approve page of core. It exists while `agents.approval` is on. The `approval_url` of a wait and the `url` of a notice point to it.
 
 - A person who is not signed in goes to the sign-in page, and comes back after the sign-in. With `oauth.signInURL`, core sends the person to your sign-in route ([the approve page in the provider guide](/docs/guides/oauth-provider/#the-approve-page-of-an-agent-action)).
-- The page shows the tool, the summary, the agent name, the purpose, the client name and id, and the end time. A label before each value says who chose it.
+- The page shows the account, the client name and id, the tool, and the summary. Then it shows the agent name, the purpose, and the end time.
+- Each value that a client, an agent, or a resource server chose stands in its own frame and `<bdi>` element. A label outside the frame says who chose it.
+- So a value that copies a label line stays inside its frame. The frame clips a long value, and a client name with no visible character shows as no name.
 - The page never shows the arguments of the call: core stores only their hash. The page says so.
 - So the summary is the one description of the call that the person reads. Give each tool with an approval a `summary` function that names what the person must check.
 - Without it, two calls of one tool with other arguments give the same page. The person then cannot tell a safe call from a harmful one.
 - [The summary of a call](/docs/reference/verify-mcp/#the-summary-of-a-call) gives the rules of the function and a checked example.
-- The person allows or denies the call. The form posts to `POST /auth/oauth/approve`, with the `Origin` of `baseURL`. An allow is for one call.
+- The person allows or denies the call. The form posts to `POST /auth/oauth/approve`, with the `Origin` of `baseURL`. An allow is for one call before the end time.
+- After a deny, core does not ask the person again for that call before the end of the approval. A clear of the taint, `approval: "never"`, or a call with no `details` needs no approval, so the deny does not stop such a call.
 - Each id that the person cannot decide gets one page, "This approval is not open", with status 404. That is an unknown id, an approval of another person, a decided one, an ended one, or one of a grant that is not live.
 - An impersonation session cannot open or post the page. An anonymous user cannot post it.
 - The page has no script. No hook of the app replaces it in this release. For a screen of your own, use `decideApproval`.
@@ -367,12 +402,13 @@ Core sends no mail for an approval. It calls `agents.approval.notify.send(notice
 
 ### The pending approvals in the tree view
 
-`api.oauth.grants({ userId })`, `client.oauth.grants()`, and `GET /auth/oauth/grants` show the pending approvals. Each node holds `approvals`: the pending approvals of the grant that are not past their end, newest first.
+`api.oauth.grants({ userId })`, `client.oauth.grants()`, and `GET /auth/oauth/grants` show the pending approvals. Each node holds `approvals`: the pending approvals of the grant that are not past their end, the latest end first. A grant that ended or is past its `expiresAt` shows `approvals: []`.
 
 - Each approval has `id`, `tool`, `summary`, `createdAt`, and `expiresAt`. It holds no hash and no user id.
 - Link each one to the approve page: the `baseURL` and the `basePath` of the auth config, then `/oauth/approve?id=<id>`. [Build the account page](/docs/guides/account-settings/#the-pending-approvals-of-agents) shows it.
 - A fixed path such as `/auth/oauth/approve` breaks on a page of another origin than core, or with another `basePath`. `approvePageUrl` of the sample builds the link.
 - The answer holds at most `AGENT_APPROVALS_VIEW_MAX` approvals in all. `approvalsTruncated` is true on each grant when the person has more.
+- Pending approvals of grants that the view does not show, or that are not live, count in that cap.
 - With `agents.approval` off, `approvals` is empty and `approvalsTruncated` is false.
 
 `pendingApprovals` of the sample lists them, each with its link.
@@ -514,7 +550,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 | `onTrip` | The action |
 | --- | --- |
 | `"end"`, the default | It ends each grant with the reason `canary`. |
-| `"read-only"` | It taints each grant with the `taintedBy` `canary`, so each write gets `grant_tainted`. It needs `agents.taint`: with `taint: false`, `createAuth` throws. |
+| `"read-only"` | It taints each live grant with the `taintedBy` `canary`, also a grant that an untrusted read tainted before. So each write gets `grant_tainted`, and no approval opens it: only the clear of the taint. It needs `agents.taint`: with `taint: false`, `createAuth` throws. |
 | `"report"` | It changes no grant. |
 
 - The trip first writes its signal as owed on the grant row ([The owed signal of a trip](#the-owed-signal-of-a-trip)).
@@ -529,7 +565,14 @@ A reader looks a value up as a canary only after the real check fails. Five read
 
 ### The owed signal of a trip
 
-A trip writes its signal as owed on its grant row before its action. It clears the row after its last signal step. So a stop of the process in the middle of a trip loses no signal: the sweep sends it.
+A trip writes its signal as owed on its grant row before its action. It clears the row after its last signal step. So a stop of the process in the middle of a trip loses no signal: the sweep sends it. The owed signal lives on its grant row, so it has one limit:
+
+- A delete of the grant row before the resend loses the signal. A client delete, the sweep step `goneUserGrants`, or an import that reuses the id of a deleted user can do it.
+- Until the sweep in which `goneUserGrants` reaches a deleted user, a due owed row of that user is sent again like each other row.
+- That resend writes a receipt with the id of the deleted user and calls the hook `agents.tripped`. No mail goes.
+- Then the row goes with its grant row, and `goneUserReceipts` deletes the receipts in its walk. The erase is complete by the two-flag rule of [Delete an account](/docs/operations/delete-an-account/).
+
+The rules of an owed signal:
 
 - A credential trip that is not a repeat owes its signal.
 - A decoy call owes its signal when its action can still change the grant. That is `"end"` on a grant that has not ended, or `"read-only"` on a grant that is not ended or tainted.
@@ -590,7 +633,7 @@ Run the sweep on a schedule. Without the sweep, an owed signal waits. [Delete ex
 - For a canary value, a stop between the action and the mark leaves no mark. The next use of the value then signals.
 - After a lost signal, what a person can see depends on `onTrip`:
   - `"end"`: the grant is ended, and the tree view shows the end reason `canary`.
-  - `"read-only"`: the tree view shows the taint, with `taintedBy` `canary`, or the tool of an earlier taint.
+  - `"read-only"`: when the action of the trip ran, the tree view shows the taint with `taintedBy` `canary`.
   - `"report"`: nothing stays that a person can see. A later use of the value emits `agents.canary_tripped` only.
 - So keep the events of core, and connect `agents.canary_tripped` to your own alert.
 - `hooks.agents.tripped` runs at each trip that signals, with no cap. The trip mail has a cap for each user, `AGENT_TRIP_NOTICES` (see [Limits](/docs/reference/limits/)). Past the cap a trip sends no mail and does all the rest.
@@ -606,7 +649,7 @@ Run the sweep on a schedule. Without the sweep, an owed signal waits. [Delete ex
 - An older `@authtempo/verify` against this core reads the reasons `grant_tainted` and `canary` as `invalid_token`.
 - Against core 0.6.0, a tool with no `approval: "always"` works as before. Core 0.6.0 ignores the fields `approval` and `approval_id`.
 - So core 0.6.0 allows a call of a tool with `approval: "always"` with no approval. The guard then answers 403 `approval_unsupported`, and the tool does not run. Update core first.
-- A `@authtempo/verify` of 0.6.0 against this core reads a wait, `approval_denied`, and `approval_expired` as deny `invalid_token`. So a write on a tainted grant gets 403 `invalid_token` there. Update verify, or set `agents.approval: false`.
+- A `@authtempo/verify` of 0.6.0 against this core reads a wait, `approval_denied`, and `approval_expired` as deny `invalid_token`. So a write on a grant that an untrusted read tainted gets 403 `invalid_token` there. Update verify, or set `agents.approval: false`.
 
 ## A grant for another client
 
@@ -671,7 +714,7 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - With `agents` off, the sweep removes no old grant row.
 - The sweep deletes the grant rows of a deleted user, with their refresh rows, canaries, and approvals, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 8 free calls (`GONE_USER_CALLS`) does not run the step, and that sweep does not count as a run.
 - `goneUserGrantsLeft` is true while a round of the cursor over the grant rows is open. It is also true when the step did not run or a storage error stopped it. It is false at the run that ends a round. Each user who was gone when that round began has no grant row left. A storage fault writes `sweep.gone_user_grants_stopped`.
-- A second step deletes the receipts, the canaries, and the approvals of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. It reads page after page of `GONE_RECEIPT_PAGE` rows while its calls fit, so a larger `callBudget` walks more rows. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
+- A second step deletes the receipts, the canaries, and the approvals of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. It reads page after page of `GONE_RECEIPT_PAGE` rows: the pages of its floor, and more while their calls fit. Past the floor it reads a page only while one resend of the owed trip signals still fits, while `agents.canary` is on. A larger `callBudget` walks more rows. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
 - To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` is false two times. Then run it until `goneUserReceiptsLeft` is false two times.
 - Count only the falses of `goneUserReceiptsLeft` that come after the second false of `goneUserGrantsLeft`.
 - The order matters: a trip can write a receipt of a deleted user while a grant row of that user stays.
@@ -679,8 +722,10 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - A canary of a deleted user with no grant row and no receipt stays. Such a canary never trips: a reader that finds it finds no grant, and answers as for an unknown value.
 - An approval of a deleted user with no grant row and no receipt stays too. No use and no decision acts on it.
 - The sweep deletes a receipt `agents.receipts.retainDays` after it was written (`agentReceipts`), at most `AGENT_RECEIPT_SWEEP_MAX` in one sweep. With `agents.receipts` false it keeps the default of 90 days. `agentReceiptsLeft` is true when old receipts can still wait.
-- The step of the owed trip signals (`agentTripSignals`) runs first of the agent steps, while `agents.canary` is on. It reads at most `AGENT_TRIP_SIGNALS_MAX` due rows in one sweep, oldest due time first.
-- It starts only while the read and one resend fit and leave the calls of `goneUserGrants`. So the first resend can take one sweep from the later agent steps. Each later row also leaves their calls.
+- The step of the owed trip signals (`agentTripSignals`) runs after `goneUserGrants` and `goneUserReceipts`, while `agents.canary` is on. It reads at most `AGENT_TRIP_SIGNALS_MAX` due rows in one sweep, oldest due time first.
+- It starts only while the read and one resend fit in the calls that the two erase steps left. So it never takes a call from them.
+- The first resend can take one sweep from `agentGrants` and `agentReceipts`. Each later row leaves their calls.
+- A sweep whose erase steps have a backlog sends no signal. New account deletes can keep that backlog with no end.
 - `agentTripSignalsLeft` is true while a due signal waits. Then run the sweep again, or with a larger `callBudget`. A storage fault writes `sweep.agent_trip_signals_stopped`.
 
 [Delete expired rows](/docs/guides/sweep/) lists each step of the sweep.
@@ -696,11 +741,16 @@ The bind and the life of an approval:
 - So a tool that takes integers above 2^53 must take them as strings.
 - A tool call with no arguments binds to the empty object, so its receipt has the hash of `{}`.
 - An approval ends at its `expiresAt` for the decision and for the use, so the agent must call again before that time.
+- That end is `ttlMinutes` after the ask, or the end of the grant when that comes first.
+- An approval binds to the summary too, so a summary function that gives another text at a retry asks the person again.
+- No approval opens a write on a grant that a canary trip tainted: only the clear of the taint from a fresh session.
 - A deny stays to the end of its approval: the person cannot change it, and only a call with other arguments asks again.
+- A deny holds only for a call that needs an approval. After a clear of the taint, a call of a write tool with no `approval` key runs with no approval.
 - A deny of the spend after a call used its approval uses up that approval, so the person must approve again.
 - A use that the budget already refuses asks the person nothing: `budget_exhausted` comes before `approval_denied`, `approval_expired`, and a wait.
 - An ask on a grant that ends at the same moment answers deny `grant_ended` and leaves no approval.
-- Two parallel asks of one action make two rows; core takes the named row, then a denied, the oldest approved, or the newest pending.
+- Two parallel asks of one action make two rows; core takes a denied row, then the named row, the oldest approved, or the newest pending.
+- A fault of `JSON.parse` in V8 on Node 24.21.0 and 26.10.0 can give two argument objects one hash. A tool that reads named fields is not affected.
 - A row past its end stays until a new ask of its grant or until its grant row goes; each live read skips it.
 - An ask whose removal of the old rows fails emits no event, and the next ask removes them.
 
@@ -723,11 +773,16 @@ The page and the summary:
 - The summary function gets the arguments of the agent, so treat its input as untrusted.
 - Core stores the summary in the approval row and in each receipt, so keep other personal data out of it.
 - A summary gives 503 for three causes, and the guard writes no log: log inside your function ([When a call answers 503](/docs/reference/verify-mcp/#when-a-call-answers-503)).
+- The approve step asks for no fresh session and no proof of a person. So an agent that drives the browser of the person can press Allow.
+- Two introspection clients of one resource can each ask and use the approvals of one grant, so give each resource to one client.
 
 The guard:
 
 - A guard of this release against core 0.6.0 refuses each tool with `approval: "always"` with 403 `approval_unsupported`.
-- The guard sends a URL elicitation only to a client that declares the capability; each other client gets the 403 form with the URL.
+- The guard sends a URL elicitation only to a client that declares the capability.
+- A request of revision 2026-07-28 with no URL capability gets 400 and the JSON-RPC error `-32021`, with the URL in its `data`. Each other client gets the 403 form with the URL.
+- A decoy tool takes no `approval` key: the guard throws at construction for one.
+- The guard sends an approval id of `_meta` to core only in the id form; it ignores another value.
 - A client of MCP revision 2025-11-25 gets the error `-32042` only when you set `urlElicitation2025`.
 - The guard sends no `requestState`, because core finds the approval by the action.
 - A tool with an approval that itself answers `input_required` needs a new approval at each retry.
@@ -738,7 +793,8 @@ The guard:
 
 The upgrade, the deletes, and the import:
 
-- The default is on, so a write on a tainted grant waits after the upgrade, where 0.6.0 denied it.
+- The default is on, so a write on a grant that an untrusted read tainted waits after the upgrade, where 0.6.0 denied it.
+- Core 0.6.0 accepts a database of this release, but it deletes grant rows and keeps their approvals. So do not run it again on that database.
 - The approval rows of a deleted user stay until the sweep erases the user: run it until `goneUserGrantsLeft` is false two times ([Delete an account](/docs/operations/delete-an-account/#the-bound-of-the-erase)).
 - The approvals of a grant go just before its grant rows, with no transaction, so a failed grant write leaves the grant with no approvals.
 - The import clears the approvals of a reused user id, with one more read for each imported user ([the import reference](/docs/reference/cli/import/#the-conflicts)).
@@ -752,9 +808,11 @@ The owed signal of a trip:
 - A resend with `"read-only"` taints the grant again when the person cleared the taint before the signal came.
 - A hook must return fast: when the steps of a trip take longer than `AGENT_TRIP_RESEND_SECONDS`, the sweep can send a second signal.
 - In a resend the hook and the notice each wait at most `AGENT_TRIP_STEP_MS`, and a slower step counts as a fault.
+- A delete of the grant row before the resend loses the owed signal: a client delete, `goneUserGrants`, or an import of a deleted user's id.
 - On a call budget of 50, one sweep sends at most one owed signal, and a sweep with busy earlier steps sends none.
+- An erase backlog of deleted users stops the step in each sweep, and new deletes can keep it with no end. No rule bounds that wait.
 - `agentTripSignalsLeft` shows a waiting signal, so run the sweep again or with a larger `callBudget`.
-- The first resend of a sweep leaves the calls of `goneUserGrants` only, so one owed signal can take one sweep from the later agent steps.
+- The step runs after the two erase steps and takes no call from them. Its first resend can take one sweep from `agentGrants` and `agentReceipts`.
 - The hook `agents.tripped` runs inside the sweep for a resend, and the sweep does not count its `fetch` calls.
 - So on Workers Free a hook with `fetch` calls can take a sweep past 50 subrequests. Keep the hook light, or run the sweep with a larger budget.
 - A failed resend waits `AGENT_TRIP_RESEND_SECONDS` only when it took the lease; after a failed lease the next sweep tries the row again.
@@ -805,7 +863,7 @@ The owed signal of a trip:
 - `agents.approval_notify_failed`: the notify port threw or took too long. The next call of the agent sends the notice again. Check the port.
 - `sweep.agent_trip_signals_stopped`: a storage fault stopped the step of the owed trip signals. Read the fault, then run the sweep again.
 - 403 `tool_not_listed`: the route has no `tools` map, or the tool is not a key of it. Add the tool to `tools`. A decoy tool gets this 403 too.
-- 403 `grant_tainted`: the grant read untrusted content, and the call is a write that needs no approval. Show the person the receipts. The person clears the taint, or ends the grant.
+- 403 `grant_tainted`: the grant read untrusted content, and the call is a write that needs no approval. Or a canary trip tainted the grant. Show the person the receipts. The person clears the taint, or ends the grant.
 - `not_found` from `api.agents.canaries.create`: the grant is unknown, ended, or expired. Mint the canary for a live grant.
 - `conflict` from `api.agents.canaries.create`: the grant holds `AGENT_CANARIES_MAX` canaries. No call deletes a canary, so use a value that you placed before.
 - `agents.receipt_failed`: a fault lost a receipt, and the decision stands. [Observability](/docs/operations/observability/) tells what to do.

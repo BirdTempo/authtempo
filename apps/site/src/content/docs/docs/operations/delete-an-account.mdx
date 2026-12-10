@@ -89,13 +89,31 @@ Each number comes from a constant of core. [Limits](/docs/reference/limits/#the-
 - The step `goneUserReceipts` reads pages of 1000 receipt rows (`GONE_RECEIPT_PAGE`). It starts only while 7 calls are free (`GONE_RECEIPT_CALLS`).
 - Each later page in the same sweep costs at most 5 calls (`GONE_RECEIPT_MORE_CALLS`). A page with no deleted user costs 2.
 - While `agents` is on, the step leaves 7 calls for `agentGrants` and `agentReceipts`. So old rows still go during a long erase.
-- Let F be the free calls at the start of `goneUserReceipts`, less those 7 while `agents` is on. One sweep then reads at least 1 + (F - 7) / 5 pages, rounded down.
+- Let F be the free calls at the start of `goneUserReceipts`, less those 7 while `agents` is on. One sweep then reads at least 1 + (F - 7) / 5 pages, rounded down. That count is the floor of the walk.
 - On D1, a sweep of 50 calls with no other work reads 4 pages: 4000 receipt rows (measured 2026-12-10).
-- The step of the owed trip signals runs before both steps. It never takes the 8 calls of `goneUserGrants` (`GONE_USER_CALLS`). Its first resend can take one sweep from `goneUserReceipts`.
+- With `anonymous` on, the sweep keeps 5 calls for the anonymous users. On D1 with no other work, F is then 18, and the floor is 3 pages: 3000 receipt rows.
+- While `agents.canary` is on, the walk reads past its floor only while one resend of the owed trip signals still fits after the page. That is 17 calls (`AGENT_TRIP_SIGNAL_CALLS`).
+- So on a budget of 50 the walk reads its floor and no page more, also in a sweep with no owed signal. Release 0.6.0 read more pages when they were cheap, so a backlog can now take more sweeps.
+- A larger `callBudget` loses at most those 17 calls of the walk.
+- The step of the owed trip signals runs after both steps, in the calls that they left. It takes no call from them.
 - With R receipt rows in the table and P pages in each sweep, a round of `goneUserReceipts` takes at most R / (1000 × P) + 1 sweeps.
 - An example with 1000000 receipt rows and 4 pages in each sweep: a round takes at most 251 sweeps. That is about 10.5 days with an hourly sweep.
 - Two falses of a flag can take up to two rounds. The same example then takes up to 21 days with an hourly sweep.
 - With a sweep every 5 minutes, the same round takes about 21 hours.
+- With `anonymous` on and 3 pages in each sweep, the same round takes at most 334 sweeps. That is about 14 days with an hourly sweep, and up to 28 days for two rounds.
+- With a sweep every 5 minutes and `anonymous` on, the same round takes about 28 hours.
+
+### The owed trip signals during an erase
+
+On D1 with a budget of 50, the step of the owed trip signals does not start in these states:
+
+- An erase backlog. The walk deletes rows in two or more of its pages, or with `anonymous` on, in one page. New account deletes can keep such a backlog with no end.
+- A table of receipts of users who exist, when each sweep reads the full floor. With `anonymous` on, a quiet D1 with fewer than 1000 grant rows is such a state.
+- Steps before the agent steps that use more than 29 calls, or more than 24 with `anonymous` on.
+
+No rule bounds how many sweeps in a row the step does not start. `agentTripSignalsLeft` stays true while a signal waits. Then run the sweep again, or with a larger `callBudget`.
+
+A due owed row of a deleted user is sent again like each other row, until the sweep in which `goneUserGrants` reaches that user. That resend writes a receipt with the id of the deleted user and calls the hook `agents.tripped`. No mail goes. Then the row goes with its grant row, and `goneUserReceipts` deletes the receipts in its walk. The erase is complete by the two-flag rule of steps 11 and 12.
 
 ## When a flag stays true
 
@@ -105,13 +123,13 @@ A flag that stays true for more sweeps than the bound has one of three causes. F
    - Their log lines are `authtempo: the sweep gone user grants step stopped` and `authtempo: the sweep gone user receipts step stopped`.
    - A repeated fault event means that a storage error stops the step at each run. Its `errorClass` names the error.
    - Fix the storage error first. While it repeats, the flag stays true and the rows stay.
-2. Read the counts of the earlier steps in the same `sweep` event: `oauthLogouts`, `oauthSessionLinks`, `pendingSessions`, `ssoDomains`, and `agentTripSignals`.
+2. Read the counts of the earlier steps in the same `sweep` event: `oauthLogouts`, `oauthSessionLinks`, `pendingSessions`, and `ssoDomains`.
    - A backlog there can use the calls of each sweep. Then the agent steps do not start.
    - Run the sweep more often until the backlog is gone, or raise `callBudget`.
 3. Else the table is large. Run the sweep more often, such as every 5 minutes.
    - A sweep every 5 minutes runs 12 times as often as an hourly sweep.
    - Where your platform allows more queries, raise `callBudget`. D1 Paid allows 1000 queries in one invocation.
-   - A larger `callBudget` gives `goneUserReceipts` more pages in each sweep.
+   - A larger `callBudget` gives `goneUserReceipts` more pages in each sweep. While `agents.canary` is on, each page past the floor also leaves the 17 calls of one resend.
    - `goneUserGrants` reads one page in each run. A larger `callBudget` helps it only when the step did not start.
 
 ## The limits

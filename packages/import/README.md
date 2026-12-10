@@ -78,7 +78,8 @@ password takes 16 queries (14 before), and a new verified user 10 (8
 before), measured 2026-12-09. The approval read adds 1 more: 17 and 11,
 measured 2026-12-10.
 When a grant row exists, 2 more queries delete the grants and their refresh
-rows. When a canary exists, 1 more query deletes the canaries. When a
+rows. A trip signal that such a grant row still owes goes with it, and no
+sweep sends it later. When a canary exists, 1 more query deletes the canaries. When a
 receipt or an approval exists, the import deletes the approvals in 1 query
 and the receipts in pages of 1000, with no transaction, then plans the
 record again; on D1 a deleted user with a grant, a canary, and 3 receipts

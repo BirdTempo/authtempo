@@ -125,7 +125,10 @@ const toolCall2026 = (token: string, name: string, args: Record<string, unknown>
     }),
   });
 
-/** The 403 form of a wait: the guard gives it to each client that cannot read a URL elicitation. */
+/**
+ * The 403 form of a wait: the guard gives it to a request of no MCP revision that it knows. A
+ * client of revision 2026-07-28 with no URL elicitation gets the JSON-RPC error -32021 in its place.
+ */
 interface WaitBody {
   error: string;
   reason: string;

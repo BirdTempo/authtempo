@@ -200,7 +200,7 @@ Version 22 comes from the `0022_schema_v22` migration of D1 and Postgres, from `
 | --- | --- | --- | --- |
 | `agentGrant.tripDueAt` | `ta_agent_grant.trip_due_at` | date, nullable | Null: no trip signal is owed. Else the time from which the sweep may send the owed signal of a canary trip. An index on it serves the sweep. |
 | `agentGrant.tripOwed` | `ta_agent_grant.trip_owed` | JSON, nullable | The facts of the owed trip: its time, the action that it applied, and the reader. Null while `trip_due_at` is null. |
-| `agentApproval` | `ta_agent_approval` | table | One approval of one agent action: the grant, the tool, and the SHA-256 of the arguments. Its state is `pending`, `approved`, `denied`, or `used`. A row past `expires_at` is expired, and no writer changes its state for that. Indexes on (`grant_id`, `expires_at`) and (`user_id`, `expires_at`), and no unique key. The account delete keeps the rows of the user, and the sweep deletes them. |
+| `agentApproval` | `ta_agent_approval` | table | One approval of one agent action: the grant, the tool, the SHA-256 of the arguments, and the summary. Its state is `pending`, `approved`, `denied`, or `used`. A row past `expires_at` is expired, and no writer changes its state for that. Indexes on (`grant_id`, `expires_at`) and (`user_id`, `expires_at`), and no unique key. The account delete keeps the rows of the user, and the sweep deletes them. |
 
 On MySQL, the id, `grant_id`, and `user_id` of the table are `VARCHAR(64)` ascii. Core at version 22 refuses a database at version 21 with `schema_mismatch`. Apply the migration before you deploy core at version 22.
 

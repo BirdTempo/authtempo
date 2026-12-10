@@ -91,7 +91,8 @@ import test from "../../../../../samples/guides/account-settings.test.ts?raw";
 An agent can wait for the approval of the person before one action. [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action) tells when. With no notify port, the account page is the one place where the person finds such an approval.
 
 1. Read the consents with `client.oauth.grants()`.
-2. Walk the agent trees of each consent. Each node has `approvals`, the pending approvals of that grant, newest first.
+2. Walk the agent trees of each consent. Each node has `approvals`, the pending approvals of that grant, the latest end first.
+   - A grant that ended or is past its `expiresAt` has an empty list: no person can decide its approvals.
 3. Show the agent name of the node, and the `tool`, the `summary`, and the `expiresAt` of each approval.
 4. Link each approval to the approve page of core. The person allows or denies it there.
    - Build the link from the `baseURL` and the `basePath` of the auth config, then `/oauth/approve?id=<id>`.

@@ -100,9 +100,11 @@ A client can change its token into a narrower agent grant. [Give an agent a narr
 - The example route sets no `tools`, so it answers 403 `tool_not_listed` to each agent token.
 - To serve agent tokens, pass `tools` with the `effect` and the `units` of each tool. The guard then asks the use check at each `tools/call`.
 - Give `source: "untrusted"` to a tool that reads text of other people. A use of it taints the grant. The next write then waits for the approval of the person, or gets 403 `grant_tainted` with approvals off.
+- After a canary trip with `onTrip: "read-only"`, each write gets 403 `grant_tainted`, and no approval opens it. Only the person clears that taint.
 - Give `summary` to a tool for its receipts and for the approve page. Keep personal data out of it.
 - The guard sends the `arguments` of a call as `details`, when their canonical JSON has at most `AGENT_DETAILS_MAX_BYTES` (8192) bytes. Core keeps only their hash.
 - An entry with `canary: true` is a decoy tool. For an agent token the guard never runs its handler: each call gets 403 `tool_not_listed`, and it trips the grant while `agents.canary` is on.
+- A decoy takes no `approval` key: the guard throws when you make it with one. So each decoy call reaches core and trips, also with arguments that cannot bind.
 - A token of no grant gets no use check, so your handler runs for the decoy name. Make the handler answer it as an unknown tool, and do nothing.
 - A wrong entry throws when you make the guard, with the name of the entry.
 - With an agent token, a POST of a JSON-RPC response gets 403. A client of an MCP revision before 2026-07-28 sends one to answer a request of the server.
@@ -115,11 +117,12 @@ A client can change its token into a narrower agent grant. [Give an agent a narr
 A tool call can wait for the approval of the person. The person allows or denies that exact call on the approve page of core. [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action) gives the rules of core.
 
 1. Give `approval: "always"` to each tool whose every call the person must approve.
-   - With no `approval` key, a call waits only when it is a write on a tainted grant.
+   - With no `approval` key, a call waits only when it is a write on a grant that an untrusted read tainted.
    - With `approval: "never"`, a call never waits. On a tainted grant a write then gets 403 `grant_tainted`.
 2. Give each tool with an approval a `summary` function of the arguments. Make it name what the person must check.
    - The approve page never shows the arguments, so the summary is the one description that the person reads.
    - With a fixed text, two calls with other arguments give the same page, and the person cannot tell them apart.
+   - Make the function give the same text for the same arguments. An approval binds to the text, so another text asks again.
 3. Set `urlElicitation2025: true` only when each client of MCP revision 2025-11-25 of the route supports URL elicitation.
    - Else a client with no URL elicitation gets an error that it cannot read, and the person never gets the URL.
 4. Run the core of this release. Core 0.6.0 ignores `approval`, so the guard refuses each call of such a tool.
@@ -131,8 +134,11 @@ The guard answers a wait in the form of the MCP revision of the client:
 | The client | The answer |
 | --- | --- |
 | Revision 2026-07-28 in the header and in `_meta`, with the capability `elicitation.url` | 200 with the JSON-RPC result `input_required`. It asks for a URL elicitation with the key `authtempo-approval`. |
+| Revision 2026-07-28 in the header and in `_meta`, with no capability `elicitation.url` | 400 with the JSON-RPC error `-32021` of a missing client capability. Its `data` holds `requiredCapabilities`, `approval_id`, `approval_url`, `interval`, and `expires_in`. |
 | Revision 2025-11-25 in the header, with `urlElicitation2025: true` | 200 with the JSON-RPC error `-32042` and the URL elicitation. |
 | Each other client | 403 `approval_required`, with `approval_id`, `approval_url`, `interval`, and `expires_in`. |
+
+A client of revision 2026-07-28 with no URL capability must read `approval_url` from the `data` of the error `-32021`. A client that reads only the 403 form must read that error too.
 
 The MCP client of the agent must do three things:
 
@@ -140,9 +146,11 @@ The MCP client of the agent must do three things:
 2. Wait for the person. Then send the same call again with the same arguments. A call with other arguments is another action, and it waits again.
 3. Call again no more often than once in `AGENT_APPROVAL_INTERVAL_SECONDS` ([Limits](/docs/reference/limits/) gives the value).
 
-- The two JSON-RPC forms carry no `interval` and no `expires_in`. The 403 form carries both, and `interval` is that value.
+- The forms `input_required` and `-32042` carry no `interval` and no `expires_in`. The 403 form and the error `-32021` carry both, and `interval` is that value.
 - A client can send the id of the approval in `params._meta["com.authtempo/approval-id"]`. Without it, core finds the approval by the action.
-- Send that id only on a retry of its wait. After the allow, a call that names the used id gets 403 `approval_expired`, not a new wait.
+- The guard sends that id only in the form of an approval id, `aa_` and 26 characters. It ignores another value, and the call goes on with no id.
+- Send that id only on a retry of its wait. After the allow, a call that names the used id gets 403 `approval_expired`.
+- After a later ask of the grant removed the used approval, a call that names its id gets a new wait.
 - A retry of revision 2026-07-28 with the action `decline` or `cancel` gets 403 `approval_required`, with no use check.
 - One approval allows one call. The next call of the same action with no id waits for a new approval.
 - The guard reads a wait only when `approval_url` has the origin of its issuer. Behind a proxy with another origin, each wait reads as 403 `invalid_token`.
@@ -156,7 +164,7 @@ The guard has three reasons of its own for an approval:
 | `approval_unbound` | A tool with `approval: "always"` has arguments that cannot bind. They are above `AGENT_DETAILS_MAX_BYTES`, hold a lone surrogate, are too deep, or hold an integer outside the safe range. | Make the arguments smaller and flatter. Send each integer above 2^53 as a string. [An agent token](/docs/reference/verify-mcp/#an-agent-token) gives each limit. |
 | `approval_unsupported` | Core allowed a call of a tool with `approval: "always"` with no approval, as core 0.6.0 does. | Update core. |
 
-[The verify MCP entry](/docs/reference/verify-mcp/#an-approval) gives the exact bodies of the three forms.
+[The verify MCP entry](/docs/reference/verify-mcp/#an-approval) gives the exact bodies of the four forms.
 
 ## More of the provider
 
