@@ -3,6 +3,7 @@ import type {
   AgentGrantNode,
   AgentReceiptJson,
   ApiTokenSummary,
+  AuthenticationResponseJSON,
   ConnectionFields,
   IdentityEntry,
   InvitationSummary,
@@ -925,6 +926,19 @@ export interface Client {
      * for an unknown id, and `not_found` while the server has `agents.taint` off.
      */
     clearTaint(input: { grantId: string }): Promise<ClientResult<{ ok: true }>>;
+    /**
+     * The passkey proof of one approval (plan 14d), for an app with its own decide screen
+     * while the server has `agents.approval.presence` `"passkey"`. It posts `{ id }` to the
+     * options route, runs the assertion in the browser, and answers the assertion. It decides
+     * nothing: send `passkey` to your server, and pass it as `proof: { passkey }` to
+     * `auth.api.oauth.decideApproval`. One assertion proves one allow of this approval only.
+     * It answers `not_found` for an unknown id, an id of another person, and a decided id,
+     * and also while the mode is not `"passkey"`. A person with no passkey gets
+     * `approval_presence_unavailable`. A dismissed prompt answers `cancelled`.
+     */
+    approvalPasskey(input: {
+      id: string;
+    }): Promise<ClientResult<{ passkey: AuthenticationResponseJSON }>>;
   };
   /**
    * The TOTP second factor (plan 9f). Every call but `verify` needs a
@@ -2397,6 +2411,13 @@ export function createClient(options: ClientOptions): Client {
           isReceiptPage,
         ),
       clearTaint: ({ grantId }) => send<{ ok: true }>("oauth.clearTaint", { grantId }),
+      async approvalPasskey({ id }) {
+        // The shared get ceremony of reauth.passkey: it ends a waiting autofill first.
+        const response = await assertion(() =>
+          shaped(send<unknown>("oauth.approvalPasskey", { id }), isRequestOptions),
+        );
+        return response.ok ? ok({ passkey: response.value }) : response;
+      },
     },
     totp,
     secondFactor: {

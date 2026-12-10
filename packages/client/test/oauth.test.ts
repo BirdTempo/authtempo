@@ -1,6 +1,9 @@
+import type { AuthenticationResponseJSON } from "@authtempo/core";
+import { SoftAuthenticator } from "@authtempo/core/testing";
 import { describe, expect, it } from "vitest";
 import { type AgentReceiptJSON, createClient } from "../src/client.js";
-import { BASE_URL, inProcessFetch, makeServer, tokenFromMail } from "./harness.js";
+import { type BrowserWebAuthn, WebAuthnCancelled } from "../src/webauthn.js";
+import { APP_ORIGIN, BASE_URL, inProcessFetch, makeServer, tokenFromMail } from "./harness.js";
 
 const RESOURCE = `${BASE_URL}/mcp`;
 const OAUTH = { resources: [RESOURCE], registration: { cimd: false, dynamic: true } };
@@ -227,8 +230,11 @@ describe("oauth grants (plan 9g final fix wave)", () => {
   });
 });
 
-/** A fetch double: it keeps the method, the path and query under basePath, and the body of each request. */
-function double(answer: unknown, status = 200) {
+/**
+ * A fetch double: it keeps the method, the path and query under basePath, and the body of each
+ * request. `webauthn` is the passkey seam of the client, when a call needs one.
+ */
+function double(answer: unknown, status = 200, webauthn?: BrowserWebAuthn) {
   const sent: { request: string; body: string | null }[] = [];
   const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
@@ -239,7 +245,14 @@ function double(answer: unknown, status = 200) {
     });
     return Response.json(answer, { status });
   }) as typeof globalThis.fetch;
-  return { sent, client: createClient({ baseURL: "https://api.example.com", fetch }) };
+  return {
+    sent,
+    client: createClient({
+      baseURL: "https://api.example.com",
+      fetch,
+      ...(webauthn !== undefined ? { webauthn } : {}),
+    }),
+  };
 }
 
 /** One receipt as the route sends it. */
@@ -378,6 +391,94 @@ describe("the receipts and the taint of an agent grant (plan 14b Task 11)", () =
       taintedAt: null,
       taintedBy: null,
     });
+  });
+});
+
+describe("the passkey proof of an approval (plan 14d Task 4)", () => {
+  const ID = `aa_${"0".repeat(10)}${"E".repeat(16)}`;
+  /** The options of the route as the seam encodes them. */
+  const OPTIONS = {
+    challenge: "Y2hhbGxlbmdlLW9mLWFuLWFwcHJvdmFs",
+    rpId: "example.com",
+    allowCredentials: [],
+    userVerification: "required",
+  };
+
+  /** A seam over a soft authenticator. It keeps each challenge that it got and each assertion. */
+  async function soft(cancel = false) {
+    const authenticator = await SoftAuthenticator.create({
+      rpID: "example.com",
+      origin: APP_ORIGIN,
+    });
+    const asked: string[] = [];
+    const given: AuthenticationResponseJSON[] = [];
+    const seam: BrowserWebAuthn = {
+      create: async () => {
+        throw new Error("the proof of an approval registers no passkey");
+      },
+      get: async (options) => {
+        asked.push(options.challenge);
+        if (cancel) throw new WebAuthnCancelled();
+        const assertion = await authenticator.authenticate(options.challenge);
+        given.push(assertion);
+        return assertion;
+      },
+    };
+    return { seam, asked, given };
+  }
+
+  it("posts the id once, runs the assertion over the options, and answers the assertion", async () => {
+    const { seam, asked, given } = await soft();
+    const { sent, client } = double(OPTIONS, 200, seam);
+    const answer = await client.oauth.approvalPasskey({ id: ID });
+    expect(given).toHaveLength(1);
+    expect(answer).toEqual({ ok: true, value: { passkey: given[0] } });
+    expect(asked).toEqual([OPTIONS.challenge]);
+    expect(sent).toEqual([
+      { request: "POST /oauth/approve/passkey/options", body: JSON.stringify({ id: ID }) },
+    ]);
+  });
+
+  it("answers the code of the route, and asks the browser for nothing", async () => {
+    for (const [code, status] of [
+      ["not_found", 404],
+      ["approval_presence_unavailable", 409],
+    ] as const) {
+      const { seam, asked } = await soft();
+      const { sent, client } = double({ error: code }, status, seam);
+      expect(await client.oauth.approvalPasskey({ id: ID }), code).toEqual({
+        ok: false,
+        code,
+        status,
+      });
+      expect(asked, code).toEqual([]);
+      expect(sent, code).toHaveLength(1);
+    }
+  });
+
+  it("answers cancelled when the person dismisses the prompt", async () => {
+    const { seam, asked } = await soft(true);
+    const { sent, client } = double(OPTIONS, 200, seam);
+    expect(await client.oauth.approvalPasskey({ id: ID })).toEqual({
+      ok: false,
+      code: "cancelled",
+      status: 0,
+    });
+    expect(asked).toEqual([OPTIONS.challenge]);
+    expect(sent).toHaveLength(1);
+  });
+
+  it("answers unexpected for options of another shape, and asks the browser for nothing", async () => {
+    for (const bad of [{ x: 1 }, { challenge: 1 }, [], null]) {
+      const { seam, asked } = await soft();
+      const { client } = double(bad, 200, seam);
+      expect(await client.oauth.approvalPasskey({ id: ID }), JSON.stringify(bad)).toEqual({
+        ok: false,
+        code: "unexpected",
+        status: 200,
+      });
+      expect(asked, JSON.stringify(bad)).toEqual([]);
+    }
   });
 });
 

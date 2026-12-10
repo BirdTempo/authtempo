@@ -664,6 +664,17 @@ export interface OAuthApi {
    * of the user of that session. An unknown id, an approval of another
    * user, a decided row, a row at or past its end, and a grant that is not
    * live each answer `not_found`. A wrong field answers `invalid_body`.
+   *
+   * `proof` is the optional proof of presence of an allow (plan 14d). With
+   * `agents.approval.presence` `"fresh"` or `"passkey"`, an allow with no
+   * valid proof is refused, and the row stays `pending` (ruling P6). Mode
+   * `"fresh"` takes `{ session }`, the session of the request; another
+   * answers `session_not_fresh`. Mode `"passkey"` takes `{ passkey }`, the
+   * assertion of `client.oauth.approvalPasskey`; no proof or a `session`
+   * proof answers `approval_presence_required`, and a bad assertion answers
+   * `approval_presence_failed`. A deny needs no proof. `ip` is the IP of the
+   * request, for the limiter of a passkey proof. A call with no `ip` is not
+   * counted: pass the IP of the browser request.
    */
   decideApproval?: (
     input: DecideApprovalInput,

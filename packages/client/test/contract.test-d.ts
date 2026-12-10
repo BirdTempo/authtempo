@@ -1,3 +1,4 @@
+import type { AuthenticationResponseJSON } from "@authtempo/core";
 import type { AnswerOf, BodyOf, QueryOf } from "@authtempo/core/openapi";
 import type { RouteKey } from "@authtempo/core/routes";
 import type { CLIENT_CALLS, ClientCall, ClientOperation, Selected } from "../src/calls.js";
@@ -567,6 +568,18 @@ export type _approvalExpiresAtText = Expect<Equal<ApprovalJSON["expiresAt"], str
 export type _approvalsTruncated = Expect<Equal<OAuthGrantJSON["approvalsTruncated"], boolean>>;
 
 /**
+ * `oauth.approvalPasskey` (plan 14d Task 4) sends its input as the body of the options route,
+ * and answers the assertion of the browser, the type of `reauth.passkey` (ruling P13). The
+ * app passes it as `proof: { passkey }` to `auth.api.oauth.decideApproval`.
+ */
+export type _approvalPasskeyBody = Expect<
+  Equal<Flat<Input<Method<"oauth.approvalPasskey">>>, Flat<BodyOf<KeyOf<"oauth.approvalPasskey">>>>
+>;
+export type _approvalPasskeyAnswer = Expect<
+  Equal<Unwrap<Method<"oauth.approvalPasskey">>, { passkey: AuthenticationResponseJSON }>
+>;
+
+/**
  * The rows whose method sends the id in the query and the other fields in
  * the body (plan 12l). Core runs the manager guard of these writes before it
  * reads the body. So the input type equals the query type joined with the
@@ -617,6 +630,10 @@ export const NOT_COMPARED = [
     reason: "the first call of the passkey verify ceremony",
   },
   { operation: "reauth.passkey.options", reason: "the first call of the passkey proof" },
+  {
+    operation: "oauth.approvalPasskey",
+    reason: "answers the assertion of the browser, not the options of the route (plan 14d)",
+  },
   { operation: "sso.start", reason: "a browser navigation to a redirect; no JSON answer" },
 ] as const satisfies readonly { operation: ClientOperation; reason: string }[];
 /** The two lists name every operation of the table, and no other. */
