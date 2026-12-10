@@ -298,6 +298,72 @@ describe("the use route (plan 14a Task 9)", () => {
     expect(edge.body).toEqual(ALLOW);
   });
 
+  // Ruling A44 (final review 5, I-1, and final review 4 on agents.approval false): a decoy call
+  // always reaches the rule canary. Before, each of these forms answered 400 with no trip, so an
+  // agent that shaped the arguments of a decoy could stop the trap.
+  it("decoy inputs (A44): a canary use with approval always and no details, details with no canonical form, approval off, or a wrong approval field trips: deny canary, the grant ends, one trip receipt", async () => {
+    const big = JSON.stringify({ a: "x".repeat(8185) });
+    const cases: [string, Partial<AuthConfig>, Record<string, string>][] = [
+      ["always, no details", {}, { approval: "always" }],
+      ["always, details above the cap", {}, { approval: "always", details: big }],
+      ["always, a lone surrogate", {}, { approval: "always", details: '{"a":"\\ud800"}' }],
+      ["always, details that do not parse", {}, { approval: "always", details: "{" }],
+      ["details above the cap, no approval", {}, { details: big }],
+      [
+        "always with approval off",
+        { agents: { approval: false } },
+        { approval: "always", details: "{}" },
+      ],
+      ["a wrong approval", {}, { approval: "x" }],
+      ["a wrong approval_id", {}, { approval_id: "abc" }],
+    ];
+    for (const [name, extra, form] of cases) {
+      const { h, rs, t, gid } = await grantWorld(null, extra);
+      const r = await answerOf(
+        await h.auth.handle(
+          usePost(asked(t.access_token, { canary: "true", ...form }), { authorization: rs.auth }),
+        ),
+      );
+      // Soft: a failure names each case that does not trip, not only the first.
+      expect.soft([r.status, r.body], name).toEqual([200, deny("canary")]);
+      expect.soft((await grantOf(h, gid)).endReason, name).toBe("canary");
+      // Details with a canonical form keep their hash; the others give none.
+      const hash = form.details === "{}" ? await detailsHashOf({}) : null;
+      expect
+        .soft(
+          (await receiptsOf(h, gid)).map((x) => [x.decision, x.reason, x.detailsHash]),
+          name,
+        )
+        .toEqual([["trip", "end", hash]]);
+    }
+  });
+
+  it("decoy inputs (A44): the other wrong fields of a canary use stay wrong inputs: 400 and no trip", async () => {
+    const { h, rs, t, gid } = await grantWorld(null);
+    const wrong: Record<string, string>[] = [
+      { tool: "" },
+      { effect: "delete" },
+      { units: "-1" },
+      { source: "x" },
+      { summary: "" },
+    ];
+    for (const extra of wrong) {
+      const r = await answerOf(
+        await h.auth.handle(
+          usePost(asked(t.access_token, { canary: "true", ...extra }), {
+            authorization: rs.auth,
+          }),
+        ),
+      );
+      expect([r.status, r.body], JSON.stringify(extra)).toEqual([
+        400,
+        { error: "invalid_request" },
+      ]);
+    }
+    expect((await grantOf(h, gid)).endedAt).toBeNull();
+    expect(await receiptsOf(h, gid)).toEqual([]);
+  });
+
   it("route token: a plain token, a client token, x, and a token of a resource outside the set of I answer the same 200 deny invalid_token", async () => {
     const { h, c, rs, s, u, t } = await grantWorld();
     // A twin with two resources, whose map shows I the resource RESOURCE only.

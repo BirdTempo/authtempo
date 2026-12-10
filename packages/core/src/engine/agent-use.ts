@@ -553,16 +553,27 @@ interface UseFields {
  * Plan 14c: `approval` is absent or one of `USE_APPROVALS`. `"always"` needs
  * `details` (ruling A4) and `agents.approval` on (ruling A5). `approvalId` is
  * absent or of the form `APPROVAL_ID_RE` (ruling P-R4).
+ *
+ * A decoy call (`canary: true`) skips the rules of `approval`, `approvalId`,
+ * and `details`: the rule `canary` decides it before any approval, so these
+ * fields have no use. `details` with no canonical form give no hash. So an
+ * agent that shapes the arguments of a decoy call cannot stop the trip. The
+ * other fields keep their rules.
  */
 async function checkedUse(config: ResolvedConfig, input: UseFields): Promise<CheckedUse | null> {
   const { tool, effect, summary, canary, details, approval, approvalId } = input;
+  if (canary !== undefined && canary !== true) return null;
+  const decoy = canary === true;
   if (
+    !decoy &&
     approval !== undefined &&
     (typeof approval !== "string" || !(USE_APPROVALS as readonly string[]).includes(approval))
   )
     return null;
-  if (approval === "always" && (details === undefined || !config.agents?.approval)) return null;
+  if (!decoy && approval === "always" && (details === undefined || !config.agents?.approval))
+    return null;
   if (
+    !decoy &&
     approvalId !== undefined &&
     (typeof approvalId !== "string" || !APPROVAL_ID_RE.test(approvalId))
   )
@@ -578,11 +589,10 @@ async function checkedUse(config: ResolvedConfig, input: UseFields): Promise<Che
   if (typeof source !== "string" || !(USE_SOURCES as readonly string[]).includes(source))
     return null;
   if (summary !== undefined && !agentText(summary, AGENT_SUMMARY_MAX)) return null;
-  if (canary !== undefined && canary !== true) return null;
   let detailsHash: string | null = null;
   if (details !== undefined) {
     detailsHash = await detailsHashOf(details, AGENT_DETAILS_MAX_BYTES);
-    if (detailsHash === null) return null;
+    if (detailsHash === null && !decoy) return null;
   }
   return {
     tool,
@@ -591,9 +601,9 @@ async function checkedUse(config: ResolvedConfig, input: UseFields): Promise<Che
     source: source as UseSource,
     summary: summary ?? null,
     detailsHash,
-    canary: canary === true,
-    approval: (approval as UseApproval | undefined) ?? null,
-    approvalId: (approvalId as string | undefined) ?? null,
+    canary: decoy,
+    approval: decoy ? null : ((approval as UseApproval | undefined) ?? null),
+    approvalId: decoy ? null : ((approvalId as string | undefined) ?? null),
   };
 }
 
@@ -613,7 +623,9 @@ interface Holder {
  * It checks `input` first, as `checkedUse` does. A wrong `tool`, `effect`,
  * `units`, `source`, `summary`, `details`, `canary`, `approval`, or
  * `approvalId` throws a `RangeError`
- * with no storage call and no rule. It is a fault of the caller, and no
+ * with no storage call and no rule. A decoy call (`canary: true`) skips the
+ * rules of `details`, `approval`, and `approvalId` (see `checkedUse`). A
+ * wrong input is a fault of the caller, and no
  * `UseAnswer` may stand for it. So a refused input never counts a use for
  * the rate. The api answers `invalid_body` and the route answers 400 before
  * they call here.
@@ -724,6 +736,8 @@ const CANARY_TEXT = "true";
  * hash covers the parsed value, so another key order or escape form gives
  * the same hash. `canary` is the text `"true"` only. Plan 14c: `approval`
  * and `approval_id` have the rules of `checkedUse` (rulings A4, A5, P-R4).
+ * With `canary`, a `details` text that does not parse counts as no
+ * `details`, and `checkedUse` skips the rules of the approval fields.
  */
 export async function useFieldsOf(
   config: ResolvedConfig,
@@ -739,11 +753,15 @@ export async function useFieldsOf(
   const summary = form.get("summary");
   const text = form.get("details");
   let details: unknown;
+  // A decoy call with a `details` text that does not parse goes on with no details, so the rule
+  // canary runs (the rules of `checkedUse` for a decoy).
+  let parsed = text !== null;
   if (text !== null) {
     try {
       details = JSON.parse(text);
     } catch {
-      return null;
+      if (canary === null) return null;
+      parsed = false;
     }
   }
   const approval = form.get("approval");
@@ -754,7 +772,7 @@ export async function useFieldsOf(
     ...(units === null ? {} : { units: Number(units) }),
     ...(source === null ? {} : { source }),
     ...(summary === null ? {} : { summary }),
-    ...(text === null ? {} : { details }),
+    ...(parsed ? { details } : {}),
     ...(canary === null ? {} : { canary: true }),
     ...(approval === null ? {} : { approval }),
     ...(approvalId === null ? {} : { approvalId }),

@@ -1147,6 +1147,39 @@ describe("the inputs of the rule approval (plan 14c Task 4, rulings A4, A5, P-R4
     expect(approvalReads(t.calls)).toEqual([]);
   });
 
+  // Ruling A44: a decoy call passes the input rules of the approval fields and of `details`, so
+  // the rule canary decides it. Before, each of these answered invalid_body with no trip.
+  it("decoy (A44): in process, a canary use with always and no details, details with no canonical form, approval off, or a wrong approval field trips", async () => {
+    const decoy = { tool: "export", effect: "read", canary: true };
+    const cases: [string, { approval?: false }, Partial<Record<keyof UseInput, unknown>>][] = [
+      ["always, no details", {}, { approval: "always" }],
+      [
+        "always, details above the cap",
+        {},
+        { approval: "always", details: { a: "x".repeat(8185) } },
+      ],
+      ["always, a lone surrogate", {}, { approval: "always", details: { a: "\ud800" } }],
+      ["details with no JSON form, no approval", {}, { details: () => 1 }],
+      ["always with approval off", { approval: false }, { approval: "always", details: D }],
+      ["a wrong approval", {}, { approval: "x" }],
+      ["a wrong approvalId", {}, { approvalId: "abc" }],
+    ];
+    for (const [name, opts, extra] of cases) {
+      const w = await approvalWorld(opts);
+      const caller = await callerOf(w.h, w.t.access_token);
+      // Soft: a failure names each case that does not trip, not only the first.
+      expect
+        .soft(await apiUse(w.h, caller, { ...decoy, ...extra }), name)
+        .toEqual({ ok: true, value: deny("canary") });
+      expect.soft((await grantOf(w.h, w.gid)).endReason, name).toBe("canary");
+      expect.soft(await rowsOf(w), name).toEqual([]);
+      const other = await approvalWorld(opts);
+      expect
+        .soft(await use(other, { ...decoy, ...extra } as UseInput).catch((e: unknown) => e), name)
+        .toStrictEqual(deny("canary"));
+    }
+  });
+
   it("no need: G, a write with D and no approval field allows with the storage calls of 0.6.0 and 0 reads of agentApproval", async () => {
     const w = await approvalWorld();
     const r = await callsOf(w.h, () => use(w, { tool: "save", effect: "write", details: D }));

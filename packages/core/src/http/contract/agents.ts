@@ -29,6 +29,11 @@ import type { RouteContract } from "./types.js";
  * Plan 14c Task 4 (contract section 5) adds `approval` (`never` or `always`;
  * `always` needs `details` and `agents.approval` on, rulings A4 and A5) and
  * `approval_id` (the approval id form, ruling P-R4).
+ *
+ * A decoy call (`canary=true`) is never refused for `details`, `approval`, or
+ * `approval_id`: the engine skips their rules, and a `details` text with no
+ * canonical form gives no hash. So the trip of the decoy always runs. The
+ * schema below gives the form of an honest call.
  */
 export const agentUseBody = z.object({
   token: z.string().min(1),
