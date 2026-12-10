@@ -137,6 +137,19 @@ const PASSKEY_SCRIPT = `(function () {
   });
 })();`;
 
+/** The first sentence of mode `"fresh"` with no fresh session: the step `prove` and the step `ask`. */
+const FRESH_NEEDED = "An allow needs a recent confirmation that it is you.";
+
+/**
+ * What the person does in mode `"fresh"` with no fresh session. One text
+ * for the step `prove` and the step `ask`, so the two agree. It names no
+ * method: core re-authentication takes a password, a passkey, or an email
+ * code, and an app can have its own screen (ruling P8). `appName` is escaped.
+ */
+function confirmInApp(appName: string): string {
+  return `Confirm that it is you in ${appName}: sign in again, or use the re-authentication of the app. Then load this page again.`;
+}
+
 /**
  * The controls of the form of the step `ask` in each state of contract
  * section 6, and the script of the passkey state. `lead` is the line or
@@ -154,10 +167,7 @@ function askState(input: Extract<ApprovalPageInput, { step: "ask" }>, appName: s
   });
   const { mode, ready, hasPasskey, until } = input.presence;
   if (mode === "fresh") {
-    if (!ready)
-      return denyOnly(
-        `An allow needs a recent confirmation that it is you. Confirm that it is you in ${appName}: sign in again, or confirm with your password or passkey. Then load this page again.`,
-      );
+    if (!ready) return denyOnly(`${FRESH_NEEDED} ${confirmInApp(appName)}`);
     const line =
       until === null
         ? ""
@@ -223,10 +233,12 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
     // Plan 14d contract section 6 and ruling P8: core has no re-authentication page of its
     // own. So the step tells the person how to give the proof, and links back to the page of
     // the same approval. No form and no script: a deny is on that page.
+    // Mode "passkey": the same text for no proof (`approval_presence_required`) and for a proof
+    // that failed (`approval_presence_failed`), so it is true for both.
     const why =
       input.mode === "fresh"
-        ? `<p>An allow needs a recent confirmation that it is you. The action is not allowed, and the approval stays open. Confirm that it is you in ${appName}: sign in again, or confirm with your password or passkey. Then load this page again.</p>`
-        : "<p>Your passkey did not confirm the allow. The action is not allowed, and the approval stays open. Load this page again to try again.</p>";
+        ? `<p>${FRESH_NEEDED} The action is not allowed, and the approval stays open. ${confirmInApp(appName)}</p>`
+        : "<p>An allow needs a confirmation with a passkey of your account. The confirmation did not arrive, or it did not pass. The action is not allowed, and the approval stays open. Open the approval again to try one more time, or to deny.</p>";
     return page(
       "Allow did not count",
       `<h1>The allow did not count.</h1>

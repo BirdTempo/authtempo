@@ -391,19 +391,22 @@ describe("defaultApprovalPage, the step prove (plan 14d Task 0, ruling P13)", ()
     expect(html.split("<h1>")).toHaveLength(2);
     expect(html).toContain("<h1>The allow did not count.</h1>");
     expect(html).toContain(
-      "<p>An allow needs a recent confirmation that it is you. The action is not allowed, and the approval stays open. Confirm that it is you in Acme: sign in again, or confirm with your password or passkey. Then load this page again.</p>",
+      "<p>An allow needs a recent confirmation that it is you. The action is not allowed, and the approval stays open. Confirm that it is you in Acme: sign in again, or use the re-authentication of the app. Then load this page again.</p>",
     );
+    // Review M2: the text names no method of a confirmation.
+    expect(html).not.toMatch(/password|passkey|email code/i);
     expect(html).toContain(LINK);
     expect(html).not.toContain("<form");
     expect(html.toLowerCase()).not.toContain("<script");
   });
 
-  it("prove passkey: a paragraph that says the passkey did not confirm the allow, the link, no form, no script", () => {
+  it("prove passkey: a paragraph that is true for no passkey proof and for a failed one, the link, no form, no script", () => {
     const html = prove("passkey");
     expect(html.split("<h1>")).toHaveLength(2);
     expect(html).toContain("<h1>The allow did not count.</h1>");
+    // Review M3: the step answers both `approval_presence_required` and `approval_presence_failed`.
     expect(html).toContain(
-      "<p>Your passkey did not confirm the allow. The action is not allowed, and the approval stays open. Load this page again to try again.</p>",
+      "<p>An allow needs a confirmation with a passkey of your account. The confirmation did not arrive, or it did not pass. The action is not allowed, and the approval stays open. Open the approval again to try one more time, or to deny.</p>",
     );
     expect(html).toContain(LINK);
     expect(html).not.toContain("Confirm that it is you in");
@@ -483,9 +486,11 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
     expect(html).not.toContain(UNTIL_LINE);
     expect(
       html.split(
-        "<p>An allow needs a recent confirmation that it is you. Confirm that it is you in Example: sign in again, or confirm with your password or passkey. Then load this page again. You can deny now.</p>",
+        "<p>An allow needs a recent confirmation that it is you. Confirm that it is you in Example: sign in again, or use the re-authentication of the app. Then load this page again. You can deny now.</p>",
       ),
     ).toHaveLength(2);
+    // Review M2: the paragraph names no method, as the step prove in mode fresh.
+    expect(html).not.toMatch(/password|passkey|email code/i);
     expect(html).toContain(DENY);
     expect(html.match(/<form /g)).toHaveLength(1);
     expect(html.toLowerCase()).not.toContain("<script");
