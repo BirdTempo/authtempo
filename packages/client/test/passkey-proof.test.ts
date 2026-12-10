@@ -329,6 +329,64 @@ describe("passkey.register and passkeys.delete run the passkey proof of rule B b
     expect(w.seam.log).toEqual([]);
   });
 
+  it("first failed: a first answer passkey_proof_failed is the answer, with no proof and no second request", async () => {
+    // Only passkey_proof_required starts the proof. A failed proof that the client did not
+    // send must not start a prompt that the app did not ask for.
+    const del = world({
+      [DELETE]: [refused("passkey_proof_failed"), answer({ ok: true })],
+      [PROOF]: [answer(PROOF_OPTIONS)],
+    });
+    const reg = world({
+      [REGISTER]: [refused("passkey_proof_failed"), answer(CREATION_OPTIONS)],
+      [PROOF]: [answer(PROOF_OPTIONS)],
+      [VERIFY]: [answer({ passkey: NEW_PASSKEY })],
+    });
+    const failed = { ok: false, code: "passkey_proof_failed", status: 403 };
+    // One compare for both calls, so a break shows each call that it changes.
+    expect({
+      delete: {
+        answer: await del.client.passkeys.delete({ id: "p1" }),
+        paths: del.net.paths(),
+        seam: del.seam.log,
+      },
+      register: {
+        answer: await reg.client.passkey.register(),
+        paths: reg.net.paths(),
+        seam: reg.seam.log,
+      },
+    }).toEqual({
+      delete: { answer: failed, paths: [DELETE], seam: [] },
+      register: { answer: failed, paths: [REGISTER], seam: [] },
+    });
+  });
+
+  it("options shape: a 200 of the proof options that is not options answers unexpected, with no prompt and no second request", async () => {
+    const del = world({
+      [DELETE]: [refused("passkey_proof_required"), answer({ ok: true })],
+      [PROOF]: [answer({ x: 1 })],
+    });
+    const reg = world({
+      [REGISTER]: [refused("passkey_proof_required"), answer(CREATION_OPTIONS)],
+      [PROOF]: [answer({ x: 1 })],
+    });
+    const unexpected = { ok: false, code: "unexpected", status: 200 };
+    expect({
+      delete: {
+        answer: await del.client.passkeys.delete({ id: "p1" }),
+        paths: del.net.paths(),
+        seam: del.seam.log,
+      },
+      register: {
+        answer: await reg.client.passkey.register(),
+        paths: reg.net.paths(),
+        seam: reg.seam.log,
+      },
+    }).toEqual({
+      delete: { answer: unexpected, paths: [DELETE, PROOF], seam: [] },
+      register: { answer: unexpected, paths: [REGISTER, PROOF], seam: [] },
+    });
+  });
+
   it("verify required (P34): passkey_proof_required at the verify is the answer; the call does not prove or create again", async () => {
     // A registration that started while the account had no passkey: the verify refuses it after
     // the person added one. The new credential is already in the authenticator, so the
