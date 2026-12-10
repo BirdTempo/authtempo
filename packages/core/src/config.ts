@@ -4111,6 +4111,7 @@ function resolveReceipts(input: unknown): ResolvedAgents["receipts"] {
 /**
  * `agents.approval` (plan 14c). Absent: `{ ttlMinutes: 10, notify: null }` (ruling A19).
  * `false`: null. A `notify` is any object with a function `send`, also an instance of a class.
+ * Only an absent `notify` means no port: a `null` is a ConfigError (contract section 4).
  */
 function resolveApproval(input: unknown): ResolvedAgents["approval"] {
   if (input === false) return null;
@@ -4123,15 +4124,17 @@ function resolveApproval(input: unknown): ResolvedAgents["approval"] {
     given.ttlMinutes === undefined ? AGENT_APPROVAL_TTL_MINUTES.default : given.ttlMinutes;
   if (typeof ttl !== "number")
     throw new ConfigError(`${path} must be an integer from ${min} to ${max}`);
-  const notify = given.notify === undefined ? null : given.notify;
+  const notify = given.notify;
   if (
-    notify !== null &&
-    (typeof notify !== "object" || typeof (notify as { send?: unknown }).send !== "function")
+    notify !== undefined &&
+    (typeof notify !== "object" ||
+      notify === null ||
+      typeof (notify as { send?: unknown }).send !== "function")
   )
     throw new ConfigError("agents.approval.notify must be an object with a send function");
   return {
     ttlMinutes: integerIn(path, ttl, min, max),
-    notify: notify as ApprovalNotifyPort | null,
+    notify: notify === undefined ? null : (notify as ApprovalNotifyPort),
   };
 }
 

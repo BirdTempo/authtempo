@@ -4156,7 +4156,9 @@ export function runAdapterConformance(
       it("writes the owed signal of a trip once by eq null, and clears it by eq on its value", async () => {
         await db.create("agentGrant", grant);
         const due = new Date(at.getTime() + 300_000);
-        // A tool trip of a decoy call with its receipt draft, and a credential trip.
+        // A tool trip of a decoy call with its receipt draft, and a credential trip. The draft is
+        // the one of the use check (`draftOf(use, "trip", null, 0)`): its reason is null, and the
+        // action of the trip is in `action` (ruling A21).
         const tool: AgentGrantRow["tripOwed"] = {
           at: at.toISOString(),
           action: "end",
@@ -4170,7 +4172,7 @@ export function runAdapterConformance(
             detailsHash: null,
             summary: null,
             decision: "trip",
-            reason: "end",
+            reason: null,
             approvalId: null,
           },
         };

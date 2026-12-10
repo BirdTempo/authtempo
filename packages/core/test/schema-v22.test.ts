@@ -373,6 +373,8 @@ describe("schema version 22 (plan 14c)", () => {
     // A function with a send member: only the object check refuses it.
     ["a function", Object.assign(() => {}, { send: async () => {} })],
     ["a send that is no function", { send: 1 }],
+    // Contract section 4: only an absent key means no port.
+    ["null", null],
   ])("notify: %s throws a ConfigError", (_, notify) => {
     const make = () => agentsOf({ approval: { notify } });
     expect(make).toThrow(ConfigError);
