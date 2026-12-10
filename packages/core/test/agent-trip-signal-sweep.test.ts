@@ -479,6 +479,52 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
     });
   });
 
+  it("the reserve of a later row, at the D1 cost of a resend: a row that would end inside the 7 calls of the old grants and the old receipts waits, and both of them run", async () => {
+    // Re-review of lane FC, F1. A resend costs 10 on the meter of the memory store and 16 at
+    // its worst on D1 (MEASURED_RESEND). The pad of 6 at each lease gives the meter the D1 cost,
+    // so a later row can end inside the 7 reserved calls. Each world has work for both retention
+    // steps: a grant that expired 31 days ago, and a receipt 91 days old.
+    const DAY = 86_400_000;
+    const seed = async () => {
+      const { w, rows } = await owedRows(5);
+      const now = w.clock.now();
+      const old = await seedRoot(w, { expiresAt: new Date(now.getTime() - 31 * DAY) });
+      await receiptsOf(w, "u_ada", 1, new Date(now.getTime() - 91 * DAY));
+      moveTo(w, due((rows.at(-1) as Awaited<ReturnType<typeof owed>>).t0));
+      w.state.resendPad = 6;
+      return { w, old };
+    };
+    // A probe at a budget of 1000 gives M, the meter after the read of the step.
+    const probe = await seed();
+    const probed = await sweepOf(probe.w, 1000);
+    const M = (probed.at("trip") ?? 0) - probed.start + 1;
+    // The D1 cost: the lease of each row 16 calls after the one before, the limiter and the
+    // `fetch` of the meter (2) aside.
+    expect(probe.w.leases.slice(1).map((at, i) => at - (probe.w.leases[i] ?? 0))).toEqual([
+      14, 14, 14, 14,
+    ]);
+    // Rows start at M, M + 16, M + 32. With the reserve (limit B - 7) the third row needs
+    // M + 48 <= B - 7: no. With no reserve it needs M + 48 <= B: yes, and then the old grants
+    // (M + 53) and the old receipts (M + 50) do not fit in B.
+    const B = M + 49;
+    const { w, old } = await seed();
+    const run = await sweepOf(w, B);
+    expect(run.result).toMatchObject({
+      agentTripSignals: 2,
+      agentTripSignalsLeft: true,
+      agentGrants: 1,
+      agentGrantsLeft: false,
+      agentReceipts: 1,
+      agentReceiptsLeft: false,
+    });
+    expect(await grantRow(w, old.id)).toBeNull();
+    expect(
+      await w.mem.findMany("agentReceipt", [
+        { field: "createdAt", op: "lt", value: new Date(w.clock.now().getTime() - 90 * DAY) },
+      ]),
+    ).toEqual([]);
+  });
+
   it("stop: the read throws; one event sweep.agent_trip_signals_stopped, the flag true, and the later steps run", async () => {
     const { w, rows } = await owedRows(1);
     moveTo(w, due((rows[0] as Awaited<ReturnType<typeof owed>>).t0));
@@ -863,9 +909,10 @@ describe("the trip step after the erase steps (ruling A48)", () => {
   });
 });
 
-/** `n` receipts of `userId`, of a grant row that is gone (a receipt outlives its grant). */
-async function receiptsOf(w: SweepWorld, userId: string, n: number) {
-  const now = w.clock.now();
+/**
+ * `n` receipts of `userId` at `now`, of a grant row that is gone (a receipt outlives its grant).
+ */
+async function receiptsOf(w: SweepWorld, userId: string, n: number, now = w.clock.now()) {
   const grantId = `ag_${userId}`;
   await w.mem.createMany(
     "agentReceipt",
