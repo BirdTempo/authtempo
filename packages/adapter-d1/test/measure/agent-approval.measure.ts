@@ -29,8 +29,9 @@ import {
 // whole milliseconds. One grant takes 6 asks in 10 minutes (`AGENT_APPROVAL_ASKS`), so the
 // calls go round 34 root grants.
 //
-// Measured 2026-12-10 (UTC+8): see the line of the report of plan 14c Task 12 and the comment
-// of `AGENT_APPROVAL_ASKS` (engine/agent-approval.ts).
+// Measured 2026-12-10 13:38 (UTC+8), head 2f93df1cc, Apple M5 Max, 18 cores, one-minute load
+// 10.73 at the start and 10.27 at the end: approved write p50 3 ms, p95 5 ms; plain write p50 3
+// ms, p95 4 ms. A first run at load 12.87 to 25.96 (not evidence) gave 4 and 8 ms, 3 and 7 ms.
 
 const RUNS = 200;
 const GRANTS = 34;

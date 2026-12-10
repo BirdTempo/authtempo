@@ -13,8 +13,10 @@ import { freshDatabase } from "./db.js";
 // One engine serves each call, as a long-lived Node server does. One grant takes 6 asks in 10
 // minutes (`AGENT_APPROVAL_ASKS`), so the calls go round 34 root grants.
 //
-// Measured 2026-12-10 (UTC+8): see the comment of `AGENT_APPROVAL_ASKS`
-// (core engine/agent-approval.ts) and the report of plan 14c Task 12.
+// Measured 2026-12-10 13:39 (UTC+8), head 2f93df1cc, Apple M5 Max, 18 cores, Postgres of
+// test-servers.mjs in a local container, one-minute load 10.27 at the start and 9.93 at the end:
+// approved write p50 4.12 ms, p95 6.76 ms; plain write p50 3.47 ms, p95 5.68 ms. A first run at
+// load 18.22 (not evidence) gave 5.26 and 7.33 ms, 4.26 and 6.10 ms.
 
 const BASE = "https://api.example.com";
 const ISSUER = `${BASE}/auth`;

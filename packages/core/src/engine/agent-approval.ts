@@ -31,9 +31,9 @@ export function approvalUrl(config: ResolvedConfig, id: string): string {
  * of 100 old grants deletes 86 400 approvals in one statement (243 to 331 ms on Miniflare). A
  * larger `max` makes that statement larger in step. The worst grant of 720 hours makes 25 920
  * rows: the controller rules on the size of that delete (Task 12 report). An approved write takes
- * p50 4 ms and p95 8 ms on D1 (Miniflare) and p50 5.26 ms and p95 7.33 ms on Postgres
- * (test-servers.mjs), against 3 and 7 ms and 4.26 and 6.10 ms for a plain write (200 each; load
- * 13 to 26; a record only).
+ * p50 3 ms and p95 5 ms on D1 (Miniflare) and p50 4.12 ms and p95 6.76 ms on Postgres
+ * (test-servers.mjs), against 3 and 4 ms and 3.47 and 5.68 ms for a plain write (200 each;
+ * 2026-12-10 13:38 to 13:39 UTC+8, load 10.73 to 9.93; a record only).
  */
 export const AGENT_APPROVAL_ASKS = { seconds: 600, max: 6 };
 
@@ -57,7 +57,7 @@ export const AGENT_APPROVAL_NOTICES = { seconds: 3600, max: 10 };
  * `approvalId`.
  *
  * Keep (plan 14c Task 12, 2026-12-10, head da4973c0a): the bound is on code of the app, so no
- * measurement of core decides it. An approved write takes p50 4 ms on D1 (Miniflare) with no
+ * measurement of core decides it. An approved write takes p50 3 ms on D1 (Miniflare) with no
  * port; the bound is above a normal mail or push send and under the 30 s that a Worker keeps a
  * `waitUntil`.
  */
