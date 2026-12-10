@@ -1,7 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentsConfig, AuthConfig, ResolvedConfig } from "../src/config.js";
 import { insertReceipt, type ReceiptDraft } from "../src/engine/agent-receipts.js";
 import {
+  AGENT_TOOL_TRIPS,
+  AGENT_TRIP_STEP_MS,
   RESEND_RECEIPT_TRIES,
   resendTrip,
   TRIP_RECEIPT_TRIES,
@@ -115,7 +117,16 @@ function probe(rule?: Rule) {
 type Probe = ReturnType<typeof probe>;
 
 /** A world with agents on, a probe on its store, the events, and each hook call. */
-function owedWorld(opts: { agents?: AgentsConfig; probe?: Probe; around?: Around } = {}) {
+function owedWorld(
+  opts: {
+    agents?: AgentsConfig;
+    probe?: Probe;
+    around?: Around;
+    /** The answer of the hook after its record: a promise that the test controls. */
+    hook?: () => Promise<void>;
+    extra?: Partial<AuthConfig>;
+  } = {},
+) {
   const batches: AuthEvent[][] = [];
   const hooks: { at: Date; action: string; via: string }[] = [];
   const p = opts.probe ?? probe();
@@ -131,9 +142,11 @@ function owedWorld(opts: { agents?: AgentsConfig; probe?: Probe; around?: Around
       agents: {
         tripped: (e: { at: Date; action: string; via: string }) => {
           hooks.push(e);
+          return opts.hook?.();
         },
       },
     },
+    ...opts.extra,
   };
   const around: Around = opts.around
     ? (s) => ({ ...p.around(s), ...opts.around?.(layered(s, p.around)) })
@@ -238,7 +251,9 @@ const canaryRow = (w: OwedWorld, id: string) =>
 const read = async (w: OwedWorld, id: string) => (await grantRow(w, id)) as AgentGrantRow;
 
 /** A grant G owed by a credential trip of K at t0 that threw at its action ("stop after owed"). */
-async function owedByStop(opts: { agents?: AgentsConfig } = {}) {
+async function owedByStop(
+  opts: { agents?: AgentsConfig; hook?: () => Promise<void>; extra?: Partial<AuthConfig> } = {},
+) {
   const w = owedWorld({ ...opts, probe: probe({ step: "act", nth: 1, kind: "throw" }) });
   const { g, c, k } = await scene(w);
   const t0 = w.clock.now();
@@ -460,7 +475,8 @@ describe("resendTrip (plan 14c Task 8, rulings A20 and A21, plan rulings P-R8 an
     expect(w.probe.steps()).toEqual(["lease", "act", "mark", "act", "seq", "clear"]);
     expect(await read(w, g.id)).toMatchObject({ ...endedBy(t1), tripDueAt: null, tripOwed: null });
     expect(await read(w, c.id)).toMatchObject(endedBy(t1));
-    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: t1 });
+    // Ruling A34 (3): the mark has the time of the trip, and `updatedAt` the time of the write.
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: t0, updatedAt: t1 });
     const receipts = await receiptsOf(w, g.id);
     expect(receipts.map((r) => [r.decision, r.reason, r.tool])).toEqual([
       ["trip", "end", "canary"],
@@ -510,7 +526,8 @@ describe("resendTrip (plan 14c Task 8, rulings A20 and A21, plan rulings P-R8 an
     await w.probe.fired;
     w.clock.advance(RESEND_MS);
     expect(await resendTrip(w.config, await read(w, g.id))).toBe("sent");
-    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: w.clock.now() });
+    // Ruling A34 (3): the mark has the time `at` of the trip, not the time of the resend.
+    expect(await canaryRow(w, k.id)).toMatchObject({ trippedAt: t0, updatedAt: w.clock.now() });
     expect(await read(w, g.id)).toMatchObject({ ...endedBy(t0), tripDueAt: null, tripOwed: null });
     expect(w.hooks).toMatchObject([{ at: t0 }]);
     expect(w.mail).toHaveLength(1);
@@ -664,3 +681,299 @@ const RIVAL_DENY: ReceiptDraft = {
   reason: "grant_ended",
   approvalId: null,
 };
+
+/** The Node process events, as `observer.test.ts` reads `process`: core has no Node types. */
+const proc = (
+  globalThis as unknown as {
+    process: {
+      on(name: "unhandledRejection", f: (e: unknown) => void): void;
+      off(name: "unhandledRejection", f: (e: unknown) => void): void;
+    };
+  }
+).process;
+/** One turn of the Node event loop (a real `setImmediate`, not a fake timer). */
+const nextTurn = () =>
+  new Promise<void>((r) =>
+    (globalThis as unknown as { setImmediate: (f: () => void) => void }).setImmediate(r),
+  );
+
+/** A promise and the function that resolves it. */
+function deferred() {
+  let done: () => void = () => {};
+  const promise = new Promise<void>((r) => {
+    done = r;
+  });
+  return { promise, done };
+}
+
+// Review I1 of Task 8: the owner of the owed slot clears it also when it does not signal.
+describe("the owner clears the slot when it does not signal (review I1)", () => {
+  it("race: T1 owns the slot, T2 marks K first and signals; T1 loses the mark and clears; a later resend finds nothing due", async () => {
+    const w = owedWorld();
+    const { g, k } = await scene(w);
+    const t1Owed = deferred();
+    const t2Done = deferred();
+    // T1: its owed write passes first; it waits for the end of T2 before its mark.
+    const t1 = w.withAgents(
+      {},
+      layered(w.mem, (s) => ({
+        async update<M extends ModelName>(
+          model: M,
+          where: Where<M>[],
+          data: Partial<Omit<Models[M], "id">>,
+        ): Promise<number> {
+          const step = stepOf(model, data);
+          if (step === "mark") await t2Done.promise;
+          const n = await s.update(model, where, data);
+          if (step === "owed") t1Owed.done();
+          return n;
+        },
+      })),
+    );
+    // T2: its owed write comes after the one of T1, so it changes 0 rows (ruling A15).
+    const t2 = w.withAgents(
+      {},
+      layered(w.mem, (s) => ({
+        async update<M extends ModelName>(
+          model: M,
+          where: Where<M>[],
+          data: Partial<Omit<Models[M], "id">>,
+        ): Promise<number> {
+          if (stepOf(model, data) === "owed") await t1Owed.promise;
+          return s.update(model, where, data);
+        },
+      })),
+    );
+    const [a, b] = await Promise.all([
+      tripGrant(t1, g, viaCaller(k)),
+      tripGrant(t2, g, viaCaller(k)).then((r) => {
+        t2Done.done();
+        return r;
+      }),
+    ]);
+    expect([a.signal, b.signal]).toEqual([false, true]);
+    expect(await read(w, g.id)).toMatchObject({
+      ...endedBy(w.clock.now()),
+      tripDueAt: null,
+      tripOwed: null,
+    });
+    expect(await receiptsOf(w, g.id)).toHaveLength(1);
+    expect(w.hooks).toHaveLength(1);
+    expect(w.mail).toHaveLength(1);
+    // No signal is owed: a later resend finds nothing due and sends nothing.
+    w.clock.advance(RESEND_MS);
+    expect(await resendTrip(w.config, await read(w, g.id))).toBe("lost");
+    expect(w.hooks).toHaveLength(1);
+    expect(w.mail).toHaveLength(1);
+  });
+
+  it("cap: a decoy call in flight that read G live owns the slot, changes no row, is past the cap of C48, and clears", async () => {
+    const w = owedWorld();
+    const { g } = await scene(w);
+    const trip = viaTool(await exportUse());
+    // The first decoy call ends G and C (an owed trip that clears).
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: true, action: "end" });
+    // Each later call reads G ended: it owes nothing and counts on agents-trip:grant.
+    const ended = await read(w, g.id);
+    for (let i = 0; i < AGENT_TOOL_TRIPS.max; i++)
+      expect(await tripGrant(w.config, ended, trip)).toEqual({ signal: true, action: "end" });
+    // A call that read G live before the first end (`g`) owns the slot; its action changes no
+    // row, and the cap is full.
+    w.probe.log.length = 0;
+    expect(await tripGrant(w.config, g, trip)).toEqual({ signal: false, action: "end" });
+    expect(w.probe.log).toEqual([
+      { step: "owed", changed: 1 },
+      { step: "act", changed: 0 },
+      { step: "act", changed: 0 },
+      { step: "clear", changed: 1 },
+    ]);
+    expect(await read(w, g.id)).toMatchObject({ tripDueAt: null, tripOwed: null });
+    expect(w.hooks).toHaveLength(1 + AGENT_TOOL_TRIPS.max);
+    w.clock.advance(RESEND_MS);
+    expect(await resendTrip(w.config, await read(w, g.id))).toBe("lost");
+    expect(w.hooks).toHaveLength(1 + AGENT_TOOL_TRIPS.max);
+    expect(w.mail).toHaveLength(1);
+  });
+});
+
+// Ruling A34 (2): a broken owed row. The product cannot write it: the owed write sets both
+// fields in one update. Each test writes the row by hand to model a broken row.
+describe("a broken owed row (ruling A34 (2))", () => {
+  for (const [name, broken] of [
+    ["null", null],
+    ["of an unknown form", { at: "2026-01-01T00:00:00.000Z", action: "explode", via: "fax" }],
+  ] as const) {
+    it(`tripOwed ${name}: one conditional update clears both fields, agents.trip_failed, and lost`, async () => {
+      const w = owedWorld();
+      const { g } = await scene(w);
+      const due = w.clock.now();
+      // The hand write that models a broken row.
+      await w.mem.update("agentGrant", [{ field: "id", op: "eq", value: g.id }], {
+        tripDueAt: due,
+        tripOwed: broken as unknown as AgentGrantRow["tripOwed"],
+      });
+      w.clock.advance(RESEND_MS);
+      w.calls.length = 0;
+      w.probe.log.length = 0;
+      await expect(resendTrip(w.config, await read(w, g.id))).resolves.toBe("lost");
+      expect(w.calls).toEqual(["update:agentGrant"]);
+      expect(w.probe.log).toEqual([{ step: "clear", changed: 1 }]);
+      expect(await read(w, g.id)).toMatchObject({ ...live, tripDueAt: null, tripOwed: null });
+      expect(await w.events("agents.trip_failed")).toMatchObject([{ rowId: g.id }]);
+      expect(w.hooks).toEqual([]);
+      expect(w.mail).toEqual([]);
+    });
+  }
+});
+
+// Ruling A34 (1): in a resend the hook and the notice each have the wait bound
+// AGENT_TRIP_STEP_MS. Fake timers: no wall-clock wait.
+describe("the wait bound of a resend step (ruling A34 (1))", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const fake = () => vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+
+  it("a hook that never settles: the resend answers sent after the bound, hook.after_failed fires, and the fields are null", async () => {
+    expect(AGENT_TRIP_STEP_MS).toBe(10_000);
+    const called = deferred();
+    const { w, g } = await owedByStop({
+      hook: () => {
+        called.done();
+        return new Promise(() => {});
+      },
+    });
+    w.clock.advance(RESEND_MS);
+    const row = await read(w, g.id);
+    fake();
+    let done = false;
+    const p = resendTrip(w.config, row).then((r) => {
+      done = true;
+      return r;
+    });
+    await called.promise;
+    await vi.advanceTimersByTimeAsync(AGENT_TRIP_STEP_MS - 1);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toBe("sent");
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    expect(await w.events("hook.after_failed")).toMatchObject([
+      { hook: "agents.tripped", rowId: g.id, errorName: "TripStepTimeoutError" },
+    ]);
+    expect(w.mail).toHaveLength(1);
+    expect(await read(w, g.id)).toMatchObject({ tripDueAt: null, tripOwed: null });
+  });
+
+  it("a hook that throws after the bound: no unhandled rejection, and one hook.after_failed", async () => {
+    const called = deferred();
+    const { w, g } = await owedByStop({
+      hook: () => {
+        called.done();
+        return new Promise((_, reject) =>
+          setTimeout(() => reject(new Error("late hook")), AGENT_TRIP_STEP_MS * 2),
+        );
+      },
+    });
+    w.clock.advance(RESEND_MS);
+    const row = await read(w, g.id);
+    const unhandled: unknown[] = [];
+    const listen = (e: unknown) => void unhandled.push(e);
+    proc.on("unhandledRejection", listen);
+    try {
+      fake();
+      const p = resendTrip(w.config, row);
+      await called.promise;
+      await vi.advanceTimersByTimeAsync(AGENT_TRIP_STEP_MS);
+      expect(await p).toBe("sent");
+      // The hook throws now, after the bound.
+      await vi.advanceTimersByTimeAsync(AGENT_TRIP_STEP_MS);
+      vi.useRealTimers();
+      // Node reports an unhandled rejection after the microtasks of a turn: wait two turns.
+      await nextTurn();
+      await nextTurn();
+    } finally {
+      proc.off("unhandledRejection", listen);
+    }
+    expect(unhandled).toEqual([]);
+    expect(await w.events("hook.after_failed")).toHaveLength(1);
+  });
+
+  it("a hook that settles inside the bound: no fault event, and no timer left", async () => {
+    const called = deferred();
+    const { w, g } = await owedByStop({
+      hook: () => {
+        called.done();
+        return new Promise<void>((r) => setTimeout(r, AGENT_TRIP_STEP_MS / 2));
+      },
+    });
+    w.clock.advance(RESEND_MS);
+    const row = await read(w, g.id);
+    fake();
+    const p = resendTrip(w.config, row);
+    await called.promise;
+    await vi.advanceTimersByTimeAsync(AGENT_TRIP_STEP_MS / 2);
+    expect(await p).toBe("sent");
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    expect(await w.events("hook.after_failed")).toEqual([]);
+    expect(await read(w, g.id)).toMatchObject({ tripDueAt: null, tripOwed: null });
+  });
+
+  it("a mail port that never settles: the resend answers sent after the bound, notice.mail_failed fires, and the fields are null", async () => {
+    const called = deferred();
+    const { w, g } = await owedByStop({
+      extra: {
+        mail: {
+          send: () => {
+            called.done();
+            return new Promise(() => {});
+          },
+        },
+      },
+    });
+    w.clock.advance(RESEND_MS);
+    const row = await read(w, g.id);
+    fake();
+    let done = false;
+    const p = resendTrip(w.config, row).then((r) => {
+      done = true;
+      return r;
+    });
+    await called.promise;
+    await vi.advanceTimersByTimeAsync(AGENT_TRIP_STEP_MS - 1);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await p).toBe("sent");
+    expect(vi.getTimerCount()).toBe(0);
+    vi.useRealTimers();
+    expect(await w.events("notice.mail_failed")).toMatchObject([
+      { event: "agent_tripped", errorName: "TripStepTimeoutError" },
+    ]);
+    expect(await read(w, g.id)).toMatchObject({ tripDueAt: null, tripOwed: null });
+  });
+
+  it("the trip of a reader keeps its wait: a hook of 20 s holds tripGrant, with no fault event", async () => {
+    const called = deferred();
+    const w = owedWorld({
+      hook: () => {
+        called.done();
+        return new Promise<void>((r) => setTimeout(r, AGENT_TRIP_STEP_MS * 2));
+      },
+    });
+    const { g, k } = await scene(w);
+    fake();
+    let done = false;
+    const p = tripGrant(w.config, g, viaCaller(k)).then((r) => {
+      done = true;
+      return r;
+    });
+    await called.promise;
+    await vi.advanceTimersByTimeAsync(AGENT_TRIP_STEP_MS);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(AGENT_TRIP_STEP_MS);
+    expect(await p).toEqual({ signal: true, action: "end" });
+    vi.useRealTimers();
+    expect(await w.events("hook.after_failed")).toEqual([]);
+  });
+});
