@@ -124,7 +124,9 @@ export interface McpTool {
    * the handler never runs. For a token of no grant the guard reads no body
    * and asks no use check, so the handler runs: make the handler of a decoy
    * name do nothing (final review 2, M1). Any `units` of the entry is not
-   * sent.
+   * sent. A decoy takes no `approval` key: the guard throws when it is built
+   * for an entry with both. So each call of a decoy reaches the canary rule
+   * of core, also with arguments that cannot bind.
    */
   canary?: true;
   /**
@@ -295,8 +297,8 @@ interface ToolRule {
  * wrong name or entry: units 0, below 0, or a fraction among them; a
  * `source` that is not `"trusted"` or `"untrusted"`; a `summary` that is
  * not a function and not a text that core takes; a `canary` that is not
- * `true`; an `approval` that is not `"never"` or `"always"`. Each message
- * names the entry.
+ * `true`; an `approval` that is not `"never"` or `"always"`; an `approval`
+ * key on a decoy (`canary: true`). Each message names the entry.
  */
 function toolsOf(input: unknown): Map<string, ToolRule> {
   if (!isObject(input))
@@ -339,6 +341,13 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
     if (canary !== undefined && canary !== true)
       throw new Error(
         `authtempo verify: the tools entry ${name} takes canary true only; leave it out for a real tool`,
+      );
+    // A decoy takes no approval: each call of it must reach the canary rule of core. With
+    // "always", the guard refused arguments that cannot bind, and core refused "always" with no
+    // details before that rule, so the trap did not trip. Each value of the key throws.
+    if (canary === true && Object.hasOwn(entry, "approval"))
+      throw new Error(
+        `authtempo verify: the tools entry ${name} is a decoy (canary true) and takes no approval key`,
       );
     if (effect !== "read" && effect !== "write")
       throw new Error(`authtempo verify: the tools entry ${name} needs effect "read" or "write"`);
@@ -963,7 +972,8 @@ export function requireMcpAuth(
     const fits = text !== null;
     // A decoy skips the two rules of plan 14c below: the use check must run, so core trips
     // the grant. For the same reason it sends no approval id: core refuses a wrong id before
-    // its rules, so an agent could stop the trip with one.
+    // its rules, so an agent could stop the trip with one. A decoy has no `approval` (toolsOf
+    // refuses the key), so it never gets `approval_unbound` and sends no `approval`.
     if (rule.canary !== true) {
       // The user declined or cancelled the approval: no use check, and so no new approval.
       if (declined(request, message)) return agentDenied("approval_required");

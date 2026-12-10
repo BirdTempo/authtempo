@@ -315,6 +315,32 @@ describe.each(["core", "verifier"] as const)(
       },
     );
 
+    // Final review 5, I-1 (ruling A44): a decoy takes no approval key, so arguments that cannot
+    // bind never stop the trap. The guard sends them with no details, and core trips the grant.
+    it("decoy, arguments that cannot bind (ruling A44): 9000 canonical bytes, an unsafe integer, and a lone surrogate each trip the grant; the bytes of an unknown tool; the handler never runs", async () => {
+      const unbound = [JSON.stringify(argsOf(9000)), '{"n":9007199254740993}', '{"s":"\\ud800"}'];
+      for (const args of unbound) {
+        const w = await world({ canary: { onTrip: "end" } });
+        const g = guard(name, w);
+        const body = callBody("export", { a: "@A@" }).replace('{"a":"@A@"}', args);
+        expect({ args, facts: await factsOf(await g.route(post(w.agent.token, body))) }).toEqual({
+          args,
+          facts: UNKNOWN_TOOL,
+        });
+        expect(g.seen).toEqual([]);
+        expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ endReason: "canary" });
+        expect(await receiptsOf(w.server, w.agent.grantId)).toEqual([
+          expect.objectContaining({
+            seq: 1,
+            tool: "export",
+            detailsHash: null,
+            decision: "trip",
+            reason: "end",
+          }),
+        ]);
+      }
+    });
+
     it("decoy escape: the decoy by a name of another case, by an escape form, in a batch, with a near method, with a duplicate name key, with a wrong Mcp-Name, and in a body above the cap: 403 each, and the handler never runs", async () => {
       const w = await world({ canary: { onTrip: "report" } });
       const g = guard(name, w);

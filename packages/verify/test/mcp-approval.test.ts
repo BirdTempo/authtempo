@@ -330,6 +330,15 @@ describe("the key approval and the option urlElicitation2025 (Task 11)", () => {
       ).toThrow(/ send /);
   });
 
+  it("decoy (final review 5, I-1, ruling A44): an entry with canary true and an approval key throws with the entry name, for each value of the key; the decoy with no key builds", () => {
+    expect(typeof build({ trap: { effect: "read", canary: true } })).toBe("function");
+    for (const approval of ["always", "never", undefined])
+      expect(
+        () => build({ trap: { effect: "read", canary: true, approval } }),
+        String(approval),
+      ).toThrow(/ trap .*approval/);
+  });
+
   it("build (Task 11b): a summary of text or a function builds; 5, an empty text, null, and an object throw with the entry name", () => {
     expect(typeof build({ send: { effect: "write", summary: "send a mail" } })).toBe("function");
     expect(typeof build({ send: { effect: "write", summary: () => "send a mail" } })).toBe(
@@ -643,6 +652,36 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s 
     expect(g.forms).toEqual([
       { tool: "export", effect: "read", units: "0", details: "{}", canary: "true" },
     ]);
+  });
+
+  it("decoy, arguments that cannot bind (ruling A44): too large, an unsafe integer, and a lone surrogate each go to core with no details, no approval, and no approval id; the answer is the 403 of an unknown tool", async () => {
+    const w = await world();
+    const unbound = [
+      JSON.stringify(argsOf(9000)),
+      '{"n":9007199254740993}',
+      '{"n":1e21}',
+      '{"s":"\\ud800"}',
+    ];
+    const g = route(
+      w,
+      unbound.map(() => ({ decision: "deny", reason: "canary" })),
+    );
+    for (const args of unbound) {
+      const body = rawBody("export", args).replace(
+        '"params":{',
+        `"params":{"_meta":${JSON.stringify({ ...META_2026, [META_KEYS.approvalId]: ID })},`,
+      );
+      const res = await g.route(rawCall(w.agent.token, body, H_2026));
+      expect({ args, facts: await factsOf(res) }).toEqual({
+        args,
+        facts: denied("tool_not_listed"),
+      });
+    }
+    // The decoy goes to core for each value, so core reaches its canary rule and trips the grant.
+    expect(g.forms).toEqual(
+      unbound.map(() => ({ tool: "export", effect: "read", units: "0", canary: "true" })),
+    );
+    expect(g.r.seen).toEqual([]);
   });
 
   it("tainted wait: save, core answers wait; the guard answers the wait form of the revision", async () => {
