@@ -59,8 +59,8 @@ export function createAgentsAuth(deps: {
       taint: true,
       // The approval of one action: the person decides before it ends, 10 minutes after the ask.
       approval: { ttlMinutes: 10, ...(deps.notify ? { notify: deps.notify } : {}) },
-      // A receipt for each write, each deny, each wait, and each use of an approval. The sweep
-      // deletes it after 90 days.
+      // A receipt for each write, each deny, each new approval (the first wait of an action), and
+      // each use of an approval. The sweep deletes it after 90 days.
       receipts: { record: "writes", retainDays: 90 },
     },
   });
@@ -358,6 +358,15 @@ export interface PendingApproval {
 }
 
 /**
+ * The approve page of core for one approval: the `baseURL` and the `basePath` of the auth config,
+ * then the path of the page. A fixed path such as `/auth/oauth/approve` breaks on a page of
+ * another origin than core, and with another `basePath`.
+ */
+export function approvePageUrl(auth: Auth, approvalId: string): string {
+  return `${auth.baseURL}${auth.basePath}/oauth/approve?id=${encodeURIComponent(approvalId)}`;
+}
+
+/**
  * The pending approvals of the person, for a page of connected apps. With no notify port this
  * is the one place where the person finds an approval. The tree view holds at most
  * `AGENT_APPROVALS_VIEW_MAX` of them; `approvalsTruncated` tells that more wait.
@@ -373,7 +382,7 @@ export async function pendingApprovals(auth: Auth, userId: string): Promise<Pend
           id: a.id,
           tool: a.tool,
           summary: a.summary,
-          url: `${ISSUER}/oauth/approve?id=${encodeURIComponent(a.id)}`,
+          url: approvePageUrl(auth, a.id),
           expiresAt: a.expiresAt,
         });
       walk(node.children);

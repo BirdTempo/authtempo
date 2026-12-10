@@ -380,6 +380,9 @@ describe("give an agent a narrow part of a user grant", () => {
       },
     });
     expect(notices()).toHaveLength(1);
+    // Only the ask of a new approval writes a receipt `wait`. The poll writes none.
+    const grantId = await rootIdOf(auth, user.userId);
+    expect((await readReceipts(auth, user.userId, grantId)).receipts).toHaveLength(1);
 
     // The approve page shows the tool and the summary, and never the arguments.
     const page = await auth.handle(
@@ -425,8 +428,9 @@ describe("give an agent a narrow part of a user grant", () => {
     const denied = await route(toolCall(root.access_token, "forward_mail", args));
     expect(await denied.json()).toEqual({ error: "agent_denied", reason: "approval_denied" });
 
-    // Each wait, the approved call, and the deny have a receipt with the id of the approval.
-    const receipts = await readReceipts(auth, user.userId, await rootIdOf(auth, user.userId));
+    // The ask of each new approval, the approved call, and the deny have a receipt with the id
+    // of the approval. The poll of a pending approval has none.
+    const receipts = await readReceipts(auth, user.userId, grantId);
     expect(receipts.receipts.map((r) => [r.decision, r.reason, r.approvalId])).toEqual([
       ["wait", null, wait.approval_id],
       ["allow", null, wait.approval_id],

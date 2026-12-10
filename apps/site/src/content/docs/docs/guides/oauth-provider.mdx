@@ -178,7 +178,7 @@ While `agents` is on, a client can change its access token into a narrower agent
 - A public client delegates only from a DPoP-bound access token, with a proof of its key.
 - The built-in scope `delegate` lets a client give a grant to another client. Its consent text is "Give a part of this access to another app".
 - A consent revoke, a ban, a password reset, and a refresh reuse end the agent trees of the user grant too.
-- Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, each wait, and each trip.
+- Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, each new approval, and each trip.
 - A use of untrusted content taints a grant. A write on a tainted grant then waits for the approval of the person on the approve page.
 - A canary value or a decoy tool trips the grant of an agent that uses it. Introspection and userinfo answer a canary as an unknown token.
 

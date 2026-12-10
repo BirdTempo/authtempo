@@ -30,7 +30,7 @@ import test from "../../../../../samples/guides/agent-grants.test.ts?raw";
 
 **What it does:** a client changes an access token of its own into an agent grant (RFC 8693). The grant has a purpose, a life, and a budget. A resource asks core about each tool call of the agent.
 
-Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, each wait, and each trip. A grant that reads untrusted content gets a taint. A write on a tainted grant then waits for the approval of the person. A tool can also wait for the approval of the person at each call. A canary value or a decoy tool trips the grant of an agent that uses it. By default the trip ends the grant.
+Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, each new approval, and each trip. A grant that reads untrusted content gets a taint. A write on a tainted grant then waits for the approval of the person. A tool can also wait for the approval of the person at each call. A canary value or a decoy tool trips the grant of an agent that uses it. By default the trip ends the grant.
 
 This page is about the grants of agents that act for your users. To let a coding agent add authtempo to a project, read [Set up an agent](/docs/guides/agents/).
 
@@ -236,6 +236,7 @@ The answer of a use that needs an approval is a wait: `{ decision: "wait", appro
 1. The agent sends the person to `approval_url`, the approve page of core.
 2. The agent calls again with the same arguments. It waits `interval` seconds (`AGENT_APPROVAL_INTERVAL_SECONDS`) between two calls.
 3. After the person allows it, the next call runs one time. Its answer is `{ decision: "allow", approval_id }`.
+4. After the allow, the agent drops the approval id. A later call that names it gets `approval_expired`, not a new wait.
 
 `expires_in` is the whole seconds to the end of the approval, at least 1. The guard of `@authtempo/verify` gives the agent the wait in the form of its MCP revision. [Protect your MCP server](/docs/guides/mcp-server/#approvals) tells what the MCP client of the agent must do.
 
@@ -252,7 +253,7 @@ With `agents.approval: false`, a tool with `approval: "always"` is a wrong field
 
 When you keep the default, tell the person of each approval: set a notify port, or show the pending approvals on the connected apps page. Without either, the write waits until its approval ends, and the person never sees it.
 
-The release adds schema version 22, with the table of approvals. Run the migration of your adapter before you deploy ([Schema and migrations](/docs/reference/schema/)).
+The release adds schema version 22, with the table of approvals. Run the migration of your adapter before you deploy ([Schema and migrations](/docs/reference/schema/)). On a store of version 21, each storage call of core throws [`schema_mismatch`](/docs/reference/errors/#schema_mismatch) until the migrations run.
 
 ### The config
 
@@ -270,7 +271,7 @@ A `notify` that is not an object with a function `send` makes `createAuth` throw
 | --- | --- | --- | --- |
 | none | `pending` | A use needs an approval, and its action has no live approval. | It writes the approval, a receipt `wait`, and the event `agents.approval` `asked`. Then it calls the notify port. |
 | none | none | The same, past a bound of the asks. | The use gets `rate_limited`. Core writes no approval and no receipt. |
-| `pending` | `pending` | The agent calls again before the person decides. | The same wait, with the same id. A notice that failed goes again. |
+| `pending` | `pending` | The agent calls again before the person decides. | The same wait, with the same id, and no receipt. A notice that failed goes again. |
 | `pending` | `approved` | The person allows it before its end, on a live grant. | The event `agents.approval` `approved`. |
 | `pending` | `denied` | The person denies it. | The event `agents.approval` `denied`. |
 | `approved` | `approved` | The rule `rate` denies the next call. | The use gets `rate_limited`, and the approval stays for the call after it. |
@@ -295,7 +296,8 @@ A `notify` that is not an object with a function `send` makes `createAuth` throw
 An approval binds to the action: the grant, the tool, and the SHA-256 of the canonical JSON of `details`. `approval_id` only names the approval that the agent waits for.
 
 - A call with other arguments is another action. It waits for its own approval.
-- One approval allows one call. The next call of the same action waits for a new approval.
+- One approval allows one call. The next call of the same action with no id waits for a new approval.
+- A call that still names the used approval gets `approval_expired`, not a new wait. So drop the id after the allow.
 - A retry with no id finds its approval by the action. A client of MCP revision 2025-11-25 retries so.
 - An `approvalId` of another grant or of another action is ignored, as if no id came.
 - A call with no arguments binds to the empty object. The guard sends `{}` as `details` for each tool.
@@ -316,7 +318,7 @@ A hijacked agent can ask in a loop, and each ask is a row, a receipt, and a noti
 Core sends no mail for an approval. It calls `agents.approval.notify.send(notice)` of your app, and your port sends the notice by mail, push, or chat. The notice holds `approvalId`, `url`, `user` (`id`, `email`), `grantId`, `clientId`, `agentName`, `purpose`, `tool`, `summary`, and `expiresAt`.
 
 1. Key the send on `approvalId`. Core can call `send` two times for one approval, and without the key the person gets two notices.
-2. Link only to `url`. Core makes it: the approve page of the approval.
+2. Link only to `url`. Core makes it: the approve page of the approval. A link from the agent text can lead the person to a false page.
 3. Show `tool`, `summary`, `agentName`, and `purpose` as plain text. An agent or a client chose each one, and it can hold a false link or instruction.
 4. Return fast. Core waits for `send` at most `AGENT_APPROVAL_NOTIFY_MS`. A slower send counts as a fault.
 
@@ -350,8 +352,8 @@ Core sends no mail for an approval. It calls `agents.approval.notify.send(notice
 
 1. Read the session of the request first. The call applies no session rule.
 2. Pass the user id of that session. A user id from the request lets one person decide the approval of another.
-3. Refuse an impersonation session and an anonymous user, as the page does.
-4. Show the person the tool and the summary of the approval before the decision. The tree view gives both.
+3. Refuse an impersonation session and an anonymous user, as the page does. Else an operator decides for the person, and the decision outlives the impersonation.
+4. Show the person the tool and the summary of the approval before the decision. Else the person allows a call that they did not read.
 
 - An unknown id, an approval of another person, and a decided approval answer `not_found`. So do an approval at or past its end, and one of a grant that is not live.
 - A wrong field answers `invalid_body`. The call is present while `agents.approval` is on.
@@ -363,7 +365,8 @@ Core sends no mail for an approval. It calls `agents.approval.notify.send(notice
 `api.oauth.grants({ userId })`, `client.oauth.grants()`, and `GET /auth/oauth/grants` show the pending approvals. Each node holds `approvals`: the pending approvals of the grant that are not past their end, newest first.
 
 - Each approval has `id`, `tool`, `summary`, `createdAt`, and `expiresAt`. It holds no hash and no user id.
-- Link each one to the approve page, `/auth/oauth/approve?id=<id>`. [Build the account page](/docs/guides/account-settings/#the-pending-approvals-of-agents) shows it.
+- Link each one to the approve page: the `baseURL` and the `basePath` of the auth config, then `/oauth/approve?id=<id>`. [Build the account page](/docs/guides/account-settings/#the-pending-approvals-of-agents) shows it.
+- A fixed path such as `/auth/oauth/approve` breaks on a page of another origin than core, or with another `basePath`. `approvePageUrl` of the sample builds the link.
 - The answer holds at most `AGENT_APPROVALS_VIEW_MAX` approvals in all. `approvalsTruncated` is true on each grant when the person has more.
 - With `agents.approval` off, `approvals` is empty and `approvalsTruncated` is false.
 
@@ -371,7 +374,8 @@ Core sends no mail for an approval. It calls `agents.approval.notify.send(notice
 
 ### The receipts of an approval
 
-- A wait writes a receipt with the `decision` `wait`, units 0, and the id of the approval, under each `record` mode.
+- The ask of a new approval writes a receipt with the `decision` `wait`, units 0, and the id of the approval, under each `record` mode.
+- A later wait of the same approval, a poll, writes no receipt.
 - The allow of a call that used an approval writes a receipt with the id, under each `record` mode.
 - A deny `approval_denied` or `approval_expired` carries the id. So does a deny of the spend after the call used its approval.
 - A receipt `wait` that cannot be written leaves the wait as it is, and emits `agents.receipt_failed`.
@@ -383,8 +387,10 @@ While `agents.receipts` is on, core writes receipts of the tool calls that it de
 
 | `agents.receipts.record` | The receipts |
 | --- | --- |
-| `"writes"`, the default | Each allowed use with `effect: "write"`, each deny, each trip, each wait, and each use of an approval. |
-| `"all"` | Each allowed use, each deny, each trip, and each wait. |
+| `"writes"`, the default | Each allowed use with `effect: "write"`, each deny, each trip, each new approval, and each use of an approval. |
+| `"all"` | Each allowed use, each deny, each trip, and each new approval. |
+
+A new approval is the first wait of an action. A later wait of the same approval writes no receipt.
 
 - A deny `rate_limited` and a deny `invalid_token` get no receipt. A rate deny writes nothing, and `invalid_token` names no grant. The event `agents.use` counts both.
 - A deny passes the limiter `agents-deny:grant` of the grant first. Past its cap, the deny answers the same and writes no receipt.
@@ -727,7 +733,7 @@ The guard:
 The upgrade, the deletes, and the import:
 
 - The default is on, so a write on a tainted grant waits after the upgrade, where 0.6.0 denied it.
-- The approval rows of a deleted user stay until the next sweep.
+- The approval rows of a deleted user stay until the sweep erases the user: run it until `goneUserGrantsLeft` is false two times ([Delete an account](/docs/operations/delete-an-account/#the-bound-of-the-erase)).
 - The approvals of a grant go just before its grant rows, with no transaction, so a failed grant write leaves the grant with no approvals.
 - The import clears the approvals of a reused user id, with one more read for each imported user ([the import reference](/docs/reference/cli/import/#the-conflicts)).
 - The Postgres migration of version 22 builds the index on `trip_due_at` under the lock of its ALTER: plan a short write pause.

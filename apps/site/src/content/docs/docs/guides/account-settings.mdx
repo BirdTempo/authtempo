@@ -93,11 +93,13 @@ An agent can wait for the approval of the person before one action. [The approva
 1. Read the consents with `client.oauth.grants()`.
 2. Walk the agent trees of each consent. Each node has `approvals`, the pending approvals of that grant, newest first.
 3. Show the agent name of the node, and the `tool`, the `summary`, and the `expiresAt` of each approval.
-4. Link each approval to the approve page of core: `/auth/oauth/approve?id=<id>`. The person allows or denies it there.
-5. When `approvalsTruncated` is true, tell the person that more approvals wait.
+4. Link each approval to the approve page of core. The person allows or denies it there.
+   - Build the link from the `baseURL` and the `basePath` of the auth config, then `/oauth/approve?id=<id>`.
+   - A fixed path such as `/auth/oauth/approve` breaks on a page of another origin than core, or with another `basePath`.
+5. When `approvalsTruncated` is true, tell the person that more approvals wait. Else the person never sees them, and their agents wait.
 
 - Show `tool` and `summary` as plain text. An agent and its app chose them, and they can hold a false instruction.
-- The list holds only approvals that are pending and not past their end. Read it again after a decision.
+- The list holds only approvals that are pending and not past their end. Read it again after a decision. Else the page shows a decided approval, and its link gives the page "This approval is not open".
 - The approve page needs a session, not a fresh one. An impersonation session cannot use it.
 - With `agents.approval: false`, each list is empty.
 - `pendingApprovals` of [the agent grants sample](/docs/guides/agent-grants/#steps) walks the trees and makes each link.
