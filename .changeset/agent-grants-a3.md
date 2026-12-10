@@ -20,7 +20,7 @@ A write on a grant that a canary trip tainted denies `grant_tainted`, also with 
 
 A trip with `onTrip: "read-only"` now marks each live grant of its tree with `taintedBy` `canary`, also a grant that an untrusted read tainted before. It writes the time of the trip in `taintedAt`. A grant that has the mark does not change, so a repeat of a trip still changes no row. A trip that marks a grant that an untrusted read tainted changes a row, so it sends the trip mail. A child that a delegation inserts during such a trip gets the mark too. This is also true when the child copied the taint of an untrusted read. Each run of the action of such a trip sends one more update.
 
-An approved write whose grant a canary trip taints between the read and the spend denies `grant_tainted`, and its approval is used. So the person sees an approved action that did not run. After the clear of the taint, the agent asks again, and the person approves again. A write that meets a taint of an untrusted read at that moment runs the rules again.
+An approved write whose grant a canary trip taints between the read and the spend denies `grant_tainted`, and its approval is used. So the person sees an approved action that did not run. After the clear of the taint, the agent asks again, and the person approves again. An approved write that meets a taint of an untrusted read at that moment tries its spend again with the new row. It runs, because its approval covers that taint.
 
 A decoy call (`canary: true`) passes each input rule of `approval`, `approval_id`, and `details`, so the rule `canary` always decides it. `details` with no canonical JSON give such a call no hash. At the use route, a `details` text of a decoy call that does not parse counts as no `details`.
 
