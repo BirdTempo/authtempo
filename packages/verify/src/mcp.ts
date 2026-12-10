@@ -105,8 +105,11 @@ export interface McpTool {
    * result: a cut text can hide the part that the person must check.
    *
    * The function must be pure and synchronous: the guard calls it again at
-   * each retry, and a result that is a Promise is a wrong result. The
-   * arguments come from the agent, so treat them as untrusted input. Build
+   * each retry, and a result that is a Promise is a wrong result. A native
+   * async function throws when the guard is built. The parameter is
+   * `unknown`: check each field, and throw for arguments that the tool
+   * would refuse. The arguments come from the agent, so treat them as
+   * untrusted input. Build
    * the summary only from the fields that the tool acts on, such as the
    * recipient of a mail or the amount and the payee of a payment. Never
    * copy a field that the tool ignores: an agent can fill it with a false
@@ -146,6 +149,9 @@ export interface McpTool {
  * read at the first byte above it.
  */
 export const AGENT_BODY_MAX_BYTES = 1_048_576;
+
+/** The tags of `Object.prototype.toString` of a native async function and an async generator function. */
+const ASYNC_TAGS: readonly string[] = ["[object AsyncFunction]", "[object AsyncGeneratorFunction]"];
 
 /** The top of `units`: core's `COUNT_MAX` of the use check. */
 const UNITS_MAX = 2_147_483_647;
@@ -318,6 +324,16 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
     if (summary !== undefined && typeof summary !== "function" && !summaryHolds(summary))
       throw new Error(
         `authtempo verify: the tools entry ${name} needs summary as 1 to ${SUMMARY_MAX} UTF-16 code units with no control or format character, as the use check of core takes it, or as a function of the arguments`,
+      );
+    // A native async function always answers a Promise, so each call would answer 503. The
+    // module rule is "a wrong option throws here". A transpiled async function looks plain:
+    // its Promise is still a wrong result at each call.
+    if (
+      typeof summary === "function" &&
+      ASYNC_TAGS.includes(Object.prototype.toString.call(summary))
+    )
+      throw new Error(
+        `authtempo verify: the tools entry ${name} needs a synchronous summary function, not an async one`,
       );
     // Only true: a false would read as "a real tool" to a person and as a key to a typo check.
     if (canary !== undefined && canary !== true)
@@ -692,7 +708,8 @@ function summaryOf(rule: ToolRule, args: unknown): string | undefined | null {
   } catch {
     return null;
   }
-  // An async function is a wrong result. Its rejection must not be an unhandled one.
+  // A Promise (a transpiled async function, or a plain function that answers one) is a wrong
+  // result. Its rejection must not be an unhandled one.
   if (result instanceof Promise) result.catch(() => {});
   return summaryHolds(result) ? result : null;
 }

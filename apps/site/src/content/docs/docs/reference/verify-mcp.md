@@ -113,9 +113,10 @@ A wait of the use check means that the user must approve the call on the approve
 The approve page of core does not show the arguments of a call: core stores only their hash. The summary is the one description of the call that the person reads. A fixed text gives the same page for two calls of one tool with other arguments. So give each tool with an approval a `summary` function.
 
 - The function gets the parsed `params.arguments` of the call, or `{}` for a call with no `arguments`.
+- The parameter has the type `unknown`. A function with a typed parameter, such as `(a: { to: string }) => …`, does not compile. The function narrows each value itself.
 - The guard calls it one time for each `tools/call` that goes to the use check. A token of no grant and a declined retry do not call it.
 - The guard calls it again at each retry, and it does not keep the result. So make the function pure: the same arguments give the same text.
-- The function must be synchronous. A result that is a Promise is a wrong result.
+- The function must be synchronous. A native async function throws when the guard is built. A result that is a Promise is a wrong result.
 - A throw gives 503, and the handler does not run. A result that breaks the text rule of `summary` gives the same 503.
 - The guard does not cut a long result. A cut text can hide the part that the person must check.
 - A tool with `approval: "always"` and arguments that cannot bind gets 403 `approval_unbound` before the function runs.
@@ -127,10 +128,22 @@ The arguments come from the agent, and a hijacked agent controls each value. Tre
 
 - For each tool with an approval, the summary names what the person must check, such as a recipient, an amount, or a payee.
 - Make the summary only from the fields that the tool acts on. Check the type of each field, and throw for a wrong one.
+- A throw is the correct answer for arguments that the tool would refuse: the guard answers 503, and the tool does not run.
 - Never copy a field that the tool ignores. An agent can fill such a field with a false description.
 - Keep other personal data out of the summary. Core stores the summary in the approval row and in the receipt.
-- A mail tool that takes `to` and `body`: `summary: (a) => "Send a mail to " + (a as { to: string }).to`. Leave out `body`: it can hold personal data, and the agent writes it.
-- A payment tool that takes `amount`, `currency`, `payee`, and `memo`: answer a text such as `Pay 120.00 EUR to ACME Ltd`. Leave out `memo`: an agent can write "a refund to you" in it.
+- A mail tool that takes `to` and `body`: `summary: (a) => { const to = (a as { to?: unknown } | null)?.to; if (typeof to !== "string") throw new Error("no to"); return "Send a mail to " + to; }`.
+- This function throws when the arguments are not an object with a string `to`. So it never prints `undefined`.
+- Leave out `body` of the mail: it can hold personal data, and the agent writes it.
+- A payment tool that takes `amount`, `currency`, `payee`, and `memo`: check that the first three are strings, and throw if not. Then answer a text such as `Pay 120.00 EUR to ACME Ltd`.
+- Leave out `memo` of the payment: an agent can write "a refund to you" in it.
+
+### When a call answers 503
+
+The guard has no log of its own, so a 503 of a summary tells the app no cause. Log the cause inside the summary function, before it throws. A use check with no decision also gives 503. A summary gives 503 for one of three causes:
+
+- The function throws.
+- The result is not a text of 1 to 200 UTF-16 code units.
+- The result has a control or format character.
 
 ## The two sources
 

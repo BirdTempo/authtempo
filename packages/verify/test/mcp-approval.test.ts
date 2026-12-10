@@ -341,6 +341,23 @@ describe("the key approval and the option urlElicitation2025 (Task 11)", () => {
       );
   });
 
+  it("build (fix round 1, M2): a native async function and an async generator function throw with the entry name; a plain function that answers a Promise builds", () => {
+    const refused: [string, unknown][] = [
+      ["async", async () => "x"],
+      [
+        "async generator",
+        async function* () {
+          yield "x";
+        },
+      ],
+    ];
+    for (const [label, summary] of refused)
+      expect(() => build({ send: { effect: "write", summary } }), label).toThrow(/ send .*async/);
+    expect(typeof build({ send: { effect: "write", summary: () => Promise.resolve("x") } })).toBe(
+      "function",
+    );
+  });
+
   it("option: urlElicitation2025 is true or false, default false; another type throws at construction", () => {
     expect(typeof build(TOOLS, { urlElicitation2025: true })).toBe("function");
     expect(typeof build(TOOLS, { urlElicitation2025: false })).toBe("function");
@@ -978,20 +995,19 @@ describe.each(["core", "verifier"] as const)(
       }
     });
 
-    it("wrong result: an empty text, 201 characters, a number, a Promise, an async function, U+202E, and a newline each give 503 with 0 calls to core", async () => {
+    it("wrong result: an empty text, 201 characters, a number, a Promise, a rejected Promise, U+202E, and a newline each give 503 with 0 calls to core", async () => {
       const w = await world();
       const results: [string, Summary][] = [
         ["empty", () => ""],
         ["201", () => "a".repeat(201)],
         ["number", (() => 5) as unknown as () => string],
         ["Promise", (() => Promise.resolve("Send a mail")) as unknown as () => string],
-        ["async", (async () => "Send a mail") as unknown as () => string],
+        // A plain function that answers a Promise passes the build (fix round 1, M2).
+        ["Promise of x", (() => Promise.resolve("x")) as unknown as () => string],
         // A rejected Promise must not become an unhandled rejection of the process.
         [
-          "async throw",
-          (async () => {
-            throw new Error("no recipient");
-          }) as unknown as () => string,
+          "rejected Promise",
+          (() => Promise.reject(new Error("no recipient"))) as unknown as () => string,
         ],
         ["U+202E", () => "Send a mail to ‮gro.live@ssob"],
         ["newline", () => "Send a mail\nto boss@a.test"],
