@@ -341,7 +341,8 @@ describe("schema version 22 (plan 14c)", () => {
           expiresAt: Date;
           fields: Record<string, string>;
         }
-      | { step: "done"; appName: string; decision: "allow" | "deny" }
+      // Final review, item 21: the done step gives the end of the approval from its row.
+      | { step: "done"; appName: string; decision: "allow" | "deny"; expiresAt: Date }
       | { step: "gone"; appName: string }
     >();
   });

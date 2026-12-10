@@ -16,13 +16,16 @@ const FS_MODULE = "node:fs";
  * 3.1: `decideApproval` (`pending` to `approved` or `denied`, Task 5) and
  * `consumeApproval` (`approved` to `used`, Task 4). Each other update of
  * `agentApproval` (the lease of the notice of Task 3) writes no `state`.
+ * The final fix wave (item 21) moved the update of `decideApproval` into
+ * `decidedApproval`, which also gives the end of the row to the approve
+ * page; `decideApproval` calls it and writes nothing itself.
  * The key is the file under `src/` and the name of the top-level declaration around the
  * call. The value is the exact count of state writes in it: one each, so a
  * second write in the same function fails, and so does a write in a later
  * declaration of the file.
  */
 const STATE_WRITERS: Readonly<Record<string, number>> = {
-  "engine/agent-approval.ts:decideApproval": 1,
+  "engine/agent-approval.ts:decidedApproval": 1,
   "engine/agent-approval-ask.ts:consumeApproval": 1,
 };
 

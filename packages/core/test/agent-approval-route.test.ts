@@ -267,7 +267,12 @@ describe("GET /oauth/approve (plan 14c Task 6)", () => {
       }),
     );
     expect(res.text).toContain("This client gave no name.");
-    expect(res.text).not.toContain(`<strong><bdi>${c.id}</bdi></strong>`);
+    // The id shows one time, in its own frame after its label, never as a name.
+    expect(res.text).not.toContain("gives its own name");
+    expect(res.text.split(c.id)).toHaveLength(2);
+    expect(res.text).toContain(
+      `<p class="label">Client id:</p>\n<div class="chosen"><code><bdi>${c.id}</bdi></code></div>`,
+    );
   });
 
   it("escape: a client name, an agent name, a purpose, a tool, and a summary with markup and quotes stay text on the page", async () => {
@@ -325,6 +330,24 @@ describe("GET /oauth/approve (plan 14c Task 6)", () => {
     expect(await pageOf(await h.auth.handle(pageGet(r.id, { cookie: s.cookie })))).toEqual(
       gonePage(h),
     );
+  });
+
+  it("gone (final review, item 21): U revokes the grant of R: the GET and the POST of R answer the page gone, whose text names the ended access of the agent", async () => {
+    const { h, s, r, gid } = await approveWorld();
+    const revoked = await h.auth.handle(
+      post("/auth/oauth/grants/revoke", { grantId: gid }, { cookie: s.cookie }),
+    );
+    expect(revoked.status).toBe(200);
+    expect((await grantOf(h, gid)).endedAt).not.toBeNull();
+    const page = await pageOf(await h.auth.handle(pageGet(r.id, { cookie: s.cookie })));
+    expect(page).toEqual(gonePage(h));
+    expect(page.text).toContain("Or the access of the agent ended.");
+    expect(
+      await pageOf(
+        await h.auth.handle(pagePost({ id: r.id, decision: "allow" }, { cookie: s.cookie })),
+      ),
+    ).toEqual(gonePage(h, true));
+    expect((await rowOf(h, r.id)).state).toBe("pending");
   });
 
   it("pure read: a cross-site top-level GET with the session cookie reads only; R and its events do not change", async () => {
@@ -481,21 +504,32 @@ describe("POST /oauth/approve (plan 14c Task 6)", () => {
     const res = await pageOf(
       await h.auth.handle(pagePost({ id: r.id, decision: "allow" }, { cookie: s.cookie })),
     );
-    expect(res).toEqual(
-      expectedPage(h, { step: "done", appName: h.config.appName, decision: "allow" }, 200, true),
+    // Final review, item 21: the done step gets the end of the approval from its row.
+    const done = { step: "done", appName: h.config.appName, expiresAt: r.expiresAt } as const;
+    expect(res).toEqual(expectedPage(h, { ...done, decision: "allow" }, 200, true));
+    expect(res.text).toContain(
+      `The agent can run this call one time, before ${r.expiresAt.toUTCString()}.`,
     );
     expect(await rowOf(h, r.id)).toMatchObject({ state: "approved", decidedAt: h.clock.now() });
     expect(await approvalEvents(h, from)).toMatchObject([{ change: "approved" }]);
   });
 
-  it("deny: U posts decision=deny: 200, the page done with deny; R denied", async () => {
+  it("deny: U posts decision=deny: 200, the page done with deny and the end of R; R denied", async () => {
     const { h, s, r } = await approveWorld();
+    // The decide comes 1 minute after the ask: the page gives the end of the row, not now.
+    h.clock.advance(MINUTE_MS);
     const res = await pageOf(
       await h.auth.handle(pagePost({ id: r.id, decision: "deny" }, { cookie: s.cookie })),
     );
     expect(res).toEqual(
-      expectedPage(h, { step: "done", appName: h.config.appName, decision: "deny" }, 200, true),
+      expectedPage(
+        h,
+        { step: "done", appName: h.config.appName, decision: "deny", expiresAt: r.expiresAt },
+        200,
+        true,
+      ),
     );
+    expect(res.text).toContain(`This call is denied until ${r.expiresAt.toUTCString()}.`);
     expect((await rowOf(h, r.id)).state).toBe("denied");
   });
 

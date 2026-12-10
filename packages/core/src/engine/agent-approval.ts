@@ -13,7 +13,10 @@ import { grantLive } from "./agent-grants.js";
 export const APPROVAL_ID_RE = new RegExp(`^${AGENT_APPROVAL_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`);
 
 /** The approve page of the approval `id`: `${baseURL}${basePath}/oauth/approve?id=<id>`. */
-export function approvalUrl(config: ResolvedConfig, id: string): string {
+export function approvalUrl(
+  config: Pick<ResolvedConfig, "baseURL" | "basePath">,
+  id: string,
+): string {
   return `${config.baseURL}${config.basePath}/oauth/approve?id=${id}`;
 }
 
@@ -133,7 +136,8 @@ async function decidable(
 /**
  * The decision of the user on one pending approval (plan 14c Task 5, contract sections 3.1
  * and 6). `"allow"` changes the row to `approved`, `"deny"` to `denied`. The answer is the
- * new state. `auth.api.oauth.decideApproval` and the approve page call it.
+ * new state. `auth.api.oauth.decideApproval` calls it. The rules below are those of
+ * `decidedApproval`, which holds the one update; the approve page calls it for the end time.
  *
  * A user id or an approval id that is not a string, or a decision other than `"allow"` and
  * `"deny"`, is a fault of the caller: `invalid_body`, with no read. Each case of `decidable`
@@ -154,9 +158,23 @@ export async function decideApproval(
   config: ResolvedConfig,
   input: DecideApprovalInput,
 ): Promise<Result<{ state: "approved" | "denied" }>> {
+  const r = await decidedApproval(config, input);
+  return r.ok ? ok({ state: r.value.state }) : r;
+}
+
+/**
+ * `decideApproval`, with the end of the approval as the row holds it (the read of
+ * `decidable`; the update does not change it). The approve page shows that end on its `done`
+ * step: the time to which an allow can run and a deny holds.
+ */
+export async function decidedApproval(
+  config: ResolvedConfig,
+  input: DecideApprovalInput,
+): Promise<Result<{ state: "approved" | "denied"; expiresAt: Date }>> {
   if (!idsOf(input) || (input.decision !== "allow" && input.decision !== "deny"))
     return fail("invalid_body");
-  if ((await decidable(config, input)) === null) return fail("not_found");
+  const found = await decidable(config, input);
+  if (found === null) return fail("not_found");
   const state = input.decision === "allow" ? "approved" : "denied";
   // A new read of the clock: the time of the write, so a decide held past the end changes nothing.
   const now = config.clock.now();
@@ -172,7 +190,7 @@ export async function decideApproval(
   );
   if (n === 0) return fail("not_found");
   config.observe.emit({ name: "agents.approval", change: state });
-  return ok({ state });
+  return ok({ state, expiresAt: found.approval.expiresAt });
 }
 
 /**

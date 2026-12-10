@@ -420,8 +420,15 @@ describe("the device grant (plan 12e Task 14, RFC 8628)", () => {
     expect(page.headers.get("content-security-policy")).toContain("default-src 'none'");
     const html = await page.text();
     expect(html).toContain('<p class="warn">Approve only a device that is in front of you.</p>');
-    expect(html).toContain("Allow Living room TV on a device to use your");
-    expect(html).toContain(`Client id: <code>${clientId}</code>`);
+    // Final review of plan 14c, items 5 and 25: the heading names no client, and the claimed
+    // name and the id each stand in a frame after the label that says who gave it.
+    expect(html).toContain("Allow a device to use your");
+    expect(html).toContain(
+      '<p class="label">The client gives its own name:</p>\n<div class="chosen"><bdi>Living room TV</bdi></div>',
+    );
+    expect(html).toContain(
+      `<p class="label">Client id:</p>\n<div class="chosen"><code><bdi>${clientId}</bdi></code></div>`,
+    );
     expect(html).toContain(`<code>${started.user_code}</code>`);
     expect(html).toContain("Read your documents <code>mcp:read</code>");
     expect(html).toContain(`For <code>${RESOURCE}</code>.`);

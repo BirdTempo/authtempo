@@ -1,5 +1,5 @@
 import type { ResolvedConfig } from "../../config.js";
-import { APPROVAL_ID_RE, approvalView, decideApproval } from "../../engine/agent-approval.js";
+import { APPROVAL_ID_RE, approvalView, decidedApproval } from "../../engine/agent-approval.js";
 import { listReceipts } from "../../engine/agent-receipt-list.js";
 import {
   AGENT_USE_PER_CLIENT,
@@ -204,7 +204,7 @@ const approveRoutes: Route[] = [
       const decision = form?.get("decision");
       if (typeof id !== "string" || (decision !== "allow" && decision !== "deny"))
         return json({ error: "invalid_request" }, OAUTH_ERRORS.invalid_request);
-      const r = await decideApproval(ctx.config, {
+      const r = await decidedApproval(ctx.config, {
         userId: session.user.id,
         approvalId: id,
         decision,
@@ -212,7 +212,8 @@ const approveRoutes: Route[] = [
       if (r.ok)
         return approvePage(
           ctx.config,
-          { step: "done", appName: ctx.config.appName, decision },
+          // The end of the approval as its row holds it: the page says to when the decision holds.
+          { step: "done", appName: ctx.config.appName, decision, expiresAt: r.value.expiresAt },
           200,
         );
       if (r.code === "invalid_body")

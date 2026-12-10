@@ -117,7 +117,12 @@ describe("the authorize step (plan 9g)", () => {
     expect(csp).not.toContain("script-src");
     expect(res.headers.get("cache-control")).toBe("no-store");
     const html = await res.text();
-    expect(html).toContain("Allow Test MCP client to use your api.example.com account?");
+    // Final review of plan 14c, items 5 and 25: the heading names no client; the claimed name
+    // stands in a frame after the label that says the client gives it.
+    expect(html).toContain("Allow a client to use your api.example.com account?");
+    expect(html).toContain(
+      '<p class="label">The client gives its own name:</p>\n<div class="chosen"><bdi>Test MCP client</bdi></div>',
+    );
     expect(html).toContain("Read your documents");
     expect(html).toContain("Confirm who you are");
     // The request stays on the server (plan 9h): no hidden field repeats it.

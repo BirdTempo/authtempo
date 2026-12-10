@@ -1,11 +1,11 @@
-import { removeRefusedChars } from "../primitives/text.js";
-import { escapeHtml, signedInAs } from "./confirm-page.js";
+import { clientLines, escapeHtml, FRAME_STYLE, framed, signedInAs } from "./confirm-page.js";
 
 /**
  * What the approve page gets (plan 14c, contract section 6). The page has
  * three steps and no script. `ask`: the action of one pending approval, with
- * the form that allows or denies it. `done`: the decision is stored. `gone`:
- * the one page of each id that the user cannot decide; it answers 404.
+ * the form that allows or denies it. `done`: the decision is stored, and
+ * `expiresAt` is the end of the approval as its row holds it. `gone`: the one
+ * page of each id that the user cannot decide; it answers 404.
  */
 export type ApprovalPageInput =
   | {
@@ -26,12 +26,13 @@ export type ApprovalPageInput =
       /** The hidden fields of the form. */
       fields: Record<string, string>;
     }
-  | { step: "done"; appName: string; decision: "allow" | "deny" }
+  | { step: "done"; appName: string; decision: "allow" | "deny"; expiresAt: Date }
   | { step: "gone"; appName: string };
 
 const STYLE = `body { font-family: system-ui, sans-serif; margin: 0; display: flex; min-height: 100vh; align-items: center; justify-content: center; background: #f6f6f6; color: #111; }
 main { background: #fff; padding: 2rem; border-radius: 0.5rem; box-shadow: 0 1px 4px rgba(0,0,0,0.12); max-width: 28rem; overflow-wrap: anywhere; }
 p.small { color: #555; font-size: 0.875rem; }
+${FRAME_STYLE}
 button { font: inherit; padding: 0.75rem 1.5rem; border: 0; border-radius: 0.375rem; background: #111; color: #fff; cursor: pointer; margin-right: 0.5rem; }
 button[value="deny"] { background: #ddd; color: #111; }`;
 
@@ -59,24 +60,20 @@ ${body}
 }
 
 /**
- * One value that a client or an agent chose, as page text: escaped, in its own
- * `<bdi>` element. The element isolates the direction of the value (UAX #9),
- * so an override in the value cannot turn the fixed text around it (ruling A37 (3)).
- */
-function chosen(value: string): string {
-  return `<bdi>${escapeHtml(value)}</bdi>`;
-}
-
-/**
  * The approve page of core (plan 14c Task 6, rulings A17 and A37): the one
  * surface of a decision in this release, with no app replacement. No script:
- * the form posts back to core. Each value that an agent or a client chose (the
- * agent name, the purpose, the client name and id, the tool, and the summary)
- * is text, escaped, in its own `<bdi>`, after a fixed label that says who
- * chose it. No value is an attribute, so a `javascript:` text is no link. The
- * client name also loses each refused character (`removeRefusedChars`): the
- * registration does not refuse a bidi control or a line separator. The page
- * shows no argument of the call, and says so. The route sets the headers.
+ * the form posts back to core.
+ *
+ * Core's own facts come first: the account, then the client lines and the
+ * tool. The summary and the claims of the agent come after them. Each value
+ * that an agent, a client, or a resource server chose (the client name and
+ * id, the tool, the summary, the agent name, and the purpose) stands in its
+ * own frame (`framed`): escaped, in its own `<bdi>`, with a fixed label
+ * outside the frame that says who chose it. So a value that copies a label
+ * line stays inside its frame, after the real line. No value is an
+ * attribute, so a `javascript:` text is no link. The client name passes
+ * `shownClientName`. The page shows no argument of the call, and says so.
+ * The route sets the headers.
  */
 export function defaultApprovalPage(input: ApprovalPageInput): string {
   const appName = escapeHtml(input.appName);
@@ -84,29 +81,28 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
     return page(
       "Approval not open",
       `<h1>This approval is not open.</h1>
-<p>It does not exist, it is decided, or its time ended. You can close this page.</p>`,
+<p>The approval does not exist, is decided, has ended, or is for another account. Or the access of the agent ended. You can close this page.</p>`,
     );
-  if (input.step === "done")
+  if (input.step === "done") {
+    const end = escapeHtml(input.expiresAt.toUTCString());
+    // A deny holds only to the end of the approval, and a clear of the taint of the grant
+    // can open the same write with no approval. So the page says no more than this.
     return page(
       input.decision === "allow" ? "Action allowed" : "Action denied",
       `${
         input.decision === "allow"
-          ? "<h1>You allowed the action. The agent can run it one time.</h1>"
-          : "<h1>You denied the action. The agent cannot run it.</h1>"
+          ? `<h1>You allowed the action.</h1>
+<p>The agent can run this call one time, before ${end}.</p>`
+          : `<h1>You denied the action.</h1>
+<p>This call is denied until ${end}.</p>`
       }
 <p>You can close this page and go back to the agent.</p>`,
     );
-  // The label comes before the name, as each other label. A name that is empty after the
-  // strip of refused characters is no name: the page shows no empty element.
-  const clientName = removeRefusedChars(input.clientName ?? "");
-  const clientLine =
-    clientName === ""
-      ? "This client gave no name."
-      : `The client gives its own name: <strong>${chosen(clientName)}</strong>.`;
+  }
   const summary =
     input.summary === null
       ? "<p>The app gave no summary of this call.</p>"
-      : `<p>What the app says this call does: ${chosen(input.summary)}</p>`;
+      : framed("What the app says this call does:", input.summary);
   const fields = Object.entries(input.fields)
     .map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`)
     .join("\n");
@@ -114,14 +110,14 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
   return page(
     `Allow an agent action on your ${appName} account?`,
     `<h1>Allow an agent action on your ${appName} account?</h1>
-<p>An agent asks to run one call of the tool <code>${chosen(input.tool)}</code>.</p>
-${summary}
-<p>This page shows the tool and a summary of the call that the app gave. This page does not show the arguments of the call. An allow is for one call with the arguments that the agent sent. Another call needs a new approval.</p>
-<p>The agent calls itself <strong>${chosen(input.agentName)}</strong>.</p>
-<p>The agent states its purpose: ${chosen(input.purpose)}</p>
-<p>${clientLine} Client id: <code>${chosen(input.clientId)}</code>.</p>
-<p class="small">Decide before ${escapeHtml(input.expiresAt.toUTCString())}.</p>
 <p class="small">${signedInAs(input.email)}</p>
+${clientLines(input.clientName, input.clientId)}
+${framed("The agent asks to run one call of this tool:", input.tool, true)}
+${summary}
+${framed("The agent calls itself:", input.agentName)}
+${framed("The agent states its purpose:", input.purpose)}
+<p>This page shows the tool and a summary of the call that the app gave. This page does not show the arguments of the call. An allow is for one call with the arguments that the agent sent. Another call needs a new approval.</p>
+<p class="small">Decide before ${escapeHtml(input.expiresAt.toUTCString())}.</p>
 <form method="post" action="${escapeHtml(input.action)}">
 ${fields}
 <button type="submit" name="decision" value="allow">Allow one time</button>
