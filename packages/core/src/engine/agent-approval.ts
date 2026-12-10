@@ -33,6 +33,16 @@ export const AGENT_APPROVAL_ASKS = { seconds: 600, max: 6 };
  */
 export const AGENT_APPROVAL_NOTICES = { seconds: 3600, max: 10 };
 
+/**
+ * The longest wait for one call of the notify port, in milliseconds (ruling A31). The port is
+ * code of the app. With no bound, a port that never resolves held the answer of the use check
+ * with no end. Past the bound the call counts as a fault: the event
+ * `agents.approval_notify_failed`, and `notifyDueAt` stays, so the next poll after the due time
+ * sends again. A port slower than 5 s can so get one approval two times; it keys its send on
+ * `approvalId`.
+ */
+export const AGENT_APPROVAL_NOTIFY_MS = 5000;
+
 /** A pending approval that the user can decide, its grant, and the claimed name of its client. */
 export interface ApprovalView {
   approval: AgentApprovalRow;

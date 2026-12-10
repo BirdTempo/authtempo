@@ -1,11 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApprovalNotice, ApprovalNotifyPort, AuthConfig } from "../src/config.js";
-import { AGENT_APPROVAL_NOTICES, approvalUrl } from "../src/engine/agent-approval.js";
 import {
+  AGENT_APPROVAL_NOTICES,
+  AGENT_APPROVAL_NOTIFY_MS,
+  approvalUrl,
+} from "../src/engine/agent-approval.js";
+import {
+  type NoticeAnswer,
   noticeAllowed,
   renoticeApproval,
   sendApprovalNotice,
 } from "../src/engine/agent-approval-notice.js";
+import { limit } from "../src/limiter/limit.js";
 import { createMemoryLimiter } from "../src/limiter/memory.js";
 import type { LimiterPort, LimitWindow } from "../src/limiter/port.js";
 import type { AuthEvent } from "../src/observe/port.js";
@@ -187,6 +193,183 @@ const leasesOf = (w: NoticeWorld) => w.updates.filter((u) => u.data.notifyDueAt 
 const clearsOf = (w: NoticeWorld) =>
   w.updates.filter((u) => "notifyDueAt" in u.data && u.data.notifyDueAt === null);
 
+/** A port call that holds until the test settles it. `called` resolves at the call. */
+function heldPort(w: NoticeWorld) {
+  const hold: { resolve: () => void; reject: (e: unknown) => void } = {
+    resolve: () => {},
+    reject: () => {},
+  };
+  const held = new Promise<void>((resolve, reject) => {
+    hold.resolve = resolve;
+    hold.reject = reject;
+  });
+  const called = new Promise<void>((done) => {
+    w.p.state.behave = () => {
+      done();
+      return held;
+    };
+  });
+  return { hold, called };
+}
+
+/**
+ * The unhandled rejections of the process while `run` runs, and one turn of the event loop
+ * after it. Node emits `unhandledRejection` after the microtasks of a turn. Core's typecheck has
+ * no Node types, so the test reads `process` through `globalThis`.
+ */
+async function unhandledDuring(run: () => Promise<void>): Promise<unknown[]> {
+  const node = globalThis as unknown as {
+    process: {
+      on(event: "unhandledRejection", fn: (reason: unknown) => void): void;
+      off(event: "unhandledRejection", fn: (reason: unknown) => void): void;
+    };
+    setImmediate(fn: () => void): void;
+  };
+  const seen: unknown[] = [];
+  const fn = (reason: unknown) => void seen.push(reason);
+  node.process.on("unhandledRejection", fn);
+  try {
+    await run();
+    await new Promise<void>((done) => node.setImmediate(done));
+    await new Promise<void>((done) => node.setImmediate(done));
+  } finally {
+    node.process.off("unhandledRejection", fn);
+  }
+  return seen;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("the bound of the port wait (ruling A31)", () => {
+  it("states the bound as 5000 ms", () => {
+    expect(AGENT_APPROVAL_NOTIFY_MS).toBe(5000);
+  });
+
+  it("never resolves: the call returns at the bound, one event, notifyDueAt stays, and a later poll sends again", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const w = noticeWorld();
+    const { g, r } = await scene(w);
+    const { called } = heldPort(w);
+    let done = false;
+    const first = sendApprovalNotice(w.config, r, g).then(() => {
+      done = true;
+    });
+    await called;
+    await vi.advanceTimersByTimeAsync(AGENT_APPROVAL_NOTIFY_MS - 1);
+    expect(done).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(done).toBe(true);
+    await first;
+    expect(vi.getTimerCount()).toBe(0);
+    expect(clearsOf(w)).toEqual([]);
+    expect((await rowOf(w, r.id)).notifyDueAt).toEqual(at(30));
+    const failed = await w.events("agents.approval_notify_failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ rowId: r.id, errorName: "ApprovalNotifyTimeoutError" });
+    // The poll at the due time takes the lease and sends again; this port resolves.
+    w.p.state.behave = () => Promise.resolve();
+    w.clock.advance(30_000);
+    await renoticeApproval(w.config, await rowOf(w, r.id), g);
+    expect(w.p.calls).toHaveLength(2);
+    expect((await rowOf(w, r.id)).notifyDueAt).toBeNull();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("throws after the bound: no unhandled rejection, no second event, and notifyDueAt stays", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const w = noticeWorld();
+    const { g, r } = await scene(w);
+    const { hold, called } = heldPort(w);
+    const seen = await unhandledDuring(async () => {
+      const first = sendApprovalNotice(w.config, r, g);
+      await called;
+      await vi.advanceTimersByTimeAsync(AGENT_APPROVAL_NOTIFY_MS);
+      await first;
+      hold.reject(new TypeError("late port fault"));
+    });
+    expect(seen).toEqual([]);
+    expect(await w.events("agents.approval_notify_failed")).toHaveLength(1);
+    expect(clearsOf(w)).toEqual([]);
+    expect((await rowOf(w, r.id)).notifyDueAt).toEqual(at(30));
+  });
+
+  it("resolves after the bound: no clear, and notifyDueAt stays for the lease", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const w = noticeWorld();
+    const { g, r } = await scene(w);
+    const { hold, called } = heldPort(w);
+    const first = sendApprovalNotice(w.config, r, g);
+    await called;
+    await vi.advanceTimersByTimeAsync(AGENT_APPROVAL_NOTIFY_MS);
+    await first;
+    hold.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(clearsOf(w)).toEqual([]);
+    expect((await rowOf(w, r.id)).notifyDueAt).toEqual(at(30));
+  });
+
+  it("resolves inside the bound: the clear, and no timer left", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const w = noticeWorld();
+    const { g, r } = await scene(w);
+    const { hold, called } = heldPort(w);
+    let done = false;
+    const first = sendApprovalNotice(w.config, r, g).then(() => {
+      done = true;
+    });
+    await called;
+    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(AGENT_APPROVAL_NOTIFY_MS - 1);
+    hold.resolve();
+    await first;
+    expect(done).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect((await rowOf(w, r.id)).notifyDueAt).toBeNull();
+    expect(await w.events("agents.approval_notify_failed")).toEqual([]);
+  });
+});
+
+describe("the row and the grant agree (review M4)", () => {
+  /** Two grants that do not match R: another grant of U, and G with the user V. */
+  async function wrongGrants(w: NoticeWorld, g: AgentGrantRow): Promise<AgentGrantRow[]> {
+    const other = await seedRoot(w, { userId: g.userId, clientId: C, purpose: "file the report" });
+    // A caller fault: a grant object whose user is not the user of R. No stored row has it.
+    return [other, { ...g, userId: "u_other" }];
+  }
+
+  it("sendApprovalNotice: no call of P, one event each, and no storage call", async () => {
+    const w = noticeWorld();
+    const { g, r } = await scene(w);
+    for (const wrong of await wrongGrants(w, g))
+      await expect(sendApprovalNotice(w.config, r, wrong)).resolves.toBeUndefined();
+    expect(w.p.calls).toEqual([]);
+    expect(w.calls).toEqual([]);
+    const failed = await w.events("agents.approval_notify_failed");
+    expect(failed).toHaveLength(2);
+    expect(failed[0]).toMatchObject({ rowId: r.id, errorName: "ApprovalGrantMismatchError" });
+    expect((await rowOf(w, r.id)).notifyDueAt).toEqual(at(30));
+  });
+
+  it("renoticeApproval: no lease, no call of P, one event each", async () => {
+    const w = noticeWorld();
+    const { g, r } = await scene(w);
+    const wrong = await wrongGrants(w, g);
+    w.clock.advance(30_000);
+    const read = await rowOf(w, r.id);
+    for (const grant of wrong)
+      await expect(renoticeApproval(w.config, read, grant)).resolves.toBeUndefined();
+    expect(w.p.calls).toEqual([]);
+    expect(w.calls).toEqual([]);
+    expect(w.limits.keys).toEqual([]);
+    const failed = await w.events("agents.approval_notify_failed");
+    expect(failed).toHaveLength(2);
+    expect(failed[1]).toMatchObject({ rowId: r.id, errorName: "ApprovalGrantMismatchError" });
+    expect((await rowOf(w, r.id)).notifyDueAt).toEqual(at(30));
+  });
+});
+
 describe("sendApprovalNotice (ruling A13)", () => {
   it("send: one call with the eleven fields, then notifyDueAt null", async () => {
     const w = noticeWorld();
@@ -338,6 +521,69 @@ describe("renoticeApproval (ruling A13)", () => {
     expect((await rowOf(w, r.id)).notifyDueAt).toEqual(at(60));
   });
 
+  it("decided between the read and the lease: approved or denied, the lease changes 0 rows and P gets no call", async () => {
+    for (const state of ["approved", "denied"] as const) {
+      const w = noticeWorld();
+      const { g, r } = await scene(w);
+      w.clock.advance(30_000);
+      const read = await rowOf(w, r.id);
+      // The rival is the user: the decide update of Task 5 commits first. It keeps `notifyDueAt`.
+      w.hooks.beforeUpdate = async () => {
+        await w.mem.update(
+          "agentApproval",
+          [
+            { field: "id", op: "eq", value: r.id },
+            { field: "state", op: "eq", value: "pending" },
+          ],
+          { state, decidedAt: at(30), updatedAt: at(30) },
+        );
+      };
+      await renoticeApproval(w.config, read, g);
+      expect(w.updates).toEqual([
+        {
+          model: "agentApproval",
+          data: expect.objectContaining({ notifyDueAt: at(60) }),
+          changed: 0,
+        },
+      ]);
+      expect(w.limits.keys).toEqual([]);
+      expect(w.p.calls).toEqual([]);
+      expect(await rowOf(w, r.id)).toMatchObject({ state, notifyDueAt: at(30) });
+    }
+  });
+
+  it("poll past the cap: the lease, no call of P, and notifyDueAt null (ruling A32: refused)", async () => {
+    const w = noticeWorld();
+    const { u, g, r } = await scene(w);
+    // Ten notices of other approvals of U filled the window of this hour.
+    for (let i = 0; i < AGENT_APPROVAL_NOTICES.max; i++)
+      await limit(w.config, "agents-approval:user", u.id, AGENT_APPROVAL_NOTICES);
+    w.clock.advance(30_000);
+    await renoticeApproval(w.config, await rowOf(w, r.id), g);
+    expect(leasesOf(w)).toMatchObject([{ changed: 1 }]);
+    expect(w.p.calls).toEqual([]);
+    expect(await w.events("agents.approval_notify_failed")).toEqual([]);
+    expect((await rowOf(w, r.id)).notifyDueAt).toBeNull();
+  });
+
+  it("poll, limiter throws: the lease, no call of P, one event, and the due time of the lease (ruling A32: fault)", async () => {
+    const w = noticeWorld();
+    const { g, r } = await scene(w);
+    class LimiterDownError extends Error {
+      override name = "LimiterDownError";
+    }
+    w.limits.throws = new LimiterDownError("limiter down");
+    w.clock.advance(30_000);
+    await renoticeApproval(w.config, await rowOf(w, r.id), g);
+    expect(leasesOf(w)).toMatchObject([{ changed: 1 }]);
+    expect(clearsOf(w)).toEqual([]);
+    expect(w.p.calls).toEqual([]);
+    const failed = await w.events("agents.approval_notify_failed");
+    expect(failed).toHaveLength(1);
+    expect(failed[0]).toMatchObject({ rowId: r.id, errorName: "LimiterDownError" });
+    expect((await rowOf(w, r.id)).notifyDueAt).toEqual(at(60));
+  });
+
   it("two polls at one time: one lease wins, and P gets one call", async () => {
     const w = noticeWorld();
     const { g, r } = await scene(w);
@@ -429,43 +675,43 @@ describe("noticeAllowed (ruling A11 (3))", () => {
     const g = await seedRoot(w, { userId: u.id, clientId: C, purpose: "file the report" });
     // One new row each 5 minutes: at most 2 live rows at one time, inside the bounds A11 (1)
     // and (2). The 11th row comes at t0 + 3000 s, inside the window of the first.
-    const answers: boolean[] = [];
+    const answers: NoticeAnswer[] = [];
     for (let i = 0; i < 11; i++) {
       if (i > 0) w.clock.advance(300_000);
       answers.push(await noticeAllowed(w.config, await seedApproval(w, g)));
     }
-    expect(answers).toEqual([...Array(10).fill(true), false]);
+    expect(answers).toEqual([...Array(10).fill("allowed"), "refused"]);
     expect(w.limits.keys).toEqual(Array(11).fill(`agents-approval:user:${u.id}`));
     expect(await w.events("limit.hit")).toMatchObject([{ family: "agents-approval:user" }]);
     expect(w.calls).toEqual([]);
   });
 
-  it("no port: notify null answers false with no limiter call and no storage call", async () => {
+  it("no port: notify null answers refused with no limiter call and no storage call", async () => {
     const w = noticeWorld({ agents: { approval: {} } });
     expect(w.config.agents?.approval).toEqual({ ttlMinutes: 10, notify: null });
     const { r } = await scene(w);
-    expect(await noticeAllowed(w.config, r)).toBe(false);
+    expect(await noticeAllowed(w.config, r)).toBe("refused");
     expect(w.limits.keys).toEqual([]);
     expect(w.calls).toEqual([]);
   });
 
-  it("no port: approval false answers false with no limiter call and no storage call", async () => {
+  it("no port: approval false answers refused with no limiter call and no storage call", async () => {
     const w = noticeWorld({ agents: { approval: false } });
     expect(w.config.agents?.approval).toBeNull();
     const { r } = await scene(w);
-    expect(await noticeAllowed(w.config, r)).toBe(false);
+    expect(await noticeAllowed(w.config, r)).toBe("refused");
     expect(w.limits.keys).toEqual([]);
     expect(w.calls).toEqual([]);
   });
 
-  it("limiter throws: false, and one event with rowId R", async () => {
+  it("limiter throws: fault (ruling A32), and one event with rowId R", async () => {
     const w = noticeWorld();
     const { r } = await scene(w);
     class LimiterDownError extends Error {
       override name = "LimiterDownError";
     }
     w.limits.throws = new LimiterDownError("limiter down");
-    expect(await noticeAllowed(w.config, r)).toBe(false);
+    expect(await noticeAllowed(w.config, r)).toBe("fault");
     const failed = await w.events("agents.approval_notify_failed");
     expect(failed).toHaveLength(1);
     expect(failed[0]).toMatchObject({ rowId: r.id, errorName: "LimiterDownError" });
