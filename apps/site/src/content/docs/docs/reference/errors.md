@@ -858,7 +858,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="approval_presence_failed"><code>approval_presence_failed</code> 403</h3>
 
-- **Meaning:** The passkey proof of an allow did not pass. The assertion was for another approval, another user, or another ceremony. Or its challenge was spent or ended, its signature was bad, or user presence or user verification was clear. Or the IP passed the limit of `passkey-verify:ip`. The approval stays pending. A challenge that core found is spent. Past the limit, no challenge is spent.
+- **Meaning:** The passkey proof of an allow did not pass. The assertion was for another approval, another user, or another ceremony. Or its challenge was spent or ended, its signature was bad, or user presence or user verification was clear. Or the origin of the assertion is not in `passkey.origins`. Or the IP passed the limit of `passkey-verify:ip`. The approval stays pending. A challenge that core found is spent. Past the limit, no challenge is spent.
 - **Do:** Get new options with `client.oauth.approvalPasskey`, and ask the person again. Past the limit, wait for the window to end.
 
 | Routes |

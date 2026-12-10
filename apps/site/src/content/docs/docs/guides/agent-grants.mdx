@@ -291,7 +291,8 @@ A `notify` that is not an object with a function `send` makes `createAuth` throw
 - a `presence` outside the three values;
 - a `presenceMinutes` that is not an integer from 1 to 60;
 - a `presenceMinutes` with a `presence` other than `"fresh"`;
-- `presence: "passkey"` with `passkey` off.
+- `presence: "passkey"` with `passkey` off;
+- `presence: "passkey"` with the origin of a `baseURL` entry missing from `passkey.origins`.
 
 ### The life of an approval
 
@@ -377,12 +378,14 @@ Mode `"passkey"`:
 
 - An allow needs one passkey assertion with user presence and user verification. The assertion is over a challenge that core made for this approval and this user. The challenge has one use and lives 5 minutes.
 - The mode needs the passkey feature of core: with `passkey` off, `createAuth` throws.
+- The approve page runs the passkey prompt on the origin of `baseURL`, and core checks each assertion against `passkey.origins`. So `passkey.origins` must hold the origin of each `baseURL` entry. Else `createAuth` throws: `agents.approval.presence "passkey" needs the origin of baseURL in passkey.origins: <origin>`. Without this check, the page would show Allow, and each allow would fail.
 - The options list the passkeys of the person that `passkey.algorithms` admits. A person with none cannot allow, and can deny. The options route answers 409 `approval_presence_unavailable`, and the page shows no Allow button. The person adds a passkey in your app first.
 - For a person with a passkey, the page has one script, under a nonce, and only in this state. It asks for the options, runs the passkey prompt, and sends the form. With scripts off, no allow leaves the page, and Deny still works.
-- The form sends the assertion in the field `passkey`. An allow with an empty field has no proof. An allow with a field above 16384 bytes, or with text that is not JSON, answers 400 `invalid_request`. A deny ignores the field, so no value of it can stop a deny.
-- An assertion of another approval, of another user, or of another ceremony is refused. So are a spent or ended challenge, a bad signature, and an assertion with user presence or user verification clear. A refused proof spends the challenge when core found it.
-- Core reads the user-present and user-verified flags of the assertion itself, also with a replaced WebAuthn seam (`webauthn` of the config). A replaced seam that does not check the signature breaks each passkey ceremony, not only this one.
-- The app passes `ip`, the IP of the request. With it, a proof counts on `passkey-verify:ip`. Past the limit, 20 in 900 seconds for one IP, an allow answers `approval_presence_failed`, spends no challenge, and stays `pending`. Without `ip`, the limiter of a passkey proof does not count. The approve page gives the client IP of its request. On a host that gives no client IP, the proof of the page does not count either.
+- The form sends the assertion in the field `passkey`. An allow with an empty field has no proof. An allow with a field above 16384 bytes, or with text that is not JSON, answers 400 `invalid_request`.
+- A deny does not read, measure, or parse the field `passkey`, in each mode. The form reader still refuses a bad form for each decision, with 400 `invalid_request`. A bad form has a field two times, or a NUL or a lone surrogate in a field.
+- An assertion of another approval, of another user, or of another ceremony is refused. So are a spent or ended challenge, a bad signature, an origin outside `passkey.origins`, and an assertion with user presence or user verification clear. A refused proof spends the challenge when core found it.
+- Core reads the user-present and user-verified flags of the assertion itself, also with a replaced WebAuthn seam (`webauthn` of the config). A replaced seam that does not check the signature makes each passkey ceremony unsafe, not only this one.
+- The app passes `ip`, the IP of the request as the app sees it. Read it from the same source as `clientIp` of core, behind the rule of your proxy. An IP from a header that the browser sets gives an attacker a new limiter key at each try. With it, a proof counts on `passkey-verify:ip`. Past the limit, 20 in 900 seconds for one IP, an allow answers `approval_presence_failed`, spends no challenge, and stays `pending`. Without `ip`, the limiter of a passkey proof does not count. The approve page gives the client IP of its request. On a host that gives no client IP, the proof of the page does not count either.
 
 The limits of each mode:
 
@@ -453,11 +456,18 @@ Core sends no mail for an approval. It calls `agents.approval.notify.send(notice
 - An unknown id, an approval of another person, and a decided approval answer `not_found`. So do an approval at or past its end, and one of a grant that is not live.
 - A wrong field answers `invalid_body`. The call is present while `agents.approval` is on.
 
-With `agents.approval.presence` on, the call takes `proof` and `ip` too: `decideApproval({ userId, approvalId, decision, proof, ip })`. It enforces the rule of [the proof of presence](#the-proof-of-presence), as the page does. A deny needs no proof.
+With `agents.approval.presence` `"fresh"` or `"passkey"`, the call takes `proof` and `ip` too: `decideApproval({ userId, approvalId, decision, proof, ip })`. It enforces the rule of [the proof of presence](#the-proof-of-presence), as the page does. A deny needs no proof.
 
-- Mode `"fresh"`: pass `proof: { session }`, the session that your session check gave for this request.
-- Mode `"passkey"`: the browser calls `client.oauth.approvalPasskey({ id })`. It works from the origin of your app when that origin is a `trustedOrigins` entry. Send its `passkey` to your server. The server passes `proof: { passkey }` and `ip`, the IP of the request.
-- Without `ip`, the limiter of a passkey proof does not count.
+- Mode `"fresh"`: pass `proof: { session: resolved.session }`, where `resolved` is `await auth.session(request)` for this request. `resolved.session` is the session row with `freshAt`. A `PublicSession` has no `freshAt`, so each allow with it answers `session_not_fresh`.
+- Mode `"passkey"`: the browser calls `client.oauth.approvalPasskey({ id })`, and sends the `passkey` object of its answer to your server. The server passes that object as `proof: { passkey }`, not as JSON text. JSON text is no assertion, so the allow answers `approval_presence_failed`.
+- The call works from the origin of your app only when that origin is in two lists. `trustedOrigins` lets the options route take the request. `passkey.origins` lets core accept the assertion. With the origin only in `trustedOrigins`, the options route answers 200 and the prompt runs, but each allow answers `approval_presence_failed`.
+- Pass `ip`, the IP of the request as your app sees it, from the same source as `clientIp` of core. Without `ip`, the limiter of a passkey proof does not count.
+
+What the screen shows for each answer of `approvalPasskey`:
+
+- `approval_presence_unavailable`: the person has no passkey that `passkey.algorithms` admits. Hide Allow, and keep Deny.
+- `cancelled`: the person closed the prompt. Let the person try again, or deny.
+- `not_found`: the approval is not open, or the mode is not `"passkey"`.
 
 `decideAgentAction` of the sample maps the answer to `approved`, `denied`, `not_open`, or `not_present`. `not_present` is an allow that did not count for want of a proof, and the approval stays open.
 
@@ -929,7 +939,7 @@ The owed signal of a trip:
 - [`session_not_fresh`](/docs/reference/errors/#session_not_fresh): the session of the clear of a taint is not fresh. Ask the person to prove it again, then send the clear again. From `decideApproval` in mode `"fresh"`: the allow has no fresh session of the person. Ask the person to sign in again or to re-authenticate, then pass the new session.
 - [`invalid_body`](/docs/reference/errors/#invalid_body): the body of the clear of a taint is not `{ grantId }` with a string. From `decideApproval`: a field is not a string, `decision` is not `"allow"` or `"deny"`, or `proof` has another form. At the passkey options of an approval: the body is not `{ id }` with an approval id.
 - [`approval_presence_required`](/docs/reference/errors/#approval_presence_required): `decideApproval` in mode `"passkey"` got an allow with no `passkey` proof. Ask the browser for one with `client.oauth.approvalPasskey`, then pass it.
-- [`approval_presence_failed`](/docs/reference/errors/#approval_presence_failed): the passkey proof did not pass, or its IP passed the limit of `passkey-verify:ip`. Get new options, and ask the person again.
+- [`approval_presence_failed`](/docs/reference/errors/#approval_presence_failed): the passkey proof did not pass, or its IP passed the limit of `passkey-verify:ip`. One code covers both causes. Get new options with `client.oauth.approvalPasskey`, and ask the person again. Past the limit, wait for the window to end.
 - [`approval_presence_unavailable`](/docs/reference/errors/#approval_presence_unavailable): the person has no passkey that `passkey.algorithms` admits. The person adds a passkey in your app, or denies.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): the passkey options of an approval passed the limit of `oauth-authorize:ip` or of `passkey-options:ip`. Send the request again later.
 - [`impersonation_session`](/docs/reference/errors/#impersonation_session): an impersonation session opened or posted the approve page, or asked for its passkey options. The person decides in a session of their own.
