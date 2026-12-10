@@ -99,6 +99,7 @@ const depth = agentsKey("maxDepth");
 const ttl = agentsKey("accessTtlMinutes");
 const life = agentsKey("maxLifeHours");
 const presence = boundsOf("schema.ts", "AGENT_APPROVAL_PRESENCE_MINUTES");
+const passkeyAge = boundsOf("schema.ts", "AGENT_APPROVAL_PASSKEY_AGE_MINUTES");
 
 // Each fact: its value in the code, and each sentence of a page that states it.
 const facts: [string, () => number, [string, RegExp][]][] = [
@@ -296,6 +297,30 @@ const facts: [string, () => number, [string, RegExp][]][] = [
     [
       [LIMITS, /\| Seconds that `freshAt` can stand after now at an allow \| (\d+)\./],
       [GUIDE, /A `freshAt` more than (\d+) seconds after now/],
+    ],
+  ],
+  // The extension of plan 14d: the age that a passkey needs before it confirms an allow (rule A).
+  // The low bound is 0, which the positive value check of this table cannot hold. So each
+  // pattern holds "0 to" as text, and a page with another low bound has no match.
+  [
+    "the default age of a passkey at an allow",
+    () => passkeyAge.default,
+    [
+      ["reference/config.md", /\| `agents\.approval\.passkeyAgeMinutes` \| number \| (\d+) \|/],
+      [LIMITS, /`agents\.approval\.passkeyAgeMinutes`, (\d+) minutes by default, 0 to \d+\./],
+      [GUIDE, /`passkeyAgeMinutes` \(0 to \d+, default (\d+)\)/],
+    ],
+  ],
+  [
+    "the top of the age of a passkey at an allow",
+    () => passkeyAge.max,
+    [
+      [
+        "reference/config.md",
+        /\| `agents\.approval\.passkeyAgeMinutes` \| number \| \d+ \| An integer from 0 to (\d+)\./,
+      ],
+      [LIMITS, /`agents\.approval\.passkeyAgeMinutes`, \d+ minutes by default, 0 to (\d+)\./],
+      [GUIDE, /`passkeyAgeMinutes` \(0 to (\d+), default \d+\)/],
     ],
   ],
 ];

@@ -285,12 +285,15 @@ The release adds schema version 22, with the table of approvals. Run the migrati
 | `agents.approval.notify` | none | The port that tells the person of a new approval. With none, the tree view is the one place of a pending approval. |
 | `agents.approval.presence` | `"none"` | The proof of presence that an allow needs: `"none"`, `"fresh"`, or `"passkey"`. [The proof of presence](#the-proof-of-presence) gives each mode. |
 | `agents.approval.presenceMinutes` | 5 | With `"fresh"`, the most minutes from `freshAt` of the session to an allow. |
+| `agents.approval.passkeyAgeMinutes` | 1440 | With `"passkey"`, the minutes that a passkey must exist before it can confirm an allow. 0 turns the rule off. [The two passkey rules](#the-two-passkey-rules) gives the rule. |
 
 A `notify` that is not an object with a function `send` makes `createAuth` throw. So do these values:
 
 - a `presence` outside the three values;
 - a `presenceMinutes` that is not an integer from 1 to 60;
 - a `presenceMinutes` with a `presence` other than `"fresh"`;
+- a `passkeyAgeMinutes` that is not an integer from 0 to 10080;
+- a `passkeyAgeMinutes` with a `presence` other than `"passkey"`;
 - `presence: "passkey"` with `passkey` off;
 - `presence: "passkey"` with the origin of a `baseURL` entry missing from `passkey.origins`.
 
@@ -379,19 +382,75 @@ Mode `"passkey"`:
 - An allow needs one passkey assertion with user presence and user verification. The assertion is over a challenge that core made for this approval and this user. The challenge has one use and lives 5 minutes.
 - The mode needs the passkey feature of core: with `passkey` off, `createAuth` throws.
 - The approve page runs the passkey prompt on the origin of `baseURL`, and core checks each assertion against `passkey.origins`. So `passkey.origins` must hold the origin of each `baseURL` entry. Else `createAuth` throws: `agents.approval.presence "passkey" needs the origin of baseURL in passkey.origins: <origin>`. Without this check, the page would show Allow, and each allow would fail.
-- The options list the passkeys of the person that `passkey.algorithms` admits. A person with none cannot allow, and can deny. The options route answers 409 `approval_presence_unavailable`, and the page shows no Allow button. The person adds a passkey in your app first.
-- For a person with a passkey, the page has one script, under a nonce, and only in this state. It asks for the options, runs the passkey prompt, and sends the form. With scripts off, no allow leaves the page, and Deny still works.
+- The options list the passkeys of the person that `passkey.algorithms` admits and that are old enough by [the age rule](#the-two-passkey-rules). A person with none cannot allow, and can deny. The options route answers 409 `approval_presence_unavailable`, and the page shows no Allow button. The person adds a passkey in your app first, or waits until a new passkey is old enough.
+- For a person with a passkey that can confirm an allow, the page has one script, under a nonce, and only in this state. It asks for the options, runs the passkey prompt, and sends the form. With scripts off, no allow leaves the page, and Deny still works.
 - The form sends the assertion in the field `passkey`. An allow with an empty field has no proof. An allow with a field above 16384 bytes, or with text that is not JSON, answers 400 `invalid_request`.
-- A deny does not read, measure, or parse the field `passkey`, in each mode. The form reader still refuses a bad form for each decision, with 400 `invalid_request`. A bad form has a field two times, or a NUL or a lone surrogate in a field.
+- A deny does not read, measure, or parse the field `passkey`, in each mode. The form reader still refuses a bad form for each decision, with 400 `invalid_request`.
+- A bad form has a content type other than `application/x-www-form-urlencoded`, or more than 256 pairs. It can also have a field two times, or a NUL or a lone surrogate in a key or a value.
+- A body past the body cap of the route answers 413 `body_too_large`, also for a deny. [Limits](/docs/reference/limits/#the-counts-in-rows) gives the cap.
 - An assertion of another approval, of another user, or of another ceremony is refused. So are a spent or ended challenge, a bad signature, an origin outside `passkey.origins`, and an assertion with user presence or user verification clear. A refused proof spends the challenge when core found it.
 - Core reads the user-present and user-verified flags of the assertion itself, also with a replaced WebAuthn seam (`webauthn` of the config). A replaced seam that does not check the signature makes each passkey ceremony unsafe, not only this one.
 - The app passes `ip`, the IP of the request as the app sees it. Read it from the same source as `clientIp` of core, behind the rule of your proxy. An IP from a header that the browser sets gives an attacker a new limiter key at each try. With it, a proof counts on `passkey-verify:ip`. Past the limit, 20 in 900 seconds for one IP, an allow answers `approval_presence_failed`, spends no challenge, and stays `pending`. Without `ip`, the limiter of a passkey proof does not count. The approve page gives the client IP of its request. On a host that gives no client IP, the proof of the page does not count either.
-
-The limits of each mode:
-
-- With `"fresh"`, an agent that drives the browser inside the window after a sign-in or a re-authentication can press Allow.
-- With `"passkey"`, an authenticator in the same browser profile with no user verification gate can allow, such as a software authenticator that the agent controls. The user-verified flag is a claim of the authenticator.
 - No record of the proof stands on the approval row or on a receipt. The event `agents.approval` carries the mode as `presence` on `approved` and `denied`.
+
+Each mode has limits. Read [the limits of the proof of presence](#the-proof-of-presence-and-the-passkeys) before you choose a mode. In short, mode `"fresh"` is for a session that was left open, not for an agent in the browser.
+
+### The two passkey rules
+
+While `presence` is `"passkey"`, two more rules guard the passkeys of an account. Without them, a holder of the session cookie alone could add a passkey of its own. That passkey would then confirm each allow. In the other modes, neither rule applies.
+
+The age rule:
+
+- A passkey confirms an allow only when it is at least `passkeyAgeMinutes` (0 to 10080, default 1440) minutes old. 0 turns the rule off.
+- The age counts from the time that core stored the passkey. An imported passkey counts from the import, because `@authtempo/import` stores it then. So after an import, an imported user cannot confirm an allow for `passkeyAgeMinutes`.
+- Core checks the age at the proof, on the passkey that made the assertion. The options list only passkeys that are old enough, but that list is no control.
+- An assertion of a younger passkey answers `approval_presence_failed`. Core spends the challenge, and no counter moves.
+- With no passkey that is old enough, the options route answers 409 `approval_presence_unavailable`.
+- The page then shows no Allow button and no script. It says that a new passkey cannot confirm an allow yet, and gives the time at which the first passkey can.
+- The page tells the person to load it again after that time. When the approval ends first, it says that the agent must ask again later.
+- The page also tells a person who did not add a passkey to deny the action and to contact your support.
+
+The passkey proof of a passkey change:
+
+- While the account has a passkey that `passkey.algorithms` admits, of any age, two routes need a passkey proof. They are `POST /passkey/register/options` and `POST /passkeys/delete`.
+- The proof is one assertion over the options of `POST /reauth/passkey/options`, by a passkey of the account. It goes in the JSON body field `passkey` of the route.
+- Core reads the user-present and user-verified flags of the proof itself.
+- With no proof, the route answers 403 `passkey_proof_required`. It counts no limit and spends no challenge.
+- A failed proof answers 403 `passkey_proof_failed`. Such a proof is of another ceremony or another user, or has a spent challenge, a bad signature, or a clear flag.
+- The proof counts on `passkey-verify:ip` before the spend. Past the limit, the route answers `passkey_proof_failed` and spends no challenge.
+- The fresh rule of the two routes stays. The checks run in this order: the session (401), the fresh rule (403 `session_not_fresh`), the body (400), the proof (403), and then the change.
+- The proof does not make the session fresh. `POST /reauth` does not change.
+- The passkey of the proof can be the passkey that the delete removes.
+- `POST /passkey/register/verify` answers 403 `passkey_proof_required` when the registration started with no proof and the account has such a passkey now. Start the registration again with a proof.
+- A person with no such passkey adds the first passkey with the fresh rule alone. The age rule then holds that passkey from an allow for `passkeyAgeMinutes`.
+
+The client:
+
+- `client.passkey.register` and `client.passkeys.delete` run the proof by themselves. On `passkey_proof_required`, the call gets the options, shows one passkey prompt, and sends the request again with the proof.
+- The call retries one time only. A second `passkey_proof_required`, or `passkey_proof_failed`, is the answer.
+- A registration with a proof shows two prompts: the proof, then the new passkey. Under `withFresh` with `reauth.passkey`, the person can see three.
+- The client does not retry a `passkey_proof_required` of the verify. Call `passkey.register` again from the start.
+- `passkey.abort()` ends the proof prompt. A PRF output or a large blob of the proof stays in the browser.
+- [The client reference](/docs/reference/client/) gives each call.
+
+The notice of a passkey change:
+
+- Core sends the notices `passkey_added` and `passkey_removed` through the mail port `mail` of the config. It sends them while `account.notices` is not `false` and the user has an address.
+- With `presence: "passkey"`, keep `account.notices` on, and give `mail` a port that sends. Else a person does not learn that a passkey was added.
+- A user with no address, such as a user of a passkey or phone sign-up, gets no notice. So show the passkeys of the account on the account page, with the date that each one was added (`client.passkeys.list()`).
+
+The in-process calls and the support path:
+
+- `auth.api.passkeyRegistrationOptions`, `auth.api.verifyPasskeyRegistration`, and `auth.api.deletePasskey` apply no fresh rule and no passkey proof.
+- `auth.api.deletePasskey({ user, id })` is the support path. Use it for a person who lost each authenticator. Use it also for a person whose account holds a passkey that they did not add.
+- Check the person by your own means first. The delete still keeps the last way in: it answers `last_credential` when the passkey is the last way in.
+- After the delete of each passkey, the person adds a new passkey with the fresh rule alone.
+- No operator tool removes a passkey in this release.
+- In mode `"passkey"`, the verify route refuses a registration that `auth.api.passkeyRegistrationOptions` started, while the account has a passkey. End such a registration with `auth.api.verifyPasskeyRegistration`.
+
+:::caution
+Warning: do not call these three functions for a browser request with only a session check. Such an endpoint goes around the passkey proof. A holder of the cookie can then add a passkey of its own, and after `passkeyAgeMinutes` that passkey confirms allows.
+:::
 
 ### The bounds of the asks
 
@@ -442,7 +501,7 @@ Core sends no mail for an approval. It calls `agents.approval.notify.send(notice
 - After a deny, core does not ask the person again for that call before the end of the approval. A clear of the taint, `approval: "never"`, or a call with no `details` needs no approval, so the deny does not stop such a call.
 - Each id that the person cannot decide gets one page, "This approval is not open", with status 404. That is an unknown id, an approval of another person, a decided one, an ended one, or one of a grant that is not live.
 - An impersonation session cannot open or post the page. An anonymous user cannot post it.
-- The page has no script, except in one state: mode `"passkey"` for a person with a passkey. That script stands under a nonce, and holds no value that a client or an agent chose. No hook of the app replaces the page in this release. For a screen of your own, use `decideApproval`.
+- The page has no script, except in one state: mode `"passkey"` for a person with a passkey that can confirm an allow. That script stands under a nonce, and holds no value that a client or an agent chose. No hook of the app replaces the page in this release. For a screen of your own, use `decideApproval`.
 
 ### A decide screen of your own
 
@@ -465,7 +524,7 @@ With `agents.approval.presence` `"fresh"` or `"passkey"`, the call takes `proof`
 
 What the screen shows for each answer of `approvalPasskey`:
 
-- `approval_presence_unavailable`: the person has no passkey that `passkey.algorithms` admits. Hide Allow, and keep Deny.
+- `approval_presence_unavailable`: the person has no passkey that `passkey.algorithms` admits and that is old enough by the age rule. Hide Allow, and keep Deny.
 - `cancelled`: the person closed the prompt. Let the person try again, or deny.
 - `not_found`: the approval is not open, or the mode is not `"passkey"`.
 
@@ -852,12 +911,7 @@ The page and the summary:
 - The summary function gets the arguments of the agent, so treat its input as untrusted.
 - Core stores the summary in the approval row and in each receipt, so keep other personal data out of it.
 - A summary gives 503 for three causes, and the guard writes no log: log inside your function ([When a call answers 503](/docs/reference/verify-mcp/#when-a-call-answers-503)).
-- With the default `agents.approval.presence: "none"`, the approve step asks for no fresh session and no proof of a person. So an agent that drives the browser of the person can press Allow.
-- With `"fresh"`, an agent that drives the browser inside the window after a sign-in or a re-authentication can press Allow.
-- With `"passkey"`, an authenticator in the same browser profile with no user verification gate can allow: the user-verified flag is a claim of the authenticator.
-- With `"passkey"`, a person with no admitted passkey cannot allow, and the page needs scripts for an allow.
-- No record of the proof stands on the approval row or on a receipt; the event `agents.approval` carries only the mode.
-- An in-process caller of `decideApproval` is trusted for the session object of mode `"fresh"`: core does not read the session row again.
+- The proof of presence has limits of its own: [the proof of presence and the passkeys](#the-proof-of-presence-and-the-passkeys) gives them.
 - Two introspection clients of one resource can each ask and use the approvals of one grant, so give each resource to one client.
 
 The guard:
@@ -901,6 +955,28 @@ The owed signal of a trip:
 - So on Workers Free a hook with `fetch` calls can take a sweep past 50 subrequests. Keep the hook light, or run the sweep with a larger budget.
 - A failed resend waits `AGENT_TRIP_RESEND_SECONDS` only when it took the lease; after a failed lease the next sweep tries the row again.
 
+### The proof of presence and the passkeys
+
+With the default `agents.approval.presence: "none"`, the approve step asks for no fresh session and no proof of a person. So an agent that drives the browser of the person can press Allow.
+
+Mode `"fresh"` proves a recent sign-in or re-authentication, not a person. An agent that drives the browser can finish some sign-ins with no person. Examples are a social or SSO sign-in with a live session and an earlier consent at the provider. Others are a magic link or an email code with the mailbox open in the same browser, and a password that the browser fills. Each such sign-in opens the window of `presenceMinutes`.
+
+The two passkey rules do not apply in mode `"fresh"`. So a holder of the cookie inside `session.freshMinutes` can add a passkey of its own. A re-authentication with that passkey then opens the window at each later time. So mode `"fresh"` is for a session that was left open, not for an agent in the browser. Against such an agent, use `"passkey"`, within the limits that follow.
+
+With `"passkey"`, an account with no passkey stays open to a holder of the cookie. Inside `session.freshMinutes`, it can add the first passkey of the account. After `passkeyAgeMinutes`, that passkey confirms allows. The person learns of it by the notice `passkey_added`, on the account page, or by the text of the approve page. So keep the notices on, show the passkeys of the account, and set a shorter `session.freshMinutes`.
+
+With the passkey proof, a person who lost each authenticator cannot add or delete a passkey alone. A person whose only passkey came from an agent cannot delete it alone either. Both need the support path, `auth.api.deletePasskey`, after your own check of the person ([the two passkey rules](#the-two-passkey-rules)).
+
+The passkey prompt of the browser shows the site and the account, not the approval. An agent that can run script in the page of core, or change it, can show the person the challenge of another approval. The next passkey prompt of the person then allows that other approval. In the same way, a registration that the person starts with a proof gets a challenge that works as a bearer value for 5 minutes. An agent that can read that answer can register its own passkey over it with the cookie. The notice `passkey_added` and the passkeys of the account show such a passkey.
+
+With `"passkey"`, an authenticator in the same browser profile with no user verification gate can allow. The user-verified flag is a claim of the authenticator. A person with no passkey that can confirm an allow cannot allow, and the page needs scripts for an allow.
+
+A burst on the shared IP limiters can make a deny answer 429, as in 0.7.0. The approve post counts on `oauth-authorize:ip`. An agent in the browser can fill that limiter for the IP of the person. So can a web page that sends many requests to the approve page. Then each deny from that IP answers 429 until the window ends, and the approval can end with no deny.
+
+With `passkey.relatedOrigins`, a `baseURL` outside the domain tree of `rpID` passes the start checks. Each ceremony on the page of core then needs the related origins document on the `rpID` host to list the origin of `baseURL`. It also needs a browser with related origins. Else each allow of the page fails, and Deny still works.
+
+No record of the proof stands on the approval row or on a receipt; the event `agents.approval` carries only the mode. An in-process caller of `decideApproval` is trusted for the session object of mode `"fresh"`: core does not read the session row again.
+
 ## The limits
 
 [Limits](/docs/reference/limits/) holds each limit of agent grants with its reason. These are the limits:
@@ -919,6 +995,8 @@ The owed signal of a trip:
 - The notices of the approvals of one person in one window, in the row of `agents-approval:user` (`AGENT_APPROVAL_NOTICES`).
 - The window of a fresh session at an allow, `agents.approval.presenceMinutes` (`AGENT_APPROVAL_PRESENCE_MINUTES`), and the skew of its `freshAt`, `AGENT_APPROVAL_FRESH_SKEW_SECONDS`.
 - The passkey proofs of an allow for one IP, in the row of `passkey-verify:ip`. The options of such a proof count in the row of `passkey-options:ip`.
+- The passkey proofs of a passkey change for one IP, in the same row of `passkey-verify:ip`.
+- The age of a passkey before it confirms an allow, `agents.approval.passkeyAgeMinutes` (`AGENT_APPROVAL_PASSKEY_AGE_MINUTES`).
 - The pending approvals of one tree view, `AGENT_APPROVALS_VIEW_MAX`, and the seconds between two calls of a wait, `AGENT_APPROVAL_INTERVAL_SECONDS`.
 - The wait for the notify port, `AGENT_APPROVAL_NOTIFY_MS`, and the time before a notice goes again, `AGENT_APPROVAL_RENOTIFY_SECONDS`.
 - The receipt tries of a wait, `WAIT_RECEIPT_TRIES`, of a trip, `TRIP_RECEIPT_TRIES`, and of a resend of a trip, `RESEND_RECEIPT_TRIES`.
@@ -939,8 +1017,10 @@ The owed signal of a trip:
 - [`session_not_fresh`](/docs/reference/errors/#session_not_fresh): the session of the clear of a taint is not fresh. Ask the person to prove it again, then send the clear again. From `decideApproval` in mode `"fresh"`: the allow has no fresh session of the person. Ask the person to sign in again or to re-authenticate, then pass the new session.
 - [`invalid_body`](/docs/reference/errors/#invalid_body): the body of the clear of a taint is not `{ grantId }` with a string. From `decideApproval`: a field is not a string, `decision` is not `"allow"` or `"deny"`, or `proof` has another form. At the passkey options of an approval: the body is not `{ id }` with an approval id.
 - [`approval_presence_required`](/docs/reference/errors/#approval_presence_required): `decideApproval` in mode `"passkey"` got an allow with no `passkey` proof. Ask the browser for one with `client.oauth.approvalPasskey`, then pass it.
-- [`approval_presence_failed`](/docs/reference/errors/#approval_presence_failed): the passkey proof did not pass, or its IP passed the limit of `passkey-verify:ip`. One code covers both causes. Get new options with `client.oauth.approvalPasskey`, and ask the person again. Past the limit, wait for the window to end.
-- [`approval_presence_unavailable`](/docs/reference/errors/#approval_presence_unavailable): the person has no passkey that `passkey.algorithms` admits. The person adds a passkey in your app, or denies.
+- [`approval_presence_failed`](/docs/reference/errors/#approval_presence_failed): the passkey proof did not pass, or its IP passed the limit of `passkey-verify:ip`. One code covers both causes. A passkey that is too new by the age rule fails too. Get new options with `client.oauth.approvalPasskey`, and ask the person again. Past the limit, wait for the window to end.
+- [`approval_presence_unavailable`](/docs/reference/errors/#approval_presence_unavailable): the person has no passkey that `passkey.algorithms` admits and that is old enough by the age rule. The person adds a passkey in your app, or waits, or denies.
+- [`passkey_proof_required`](/docs/reference/errors/#passkey_proof_required): in mode `"passkey"`, a registration or a delete of a passkey has no passkey proof. The client runs the proof by itself. At the verify of a registration, start the registration again.
+- [`passkey_proof_failed`](/docs/reference/errors/#passkey_proof_failed): the passkey proof of a passkey change did not pass, or its IP passed the limit of `passkey-verify:ip`. Ask the person again, or wait for the window to end.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): the passkey options of an approval passed the limit of `oauth-authorize:ip` or of `passkey-options:ip`. Send the request again later.
 - [`impersonation_session`](/docs/reference/errors/#impersonation_session): an impersonation session opened or posted the approve page, or asked for its passkey options. The person decides in a session of their own.
 - [`anonymous_refused`](/docs/reference/errors/#anonymous_refused): an anonymous user posted the approve page, or asked for its passkey options. An anonymous user cannot decide an approval.

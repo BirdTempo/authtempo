@@ -858,8 +858,8 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="approval_presence_failed"><code>approval_presence_failed</code> 403</h3>
 
-- **Meaning:** The passkey proof of an allow did not pass. The assertion was for another approval, another user, or another ceremony. Or its challenge was spent or ended, its signature was bad, or user presence or user verification was clear. Or the origin of the assertion is not in `passkey.origins`. Or the IP passed the limit of `passkey-verify:ip`. The approval stays pending. A challenge that core found is spent. Past the limit, no challenge is spent.
-- **Do:** Get new options with `client.oauth.approvalPasskey`, and ask the person again. Past the limit, wait for the window to end.
+- **Meaning:** The passkey proof of an allow did not pass. The assertion was for another approval, another user, or another ceremony. Or its challenge was spent or ended, its signature was bad, or user presence or user verification was clear. Or the origin of the assertion is not in `passkey.origins`. Or the passkey is younger than `agents.approval.passkeyAgeMinutes`. Or the IP passed the limit of `passkey-verify:ip`. The approval stays pending. A challenge that core found is spent. Past the limit, no challenge is spent.
+- **Do:** Get new options with `client.oauth.approvalPasskey`, and ask the person again. Past the limit, wait for the window to end. A passkey that is too new can confirm an allow after `passkeyAgeMinutes`.
 
 | Routes |
 | --- |
@@ -867,12 +867,30 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 
 <h3 id="approval_presence_unavailable"><code>approval_presence_unavailable</code> 409</h3>
 
-- **Meaning:** `agents.approval.presence` is `"passkey"`, and the person has no passkey that `passkey.algorithms` admits. So no passkey can prove an allow. Core wrote no challenge.
-- **Do:** Ask the person to add a passkey in your app, then to try again. The person can deny with no passkey.
+- **Meaning:** `agents.approval.presence` is `"passkey"`, and the person has no passkey that `passkey.algorithms` admits and that is at least `agents.approval.passkeyAgeMinutes` old. So no passkey can prove an allow. Core wrote no challenge.
+- **Do:** With no passkey, ask the person to add a passkey in your app, then to try again. With a passkey that is too new, the person tries again after `passkeyAgeMinutes`. The person can deny with no passkey.
 
 | Routes |
 | --- |
 | [`POST /oauth/approve/passkey/options`](/docs/reference/routes/#post-oauth-approve-passkey-options). |
+
+<h3 id="passkey_proof_required"><code>passkey_proof_required</code> 403</h3>
+
+- **Meaning:** `agents.approval.presence` is `"passkey"`, and the account has a passkey that `passkey.algorithms` admits. So the registration or the delete of a passkey needs a passkey proof, and the request gave none. Nothing changed, no limit counted, and no challenge was spent. At the verify of a registration, the code means this: the registration started with no proof, and the account has such a passkey now. The verify spends its challenge and stores no passkey.
+- **Do:** In the browser, `passkey.register` and `passkeys.delete` of the client run the proof by themselves, one time. Else get the options of `POST /reauth/passkey/options`, and run one assertion with a passkey of the account. Send the request again with the assertion in the field `passkey`. At the verify, start the registration again from the options.
+
+| Routes |
+| --- |
+| [`POST /passkey/register/options`](/docs/reference/routes/#post-passkey-register-options), [`POST /passkey/register/verify`](/docs/reference/routes/#post-passkey-register-verify), [`POST /passkeys/delete`](/docs/reference/routes/#post-passkeys-delete). |
+
+<h3 id="passkey_proof_failed"><code>passkey_proof_failed</code> 403</h3>
+
+- **Meaning:** The passkey proof of a registration or a delete of a passkey did not pass. The assertion was of another ceremony or another user. Or its challenge was spent or ended, its signature was bad, or user presence or user verification was clear. Or the IP passed the limit of `passkey-verify:ip`. Nothing changed. A challenge that core found is spent. Past the limit, no challenge is spent.
+- **Do:** Get new options of `POST /reauth/passkey/options`, and ask the person again. Past the limit, wait for the window to end. The client does not retry this code.
+
+| Routes |
+| --- |
+| [`POST /passkey/register/options`](/docs/reference/routes/#post-passkey-register-options), [`POST /passkeys/delete`](/docs/reference/routes/#post-passkeys-delete). |
 
 ## OAuth codes
 

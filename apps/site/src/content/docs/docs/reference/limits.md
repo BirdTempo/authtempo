@@ -31,8 +31,8 @@ The first two parts of a key are its family, such as `magic-link:email`. A refus
 | `social-start:ip:<ip>` | 15 minutes | 30 | Social start and link start, for every provider |
 | `social-link:user:<userId>` | 15 minutes | 10 | Link start of a provider, after the start key |
 | `social-callback:ip:<ip>` | 15 minutes | 30 | Callback form post of a provider, such as Apple's, before the read of its form. A post past it reads no byte. `CALLBACK_POST_LIMIT` |
-| `passkey-options:ip:<ip>` | 15 minutes | 30 | Passkey sign-in options, re-authentication options, and the options of the passkey proof of an approval (`POST /oauth/approve/passkey/options`) |
-| `passkey-verify:ip:<ip>` | 15 minutes | 20 | Passkey sign-in verify, passkey sign-up verify, and the passkey proof of an allow of an approval. The proof counts only when the caller gives an `ip`. The approve page gives the client IP of its request, when the host gives one, and `api.oauth.decideApproval` takes it. Past the limit the allow answers `approval_presence_failed`, spends no challenge, and the approval stays pending |
+| `passkey-options:ip:<ip>` | 15 minutes | 30 | Passkey sign-in options, re-authentication options, and the options of the passkey proof of an approval (`POST /oauth/approve/passkey/options`). The passkey proof of a passkey change uses the re-authentication options |
+| `passkey-verify:ip:<ip>` | 15 minutes | 20 | Passkey sign-in verify, passkey sign-up verify, and the passkey proof of an allow of an approval. The proof counts only when the caller gives an `ip`. The approve page gives the client IP of its request, when the host gives one, and `api.oauth.decideApproval` takes it. Past the limit the allow answers `approval_presence_failed`, spends no challenge, and the approval stays pending. The passkey proof of a passkey change counts here too, at `POST /passkey/register/options` and `POST /passkeys/delete` in mode `"passkey"`. Past the limit the change answers `passkey_proof_failed` and spends no challenge |
 | `passkey-sign-up:ip:<ip>` | 1 hour | 10 | Passkey sign-up options, after the name rule and the sign-up rule, before the captcha |
 | `passkey-sign-up:all-day:deployment` | 24 hours | `passkey.signUp.dailyCap`, default 1000 | Passkey sign-up options, after the per-IP limit and the captcha. It needs a shared limiter |
 | `handoff-start:ip:<ip>` | 15 minutes | 30 | Handoff start |
@@ -334,6 +334,7 @@ Off Workers, pass `clientIp`, as [Deploy](/docs/operations/deploy/) says. Withou
 | OAuth device code and user code | `oauth.device.codeTtlMinutes`, 10 minutes by default |
 | Approval of one agent action | `agents.approval.ttlMinutes`, 10 minutes by default, 1 to 60. `AGENT_APPROVAL_TTL_MINUTES` |
 | Fresh session for an allow of an approval | `agents.approval.presenceMinutes`, 5 minutes by default, 1 to 60. It counts from `freshAt` of the session, only with `agents.approval.presence` `"fresh"`. `AGENT_APPROVAL_PRESENCE_MINUTES` |
+| Age of a passkey before it can confirm an allow of an approval | `agents.approval.passkeyAgeMinutes`, 1440 minutes by default, 0 to 10080. 0 turns the rule off. Only with `agents.approval.presence` `"passkey"`. It counts from the time that core stored the passkey, also for an imported passkey. `AGENT_APPROVAL_PASSKEY_AGE_MINUTES` |
 | Passkey challenge of an approval | 5 minutes, one use, for one approval and one user |
 | Pending SSO domain | 7 days |
 | Recheck of a verified SSO domain | 30 days after its last check. Three failures that span 72 hours lose the domain |

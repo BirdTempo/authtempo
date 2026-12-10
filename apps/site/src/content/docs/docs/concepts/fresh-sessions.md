@@ -40,7 +40,7 @@ A stale session gets 403 `session_not_fresh`, and nothing changes. The rule answ
 
 ## The server calls
 
-Some in-process calls apply no fresh rule. `api.tokens.create` and `api.passkeyRegistrationOptions` take a session. `api.deletePasskey`, `api.totp.disableWithCode`, and `api.totp.regenerateBackupCodesWithCode` take a user. The app's server code calls `api.session.requireFresh(resolved)` first. `api.totp.enable` and `api.password.change` take a session, and they apply the rule themselves.
+Some in-process calls apply no fresh rule. `api.tokens.create` and `api.passkeyRegistrationOptions` take a session. `api.deletePasskey`, `api.totp.disableWithCode`, and `api.totp.regenerateBackupCodesWithCode` take a user. The app's server code calls `api.session.requireFresh(resolved)` first. `api.totp.enable` and `api.password.change` take a session, and they apply the rule themselves. With `agents.approval.presence: "passkey"`, the passkey routes also need a passkey proof, and the in-process passkey calls apply none ([the two passkey rules](/docs/guides/agent-grants/#the-two-passkey-rules)).
 
 ## Next
 
