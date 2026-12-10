@@ -1,4 +1,5 @@
 import { env } from "cloudflare:test";
+import { createPbkdf2PasswordHash } from "@authtempo/core";
 import { TABLES } from "@authtempo/core/sql";
 import { SoftAuthenticator } from "@authtempo/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
@@ -16,10 +17,12 @@ import {
   formPost,
   gidOf,
   grantOf,
+  type Hooks,
   IP,
   ISSUER,
   invocation,
   listOf,
+  mail,
   type Options,
   REDIRECT,
   RESOURCE,
@@ -93,7 +96,10 @@ async function chain(
  * 14b): I is a `private_key_jwt` resource server by `jwks_uri` (1 fetch on a cold isolate), last
  * seen a day ago; C is a pairwise client; the grant is at depth 5 with units and perMinute.
  */
-async function worstWorld(opts: Options) {
+async function worstWorld(
+  opts: Options,
+  afterSignIn?: (setup: Engine, cookie: string) => Promise<void>,
+) {
   const all: Options = { maxDepth: 5, ...opts };
   const setup = engineOn(env.DB, all);
   const rs = await clientOf(
@@ -115,6 +121,7 @@ async function worstWorld(opts: Options) {
     subjectType: "pairwise",
   });
   const cookie = await signIn(setup);
+  await afterSignIn?.(setup, cookie);
   const u = await userToken(setup, c, cookie);
   const tree = await chain({ setup, c, u }, 5, (d) => ({
     budget: JSON.stringify({ units: 10_000 - d, per_minute: 1000 }),
@@ -652,21 +659,28 @@ function lastByteFlipped(text: string): string {
  * Mode `"passkey"` sets `passkeyAgeMinutes: 0`, because the world uses the passkey at once. The
  * age rule reads no row (it tests the passkey row that the proof reads), so the counts are the
  * counts of an old passkey under the default age.
+ *
+ * With `aged` (extension of plan 14d, Task 13), mode `"passkey"` keeps the default age (1440):
+ * the sign-in and the registration run 1441 minutes before START, and the rest of the world at
+ * START. So the passkey is old enough by the clock, not by a config of 0.
  */
-async function presenceWorld(presence: "none" | "fresh" | "passkey") {
-  const w = await worstWorld({
+async function presenceWorld(presence: "none" | "fresh" | "passkey", aged = false) {
+  const opts: Options = {
     passkey: RP,
     agents: {
-      approval: { presence, ...(presence === "passkey" ? { passkeyAgeMinutes: 0 } : {}) },
+      approval: {
+        presence,
+        ...(presence === "passkey" && !aged ? { passkeyAgeMinutes: 0 } : {}),
+      },
     },
-  });
+  };
   const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE });
-  if (presence === "passkey") {
-    const session = await w.setup.api.getSession(w.cookie.split("=")[1] ?? "");
+  const register = async (setup: Engine, cookie: string) => {
+    const session = await setup.api.getSession(cookie.split("=")[1] ?? "");
     if (!session) throw new Error("no session");
-    const options = await w.setup.api.passkeyRegistrationOptions({ session });
+    const options = await setup.api.passkeyRegistrationOptions({ session });
     if (!options.ok) throw new Error(options.code);
-    const stored = await w.setup.api.verifyPasskeyRegistration({
+    const stored = await setup.api.verifyPasskeyRegistration({
       session,
       response: await soft.register(
         options.value.challenge,
@@ -674,7 +688,17 @@ async function presenceWorld(presence: "none" | "fresh" | "passkey") {
       ),
     });
     if (!stored.ok) throw new Error(stored.code);
+  };
+  if (presence === "passkey" && aged) {
+    clock.set(new Date(START.getTime() - 1441 * MINUTE_MS));
+    const w = await worstWorld(opts, async (setup, cookie) => {
+      await register(setup, cookie);
+      clock.set(START);
+    });
+    return { ...w, soft };
   }
+  const w = await worstWorld(opts);
+  if (presence === "passkey") await register(w.setup, w.cookie);
   return { ...w, soft };
 }
 type PresenceWorld = Awaited<ReturnType<typeof presenceWorld>>;
@@ -868,5 +892,343 @@ describe("the decide path of an approval with a proof of presence on D1 (plan 14
         Object.entries(out).map(([k, v]) => [k, { subrequests: v.subrequests, list: v.list }]),
       ),
     ).toEqual(MEASURED_DECIDE);
+  });
+});
+
+/** The options of the passkey change rows: mode passkey at the default age; each mail is one fetch. */
+const CHANGE: Options = {
+  passkey: RP,
+  agents: { approval: { presence: "passkey" } },
+  mailFetch: true,
+};
+/** The same with the password and the second factor, so the passkey method can be on. */
+const FACTOR: Options = {
+  ...CHANGE,
+  config: {
+    password: {
+      hash: createPbkdf2PasswordHash({ iterations: 1000 }),
+      uniformSignUp: false,
+      requireVerified: false,
+    },
+    totp: {},
+  },
+};
+const PASSWORD = "correct horse battery";
+const DAY_MS = 1440 * MINUTE_MS;
+const REQUIRED = { status: 403, body: { error: "passkey_proof_required" } };
+const DELETED = { status: 200, body: { ok: true } };
+
+/** A JSON POST of `path` with `cookie` (none for null), Origin `baseURL`, and the IP. */
+const jsonPost = (cookie: string | null, path: string, body: unknown) =>
+  new Request(`${ISSUER}${path}`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: BASE,
+      "cf-connecting-ip": IP,
+      ...(cookie === null ? {} : { cookie }),
+    },
+    body: JSON.stringify(body),
+  });
+
+/** The `name=value` part of the set-cookie line of `name`. */
+const cookieOf = (res: Response, name: string) =>
+  res.headers
+    .getSetCookie()
+    .find((line) => line.startsWith(`${name}=`))
+    ?.split(";")[0] ?? "";
+
+let passwordUsers = 0;
+
+/** A user with a password and a verified address: a sign-up, its verify link, and a sign-in. */
+async function passwordUser(setup: Engine): Promise<string> {
+  const email = `p${++passwordUsers}@example.com`;
+  const up = await setup.handle(jsonPost(null, "/password/sign-up", { email, password: PASSWORD }));
+  expect(up.status).toBe(200);
+  // The browser of the sign-up holds the sign-up proof, so the verify keeps the password.
+  const token = decodeURIComponent(/token=([A-Za-z0-9_%-]+)/.exec(mail.at(-1) ?? "")?.[1] ?? "");
+  const verified = await setup.handle(
+    jsonPost(cookieOf(up, "__Host-tempo_signup"), "/password/verify", { token }),
+  );
+  expect(verified.status).toBe(200);
+  const res = await setup.handle(
+    jsonPost(null, "/password/sign-in", { email, password: PASSWORD }),
+  );
+  expect(res.status).toBe(200);
+  return cookieOf(res, "__Host-tempo_session");
+}
+
+/**
+ * One user with the session `cookie`. `register` adds a passkey through the in-process api, the
+ * support path that applies no rule B (ruling P33). `proof` is the field of rule B: an assertion
+ * over `POST /reauth/passkey/options`, sent by the setup engine (not counted).
+ */
+async function changeWorld(opts: Options, user: (setup: Engine) => Promise<string> = signIn) {
+  const setup = engineOn(env.DB, opts);
+  const cookie = await user(setup);
+  const token = cookie.split("=")[1] ?? "";
+  const sessionNow = async () => {
+    const session = await setup.api.getSession(token);
+    if (!session) throw new Error("no session");
+    return session;
+  };
+  const userId = (await sessionNow()).user.id;
+  const register = async () => {
+    const session = await sessionNow();
+    const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE });
+    const options = await setup.api.passkeyRegistrationOptions({ session });
+    if (!options.ok) throw new Error(options.code);
+    const stored = await setup.api.verifyPasskeyRegistration({
+      session,
+      response: await soft.register(options.value.challenge, new TextEncoder().encode(userId)),
+    });
+    if (!stored.ok) throw new Error(stored.code);
+    return { soft, id: stored.value.id };
+  };
+  const proof = async (soft: SoftAuthenticator) => {
+    const res = await setup.handle(jsonPost(cookie, "/reauth/passkey/options", {}));
+    expect(res.status).toBe(200);
+    return soft.authenticate(((await res.json()) as { challenge: string }).challenge);
+  };
+  return { setup, cookie, userId, register, proof, opts };
+}
+type ChangeWorld = Awaited<ReturnType<typeof changeWorld>>;
+
+/**
+ * The pins of the two passkey changes of rule B (extension of plan 14d, contract a3d 11.4 item
+ * 6: each at or under 49), in the count rule of MEASURED_DECIDE: one invocation each, a new
+ * engine and a cold adapter, the D1 limiter on the same binding, each statement of a batch
+ * counted, and each `fetch` (the mail port sends each mail by one `fetch`). The first run had
+ * each pin at 0 and failed; the counts below are that run's: 2026-12-11 00:32 (UTC+8) on
+ * Miniflare, base 962da19f8 with the change of this commit (tests only), a core build newer than
+ * each file of `packages/core/src`, Apple M5 Max, 18 cores, one-minute load 4.53 at the start of
+ * the run (a count of statements does not depend on the load).
+ *
+ * The session read is SESSION_HEAD. Rule B: one read of the passkeys of U; with a field, the
+ * limiter `passkey-verify:ip`, the spend of the `reauth` challenge, the passkey read, and the
+ * counter update (outside a transaction, one statement each).
+ */
+const RULE_B = ["SELECT ta_passkey"];
+const PROVED = [
+  ...RULE_B,
+  "INSERT ta_limit",
+  "SELECT ta_verification",
+  "UPDATE ta_verification",
+  "SELECT ta_passkey",
+  "UPDATE ta_passkey",
+];
+/** One compare-and-set of the guard inside the transaction: the undo read and the update, one batch. */
+const HOLD = ["? (batch)", "? (batch)"];
+const MEASURED_PASSKEY_CHANGE = {
+  // No field: rule B reads the passkeys, finds one, and answers 403. No limiter count.
+  registerNoField: { subrequests: 5, list: [...SESSION_HEAD, ...RULE_B] },
+  // The proof, then the options of 0.7.0: the passkeys (`excludeCredentials`) and the challenge.
+  registerProof: {
+    subrequests: 12,
+    list: [...SESSION_HEAD, ...PROVED, "SELECT ta_passkey", "INSERT ta_verification"],
+  },
+  deleteNoField: { subrequests: 5, list: [...SESSION_HEAD, ...RULE_B] },
+  // The proof, then `deletePasskey` with no factor row: the guard (`guardedRemove`), the factor
+  // read, the delete, the factor read again, `waysIn` (the passkeys and the identities; the
+  // password feature is off), and the notice by one `fetch`.
+  deleteProof: {
+    subrequests: 19,
+    list: [
+      ...SESSION_HEAD,
+      ...PROVED,
+      "SELECT ta_user",
+      ...HOLD,
+      "SELECT ta_second_factor",
+      "DELETE ta_passkey",
+      "SELECT ta_second_factor",
+      "SELECT ta_passkey",
+      "SELECT ta_identity",
+    ],
+  },
+  // Ruling P34: the options had no proof, so after the spend the verify reads the passkeys of U
+  // (none then), writes the row, and sends the notice `passkey_added` by one `fetch`.
+  verifyRead: {
+    subrequests: 9,
+    list: [
+      ...SESSION_HEAD,
+      "SELECT ta_verification",
+      "UPDATE ta_verification",
+      "SELECT ta_passkey",
+      "INSERT ta_passkey",
+    ],
+  },
+  // The worst delete with a proof: the slide of the session (`UPDATE ta_session`); 4 lost rounds
+  // of the guard, each a hold that matches no row and a read of the user again; the 5th hold;
+  // the factor hold of the passkey method; the read of the passkeys left; `waysIn` with the
+  // password; the notice by one `fetch`. With `sso.saml` on, the slide reads one cap row more
+  // (sessions.ts), by reading; not measured here.
+  deleteProofWorst: {
+    subrequests: 36,
+    list: [
+      ...SESSION_HEAD,
+      "UPDATE ta_session",
+      ...PROVED,
+      "SELECT ta_user",
+      ...[1, 2, 3, 4].flatMap(() => [...HOLD, "SELECT ta_user"]),
+      ...HOLD,
+      "SELECT ta_second_factor",
+      ...HOLD,
+      "DELETE ta_passkey",
+      "SELECT ta_second_factor",
+      "SELECT ta_passkey",
+      "SELECT ta_password",
+      "SELECT ta_passkey",
+      "SELECT ta_identity",
+    ],
+  },
+};
+
+describe("the two passkey changes of rule B on D1 (extension of plan 14d, Task 13)", () => {
+  it("register options and delete, each with no field and with a good proof; the verify with the read of ruling P34; the worst delete; and the GET and the allow of mode passkey at the default age: the subrequests of one invocation, each at or under 49", async () => {
+    const out: Record<
+      string,
+      { queries: number; fetches: number; subrequests: number; list: string[] }
+    > = {};
+    /** One counted request on a cold engine of the options of `w`: its answer. */
+    const counted = async (w: { opts: Options }, name: string, req: Request, hooks: Hooks = {}) => {
+      const r = await invocation((auth) => auth.handle(req), w.opts, hooks);
+      out[name] = {
+        queries: r.count.queries,
+        fetches: r.count.fetches.length,
+        subrequests: subrequests(r.count),
+        list: listOf(r.count),
+      };
+      const text = await r.value.text();
+      return { status: r.value.status, text };
+    };
+    const answerOf = (a: { status: number; text: string }) => ({
+      status: a.status,
+      body: JSON.parse(a.text) as unknown,
+    });
+
+    // Rule A at the default age: the GET and the allow of mode passkey with a passkey 1441
+    // minutes old. They send the statements of MEASURED_DECIDE, which runs at age 0.
+    {
+      const w = await presenceWorld("passkey", true);
+      const created = await raw().findMany("passkey", [
+        { field: "userId", op: "eq", value: w.userId },
+      ]);
+      expect(created.map((p) => p.createdAt)).toEqual([
+        new Date(START.getTime() - 1441 * MINUTE_MS),
+      ]);
+      const id = await w.ask(0);
+      const page = await counted(w, "getPasskeyAged", pageGet(w, id));
+      expect(page.status).toBe(200);
+      expect(page.text).toContain("<script nonce=");
+      const passkey = await assertionFor(w, id);
+      const allow = { id, passkey: JSON.stringify(passkey), decision: "allow" };
+      expect((await counted(w, "allowPasskeyAged", pagePost(w, allow))).status).toBe(200);
+    }
+
+    // Register options and delete: U with P1 and P2.
+    {
+      const w = await changeWorld(CHANGE);
+      const p1 = await w.register();
+      const p2 = await w.register();
+      const options = (body: unknown) => jsonPost(w.cookie, "/passkey/register/options", body);
+      const del = (body: unknown) => jsonPost(w.cookie, "/passkeys/delete", body);
+      expect(answerOf(await counted(w, "registerNoField", options({})))).toEqual(REQUIRED);
+      const proved = await counted(
+        w,
+        "registerProof",
+        options({ passkey: await w.proof(p1.soft) }),
+      );
+      expect(proved.status).toBe(200);
+      expect(answerOf(await counted(w, "deleteNoField", del({ id: p2.id })))).toEqual(REQUIRED);
+      expect(
+        answerOf(
+          await counted(w, "deleteProof", del({ id: p2.id, passkey: await w.proof(p1.soft) })),
+        ),
+      ).toEqual(DELETED);
+    }
+
+    // The verify of ruling P34: U had no passkey at the options, so the verify reads the
+    // passkeys of U once more, then writes the row and sends the notice.
+    {
+      const w = await changeWorld(CHANGE);
+      const res = await w.setup.handle(jsonPost(w.cookie, "/passkey/register/options", {}));
+      expect(res.status).toBe(200);
+      const { challenge } = (await res.json()) as { challenge: string };
+      const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE });
+      const response = await soft.register(challenge, new TextEncoder().encode(w.userId));
+      const verified = await counted(
+        w,
+        "verifyRead",
+        jsonPost(w.cookie, "/passkey/register/verify", { response }),
+      );
+      expect(verified.status).toBe(200);
+    }
+
+    // The worst delete with a good proof: the session slides at this request (7 days after
+    // the sign-in, fresh by a passkey re-authentication 3 minutes before); the passkey method
+    // of the second factor is on, so the delete holds the factor row and reads the passkeys
+    // left; a rival write of the user row before each of the first 4 compare-and-sets of the
+    // guard (ROUNDS is 5, so a 5th lost round answers `conflict`); the notice `passkey_removed`
+    // by one `fetch`.
+    {
+      const w: ChangeWorld = await changeWorld(FACTOR, passwordUser);
+      const p1 = await w.register();
+      const signInOptions = await w.setup.handle(
+        jsonPost(null, "/passkey/authenticate/options", {}),
+      );
+      const { challenge } = (await signInOptions.json()) as { challenge: string };
+      const enabled = await w.setup.handle(
+        jsonPost(w.cookie, "/second-factor/passkey/enable", {
+          password: PASSWORD,
+          response: await p1.soft.authenticate(challenge),
+        }),
+      );
+      expect(enabled.status).toBe(200);
+      const p2 = await w.register();
+      clock.set(new Date(START.getTime() + 7 * DAY_MS - 3 * MINUTE_MS));
+      const reauth = await w.setup.handle(
+        jsonPost(w.cookie, "/reauth", { passkey: await w.proof(p1.soft) }),
+      );
+      expect(reauth.status).toBe(200);
+      clock.set(new Date(START.getTime() + 7 * DAY_MS - 2 * MINUTE_MS));
+      const passkey = await w.proof(p1.soft);
+      clock.set(new Date(START.getTime() + 7 * DAY_MS));
+      let lost = 0;
+      const rival: Hooks = {
+        beforeUpdate: async (model) => {
+          if (model !== "user" || lost >= 4) return;
+          lost += 1;
+          const where = [{ field: "id" as const, op: "eq" as const, value: w.userId }];
+          const row = await raw().findOne("user", where);
+          if (!row) throw new Error("no user");
+          await raw().update("user", where, { updatedAt: new Date(row.updatedAt.getTime() + 1) });
+        },
+      };
+      expect(
+        answerOf(
+          await counted(
+            w,
+            "deleteProofWorst",
+            jsonPost(w.cookie, "/passkeys/delete", { id: p2.id, passkey }),
+            rival,
+          ),
+        ),
+      ).toEqual(DELETED);
+      expect(lost).toBe(4);
+    }
+
+    for (const [name, v] of Object.entries(out))
+      console.log(`MEASURED passkeyChange ${name} ${JSON.stringify(v)}`);
+    for (const [name, v] of Object.entries(out))
+      expect(v.subrequests, name).toBeLessThanOrEqual(49);
+    const pinned = (names: string[]) =>
+      Object.fromEntries(
+        names.map((k) => [k, { subrequests: out[k]?.subrequests, list: out[k]?.list }]),
+      );
+    expect(pinned(["getPasskeyAged", "allowPasskeyAged"])).toEqual({
+      getPasskeyAged: MEASURED_DECIDE.getPasskey,
+      allowPasskeyAged: MEASURED_DECIDE.allowPasskey,
+    });
+    expect(pinned(Object.keys(MEASURED_PASSKEY_CHANGE))).toEqual(MEASURED_PASSKEY_CHANGE);
   });
 });

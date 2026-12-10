@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ApprovalPresence } from "../src/config.js";
+import type { ApprovalPresence, MailMessage } from "../src/config.js";
 import { approvePagePath } from "../src/engine/oauth-authorize.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import { passkeyRegistrationOptions, verifyPasskeyRegistration } from "../src/engine/passkeys.js";
@@ -59,21 +59,34 @@ type Answer = { status: number; body: Record<string, unknown> };
 
 /**
  * The world of a row: C delegates with the client name `clientName`, I is the resource server,
- * U holds the root grant G with the agent name `agentName`, and `presence` is the mode.
+ * U holds the root grant G with the agent name `agentName`, and `presence` is the mode. `age` is
+ * `passkeyAgeMinutes` of mode "passkey": 0 when absent, the default (1440) when null. `mails`
+ * holds each mail of the world, so a row reads the notices `passkey_added` and `passkey_removed`.
  */
 async function dWorld(
   presence: ApprovalPresence,
   names: { clientName?: string; agentName?: string } = {},
+  opts: { age?: number | null } = {},
 ) {
   // The agent token lives 15 minutes, so a use after a stale window of 6 minutes still resolves.
-  // Mode "passkey" sets `passkeyAgeMinutes: 0`: the rows of plan 14d Task 5 register a passkey
-  // and use it at once, and they test the proof of the branch before rule A. Rule A has its own
-  // rows in `passkey-age.test.ts`.
+  // Mode "passkey" sets `passkeyAgeMinutes: 0` by default: the rows of plan 14d Task 5 register
+  // a passkey and use it at once, and they test the proof of the branch before rule A. Rule A
+  // has its own rows in `passkey-age.test.ts`, and the rows of the extension below give `age`.
+  const age = opts.age === undefined ? 0 : opts.age;
+  const mails: MailMessage[] = [];
   const h = world({
     passkey: RP,
+    mail: {
+      send: async (m) => {
+        mails.push(m);
+      },
+    },
     agents: {
       accessTtlMinutes: 15,
-      approval: { presence, ...(presence === "passkey" ? { passkeyAgeMinutes: 0 } : {}) },
+      approval: {
+        presence,
+        ...(presence === "passkey" && age !== null ? { passkeyAgeMinutes: age } : {}),
+      },
     },
   });
   const c = await made(h, {
@@ -91,7 +104,7 @@ async function dWorld(
   if (delegated.status !== 200) throw new Error(`the delegation answered ${delegated.status}`);
   const t = (await delegated.json()) as { access_token: string };
   recordCredential(t.access_token);
-  return { h, c, rs, s, t, gid: gidOf(t.access_token) };
+  return { h, c, rs, s, t, gid: gidOf(t.access_token), mails };
 }
 type W = Awaited<ReturnType<typeof dWorld>>;
 
@@ -668,5 +681,335 @@ describe("an agent in the browser of the person (plan 14d Task 5, the controller
     expect(hostile.page.text).toContain(framed("The agent calls itself:", HOSTILE));
     expect(hostile.page.text).toContain(framed("The client gives its own name:", `${HOSTILE}ppa`));
     expect(hostile.page.text.split(ESCAPED)).toHaveLength(3);
+  });
+});
+
+/** The default of `passkeyAgeMinutes` (1440), in milliseconds. */
+const DAY_MS = 1440 * MINUTE_MS;
+const REQUIRED: Answer = { status: 403, body: { error: "passkey_proof_required" } };
+const PROOF_FAILED: Answer = { status: 403, body: { error: "passkey_proof_failed" } };
+const ADDED_TEXT = "A passkey was added to your account.";
+const REMOVED_TEXT = "A passkey was removed from your account.";
+
+/** One JSON POST of the auth route `path` with `cookie`, the IP, and the Origin `baseURL`. */
+async function jsonCall(h: World, path: string, cookie: string, body: unknown): Promise<Answer> {
+  const res = await h.auth.handle(
+    new Request(`${BASE_URL}/auth${path}`, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        origin: BASE_URL,
+        "cf-connecting-ip": IP,
+        cookie,
+      },
+      body: JSON.stringify(body),
+    }),
+  );
+  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+}
+
+/** The cookie of a new session of `user` that opens now: a new sign-in of the person. */
+async function signInNow(h: World, user: UserRow): Promise<string> {
+  const s = await sessionFor(h.config, user);
+  return `${h.config.cookieName}=${s.token}`;
+}
+
+/**
+ * A new agent token of the client C of `w`, from the session of `cookie`. A grant lives only as
+ * long as its access token (15 minutes here), so a row that moves the clock asks with a new one.
+ */
+async function agentNow(w: W, cookie: string): Promise<W> {
+  const u = await userToken(w.h, w.c, cookie);
+  const res = await w.h.auth.handle(delegation(w.c.auth, u.access_token, "sorter"));
+  if (res.status !== 200) throw new Error(`the delegation answered ${res.status}`);
+  const t = (await res.json()) as { access_token: string };
+  recordCredential(t.access_token);
+  return { ...w, t, gid: gidOf(t.access_token) };
+}
+
+/** A new authenticator at the origin `baseURL`. */
+const newKey = () => SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE_URL });
+
+/**
+ * A registration of `soft` for `userId` through the routes with `cookie`, as a browser or an
+ * agent with the cookie sends it. `proof` is the field `passkey` of rule B. The verify runs only
+ * after options of 200.
+ */
+async function routeRegister(
+  h: World,
+  cookie: string,
+  userId: string,
+  soft: SoftAuthenticator,
+  proof?: SoftAuthenticationResponse,
+): Promise<{ options: Answer; verify: Answer | null }> {
+  const options = await jsonCall(
+    h,
+    "/passkey/register/options",
+    cookie,
+    proof ? { passkey: proof } : {},
+  );
+  if (options.status !== 200) return { options, verify: null };
+  const response = await soft.register(
+    String(options.body.challenge),
+    new TextEncoder().encode(userId),
+  );
+  return { options, verify: await jsonCall(h, "/passkey/register/verify", cookie, { response }) };
+}
+
+/** The statuses of a registration through the routes. */
+const statusesOf = (r: { options: Answer; verify: Answer | null }) => [
+  r.options.status,
+  r.verify?.status ?? null,
+];
+
+/** The proof of rule B: the assertion of `soft` over a new challenge of `POST /reauth/passkey/options`. */
+async function reauthProof(
+  h: World,
+  cookie: string,
+  soft: SoftAuthenticator,
+): Promise<SoftAuthenticationResponse> {
+  const r = await jsonCall(h, "/reauth/passkey/options", cookie, {});
+  expect(r.status).toBe(200);
+  return soft.authenticate(String(r.body.challenge));
+}
+
+const passkeysOf = (h: World, user: UserRow) =>
+  h.storage.findMany("passkey", [{ field: "userId", op: "eq", value: user.id }]);
+
+async function passkeyRowOf(h: World, soft: SoftAuthenticator) {
+  const row = await h.storage.findOne("passkey", [
+    { field: "credentialId", op: "eq", value: soft.credentialId },
+  ]);
+  if (!row) throw new Error("no passkey row");
+  return row;
+}
+
+/** The passkey challenge rows of the kind `kind`. */
+async function challengesOfKind(h: World, kind: string) {
+  const rows = await h.storage.findMany("verification", [
+    { field: "purpose", op: "eq", value: "passkey-challenge" },
+  ]);
+  return rows.filter((row) => (row.data as { kind?: unknown } | null)?.kind === kind);
+}
+
+/** The count of the mails of `w` that hold `text`. */
+const mailsWith = (w: W, text: string) => w.mails.filter((m) => m.text.includes(text)).length;
+
+describe("the path of finding C1 stays closed (extension of plan 14d, Task 13, contract a3d 11.4)", () => {
+  // Each row goes through `auth.handle` with only the cookie of the person, Origin `baseURL`, and
+  // the IP. The agent's key is a `SoftAuthenticator` that the row makes, registered through the
+  // routes. The final review proved C1 with the scratch rows S1, S1b, S4, and S5: these rows keep
+  // S1 (has one), S1b (the bound), and S5 (has none, the stated limit P26 (1)). S4 is mode
+  // "fresh", where neither rule applies (ruling P23, the stated limit P26 (3)).
+
+  it.each(["two days", "one minute"] as const)(
+    "finding, has one (RF1, ruling P30): age 1440; U's only passkey P1 is %s old; a session signed in 120 min ago; the agent with only the cookie: register options and delete P1, each with no field: 403 passkey_proof_required; no registration challenge row; P1 the one passkey row; no passkey_added notice",
+    async (p1Age) => {
+      const w = await dWorld("passkey", {}, { age: null });
+      expect(w.h.config.agents?.approval?.passkeyAgeMinutes).toBe(1440);
+      const p1 = await newKey();
+      let cookie: string;
+      if (p1Age === "two days") {
+        expect(statusesOf(await routeRegister(w.h, w.s.cookie, w.s.user.id, p1))).toEqual([
+          200, 200,
+        ]);
+        w.h.clock.advance(2 * DAY_MS);
+        cookie = await signInNow(w.h, w.s.user);
+        w.h.clock.advance(120 * MINUTE_MS);
+      } else {
+        w.h.clock.advance(119 * MINUTE_MS);
+        expect(statusesOf(await routeRegister(w.h, w.s.cookie, w.s.user.id, p1))).toEqual([
+          200, 200,
+        ]);
+        w.h.clock.advance(MINUTE_MS);
+        cookie = w.s.cookie;
+      }
+      const rows = await passkeysOf(w.h, w.s.user);
+      expect(rows.map((p) => p.credentialId)).toEqual([p1.credentialId]);
+      const registrations = await challengesOfKind(w.h, "registration");
+      const added = mailsWith(w, ADDED_TEXT);
+      expect(await jsonCall(w.h, "/passkey/register/options", cookie, {})).toEqual(REQUIRED);
+      expect(await challengesOfKind(w.h, "registration")).toEqual(registrations);
+      expect(await jsonCall(w.h, "/passkeys/delete", cookie, { id: rows[0]?.id })).toEqual(
+        REQUIRED,
+      );
+      expect(await passkeysOf(w.h, w.s.user)).toEqual(rows);
+      expect(mailsWith(w, ADDED_TEXT)).toBe(added);
+    },
+  );
+
+  it("finding, has none (RF1, the stated limit P26 (1)): age 1440; U has no passkey; a session signed in 120 min ago; the agent registers its own key with only the cookie: 200, 200, a passkey_added notice; the page of R: no Allow, no script, no nonce, the ready time, the warning; the options of R 409 approval_presence_unavailable; an allow with the agent's assertion of a reauth challenge 403 prove, R pending; after 1440 min more, a new ask R2: the allow with the agent's key 200 done, R2 approved", async () => {
+    const w = await dWorld("passkey", {}, { age: null });
+    w.h.clock.advance(120 * MINUTE_MS);
+    const cookie = w.s.cookie;
+    const agent = await agentNow(w, cookie);
+    const key = await newKey();
+    const added = mailsWith(w, ADDED_TEXT);
+    expect(statusesOf(await routeRegister(w.h, cookie, w.s.user.id, key))).toEqual([200, 200]);
+    const readyAt = new Date(w.h.clock.now().getTime() + DAY_MS);
+    expect(mailsWith(w, ADDED_TEXT)).toBe(added + 1);
+    const r = await asked(agent);
+    const page = await pageOf(await w.h.auth.handle(pageGet(r.url, { cookie })));
+    expect(page.status).toBe(200);
+    expect(page.text).not.toContain('value="allow"');
+    expect(page.text).not.toContain('id="allow"');
+    expect(page.text.toLowerCase()).not.toContain("<script");
+    expect(page.headers["content-security-policy"]).toBe(noScriptPagePolicy(w.h.config));
+    expect(policyNonces(page.headers["content-security-policy"])).toEqual([]);
+    expect(page.text).toContain(
+      `A new passkey cannot confirm an allow yet. A passkey of your account can confirm an allow after ${readyAt.toUTCString()}. This approval ends before then, so the agent must ask again later. If you did not add a passkey to your account, deny this action and contact the support of ${w.h.config.appName}.`,
+    );
+    const options = await pageOf(await w.h.auth.handle(optionsPost(r.id, cookie)));
+    expect([options.status, JSON.parse(options.text)]).toEqual([
+      409,
+      { error: "approval_presence_unavailable" },
+    ]);
+    const assertion = await reauthProof(w.h, cookie, key);
+    const refused = await pageOf(
+      await w.h.auth.handle(pagePost(allowFields(r.id, JSON.stringify(assertion)), { cookie })),
+    );
+    expect([refused.status, refused.text]).toEqual([403, proveText(w.h, r.id, "passkey")]);
+    expect((await rowOf(w.h, r.id)).state).toBe("pending");
+    // The stated limit: after `passkeyAgeMinutes` the agent's key confirms an allow.
+    w.h.clock.advance(DAY_MS);
+    const r2 = await asked(await agentNow(w, cookie));
+    const passkey = await signed(w.h, key, cookie, r2.id);
+    const done = await pageOf(
+      await w.h.auth.handle(pagePost(allowFields(r2.id, JSON.stringify(passkey)), { cookie })),
+    );
+    const row = await rowOf(w.h, r2.id);
+    expect([done.status, done.text]).toEqual([200, doneText(w.h, row, "allow")]);
+    expect(row.state).toBe("approved");
+  });
+
+  it("the bound of the finding (S1b): U has no passkey; 1441 min after the sign-in the agent's register options: 403 session_not_fresh; no registration challenge row", async () => {
+    const w = await dWorld("passkey", {}, { age: null });
+    w.h.clock.advance(1441 * MINUTE_MS);
+    const registrations = await challengesOfKind(w.h, "registration");
+    expect(await jsonCall(w.h, "/passkey/register/options", w.s.cookie, {})).toEqual({
+      status: 403,
+      body: { error: "session_not_fresh" },
+    });
+    expect(await challengesOfKind(w.h, "registration")).toEqual(registrations);
+  });
+
+  it("young, page (RF2, review M3 of Task 10): age 1440; U's P1 two days old; P2 added one minute ago with a proof by P1; an assertion by P2 over the real options of R, posted to POST /oauth/approve: 403 prove; R pending; the challenge spent; P2 counter and updatedAt unchanged; the options listed P1 only; then P1 over new options: 200 done", async () => {
+    const w = await dWorld("passkey", {}, { age: null });
+    const p1 = await newKey();
+    expect(statusesOf(await routeRegister(w.h, w.s.cookie, w.s.user.id, p1))).toEqual([200, 200]);
+    w.h.clock.advance(2 * DAY_MS - MINUTE_MS);
+    const cookie = await signInNow(w.h, w.s.user);
+    const p2 = await newKey();
+    const proof = await reauthProof(w.h, cookie, p1);
+    expect(statusesOf(await routeRegister(w.h, cookie, w.s.user.id, p2, proof))).toEqual([
+      200, 200,
+    ]);
+    w.h.clock.advance(MINUTE_MS);
+    const r = await asked(await agentNow(w, cookie));
+    const res = await w.h.auth.handle(optionsPost(r.id, cookie));
+    expect(res.status).toBe(200);
+    const options = RequestOptionsJson.parse(await res.json());
+    const before = await passkeyRowOf(w.h, p2);
+    const assertion = await p2.authenticate(options.challenge);
+    const out = await pageOf(
+      await w.h.auth.handle(pagePost(allowFields(r.id, JSON.stringify(assertion)), { cookie })),
+    );
+    expect([out.status, out.text]).toEqual([403, proveText(w.h, r.id, "passkey")]);
+    expect((await rowOf(w.h, r.id)).state).toBe("pending");
+    expect((await challengeOf(w.h, assertion)).consumedAt).toEqual(w.h.clock.now());
+    expect(await passkeyRowOf(w.h, p2)).toEqual(before);
+    expect(options.allowCredentials?.map((c) => c.id)).toEqual([p1.credentialId]);
+    const passkey = await signed(w.h, p1, cookie, r.id);
+    const done = await pageOf(
+      await w.h.auth.handle(pagePost(allowFields(r.id, JSON.stringify(passkey)), { cookie })),
+    );
+    expect([done.status, done.text]).toEqual([200, doneText(w.h, await rowOf(w.h, r.id), "allow")]);
+  });
+
+  it("delete then first (RF3): U has P1; a session signed in 120 min ago; the agent deletes P1 with no field: 403 passkey_proof_required, P1 stays, no passkey_removed notice; then register options with no field: 403 passkey_proof_required again", async () => {
+    const w = await dWorld("passkey", {}, { age: null });
+    const p1 = await newKey();
+    expect(statusesOf(await routeRegister(w.h, w.s.cookie, w.s.user.id, p1))).toEqual([200, 200]);
+    w.h.clock.advance(120 * MINUTE_MS);
+    const rows = await passkeysOf(w.h, w.s.user);
+    const removed = mailsWith(w, REMOVED_TEXT);
+    expect(await jsonCall(w.h, "/passkeys/delete", w.s.cookie, { id: rows[0]?.id })).toEqual(
+      REQUIRED,
+    );
+    expect(await passkeysOf(w.h, w.s.user)).toEqual(rows);
+    expect(mailsWith(w, REMOVED_TEXT)).toBe(removed);
+    expect(await jsonCall(w.h, "/passkey/register/options", w.s.cookie, {})).toEqual(REQUIRED);
+    expect(await passkeysOf(w.h, w.s.user)).toEqual(rows);
+  });
+
+  it("other proofs (RF4): the field of a sign-in assertion, of an approval assertion, of V's key over U's reauth challenge, and of V's own reauth proof: delete P1 403 passkey_proof_failed each; P1 stays; R pending", async () => {
+    const w = await dWorld("passkey");
+    const p1 = await newKey();
+    expect(statusesOf(await routeRegister(w.h, w.s.cookie, w.s.user.id, p1))).toEqual([200, 200]);
+    const v = await signedIn(w.h, "bob@example.com");
+    const pv = await newKey();
+    expect(statusesOf(await routeRegister(w.h, v.cookie, v.user.id, pv))).toEqual([200, 200]);
+    const r = await asked(w);
+    const rows = await passkeysOf(w.h, w.s.user);
+    const signIn = await w.h.auth.handle(
+      new Request(`${BASE_URL}/auth/passkey/authenticate/options`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: BASE_URL, "cf-connecting-ip": IP },
+        body: "{}",
+      }),
+    );
+    expect(signIn.status).toBe(200);
+    const fields: [string, SoftAuthenticationResponse][] = [
+      ["sign-in", await p1.authenticate(RequestOptionsJson.parse(await signIn.json()).challenge)],
+      ["approval", await signed(w.h, p1, w.s.cookie, r.id)],
+      ["V's key over U's challenge", await reauthProof(w.h, w.s.cookie, pv)],
+      ["V's own proof", await reauthProof(w.h, v.cookie, pv)],
+    ];
+    for (const [name, passkey] of fields) {
+      expect(
+        await jsonCall(w.h, "/passkeys/delete", w.s.cookie, { id: rows[0]?.id, passkey }),
+        name,
+      ).toEqual(PROOF_FAILED);
+      expect(await passkeysOf(w.h, w.s.user), name).toEqual(rows);
+    }
+    expect((await rowOf(w.h, r.id)).state).toBe("pending");
+  });
+
+  it("age 0 flow (RF5): age 0; U has no passkey; a key registered through the routes, then an allow at once: 200, 200; 200 done; R approved", async () => {
+    const w = await dWorld("passkey");
+    const key = await newKey();
+    expect(statusesOf(await routeRegister(w.h, w.s.cookie, w.s.user.id, key))).toEqual([200, 200]);
+    const r = await asked(w);
+    const passkey = await signed(w.h, key, w.s.cookie, r.id);
+    const done = await pageOf(
+      await w.h.auth.handle(
+        pagePost(allowFields(r.id, JSON.stringify(passkey)), { cookie: w.s.cookie }),
+      ),
+    );
+    const row = await rowOf(w.h, r.id);
+    expect([done.status, done.text]).toEqual([200, doneText(w.h, row, "allow")]);
+    expect(row.state).toBe("approved");
+    expect(w.h.config.agents?.approval?.passkeyAgeMinutes).toBe(0);
+  });
+
+  it("verify after the first passkey (ruling P34): U has no passkey; the agent gets registration options; the person then adds the first passkey; the agent's verify over its options: 403 passkey_proof_required; U holds the person's passkey only", async () => {
+    const w = await dWorld("passkey", {}, { age: null });
+    const agentOptions = await jsonCall(w.h, "/passkey/register/options", w.s.cookie, {});
+    expect(agentOptions.status).toBe(200);
+    const person = await newKey();
+    expect(statusesOf(await routeRegister(w.h, w.s.cookie, w.s.user.id, person))).toEqual([
+      200, 200,
+    ]);
+    const agentKey = await newKey();
+    const response = await agentKey.register(
+      String(agentOptions.body.challenge),
+      new TextEncoder().encode(w.s.user.id),
+    );
+    expect(await jsonCall(w.h, "/passkey/register/verify", w.s.cookie, { response })).toEqual(
+      REQUIRED,
+    );
+    expect((await passkeysOf(w.h, w.s.user)).map((p) => p.credentialId)).toEqual([
+      person.credentialId,
+    ]);
   });
 });

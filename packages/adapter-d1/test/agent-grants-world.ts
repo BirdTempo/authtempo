@@ -188,6 +188,12 @@ export interface Options {
    * `"passkey"` needs it. Absent: the passkey feature is off, as before.
    */
   passkey?: { rpID: string; rpName: string; origins: string[] };
+  /**
+   * More keys of the core config, set last (extension of plan 14d, Task 13). The worst case of a
+   * passkey delete needs `password` and `totp`: the passkey method of the second factor adds the
+   * factor hold and the read of the passkeys left. Absent: no key more, as before.
+   */
+  config?: Partial<AuthConfig>;
 }
 
 /** The URL of the mail API of `mailFetch`. */
@@ -251,6 +257,7 @@ export function engineOn(db: D1Database, opts: Options = {}, hooks: Hooks = {}) 
           } as NonNullable<AuthConfig["agents"]>,
         }
       : {}),
+    ...opts.config,
   };
   return createAuth(input);
 }
