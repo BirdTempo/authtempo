@@ -572,18 +572,41 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s 
     expect(g.forms.map((f) => f.approval_id)).toEqual([ID, undefined, ID]);
   });
 
-  it("retry meta: an approval id that is not a string of 1 to 64 characters is not sent", async () => {
+  // Parked item 8: before the fix a string of 1 to 64 characters went to core, which refused a
+  // value of another form (400), and the guard answered 503. The guard now checks the id form of
+  // core and ignores a value of another form, as a call with no id.
+  it("retry meta: an approval id that is not of the id form of core is not sent; the call goes on as a call with no id", async () => {
     const w = await world();
-    const wrong: unknown[] = [7, [ID], { id: ID }, null, true, "", "a".repeat(65)];
+    const wrong: unknown[] = [
+      7,
+      [ID],
+      { id: ID },
+      null,
+      true,
+      "",
+      "a".repeat(65),
+      `aa_${"A".repeat(61)}`,
+      "abc",
+      "not-an-id",
+      `aa_${ID.slice(3).toLowerCase()}`,
+      // I, L, O, and U are not in the id alphabet.
+      "aa_0123456789ABCDEFGHIJKLMNOU",
+      `AA_${ID.slice(3)}`,
+      `${ID}0`,
+      ID.slice(0, -1),
+      `${ID}\n`,
+      ` ${ID}`,
+      `ag_${ID.slice(3)}`,
+    ];
     const g = route(w, [...wrong.map(() => WAIT), WAIT]);
-    for (const value of wrong)
-      await g.route(
+    for (const value of wrong) {
+      const res = await g.route(
         call(w.agent.token, "send", { args: A, meta: { [META_KEYS.approvalId]: value } }),
       );
-    // At 64 characters the value goes; core checks its form (ruling P-R4).
-    const long = `aa_${"A".repeat(61)}`;
-    await g.route(call(w.agent.token, "send", { args: A, meta: { [META_KEYS.approvalId]: long } }));
-    expect(g.forms.map((f) => f.approval_id)).toEqual([...wrong.map(() => undefined), long]);
+      expect({ value, facts: await factsOf(res) }).toEqual({ value, facts: PLAIN_WAIT });
+    }
+    await g.route(call(w.agent.token, "send", { args: A, meta: { [META_KEYS.approvalId]: ID } }));
+    expect(g.forms.map((f) => f.approval_id)).toEqual([...wrong.map(() => undefined), ID]);
   });
 
   it("unbound (A4): send with arguments of 9000 canonical bytes answers 403 approval_unbound with no call to core", async () => {

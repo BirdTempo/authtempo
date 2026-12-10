@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { APPROVAL_ID_RE as CORE_APPROVAL_ID_RE } from "../../core/src/engine/agent-approval.js";
 import {
   AGENT_DETAILS_MAX_BYTES as CORE_DETAILS_MAX_BYTES,
   USE_DENY_REASONS,
@@ -6,6 +7,8 @@ import {
 import {
   AGENT_DENY_REASONS,
   AGENT_DETAILS_MAX_BYTES,
+  APPROVAL_ID_RE,
+  detailsText,
   readUseAnswer,
   USE_ANSWER_MAX_BYTES,
 } from "../src/agent-use.js";
@@ -495,6 +498,38 @@ describe("Verifier.agentUse, the approval of plan 14c (Task 11)", () => {
       null,
       null,
       '{"n":9007199254740991}',
+    ]);
+  });
+
+  // Parked item 8: the guard checks the form of the `_meta` approval id with a copy of core's
+  // pattern. Core exports it from no entry that verify imports, so this test holds the two equal.
+  it("id form: APPROVAL_ID_RE equals core's APPROVAL_ID_RE; it takes an id of core's form and refuses each other form", () => {
+    expect([APPROVAL_ID_RE.source, APPROVAL_ID_RE.flags]).toEqual([
+      CORE_APPROVAL_ID_RE.source,
+      CORE_APPROVAL_ID_RE.flags,
+    ]);
+    expect(APPROVAL_ID_RE.test(ID)).toBe(true);
+    for (const value of [
+      "abc",
+      `aa_${"A".repeat(27)}`,
+      `aa_${ID.slice(3).toLowerCase()}`,
+      `${ID}\n`,
+    ])
+      expect({ value, ok: APPROVAL_ID_RE.test(value) }).toEqual({ value, ok: false });
+  });
+
+  // Ruling A47 (final review 4, M2): a stated limit of the bind. On Node 24.21.0 and 26.10.0
+  // (read 2026-12-10), after `JSON.parse('{"":1,"\\\\":2}')` a later parse of
+  // `{"":1,"\\u0000":3}` reads its second key as a backslash. So two bodies can parse to one
+  // value, and so to one hash; the docs state it. The fault is in the parse, before the bind.
+  // This test asserts no behaviour of the parse: it holds the part that this package owns. Two
+  // values that differ in one key, the backslash or U+0000, give two different details texts.
+  it("bind (A47, a stated limit): the details texts of values with the key backslash and the key U+0000 differ; the limit is in the parse of the engine, not here", () => {
+    const backslash = { "": 1, "\\": 3 };
+    const nul = { "": 1, "\u0000": 3 };
+    expect([detailsText(backslash), detailsText(nul)]).toEqual([
+      '{"":1,"\\\\":3}',
+      '{"":1,"\\u0000":3}',
     ]);
   });
 

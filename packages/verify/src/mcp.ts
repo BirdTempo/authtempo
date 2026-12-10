@@ -8,7 +8,7 @@
 import type { UseAnswer } from "@authtempo/core";
 import { isResourceUrl, readBearer, readDpopToken } from "@authtempo/core/credentials";
 import {
-  APPROVAL_ID_MAX,
+  APPROVAL_ID_RE,
   detailsText,
   readUseAnswer,
   SUMMARY_MAX,
@@ -503,7 +503,11 @@ interface Message {
   revision: unknown;
   /** True when `clientCapabilities.elicitation.url` of `params._meta` is an object. */
   urlElicitation: boolean;
-  /** The approval id of `params._meta`: a string of 1 to `APPROVAL_ID_MAX` characters, else null. */
+  /**
+   * The approval id of `params._meta` when it has the id form of core
+   * (`APPROVAL_ID_RE`), else null: a value of another form names no
+   * approval, so the call goes on as a call with no id.
+   */
   approvalId: string | null;
   /** `params.inputResponses["authtempo-approval"].action` as sent, or undefined. */
   inputAction: unknown;
@@ -544,11 +548,7 @@ function readMessage(bytes: Uint8Array): Message | null {
     revision: own(meta, META_VERSION),
     urlElicitation: isObject(own(own(own(meta, META_CAPABILITIES), "elicitation"), "url")),
     approvalId:
-      typeof approvalId === "string" &&
-      approvalId.length >= 1 &&
-      approvalId.length <= APPROVAL_ID_MAX
-        ? approvalId
-        : null,
+      typeof approvalId === "string" && APPROVAL_ID_RE.test(approvalId) ? approvalId : null,
     inputAction: own(own(own(params, "inputResponses"), INPUT_KEY), "action"),
   };
 }

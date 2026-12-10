@@ -26,11 +26,21 @@ import { basicAuth, type IntrospectOptions } from "./introspect.js";
 export const USE_ANSWER_MAX_BYTES = 4096;
 
 /**
- * The longest approval id that the guard reads and sends. Core's id has 29
- * characters (`APPROVAL_ID_RE`: `aa_` and 26 characters); core checks the
- * form. The cap stops a long value of a client before it goes to core.
+ * The longest `approval_id` of a `wait` that this package reads. Core's id
+ * has 29 characters (`APPROVAL_ID_RE` below).
  */
 export const APPROVAL_ID_MAX = 64;
+
+/**
+ * The form of an approval id: a copy of `APPROVAL_ID_RE` of core's
+ * `engine/agent-approval.ts` (`aa_` and 26 characters of the id alphabet of
+ * `newId`). Core exports it from no entry that this package imports.
+ * `test/agent-use.test.ts` holds the two patterns equal. The guard sends
+ * the approval id of a retry only when it has this form: core refuses an id
+ * of another form as a wrong input, so the call answered 503. A value of
+ * another form names no approval, so the guard ignores it.
+ */
+export const APPROVAL_ID_RE = /^aa_[0-9A-HJKMNP-TV-Z]{26}$/;
 
 /**
  * The deny reasons that this package knows: a copy of `USE_DENY_REASONS` of

@@ -438,18 +438,30 @@ describe.each(SOURCES)(
       expect(seen.at(-1)).toEqual({ status: 200, value: { decision: "allow", approval_id: id } });
     });
 
-    it("an approval_id of a wrong form: core refuses the input (in process invalid_body, over HTTP 400), and the guard answers 503 with no body; the handler does not run", async () => {
+    // Parked item 8: before the fix the guard sent the value, core refused the input (in process
+    // invalid_body, over HTTP 400), and the guard answered 503 with no body. The guard now
+    // ignores a value of another form, so the call is a call with no id.
+    it("an approval_id of a wrong form is ignored: the call goes to core with no id and asks; the answer has the form of a call with no id; the handler does not run", async () => {
       const w = await world();
       const { source, seen } = sourceOf(name, w);
       const g = guarded(source);
-      const res = await g.route(
-        call(w, "send", { args: { to: "a@example.com" }, meta: { [META_APPROVAL_ID]: "abc" } }),
-      );
-      expect([res.status, await res.text()]).toEqual([503, ""]);
-      expect(seen).toHaveLength(1);
-      expect(seen[0]?.status).toBe(400);
+      const args = { to: "a@example.com" };
+      for (const wrong of ["abc", `aa_${"A".repeat(61)}`, "aa_0123456789abcdefghjkmnpqrs"]) {
+        const res = await factsOf(
+          await g.route(call(w, "send", { args, meta: { [META_APPROVAL_ID]: wrong } })),
+        );
+        expect(res.status).toBe(403);
+        expect(res.body?.reason).toBe("approval_required");
+      }
+      expect(seen.map((s) => [s.status, (s.value as Loose).decision])).toEqual([
+        [200, "wait"],
+        [200, "wait"],
+        [200, "wait"],
+      ]);
+      // One action, so the three calls name one pending row (the newest live row of the action).
+      const rows = await approvals(w);
+      expect(rows.map((r) => r.state)).toEqual(["pending"]);
       expect(g.ran).toEqual([]);
-      expect(await approvals(w)).toEqual([]);
     });
 
     it("an approval_id of another action is ignored: the answer equals the answer with no id", async () => {
