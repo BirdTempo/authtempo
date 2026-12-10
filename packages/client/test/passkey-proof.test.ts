@@ -146,7 +146,50 @@ describe("passkey.register and passkeys.delete run the passkey proof of rule B b
     expect(w.seam.log).toEqual(["get proof-1"]);
   });
 
-  it("cancelled: a dismissed proof prompt answers cancelled, and the call is not sent again", async () => {
+  it("extension outputs: the proof sends no PRF output and no large blob, also when the options ask for them", async () => {
+    // A server that writes the options can ask for a PRF output or a large blob read. The
+    // outputs stay in the browser, as at the sign-in and at the create (plan 12i).
+    const asking = {
+      ...PROOF_OPTIONS,
+      extensions: { prf: { eval: { first: "salt" } }, largeBlob: { read: true } },
+    };
+    const withOutputs = async () =>
+      ({
+        ...signed(1),
+        clientExtensionResults: {
+          prf: { enabled: true, results: { first: "prf-out" } },
+          largeBlob: { blob: "blob-out" },
+        },
+      }) as unknown as AuthenticationResponseJSON;
+    const kept = {
+      ...signed(1),
+      clientExtensionResults: { prf: { enabled: true }, largeBlob: {} },
+    };
+    const del = world(
+      {
+        [DELETE]: [refused("passkey_proof_required"), answer({ ok: true })],
+        [PROOF]: [answer(asking)],
+      },
+      softSeam(withOutputs),
+    );
+    expect(await del.client.passkeys.delete({ id: "p1" })).toEqual({
+      ok: true,
+      value: { ok: true },
+    });
+    expect(del.net.sent[2]?.body).toEqual({ id: "p1", passkey: kept });
+    const reg = world(
+      {
+        [REGISTER]: [refused("passkey_proof_required"), answer(CREATION_OPTIONS)],
+        [PROOF]: [answer(asking)],
+        [VERIFY]: [answer({ passkey: NEW_PASSKEY })],
+      },
+      softSeam(withOutputs),
+    );
+    expect(await reg.client.passkey.register()).toEqual({ ok: true, value: NEW_PASSKEY });
+    expect(reg.net.sent[2]?.body).toEqual({ passkey: kept });
+  });
+
+  it("cancelled:a dismissed proof prompt answers cancelled, and the call is not sent again", async () => {
     const dismissed = async (): Promise<AuthenticationResponseJSON> => {
       throw new WebAuthnCancelled();
     };

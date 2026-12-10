@@ -489,10 +489,14 @@ export interface Client {
      * first the proof, then the creation of the new passkey. The call
      * proves one time only: a second `passkey_proof_required`, or
      * `passkey_proof_failed`, is the answer. A dismissed prompt is
-     * `cancelled`, and `passkey.abort()` ends the proof prompt too. A
-     * `passkey_proof_required` of the verify is the answer with no new
-     * proof: the new credential exists in the authenticator, so run
-     * `register` again from the start.
+     * `cancelled`, and `passkey.abort()` ends the proof prompt too. It does
+     * not end the create prompt.
+     *
+     * The verify answers `passkey_proof_required` when the registration
+     * started before the account had a passkey, and the account has one
+     * now. The call does not retry there. Run `register` again from the
+     * start. The authenticator can keep a credential that the server does
+     * not know. The person can remove it in the authenticator.
      */
     register(input?: {
       name?: string | undefined;
@@ -538,7 +542,11 @@ export interface Client {
      * nothing to the server and never throws.
      */
     signalUnknown(input: { rpId: string; credentialId: string }): Promise<boolean>;
-    /** Ends a waiting passkey ceremony, the autofill or another. It answers `cancelled`. */
+    /**
+     * Ends a waiting passkey ceremony, the autofill or another. It answers `cancelled`.
+     * It ends a sign-in prompt and a proof prompt. It does not end the create prompt of a
+     * registration.
+     */
     abort(): void;
   };
   passkeys: {
@@ -2002,9 +2010,9 @@ export function createClient(options: ClientOptions): Client {
     },
   };
   /**
-   * Rule B of core: while `agents.approval.presence` is "passkey", a change of the passkeys
-   * of an account that has one needs one assertion by a passkey of the account. `run` sends
-   * the call with no proof first. On `passkey_proof_required` this runs one get ceremony over
+   * Rule B of core applies while `agents.approval.presence` is "passkey". Then a change of
+   * the passkeys of an account with a passkey needs one assertion by one of its passkeys.
+   * `run` sends the call with no proof first. On `passkey_proof_required` this runs one get ceremony over
    * the options of the re-authentication, then `run` one more time with that assertion. A
    * second refusal is the answer: the proof runs one time only. A dismissed or aborted prompt
    * is `cancelled`, and `run` does not run again. The proof does not make the session fresh.
@@ -2019,7 +2027,9 @@ export function createClient(options: ClientOptions): Client {
       shaped(send<unknown>("reauth.passkey.options", {}), isRequestOptions),
     );
     if (!proof.ok) return proof;
-    return run(proof.value);
+    // The server writes the options, so it can ask for a PRF output or a large blob. These
+    // outputs stay in the browser (plan 12i).
+    return run(splitExtensionResults(proof.value).response);
   }
   async function withFresh<T>(
     op: () => Promise<ClientResult<T>>,
@@ -2143,8 +2153,10 @@ export function createClient(options: ClientOptions): Client {
         if (!response.ok) return response;
         // A PRF output or a large blob stays in the browser (plan 12i).
         const sent = splitExtensionResults(response.value).response;
-        // A `passkey_proof_required` of the verify is the answer, with no new proof: the new
-        // credential exists in the authenticator, so the registration starts again from the options.
+        // The verify answers `passkey_proof_required` when the registration started before the
+        // account had a passkey, and the account has one now (P34). The client does not retry
+        // here: the app starts the registration again. The authenticator can keep a credential
+        // that the server does not know, and the person can remove it there.
         return part<{ passkey: PasskeySummaryJSON }, "passkey.register.verify">(
           "passkey.register.verify",
           { response: sent, ...(input.name !== undefined ? { name: input.name } : {}) },

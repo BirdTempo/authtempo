@@ -93,7 +93,7 @@ more request headers go in the fifth.
 | `client.magicLink.verify({ token, trustDevice? })` | `POST /magic-link/verify` | `ClientResult<PublicSession \| TwoFactorChallengeJSON>` |
 | `client.passkey.register({ name?, hints? })` | `POST /passkey/register/options`, then `/passkey/register/verify`. With the passkey proof: the options, `POST /reauth/passkey/options`, the options again, then the verify | `ClientResult<PasskeySummaryJSON>`. While the server needs the passkey proof, the call runs it by itself. The person then sees two prompts: first the proof with a passkey of the account, then the new passkey. A `passkey_proof_required` of the verify is the answer: call `register` again from the start. See "The passkey proof" |
 | `client.passkey.signIn({ autofill?, hints?, extensions?, onExtensionResults? })` | `POST /passkey/authenticate/options`, then `/passkey/authenticate/verify` | `ClientResult<PublicSession>`. With `autofill: true` the browser waits for the autofill of a field with `autocomplete="username webauthn"`; with no conditional mediation it answers `cancelled` and sends nothing. `extensions` takes PRF salts and a `largeBlob` read (plan 12i). After a sign-in that succeeded, `onExtensionResults` gets the PRF output and the large blob; the client never sends them |
-| `client.passkey.abort()` | none | Ends a waiting passkey ceremony, which answers `cancelled`. A new passkey ceremony also ends the waiting one, because a browser refuses a second pending request |
+| `client.passkey.abort()` | none | Ends a waiting passkey ceremony, which answers `cancelled`. A new passkey ceremony also ends the waiting one, because a browser refuses a second pending request. `passkey.abort()` ends a sign-in prompt and a proof prompt. It does not end the create prompt of a registration |
 | `client.passkeys.list()` | `GET /passkeys` | `ClientResult<PasskeySummaryJSON[]>` |
 | `client.passkeys.delete({ id })` | `POST /passkeys/delete`. With the passkey proof: the delete, `POST /reauth/passkey/options`, then the delete again | `ClientResult<{ ok: true }>`. While the server needs the passkey proof, the call runs it by itself, with one prompt. The passkey of the proof can be the passkey that the call deletes. See "The passkey proof" |
 | `client.passkeys.rename({ id, name })` | `POST /passkeys/rename` | `ClientResult<PasskeySummaryJSON>`. No fresh session is needed |
@@ -524,24 +524,28 @@ never loops. A re-authentication keeps the session token. Core checks
 the rule of `secondFactor.passkey.enable` after its passkey prompt. So
 under `withFresh`, that call can show the prompt two times.
 
-**The passkey proof.** While the server sets
-`agents.approval.presence: "passkey"`, a change of the passkeys of an
-account that has a passkey needs a proof by one of its passkeys. Without
+**The passkey proof.** This rule applies while the server sets
+`agents.approval.presence: "passkey"`. Then a change of the passkeys of
+an account with a passkey needs a proof by one of its passkeys. Without
 the proof, `passkey.register` and `passkeys.delete` get
 `passkey_proof_required` (403). Each call then runs the proof by itself.
 It loads the options of `POST /reauth/passkey/options`, shows one passkey
 prompt, and sends the same request again with the proof. The call proves
 one time only. A second `passkey_proof_required` is the answer, and so is
 `passkey_proof_failed` (403). A dismissed prompt is `cancelled`, and
-`passkey.abort()` ends the proof prompt. The proof does not make the
-session fresh.
+`passkey.abort()` ends the proof prompt. `passkey.abort()` does not end
+the prompt that creates the new passkey. The proof does not make the
+session fresh. A PRF output or a large blob of the proof stays in the
+browser.
 
 For `passkey.register`, the proof prompt comes before the prompt that
 creates the new passkey, so the person sees two prompts. The verify of a
 registration can also answer `passkey_proof_required`. This occurs when
-the registration started before the account had a passkey. The new
-credential already exists in the authenticator, so the client does not
-send the verify again. Call `passkey.register` again from the start.
+the registration started before the account had a passkey, and the
+account has one now. The client does not retry there. Call
+`passkey.register` again from the start. The authenticator can keep a
+credential that the server does not know. The person can remove it in the
+authenticator.
 
 Under `withFresh` with `reauth.passkey`, a person can see two passkey
 prompts for `passkeys.delete`: the re-authentication, then the proof. For
