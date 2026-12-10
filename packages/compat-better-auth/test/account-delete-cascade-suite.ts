@@ -390,8 +390,8 @@ export function accountDeleteCascadeSuite(open: () => Promise<CascadeStore>): vo
     const userId = me.user.id;
     const at = new Date();
     const grantId = `ag_${userId}`;
-    // A root grant with one receipt, one canary, and one pending approval, each with the fields
-    // that core writes. The ask of a use inserts a pending approval in this form (plan 14c).
+    // A root grant with one receipt and one canary, each with the fields that core writes, and
+    // one pending approval from a real ask of core's use check (plan 14c Task 16).
     await s.create("agentGrant", {
       id: grantId,
       createdAt: at,
@@ -452,21 +452,37 @@ export function accountDeleteCascadeSuite(open: () => Promise<CascadeStore>): vo
       shape: "api-token",
       trippedAt: null,
     });
-    await s.create("agentApproval", {
-      id: `aa_${userId}`,
-      createdAt: at,
-      updatedAt: at,
-      grantId,
-      userId,
-      clientId: "cl_agent",
+    // The ask: a use of the tool with `approval` "always" by the caller of the grant, as
+    // `auth.caller` answers it for an agent token. Receipts are off for this engine, so the one
+    // receipt above stays the one receipt of the grant.
+    const asker = engine(s, [], {
+      oauth: {
+        resources: ["https://api.example.com/mcp"],
+        registration: { cimd: false, dynamic: false },
+      },
+      agents: { receipts: false },
+    }).auth;
+    const agents = asker.api.agents;
+    if (!agents) throw new Error("agents is off");
+    const asked = await agents.use({
+      caller: {
+        kind: "oauth",
+        user: me.user,
+        subject: userId,
+        clientId: "cl_agent",
+        scopes: ["mail:read"],
+        resource: "https://api.example.com/mcp",
+        tokenId: "at_agent",
+        expiresAt: new Date(at.getTime() + 600_000),
+        agent: { grantId, purpose: "Sort the mail" },
+      },
       tool: "mail.send",
-      summary: null,
-      detailsHash: `hash-${userId}`,
-      state: "pending",
-      expiresAt: new Date(at.getTime() + 600_000),
-      decidedAt: null,
-      notifyDueAt: null,
-    });
+      effect: "write",
+      approval: "always",
+      details: { to: "a@example.com" },
+    } as unknown as Parameters<typeof agents.use>[0]);
+    if (!asked.ok || asked.value.decision !== "wait") throw new Error(JSON.stringify(asked));
+    const approvalId = asked.value.approval_id;
     const act = store.act();
     const { auth } = engine(act.storage, []);
     const answer = await auth.api.user.delete({ session: me, ip: null, userAgent: null });
@@ -484,7 +500,7 @@ export function accountDeleteCascadeSuite(open: () => Promise<CascadeStore>): vo
       grants: [grantId],
       receipts: [`ar_${userId}`],
       canaries: [`ac_${userId}`],
-      approvals: [`aa_${userId}`],
+      approvals: [approvalId],
     });
   });
 

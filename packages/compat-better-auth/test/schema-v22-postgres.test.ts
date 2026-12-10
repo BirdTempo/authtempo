@@ -1,3 +1,4 @@
+import { createAuth, SCHEMA_VERSION } from "@authtempo/core";
 import { expect, it } from "vitest";
 import { betterAuthSchemaStorage } from "../src/storage/index.js";
 import { compatPostgresSteps } from "../src/storage/migration.js";
@@ -30,6 +31,36 @@ it("moves a store of compat 18 with one agent grant to version 22 on Postgres: t
       );
     const before = [...(await betterAuth())];
     expect(before.length).toBeGreaterThan(0);
+    // Core at schema 22 refuses the store at compat 18 (schema 21) before the migration: each
+    // call of core's storage answers schema_mismatch, so no code of version 22 reads a row of
+    // version 21 (plan 14c Task 16, hand-off 3).
+    expect(SCHEMA_VERSION).toBe(22);
+    expect([
+      ...(await pg.sql.unsafe<{ key: string; value: string }[]>(
+        "SELECT key, value FROM ta_meta ORDER BY key",
+      )),
+    ]).toEqual([
+      { key: "compat_better_auth", value: "18" },
+      { key: "schema_version", value: "21" },
+    ]);
+    const auth = createAuth({
+      baseURL: "https://api.example.com",
+      secret: "0123456789abcdef0123456789abcdef",
+      trustedOrigins: [],
+      storage: s.storage,
+      limiter: { allow: async () => true },
+      mail: { send: async () => {} },
+      oauth: {
+        resources: ["https://api.example.com/mcp"],
+        registration: { cimd: false, dynamic: false },
+      },
+    });
+    const refused = { code: "schema_mismatch" };
+    await expect(
+      s.storage.findOne("agentGrant", [{ field: "id", op: "eq", value: "ag_21" }]),
+    ).rejects.toMatchObject(refused);
+    // The tree view of core reads the agent grants of the user: the first read is refused.
+    await expect(auth.api.oauth?.grants({ userId: "u1" })).rejects.toMatchObject(refused);
     expect(await s.migrate()).toEqual(["0019_compat_schema_v22"]);
     expect([...(await betterAuth())]).toEqual(before);
     const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
