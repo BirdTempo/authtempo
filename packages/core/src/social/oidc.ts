@@ -81,6 +81,7 @@ export function oidcProvider(entry: OidcEntry): OidcProvider | OidcDiscovery {
   return {
     ...common,
     kind: "oidc-discovery",
+    issuer: entry.issuer,
     async resolve(fetchFn, observe) {
       if (kept) return kept;
       const endpoints = await discover(observe, entry.name, entry.issuer, fetchFn);

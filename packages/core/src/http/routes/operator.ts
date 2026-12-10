@@ -9,6 +9,7 @@ import {
 } from "../../engine/operator/guards.js";
 import { startImpersonation, stopImpersonation } from "../../engine/operator/impersonation.js";
 import { type OperatorApi, operatorApi } from "../../engine/operator/index.js";
+import { listOutboundHosts } from "../../engine/operator/outbound.js";
 import { rewrapSecrets, secretsStatus } from "../../engine/secrets.js";
 import {
   renewedSessionCookie,
@@ -42,6 +43,7 @@ import {
   factorDisableBody,
   impersonateBody,
   impersonateStopBody,
+  outboundQuery,
   platformRoleBody,
   rewrapBody,
   searchQuery,
@@ -302,7 +304,10 @@ function ssoOperatorRoutes(config: ResolvedConfig): Route[] {
   ];
 }
 
-/** The four secret routes of plans 11c and 11c2, or none when the config holds no secret entry. */
+/**
+ * The secret routes of plans 11c and 11c2 and the host list of plan q1, or
+ * none when the config holds no secret entry.
+ */
 function secretRoutes(config: ResolvedConfig): Route[] {
   if (!config.operator || config.operator.secrets.length === 0) return [];
   const rotate: Route[] = config.jwtMint
@@ -386,6 +391,28 @@ function secretRoutes(config: ResolvedConfig): Route[] {
           schemaVersion: SCHEMA_VERSION,
           configKeys: ctx.config.configKeys,
         });
+      },
+    },
+    {
+      // Plan q1: the outbound hosts that the config and the rows name, in
+      // pages. No scope, as the info route: the list holds hosts only, never
+      // a path, a query, or a secret (contract rulings H2, H15). The route
+      // sends no request to a host (H1). It reads the query after the secret,
+      // so a caller with no secret learns nothing of the query rule.
+      method: "GET",
+      path: "/operator/outbound",
+      key: "GET /operator/outbound",
+      async handler(ctx) {
+        if (
+          !(await limit(ctx.config, "operator-secrets:ip", ipKey(ctx.ip), OPERATOR_SECRETS_PER_IP))
+        )
+          return json({ error: "rate_limited" }, 429);
+        const refused = await operatorAuthorized(ctx.config, ctx, "GET /operator/outbound", null);
+        if (refused) return refused;
+        const query = readQuery(ctx.url, outboundQuery);
+        if (!query.ok) return respond(query);
+        const { cursor } = query.value;
+        return respond(await listOutboundHosts(ctx.config, cursor === undefined ? {} : { cursor }));
       },
     },
   ];

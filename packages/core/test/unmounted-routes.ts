@@ -7,10 +7,7 @@ import { ROUTES, type RouteKey } from "../src/http/route-list.js";
  * "lists only routes that no module mounts" in test/route-list.test.ts holds each key here to
  * no mount: a task that mounts a route removes its key here, or that test fails.
  */
-export const UNMOUNTED_ROUTES: ReadonlySet<string> = new Set<RouteKey>([
-  // Plan q1 Task 0 lists the route, and Task 1 mounts it and removes this key.
-  "GET /operator/outbound",
-]);
+export const UNMOUNTED_ROUTES: ReadonlySet<string> = new Set<RouteKey>([]);
 
 /** ROUTES without the keys above, in the order of ROUTES. */
 export const MOUNTED_ROUTES = ROUTES.filter((r) => !UNMOUNTED_ROUTES.has(`${r.method} ${r.path}`));

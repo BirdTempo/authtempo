@@ -284,7 +284,8 @@ describe("the column map (plan 12g)", () => {
     // approval, on the per-IP families of the passkey sign-in.
     // The extension of plan 14d, Task 11 (rule B) adds 1: the proof of a passkey change, on the
     // per-IP family of the passkey verify.
-    expect(sites.length).toBe(134);
+    // Plan q1 Task 1 adds 1: GET /operator/outbound, on the per-IP family of the info route.
+    expect(sites.length).toBe(135);
     // The sign-in, the re-authentication, and the approval options.
     expect(
       sites.filter((s) => s === 'engine/passkeys.ts "passkey-options:ip" ipKey(input.ip)'),
