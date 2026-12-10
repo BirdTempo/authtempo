@@ -30,6 +30,10 @@ import { countingD1 } from "./d1-counter.js";
 // sends 6 for its first page and 4 for each later page, while the later pages fit under 50 less
 // the 6 calls of the old grants and the old receipts. The bound of a sweep is its call budget,
 // 50: MEASURED_WORST sends 49, and MEASURED_BOUND, with one more statement before the walk, 50.
+// Plan 14c Task 10 (rulings A18 and A27, measured 2026-12-10): each step that deletes canaries
+// deletes the approvals by the same key with no transaction, one statement more: old grants 5,
+// gone users 8, gone receipts 7 for the first page and 5 for each later page. The walk leaves 7
+// for the old grants and the old receipts. MEASURED_WORST now sends 50, the call budget.
 
 const BASE = "https://api.example.com";
 const DAY = 86_400_000;
@@ -202,9 +206,11 @@ const MEASURED_HELD: [number, number, number][] = [
 // Ruling C40 (measured 2026-12-09): the step sends 7, with no receipt delete, so a sweep with a
 // full page sends 29 (18 of the other steps, 7, 2 idle of the gone receipts, 1 idle of the old
 // grants, and 1 idle of the old receipts).
+// Plan 14c Task 10 (measured 2026-12-10, as derived): the step sends 8 with the approval delete,
+// so 30.
 const MEASURED_GONE: [number, number, number, boolean][] = [
-  [29, 7, 1000, true],
-  [29, 7, 1, false],
+  [30, 8, 1000, true],
+  [30, 8, 1, false],
   [24, 2, 0, false],
 ];
 
@@ -295,8 +301,10 @@ function receiptRow(id: string, userId: string, createdAt: Date, seq = 1, grantI
 // sweep reads both pages. The step sends 9: the cursor read, the full page (4), and the page of
 // the last row (4) from the user before the gone last user of the first page. The round ends,
 // and the cursor is back at the start, so no cursor write. The second sweep is idle.
+// Plan 14c Task 10 (measured 2026-12-10, as derived): each page sends 5 with the approval
+// delete, so the step 11 and the sweep 33.
 const MEASURED_GONE_RECEIPTS: [number, number, number, boolean][] = [
-  [31, 9, 1001, false],
+  [33, 11, 1001, false],
   [24, 2, 0, false],
   [24, 2, 0, false],
 ];
@@ -322,35 +330,43 @@ const MEASURED_OLD_RECEIPTS: [number, number, number, boolean][] = [
 // less the 6 most calls of the old grants and the old receipts: 44. This scene sends 49, and it
 // is not the bound: a walk that starts one statement later ends at 44 too, and that sweep sends
 // 50 (MEASURED_BOUND, final re-review M3).
-const MEASURED_WORST = 49;
+// Plan 14c Task 10 (measured 2026-12-10, as derived): 50. The walk now ends at 43 here, so this
+// scene is the bound.
+const MEASURED_WORST = 50;
 
 /**
  * The queries of each agent step in the worst sweep, and the receipts of gone users it deleted.
- * The steps before the agent steps send 18 and the full page of the gone users 7, so the walk
- * starts at 25 with 44 - 25 = 19 free calls: 1 + floor((19 - 6) / 4) = 4 pages. The walk sends
- * the cursor read, 4 pages of 4 (the page, the users, the canaries, the receipts), and the cursor
- * write: 18. Then 4 and 2: 18 + 7 + 18 + 4 + 2 = 49.
+ * Plan 14c Task 10: the steps before the agent steps send 18 and the full page of the gone users
+ * 8, so the walk starts at 26 under the limit 50 - 7 = 43: 1 + floor((17 - 7) / 5) = 3 pages.
+ * The walk sends the cursor read, 3 pages of 5 (the page, the users, the canaries, the
+ * approvals, the receipts), and the cursor write: 17. Then 5 and 2: 18 + 8 + 17 + 5 + 2 = 50.
+ * Before plan 14c: [7, 18, 4, 2], 4000 receipts, and 49.
  */
-const MEASURED_WORST_STEPS = [7, 18, 4, 2];
-const MEASURED_WORST_GONE_RECEIPTS = 4000;
+const MEASURED_WORST_STEPS = [8, 17, 5, 2];
+const MEASURED_WORST_GONE_RECEIPTS = 3000;
 
 /**
  * The bound of the sweep (final re-review M3; lane FZ, measured 2026-12-09 19:48 CST on the
  * binding, head 226f78ad3 with the files of the lane, Apple M5 Max, 18 cores, one-minute load
- * 5.67; the first run had the pin at 0 and failed). The walk ends at S + 2 + 4K, where S is the
- * count at its start and K its pages, and `more` keeps that end at or under 44. The end is 44
- * when S is 26, 30, 34, and so on. The seed of MEASURED_WORST with the owned D1 limiter: its
- * sweep is one statement, so S is 18 + 1 + 7 = 26, and K is still 4. So 26 + 18 = 44, then 4 and
- * 2: 50. Each later step checks its own room against the budget, so no scene sends 51.
+ * 5.67; the first run had the pin at 0 and failed). The walk ends at S + 2 + 5K (4K before plan
+ * 14c), where S is the count at its start and K its pages, and `more` keeps that end at or under
+ * 43 (44 before). Each later step checks its own room against the budget, so no scene sends 51.
+ * Plan 14c Task 10 (measured 2026-12-10, as derived): the seed of MEASURED_WORST with the owned
+ * D1 limiter starts the walk at 27, so it reads 2 pages, ends at 39, and the sweep sends 46. The
+ * end is 43, the bound, when S is 26, 31, 36, and so on: MEASURED_WORST is that scene now.
  */
-const MEASURED_BOUND = 50;
+const MEASURED_BOUND = 46;
+const MEASURED_BOUND_STEPS = [8, 12, 5, 2];
+const MEASURED_BOUND_GONE_RECEIPTS = 2000;
 
 /**
  * The step of the gone users for one gone user with 100 grants and 10 canaries each (ruling C47
  * (c), finding M4): the cursor read, the page of 100 rows, the user read, the canary delete of
  * 1000 rows with no transaction (no RETURNING), and the two deletes of the transaction, each a
  * `DELETE ... RETURNING` for the undo. The page is not full and the cursor stays at the start, so
- * no cursor write: 6 queries, and the sweep 18 + 6 + 2 + 1 + 1 = 28.
+ * no cursor write: 6 queries, and the sweep 18 + 6 + 2 + 1 + 1 = 28. Plan 14c Task 10 (measured
+ * 2026-12-10, as derived): the approval delete after the canary delete, with no transaction (no
+ * RETURNING): 7, and the sweep 29.
  */
 const MEASURED_MANY_CANARIES = {
   step: [
@@ -358,12 +374,13 @@ const MEASURED_MANY_CANARIES = {
     "SELECT ta_agent_grant",
     "SELECT ta_user",
     "DELETE ta_agent_canary",
+    "DELETE ta_agent_approval",
     "DELETE ta_oauth_token",
     "DELETE ta_agent_grant",
   ],
   returning: 2,
   count: [100, false],
-  queries: 28,
+  queries: 29,
 };
 
 /**
@@ -373,10 +390,13 @@ const MEASURED_MANY_CANARIES = {
  * cursor read, 5 pages of 4, and 2 for the idle later steps: 43. The one user is gone and owns
  * rows past each page, so the cursor stays at the start and is not written. The second sweep:
  * 20, 1, one page of 4, the empty page that ends the round, and 2: 28.
+ * Plan 14c Task 10 (measured 2026-12-10, as derived): pages of 5 under the limit 43, so
+ * 1 + floor((23 - 7) / 5) = 4 pages: 20, 1, 4 pages of 5, and 2: 43. The second sweep: 20, 1,
+ * two pages of 5, the empty page, and 2: 34.
  */
 const MEASURED_DEFAULT_PAGES: [number, boolean, number, number][] = [
-  [5000, true, 5, 43],
-  [1000, false, 2, 28],
+  [4000, true, 4, 43],
+  [2000, false, 3, 34],
 ];
 
 // Plan 14b Task 12: measured 2026-12-09 17:19 (UTC+8) on the binding, head 16cd88421 with the
@@ -414,8 +434,22 @@ const MEASURED_RECEIPT_PAGE = {
 /**
  * The step of old grants with a full page (AGENT_SWEEP_MAX, 100) and AGENT_CANARIES_MAX (10)
  * canaries for each grant: still 4 queries; the canary delete takes 1000 rows in one list.
+ * Plan 14c Task 10 (measured 2026-12-10): 5, with the approval delete before the transaction.
  */
-const MEASURED_CANARY_PAGE = [4, 100, true];
+const MEASURED_CANARY_PAGE = [5, 100, true];
+
+/**
+ * The approvals of one grant of the default life of 24 hours at the ask limit of ruling A11 (2):
+ * 864 rows, deleted by one statement with no transaction and no RETURNING (plan 14c Task 10,
+ * review M1). Measured 2026-12-10 12:22 (UTC+8) on the local binding (miniflare, Apple M5 Max,
+ * 18 cores, one-minute load 11.19) with a scratch run: the one statement `DELETE FROM
+ * ta_agent_approval WHERE grant_id IN (?)` took 2.0 ms for 864 rows, and 36 ms for 25 920 rows
+ * (720 hours, the most `maxLifeHours`). A local time is not the time of the D1 service. The D1
+ * limits page (read 2026-11-04, adapter-d1 README) says that a query that changes hundreds of
+ * thousands of rows passes the limits; one list of 100 grants at 25 920 rows each is 2 592 000,
+ * a worst case that no default reaches.
+ */
+const MEASURED_APPROVAL_ROWS = 864;
 
 /**
  * For each client delete call: its queries, the grant rows and canaries left, its answer, and
@@ -426,10 +460,13 @@ const MEASURED_CANARY_PAGE = [4, 100, true];
  * queries. Fix round after the review (M5, M6; measured 2026-12-09 18:24 (UTC+8), head 70bac441a
  * with the files of the round, Apple M5 Max, 18 cores, one-minute load 9.22): the users hold the
  * consent of C, which the product wrote; the counts are those of Task 12.
+ * Plan 14c Task 10 (measured 2026-12-10, as derived): each page deletes its approvals before
+ * its transaction (ruling A29 (1)), 5 statements a page, so the second call sends 37: 4 of the
+ * start, 6 pages of 5, 2 at the end, and the schema check.
  */
 const MEASURED_CLIENT_DELETE = [
   [50, 300, 300, "stopped", "DELETE ta_oauth_token WHERE family_id"],
-  [31, 0, 0, false, "SELECT ta_agent_grant WHERE client_id"],
+  [37, 0, 0, false, "SELECT ta_agent_grant WHERE client_id"],
 ];
 
 async function rows(table: string): Promise<number> {
@@ -456,27 +493,30 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(on.swept).toMatchObject({ agentGrants: 0, agentGrantsLeft: false });
   });
 
-  it("a page of old grants with refresh rows sends 4 queries: the read and the three deletes", async () => {
+  it("a page of old grants with refresh rows sends 5 queries: the read, the approval delete, and the three deletes", async () => {
     for (const id of ["ag_a", "ag_b", "ag_c"]) await seedTree(id);
     expect(await rows("ta_agent_grant")).toBe(6);
     const on = await sweep(true);
     // Measured 2026-12-09 (plan 14b, ruling C14): 4, was 3. The canaries of the grants go in
-    // the same transaction.
-    expect(on.step).toHaveLength(4);
-    expect(on.step[1]).toMatch(/^DELETE FROM ta_oauth_token WHERE grant_id IN /);
-    expect(on.step[2]).toMatch(/^DELETE FROM ta_agent_grant WHERE id IN /);
-    expect(on.step[3]).toMatch(/^DELETE FROM ta_agent_canary WHERE grant_id IN /);
+    // the same transaction. Measured 2026-12-10 (plan 14c Task 10, ruling A27): 5. The approvals
+    // go first, with no transaction.
+    expect(on.step).toHaveLength(5);
+    expect(on.step[1]).toMatch(/^DELETE FROM ta_agent_approval WHERE grant_id IN /);
+    expect(on.step[2]).toMatch(/^DELETE FROM ta_oauth_token WHERE grant_id IN /);
+    expect(on.step[3]).toMatch(/^DELETE FROM ta_agent_grant WHERE id IN /);
+    expect(on.step[4]).toMatch(/^DELETE FROM ta_agent_canary WHERE grant_id IN /);
     expect(on.swept).toMatchObject({ agentGrants: 6, agentGrantsLeft: false });
     expect(on.queries).toBeLessThanOrEqual(50);
     expect(await rows("ta_agent_grant")).toBe(0);
     expect(await rows("ta_oauth_token")).toBe(0);
     // The same sweep with the grants gone: the difference is the work of a full step.
     const idle = await sweep(true);
-    expect(on.step.length - idle.step.length).toBe(3);
+    expect(on.step.length - idle.step.length).toBe(4);
     // Measured 2026-11-29 (ruling O-R7): 3, was 2. The step of the gone users reads the user
     // row of the grants too; the user stands, so it deletes nothing. Measured 2026-12-09 (plan
-    // 14b Task 9): 4, with the canary delete.
-    expect(on.queries - idle.queries).toBe(4);
+    // 14b Task 9): 4, with the canary delete. Measured 2026-12-10 (plan 14c Task 10): 5, with
+    // the approval delete.
+    expect(on.queries - idle.queries).toBe(5);
   });
 
   it("T10-R6: a whole sweep with an idle client that holds 80 subtrees stays inside 50 queries, and keeps the client when its end does not fit", async () => {
@@ -605,8 +645,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(on.swept).toMatchObject({ goneUserGrants: 0, goneUserGrantsLeft: false });
   });
 
-  // The core guard trusts `GONE_USER_CALLS` (7, engine/sweep.ts), which core does not export.
-  it("O-R7: a full page of gone users sends 7 queries, and the next sweeps take the rest", async () => {
+  // The core guard trusts `GONE_USER_CALLS` (8, engine/sweep.ts), which core does not export.
+  it("O-R7: a full page of gone users sends 8 queries, and the next sweeps take the rest", async () => {
     // 1001 users that an account delete took, each with one grant row, and one refresh row that
     // a delegation wrote after the delete. No user row stands, and no cursor row exists yet. A
     // page is 1000 rows (`GONE_USER_PAGE`, ruling I1A-R1). Each user id has 64 characters, the
@@ -686,8 +726,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(off.swept).toMatchObject({ agentReceipts: 0, agentReceiptsLeft: false });
   });
 
-  // The core guard trusts `GONE_RECEIPT_CALLS` (6, engine/sweep.ts).
-  it("C15, C47: a full page and one more row of the receipts of gone users go in one sweep of 9 step queries", async () => {
+  // The core guard trusts `GONE_RECEIPT_CALLS` (7, engine/sweep.ts).
+  it("C15, C47: a full page and one more row of the receipts of gone users go in one sweep of 11 step queries", async () => {
     // 1001 users that an account delete took, whose grant rows the step of old grants removed
     // first (ruling C4), each with one receipt. User ids of 64 characters, the MySQL width.
     const userOf = (i: number) => `ur${String(i).padStart(4, "0")}`.padEnd(64, "x");
@@ -768,16 +808,22 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     );
   }
 
-  /** The agent steps and the counts of one sweep of the seed of `seedWorst`. */
-  function expectWorst(s: Awaited<ReturnType<typeof sweep>>) {
-    expect([s.gone.length, s.goneReceipts.length, s.step.length, s.receipts.length]).toEqual(
-      MEASURED_WORST_STEPS,
-    );
+  /**
+   * The agent steps and the counts of one sweep of the seed of `seedWorst`. Plan 14c Task 10:
+   * the walk of the owned-limiter scene reads one page less, so each scene names its steps and
+   * its receipts.
+   */
+  function expectWorst(
+    s: Awaited<ReturnType<typeof sweep>>,
+    steps: number[],
+    goneUserReceipts: number,
+  ) {
+    expect([s.gone.length, s.goneReceipts.length, s.step.length, s.receipts.length]).toEqual(steps);
     // The page of the gone users holds the 6 rows of u1, who stands, and 994 gone rows.
     expect(s.swept).toMatchObject({
       goneUserGrants: 994,
       goneUserGrantsLeft: true,
-      goneUserReceipts: MEASURED_WORST_GONE_RECEIPTS,
+      goneUserReceipts,
       goneUserReceiptsLeft: true,
       agentGrants: 6,
       agentReceipts: 1000,
@@ -788,17 +834,18 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
   it("the worst agent sweep: each of the four agent steps with a full page stays inside 50 queries", async () => {
     await seedWorst();
     const s = await sweep(true);
-    expectWorst(s);
-    // At or under 50: the view refuses query 51, as D1 Free does.
+    expectWorst(s, MEASURED_WORST_STEPS, MEASURED_WORST_GONE_RECEIPTS);
+    // At or under 50: the view refuses query 51, as D1 Free does. Plan 14c: this scene sends
+    // 50, the call budget.
     expect(s.queries).toBe(MEASURED_WORST);
   });
 
-  it("the bound of the sweep (final re-review M3): one more statement before the walk makes the worst sweep send 50, the call budget", async () => {
+  it("the bound of the sweep (final re-review M3): one more statement before the walk makes the walk read one page less, and the sweep stays inside 50", async () => {
     await seedWorst();
     // The owned D1 limiter: its sweep is one statement before the agent steps, so the walk starts
-    // at 26, not 25, and ends at 44. The pages and the counts do not change.
+    // at 27, not 26. Plan 14c Task 10: with pages of 5 it reads 2 pages and ends at 39.
     const s = await sweep(true, 50, true);
-    expectWorst(s);
+    expectWorst(s, MEASURED_BOUND_STEPS, MEASURED_BOUND_GONE_RECEIPTS);
     expect(s.swept.limits).toBe(0);
     // The view refuses query 51, as D1 Free does: 50 is the budget, and no scene sends more.
     expect(s.queries).toBe(MEASURED_BOUND);
@@ -880,8 +927,9 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     const page = await env.DB.prepare(sql).bind("", 1000).all();
     const bytes = JSON.stringify(page.results).length;
     const s = await sweep(true);
+    // Plan 14c Task 10: 8, was 7 (the approval delete).
     expect([s.gone.length, s.swept.goneUserGrants, s.swept.goneUserGrantsLeft]).toEqual([
-      7,
+      8,
       1000,
       true,
     ]);
@@ -940,7 +988,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     }).toEqual(MEASURED_RECEIPT_PAGE);
   });
 
-  it("Task 12 of plan 14b: a full page of old grants with AGENT_CANARIES_MAX canaries each sends 4 queries", async () => {
+  it("Task 12 of plan 14b: a full page of old grants with AGENT_CANARIES_MAX canaries each sends 5 queries", async () => {
     // 50 trees of 2 rows: AGENT_SWEEP_MAX (100) old grants, each with 10 canaries.
     const store = createD1Adapter(env.DB);
     for (let t = 0; t < 50; t++) await seedTree(`ag_k${String(t).padStart(2, "0")}`);
@@ -968,6 +1016,38 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     );
     expect(await rows("ta_agent_canary")).toBe(0);
     expect(s.queries).toBeLessThanOrEqual(50);
+  });
+
+  it("plan 14c Task 10 (review M1): one old grant with the 864 approvals of its default life goes in one approval delete, and the step stays at 5 queries", async () => {
+    // A grant of 24 hours (the default `maxLifeHours`) asks at most 6 approvals in 10 minutes
+    // (`AGENT_APPROVAL_ASKS`, ruling A11 (2)): 6 * 6 * 24 = 864 rows, each with a summary of 200
+    // characters. The rows are pending, as the ask writes them.
+    await seedTree("ag_m");
+    const at = new Date(NOW.getTime() - 32 * DAY);
+    await createD1Adapter(env.DB).createMany(
+      "agentApproval",
+      Array.from({ length: MEASURED_APPROVAL_ROWS }, (_, i) => ({
+        id: `aa_m${String(i).padStart(4, "0")}`,
+        grantId: "ag_m_c",
+        userId: "u1",
+        clientId: "cl_C",
+        tool: "t".repeat(128),
+        summary: "s".repeat(200),
+        detailsHash: String(i).padEnd(64, "d"),
+        state: "pending" as const,
+        expiresAt: new Date(at.getTime() + i * 100_000 + 600_000),
+        decidedAt: null,
+        notifyDueAt: null,
+        createdAt: new Date(at.getTime() + i * 100_000),
+        updatedAt: new Date(at.getTime() + i * 100_000),
+      })),
+    );
+    expect(await rows("ta_agent_approval")).toBe(MEASURED_APPROVAL_ROWS);
+    const s = await sweep(true);
+    expect(s.step).toHaveLength(5);
+    expect(s.step[1]).toMatch(/^DELETE FROM ta_agent_approval WHERE grant_id IN /);
+    expect(s.swept).toMatchObject({ agentGrants: 2, agentGrantsLeft: false });
+    expect(await rows("ta_agent_approval")).toBe(0);
   });
 
   it("Task 12 of plan 14b: the client delete of 300 one-row trees on D1 Free, call by call", async () => {

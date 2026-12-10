@@ -188,7 +188,10 @@ describe("the recheck of the SSO domains inside the sweep budget on D1 (plan 12d
     // Plan 14b Task 9 (run of 2026-12-09 on the binding): the step of the gone users needs 8
     // calls, so the sweep of 44 skips it and the step of the receipts of deleted users takes its
     // 2 idle queries there: 46 stays. The last sweep runs both: 25 becomes 27.
-    expect(passes.map((s) => s.calls)).toEqual([47, 47, 46, 27]);
+    // Plan 14c Task 10 (run of 2026-12-10 on the binding, load 14.71): the step of the receipts
+    // of deleted users needs 7 calls, so the sweep of 44 skips it too (both flags true): 46
+    // becomes 44.
+    expect(passes.map((s) => s.calls)).toEqual([47, 47, 44, 27]);
     // Plan 13a fix wave 1 round 2 (ruling R33, 2026-11-23, load 4.5 to 7.0): the setup step of
     // the sweep runs when `sso` is on and sends 3 queries when no link ended. It runs last, in
     // the calls that stay, so the domains stay 9, 9, and 7 and the last two sweeps send 3 more.
