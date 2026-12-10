@@ -35,6 +35,8 @@ import {
   gidOf,
   grantOf,
   made,
+  resourceServer,
+  usePost,
   type World,
   world,
 } from "./agent-use-world.js";
@@ -1156,12 +1158,128 @@ describe("the pending approvals of the tree view (plan 14c Task 7, rulings A12 a
           { field: "expiresAt", op: "gt", value: h.clock.now() },
           { field: "state", op: "eq", value: "pending" },
         ],
+        // Final review of plan 14c, item 30: the order of the index [userId, expiresAt], so
+        // the limit bounds the rows that the store reads.
         o: {
-          sort: { field: "id", dir: "desc", notNull: true },
+          sort: { field: "expiresAt", dir: "desc", notNull: true },
           limit: AGENT_APPROVALS_VIEW_MAX + 1,
         },
       },
     ]);
+  });
+});
+
+/** The form of a write of the tool "save" that asks for an approval of the action `k`. */
+const askForm = (token: string, k: number) => ({
+  token,
+  tool: "save",
+  effect: "write",
+  approval: "always",
+  details: JSON.stringify({ path: `${k}.txt` }),
+});
+
+/** One ask of the action `k` through the use route by the resource server `rs`: its id. */
+async function askedVia(h: Handle, rs: Client, token: string, k: number): Promise<string> {
+  const res = await h.auth.handle(usePost(askForm(token, k), { authorization: rs.auth }));
+  const body = (await res.json()) as Record<string, unknown>;
+  expect(body.decision).toBe("wait");
+  return String(body.approval_id);
+}
+
+/** The approval row `id`, read with no count. */
+async function approvalRow(h: World, id: string): Promise<AgentApprovalRow> {
+  const row = await h.storage.findOne("agentApproval", [{ field: "id", op: "eq", value: id }]);
+  if (!row) throw new Error(`no approval ${id}`);
+  return row;
+}
+
+describe("the approvals of a grant that is not live (final review of plan 14c, items 4 and 30)", () => {
+  it("revoke: an ask on R and on S through the use route, then U revokes R: node R (and its subtree) shows approvals [], node S keeps its row; the row of R stays pending and live", async () => {
+    const { h, u, ids, tokens } = await treeWorld();
+    const rs = await resourceServer(h);
+    const onR = await askedVia(h, rs, tokens[2]?.access_token ?? "", 0);
+    const onS = await askedVia(h, rs, tokens[1]?.access_token ?? "", 1);
+    const before = await approvalsOf(h, u.cookie);
+    expect(before[ids.R]?.map((a) => a.id)).toEqual([onR]);
+    expect(before[ids.S]?.map((a) => a.id)).toEqual([onS]);
+    const revoked = await h.auth.handle(revokePost({ grantId: ids.R }, u.cookie));
+    expect(await answerOf(revoked)).toEqual({ status: 200, body: { ok: true } });
+    expect((await grantOf(h, ids.R)).endedAt).not.toBeNull();
+    // The row of R is still pending and not past its end: only the grant ended.
+    const row = await approvalRow(h, onR);
+    expect(row.state).toBe("pending");
+    expect(row.expiresAt.getTime()).toBeGreaterThan(h.clock.now().getTime());
+    const after = await approvalsOf(h, u.cookie);
+    expect(after[ids.R]).toEqual([]);
+    expect(after[ids.S]).toEqual([approvalJson(await approvalRow(h, onS))]);
+    const { grants } = await viewOf(h, u.cookie);
+    expect(grants.map((g) => g.approvalsTruncated)).toEqual([false]);
+    expect(JSON.stringify(grants)).not.toContain(onR);
+  });
+
+  it("expired: a root of 60 s with an ask, then the clock 61 s on: the grant is past its expiresAt and its node shows approvals []; the row stays pending and live", async () => {
+    const { h, c, u, ut } = await treeWorld();
+    const rs = await resourceServer(h);
+    const short = await give(h, c, ut.access_token, { expires_in: "60" });
+    const gid = gidOf(short.access_token);
+    const id = await askedVia(h, rs, short.access_token, 0);
+    expect((await approvalsOf(h, u.cookie))[gid]?.map((a) => a.id)).toEqual([id]);
+    h.clock.advance(61_000);
+    const grant = await grantOf(h, gid);
+    expect(grant.endedAt).toBeNull();
+    expect(grant.expiresAt.getTime()).toBeLessThan(h.clock.now().getTime());
+    const row = await approvalRow(h, id);
+    expect(row.state).toBe("pending");
+    expect(row.expiresAt.getTime()).toBeGreaterThan(h.clock.now().getTime());
+    expect((await approvalsOf(h, u.cookie))[gid]).toEqual([]);
+  });
+
+  it("fill: 102 pending rows of 34 revoked roots end after the one pending row of S: the read of 101 holds only rows of ended grants, so S shows approvals [] and approvalsTruncated is true", async () => {
+    const { h, c, u, ut, ids, tokens } = await treeWorld();
+    const rs = await resourceServer(h);
+    const onS = await askedVia(h, rs, tokens[1]?.access_token ?? "", 0);
+    h.clock.advance(1);
+    // AGENT_APPROVALS_PENDING_MAX (3) rows on each root: 34 roots give 102 rows, each with a
+    // later end than the row of S.
+    const roots: TokenAnswer[] = [];
+    for (let i = 0; i < 34; i++) roots.push(await give(h, c, ut.access_token));
+    let k = 1;
+    for (const root of roots)
+      for (let i = 0; i < AGENT_APPROVALS_PENDING_MAX; i++)
+        await askedVia(h, rs, root.access_token, k++);
+    const all = await approvalsOf(h, u.cookie);
+    expect(Object.values(all).flat()).toHaveLength(AGENT_APPROVALS_VIEW_MAX);
+    for (const root of roots) {
+      const res = await h.auth.handle(revokePost({ grantId: gidOf(root.access_token) }, u.cookie));
+      expect(res.status).toBe(200);
+    }
+    const { grants } = await viewOf(h, u.cookie);
+    const nodes = grants.flatMap((g) => allNodes(g.agents));
+    // No row of an ended grant shows. The row of S is live, and the read did not reach it:
+    // the flag says that the list is cut.
+    expect(nodes.flatMap((n) => n.approvals)).toEqual([]);
+    expect(nodes.find((n) => n.id === ids.S)?.approvals).toEqual([]);
+    expect((await approvalRow(h, onS)).state).toBe("pending");
+    expect(grants.map((g) => g.approvalsTruncated)).toEqual([true]);
+  });
+
+  it("order (item 30): the view lists by the end of each row, the latest end first; a row of a longer ttlMinutes asked first shows before a later row of a shorter one", async () => {
+    const { h, u, ids, tokens } = await treeWorld();
+    const rs = await resourceServer(h);
+    // A deploy with ttlMinutes 60 asks first; then the same storage under ttlMinutes 10.
+    const long = oauthHandle({
+      oauth: OAUTH,
+      agents: { approval: { ttlMinutes: 60 } },
+      storage: h.config.storage,
+      clock: h.clock,
+    });
+    const first = await askedVia(long, rs, tokens[2]?.access_token ?? "", 0);
+    h.clock.advance(60_000);
+    const second = await askedVia(h, rs, tokens[2]?.access_token ?? "", 1);
+    const [a, b] = [await approvalRow(h, first), await approvalRow(h, second)];
+    expect(a.createdAt.getTime()).toBeLessThan(b.createdAt.getTime());
+    expect(a.expiresAt.getTime()).toBeGreaterThan(b.expiresAt.getTime());
+    expect((await approvalsOf(h, u.cookie))[ids.R]).toEqual([approvalJson(a), approvalJson(b)]);
   });
 });
 

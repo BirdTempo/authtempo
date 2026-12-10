@@ -299,10 +299,15 @@ describe("the use rows of an approval on D1 (plan 14c Task 12)", () => {
  * The pins of the live read and the tree view (rulings A22 and A12), in the conditions of
  * MEASURED_ROWS; the first run had the pin at 0 and failed. The live read reads the 3 live rows
  * only: the range `expires_at > ?` of the index `[grant_id, expires_at]`. The tree view sends 9
- * queries (Task 7 pinned 8 and 9 with fewer rows) and shows the 100 rows. Its approval read reads
- * 200 rows: 2 for each of the 100 live rows, the range of the index `[user_id, expires_at]` and
- * the sort of the temp B-tree for `ORDER BY id`. The sort comes before the LIMIT, so the read
- * reads each live row of the user: MEASURED_VIEW_PAST_CAP pins 300 rows for 150 live rows.
+ * queries (Task 7 pinned 8 and 9 with fewer rows) and shows the 100 rows.
+ *
+ * The approval read of the view (final fix wave of plan 14c, item 30): it orders by
+ * `expires_at` desc, the order of the index `[user_id, expires_at]`, so its plan has no temp
+ * B-tree and the LIMIT of 101 bounds the rows read. It reads 100 rows for the 100 live rows.
+ * Before, it ordered by `id`: the sort of a temp B-tree came before the LIMIT, and the read read
+ * 200 rows, 2 for each live row of the user. Measured 2026-12-10 15:16 (UTC+8) on Miniflare,
+ * base 2648a523c with the change of this commit, Apple M5 Max, 18 cores, one-minute load 19.10
+ * (a count of rows does not depend on the load); the first run had the pin at 0 and failed.
  *
  * Plan 14c Task 12b (ruling A40): the day of asks no longer leaves 864 old rows. Each ask deletes
  * the dead rows of its grant, so the old rows are those of the last window only (`rows`). The
@@ -325,10 +330,10 @@ const MEASURED_READS = {
   view: {
     queries: 9,
     shown: 100,
-    rowsRead: 200,
+    // Item 30: 200 before the change, with the plan row "USE TEMP B-TREE FOR ORDER BY".
+    rowsRead: 100,
     plan: [
       "SEARCH ta_agent_approval USING INDEX ix_ta_agent_approval__user_id__expires_at (user_id=? AND expires_at>?)",
-      "USE TEMP B-TREE FOR ORDER BY",
     ],
   },
 };
@@ -341,16 +346,24 @@ const VIEW_ROOTS = 50;
  * rows of one user. Measured 2026-12-10 14:09 (UTC+8) on Miniflare, base 455235233 with the change
  * of this commit, Apple M5 Max, 18 cores, one-minute load 9.92; the first run had the pin at 0
  * and failed. The view still sends 9 queries and shows 100 rows, and `approvalsTruncated` is
- * true. The approval read reads 300 rows: 2 for each of the 150 live rows, so the rows read grow
- * with the live rows of the user, past the 200 of MEASURED_READS at 100 rows. The asks of ruling
- * A11 (2) in `ttlMinutes` bound the live rows of one grant; the count of grants of the user
- * bounds the rest.
+ * true. Then the approval read read 300 rows: 2 for each of the 150 live rows, so the rows read
+ * grew with the live rows of the user.
+ *
+ * Final fix wave of plan 14c, item 30: the read orders by the index, so its plan has no temp
+ * B-tree, and it reads 101 rows, the LIMIT, for 150 live rows. The rows read no longer grow with
+ * the live rows of the user. Measured 2026-12-10 15:16 (UTC+8) on Miniflare, base 2648a523c with
+ * the change of this commit, Apple M5 Max, 18 cores, one-minute load 19.10; the first run had the
+ * pin at 0 and failed.
  */
 const MEASURED_VIEW_PAST_CAP = {
   live: 150,
   queries: 9,
   shown: 100,
-  rowsRead: 300,
+  // Item 30: 300 before the change.
+  rowsRead: 101,
+  plan: [
+    "SEARCH ta_agent_approval USING INDEX ix_ta_agent_approval__user_id__expires_at (user_id=? AND expires_at>?)",
+  ],
   truncated: [true],
 };
 
@@ -472,10 +485,11 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
     expect(out).toEqual(MEASURED_READS);
   }, 600_000);
 
-  it("the tree view of a user with more live pending rows than AGENT_APPROVALS_VIEW_MAX: the rows read grow with the live rows, and approvalsTruncated is true", async () => {
-    // Review M1 of Task 12: the read of the view sorts by id with a temp B-tree, so it reads each
-    // live row of the user before its LIMIT. The product makes each row: 50 roots of one user,
-    // each with 3 pending asks (AGENT_APPROVALS_PENDING_MAX), inside the window of each grant.
+  it("the tree view of a user with more live pending rows than AGENT_APPROVALS_VIEW_MAX: the read uses the index order with no temp B-tree, reads the LIMIT of rows only, and approvalsTruncated is true", async () => {
+    // Review M1 of Task 12 found a read that sorted by id with a temp B-tree, so it read each
+    // live row of the user before its LIMIT; item 30 of the final fix wave orders it by the
+    // index. The product makes each row: 50 roots of one user, each with 3 pending asks
+    // (AGENT_APPROVALS_PENDING_MAX), inside the window of each grant.
     const setup = engineOn(env.DB, {});
     const c = await clientOf(setup, {
       name: "Mail app",
@@ -513,11 +527,17 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
       /FROM ta_agent_approval WHERE user_id = \?/.test(r.sql),
     );
     if (viewRead === undefined) throw new Error("no view read");
+    const plan = (
+      await env.DB.prepare(`EXPLAIN QUERY PLAN ${viewRead.sql}`)
+        .bind(...viewRead.values)
+        .all<{ detail: string }>()
+    ).results.map((r) => r.detail);
     const out = {
       live: k,
       queries: view.count.queries,
       shown: shown.length,
       rowsRead: viewRead.rows,
+      plan,
       truncated: body.grants.map((x) => x.approvalsTruncated),
     };
     console.log(`MEASURED viewPastCap ${JSON.stringify(out)}`);
