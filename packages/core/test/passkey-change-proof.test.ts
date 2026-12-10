@@ -507,6 +507,21 @@ describe("the verify of a registration checks rule B again (Q7, ruling P34)", ()
     expect((await challengeRow(h, challenge)).consumedAt).toEqual(h.clock.now());
   });
 
+  it("(e) unmarked (review M1): U with P1; options of the in-process call, with no proved key; the verify route: 403 passkey_proof_required; no passkey row written", async () => {
+    const { h } = proofWorld("passkey");
+    const s = await signedIn(h);
+    await registered(h, s.user);
+    const session = await sessionFor(h.config, s.user);
+    const options = await h.auth.api.passkeyRegistrationOptions({ session });
+    if (!options.ok) throw new Error(options.code);
+    const challenge = options.value.challenge;
+    expect((await challengeRow(h, challenge)).data).toEqual({ kind: "registration" });
+    const out = await verifyCalls(h, s.cookie, s.user, challenge);
+    expect(out.value).toEqual(REQUIRED);
+    expect(out.calls).not.toContain("create:passkey");
+    expect(await passkeysOf(h, s.user)).toHaveLength(1);
+  });
+
   it("(b) U with no passkey; options; verify: 200, with one read of the passkeys", async () => {
     const { h } = proofWorld("passkey");
     const s = await signedIn(h);

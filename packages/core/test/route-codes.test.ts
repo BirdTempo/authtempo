@@ -1957,6 +1957,18 @@ describe("the hook codes of a linked identity and a passkey sign-in (plan 11g)",
       status: 409,
       code: "second_factor_last_method",
     });
+    // A delete that the engine refuses after a good proof leaves the proof spent (review M3).
+    const reauth = (
+      await w.auth.storage.findMany("verification", [
+        { field: "identifier", op: "eq", value: me.user.id },
+        { field: "purpose", op: "eq", value: "passkey-challenge" },
+      ])
+    ).filter((v) => (v.data as { kind?: unknown }).kind === "reauth");
+    expect(reauth.map((v) => v.consumedAt)).toEqual([w.auth.clock.now()]);
+    expect(await call(w, "POST /passkeys/delete", cookie, { id, passkey })).toEqual({
+      status: 403,
+      code: "passkey_proof_failed",
+    });
   });
 
   it("the options routes answer a stored passkey with no transports without the key", async () => {

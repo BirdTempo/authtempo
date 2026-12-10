@@ -1015,17 +1015,21 @@ export interface AuthApi {
    * Takes the session, not a bare user (plan 12p): a session made before the
    * proof of its address registers nothing. `hints` replaces
    * `passkey.hints.register` for this ceremony (plan 12i). Applies no fresh
-   * rule: call `api.session.requireFresh` first (plan 12a). It applies no
-   * fresh rule and no proof of rule B (the passkey proof of the passkey
-   * routes); an app that calls it for a browser request checks the person first.
+   * rule and no proof of rule B (the passkey proof of the passkey routes):
+   * call `api.session.requireFresh` first (plan 12a), and check the person.
+   * Its challenge is not marked proved. So in mode "passkey", while the
+   * account has an admitted passkey, `POST /passkey/register/verify` refuses
+   * it with `passkey_proof_required`. An app that registers through the
+   * in-process calls finishes with `api.verifyPasskeyRegistration`, after its
+   * own check of the person.
    */
   passkeyRegistrationOptions(
     input: PasskeyRegistrationOptionsInput,
   ): Promise<Result<PublicKeyCredentialCreationOptionsJSON>>;
   /**
-   * It applies no fresh rule and no proof of rule B (the passkey proof of
-   * the passkey routes); an app that calls it for a browser request checks
-   * the person first.
+   * Applies no fresh rule and no proof of rule B (the passkey proof of the
+   * passkey routes): an app that calls it for a browser request checks the
+   * person first.
    */
   verifyPasskeyRegistration(input: PasskeyRegistrationInput): Promise<Result<PasskeySummary>>;
   /**
@@ -1045,10 +1049,9 @@ export interface AuthApi {
   }): Promise<Result<{ token: string; user: UserRow; session: SessionRow }>>;
   listPasskeys(input: { user: UserRow }): Promise<Result<PasskeySummary[]>>;
   /**
-   * Applies no fresh rule: call `api.session.requireFresh` first (plan 12a).
-   * It applies no fresh rule and no proof of rule B (the passkey proof of the
-   * passkey routes); an app that calls it for a browser request checks the
-   * person first.
+   * Applies no fresh rule and no proof of rule B (the passkey proof of the
+   * passkey routes): call `api.session.requireFresh` first (plan 12a), and
+   * check the person.
    */
   deletePasskey(input: { user: UserRow; id: string }): Promise<Result<{ ok: true }>>;
   /** The rename of `POST /passkeys/rename`. A name is no way in, so it needs no fresh session (plan 12a). */
