@@ -46,6 +46,9 @@ export const SWEEP_KEYS: Readonly<Record<keyof SweepResult, true>> = {
   agentReceiptsLeft: true,
   goneUserReceipts: true,
   goneUserReceiptsLeft: true,
+  // The count and the flag of the owed trip signals of plan 14c (ruling A14).
+  agentTripSignals: true,
+  agentTripSignalsLeft: true,
 };
 
 /** The keys of `SweepResult` that hold a boolean. */
@@ -65,4 +68,5 @@ export const SWEEP_FLAG_KEYS: Readonly<Record<SweepFlagKey, true>> = {
   goneUserGrantsLeft: true,
   agentReceiptsLeft: true,
   goneUserReceiptsLeft: true,
+  agentTripSignalsLeft: true,
 };

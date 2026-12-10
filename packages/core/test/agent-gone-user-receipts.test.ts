@@ -238,10 +238,13 @@ const sent = (w: W) => w.storage.statementsSent?.() ?? 0;
  * walk leaves 7 for the old grants and the old receipts: 43, so F = 24 free calls, and
  * 1 + floor((24 - 7) / 5) = 4 pages. Each sweep: 19, the cursor read, 4 pages of 5, and 2: 42.
  * The second sweep reads the last 4 pages, all full, so the round stays open.
+ * Plan 14c Task 9 (measured 2026-12-10 after the rebase on Task 10): the idle read of the owed
+ * trip signals comes before the walk, so the steps before it send 20, F = 23, and
+ * 1 + floor((23 - 7) / 5) = 4 pages still. Each sweep 42 to 43.
  */
 const MEASURED_DEFAULT_RUNS: [number, boolean, number][] = [
-  [4000, true, 42],
-  [4000, true, 42],
+  [4000, true, 43],
+  [4000, true, 43],
 ];
 
 /** A view of `store` that records each data call as `method:model`, inside a transaction too. */
@@ -522,9 +525,12 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     // cursor write: the walk starts at 26 and reads 6 pages, while 26 + 1 + 2 * 6 + 6 > 43.
     // Plan 14c Task 10: 11 live users, was 12. The second sweep reads 6 pages too, so the 11th
     // page and the empty page end the round there.
+    // Plan 14c Task 9: the idle read of the owed trip signals comes first, so the walk starts at
+    // 27 and reads 5 pages in each sweep (the cursor "ur_e", was "ur_f"). 9 live users, was 11:
+    // the second sweep reads the last 4 pages and the empty page that ends the round.
     for (let i = 0; i <= GONE_RECEIPT_PAGE; i++)
       await w.storage.create("agentGrant", rootRow(w, `ug${pad(i)}`));
-    const live = Array.from({ length: 11 }, (_, i) => `ur_${String.fromCharCode(97 + i)}`);
+    const live = Array.from({ length: 9 }, (_, i) => `ur_${String.fromCharCode(97 + i)}`);
     for (const id of live) {
       await user(w, id);
       await sweptReceipts(w, id, GONE_RECEIPT_PAGE);
@@ -537,7 +543,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     });
     expect(await cursors(w)).toEqual({
       [GONE_USER_CURSOR]: `ug${pad(GONE_RECEIPT_PAGE - 1)}`,
-      [GONE_RECEIPT_CURSOR]: "ur_f",
+      [GONE_RECEIPT_CURSOR]: "ur_e",
     });
     expect(
       await w.storage.findMany("verification", [
@@ -552,7 +558,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       goneUserReceiptsLeft: false,
     });
     expect(await cursors(w)).toEqual({ [GONE_USER_CURSOR]: "", [GONE_RECEIPT_CURSOR]: "" });
-    expect(await receiptUsers(w)).toHaveLength(11 * GONE_RECEIPT_PAGE);
+    expect(await receiptUsers(w)).toHaveLength(9 * GONE_RECEIPT_PAGE);
   });
 
   it(`the calls: a full page of gone users with no cursor row yet sends ${GONE_RECEIPT_CALLS}, an idle step 2`, async () => {
@@ -800,6 +806,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     expect(Object.keys(SWEEP_FLAG_KEYS).sort()).toEqual([
       "agentGrantsLeft",
       "agentReceiptsLeft",
+      "agentTripSignalsLeft",
       "goneUserGrantsLeft",
       "goneUserReceiptsLeft",
     ]);

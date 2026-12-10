@@ -4,6 +4,7 @@ import { TABLES } from "@authtempo/core/sql";
 import { beforeEach, describe, expect, it } from "vitest";
 import { createD1Adapter, createD1Limiter } from "../src/index.js";
 import {
+  grantOf,
   clientOf as productClient,
   engineOn as productEngine,
   signIn,
@@ -34,6 +35,10 @@ import { countingD1 } from "./d1-counter.js";
 // deletes the approvals by the same key with no transaction, one statement more: old grants 5,
 // gone users 8, gone receipts 7 for the first page and 5 for each later page. The walk leaves 7
 // for the old grants and the old receipts. MEASURED_WORST now sends 50, the call budget.
+// Plan 14c Task 9 (measured 2026-12-10 on the binding): the step of the owed trip signals comes
+// first of the agent steps. Idle it sends 1 query, the read by `trip_due_at`, while `agents` and
+// `agents.canary` are on, so each such sweep sends 1 more. With due rows it sends the read and one
+// resend at the default budget, and leaves the 8 calls of the gone users (core `sweepExpired`).
 
 const BASE = "https://api.example.com";
 const DAY = 86_400_000;
@@ -42,8 +47,11 @@ const NOW = new Date("2026-11-27T00:00:00.000Z");
 /** A view of `db` that counts each statement and keeps its SQL. Query 51 throws. */
 const counting = (db: D1Database) => countingD1(db, 50);
 
-/** `owned`: the D1 limiter of the product on the same view, so its sweep sends one statement. */
-function engine(db: D1Database, agents: boolean, owned = false) {
+/**
+ * `owned`: the D1 limiter of the product on the same view, so its sweep sends one statement.
+ * `canary` false: `agents.canary: false`, so the sweep has no step of the owed trip signals.
+ */
+function engine(db: D1Database, agents: boolean, owned = false, canary = true) {
   return createAuth({
     baseURL: BASE,
     secret: "0123456789abcdef0123456789abcdef",
@@ -53,26 +61,27 @@ function engine(db: D1Database, agents: boolean, owned = false) {
     limiter: owned ? createD1Limiter(db) : { allow: async () => true },
     mail: { send: async () => {} },
     oauth: { resources: [`${BASE}/mcp`], scopes: { read: "Read" }, registration: { cimd: false } },
-    ...(agents ? {} : { agents: false }),
+    ...(agents ? (canary ? {} : { agents: { canary: false } }) : { agents: false }),
   });
 }
 
 /**
  * One sweep in its own invocation: its queries, the SQL of each agent step, and its counts. The
- * agent steps run last, in the order of `sweepExpired`: the gone users (ruling O-R7), the gone
- * users of the receipts (ruling C15 of plan 14b), the old grants, and the old receipts (plan
- * 14b Task 9). Each part runs from the first statement of its step to the first statement of
- * the next step that ran, or to the end. A gone-user step starts with its cursor read, the
- * statement before its page read.
+ * agent steps run last, in the order of `sweepExpired`: the owed trip signals (plan 14c Task 9),
+ * the gone users (ruling O-R7), the gone users of the receipts (ruling C15 of plan 14b), the old
+ * grants, and the old receipts (plan 14b Task 9). Each part runs from the first statement of its
+ * step to the first statement of the next step that ran, or to the end. A gone-user step starts
+ * with its cursor read, the statement before its page read.
  */
-async function sweep(agents: boolean, callBudget = 50, owned = false) {
+async function sweep(agents: boolean, callBudget = 50, owned = false, canary = true) {
   const { db, count } = countingD1(env.DB, callBudget);
-  const swept = await engine(db, agents, owned).api.sweepExpired({ callBudget });
+  const swept = await engine(db, agents, owned, canary).api.sweepExpired({ callBudget });
   const at = (re: RegExp, back = 0) => {
     const i = count.sql.findIndex((s) => re.test(s));
     return i < 0 ? -1 : i - back;
   };
   const starts = {
+    trip: at(/FROM ta_agent_grant WHERE trip_due_at <= /),
     gone: at(/FROM ta_agent_grant WHERE user_id > /, 1),
     goneReceipts: at(/FROM ta_agent_receipt WHERE user_id > /, 1),
     step: at(/FROM ta_agent_grant WHERE expires_at < /),
@@ -86,6 +95,7 @@ async function sweep(agents: boolean, callBudget = 50, owned = false) {
   return {
     queries: count.queries,
     reads: count.reads,
+    trip: part(starts.trip),
     gone: part(starts.gone),
     goneReceipts: part(starts.goneReceipts),
     step: part(starts.step),
@@ -194,9 +204,11 @@ async function seedTree(id: string) {
 // stands, so it deletes nothing, and the page is not full, so it writes no cursor.
 // Measured again 2026-12-09 with the receipt steps of plan 14b Task 9: 26 to 29 and 22 to 25.
 // The idle step of the gone receipts sends 2 and the idle step of the old receipts 1.
+// Measured again 2026-12-10 (plan 14c Task 9): 29 to 30 and 25 to 26, the idle read of the owed
+// trip signals.
 const MEASURED_HELD: [number, number, number][] = [
-  [29, 80, 0],
-  [25, 80, 0],
+  [30, 80, 0],
+  [26, 80, 0],
 ];
 
 /** The queries, the queries of the step, the count, and the flag of each sweep of the gone users case. */
@@ -208,10 +220,12 @@ const MEASURED_HELD: [number, number, number][] = [
 // grants, and 1 idle of the old receipts).
 // Plan 14c Task 10 (measured 2026-12-10, as derived): the step sends 8 with the approval delete,
 // so 30.
+// Plan 14c Task 9 (measured 2026-12-10 after the rebase on Task 10): each sweep 1 more, the idle
+// read of the owed trip signals: 30 to 31, 30 to 31, and 24 to 25.
 const MEASURED_GONE: [number, number, number, boolean][] = [
-  [30, 8, 1000, true],
-  [30, 8, 1, false],
-  [24, 2, 0, false],
+  [31, 8, 1000, true],
+  [31, 8, 1, false],
+  [25, 2, 0, false],
 ];
 
 /**
@@ -264,6 +278,95 @@ async function goneGrant(id: string, userId: string, long = false, tainted = fal
 }
 
 /**
+ * A live tree of the user `uz` (the root `ag_t<i>` and its child `ag_t<i>_c`), a canary of the
+ * child, and the owed fields that a credential trip of that canary wrote on the child before its
+ * action threw ("stop after owed" of plan 14c Task 8): the one update of `oweTrip`, where
+ * `tripDueAt` is null. The trip was 300 s and `i` ms before NOW, so the row is due at NOW less
+ * `i` ms. The tree stays live, and the canary has no mark. This is the worst resend of
+ * `AGENT_TRIP_RESEND_CALLS` that a seed can reach with no rival: a credential trip of a child
+ * grant with "end" (`actorsOf` reads the root), a receipt at its first try, and a notice to a user
+ * who stands. A lost receipt try (3) and the undo of a failed insert (1) need a rival.
+ */
+async function owedTrip(i: number) {
+  await seedUser("uz");
+  const store = createD1Adapter(env.DB);
+  const id = `ag_t${i}`;
+  const trip = new Date(NOW.getTime() - 300_000 - i);
+  const base = {
+    userId: "uz",
+    clientId: "cl_C",
+    rootClientId: "cl_C",
+    agentName: "sorter",
+    purpose: "sort mail",
+    scopes: ["read"],
+    resource: `${BASE}/mcp`,
+    expiresAt: new Date(NOW.getTime() + DAY),
+    endedAt: null,
+    endReason: null,
+    endedBy: null,
+    dpopJkt: null,
+    unitsTotal: null,
+    unitsLeft: null,
+    perMinute: null,
+    seq: 0,
+    taintedAt: null,
+    taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
+    createdAt: new Date(trip.getTime() - DAY / 2),
+    updatedAt: new Date(trip.getTime() - DAY / 2),
+  };
+  await store.create("agentGrant", {
+    ...base,
+    id,
+    rootId: id,
+    parentId: null,
+    path: `${id}/`,
+    depth: 1,
+    children: 1,
+  });
+  await store.create("agentGrant", {
+    ...base,
+    id: `${id}_c`,
+    rootId: id,
+    parentId: id,
+    path: `${id}/${id}_c/`,
+    depth: 2,
+    children: 0,
+  });
+  const canaryId = `ac_t${i}`;
+  await store.create("agentCanary", {
+    id: canaryId,
+    grantId: `${id}_c`,
+    userId: "uz",
+    valueHash: `t${i}`.padEnd(64, "h"),
+    shape: "api-token",
+    trippedAt: null,
+    createdAt: base.createdAt,
+    updatedAt: base.createdAt,
+  });
+  const n = await store.update(
+    "agentGrant",
+    [
+      { field: "id", op: "eq", value: `${id}_c` },
+      { field: "tripDueAt", op: "eq", value: null },
+    ],
+    {
+      tripDueAt: new Date(trip.getTime() + 300_000),
+      tripOwed: {
+        at: trip.toISOString(),
+        action: "end",
+        via: "credential",
+        reader: "caller",
+        shape: "api-token",
+        canaryId,
+      },
+    },
+  );
+  expect(n).toBe(1);
+}
+
+/**
  * A receipt of `userId` at `createdAt`, as `insertReceipt` writes it: the number `seq` of the
  * grant `grantId`. With no grant id, a grant of its own that the step of old grants removed
  * (ruling C4).
@@ -303,19 +406,23 @@ function receiptRow(id: string, userId: string, createdAt: Date, seq = 1, grantI
 // and the cursor is back at the start, so no cursor write. The second sweep is idle.
 // Plan 14c Task 10 (measured 2026-12-10, as derived): each page sends 5 with the approval
 // delete, so the step 11 and the sweep 33.
+// Plan 14c Task 9 (measured 2026-12-10 after the rebase on Task 10): each sweep 1 more, the idle
+// read of the owed trip signals: 33 to 34, 24 to 25, and 24 to 25.
 const MEASURED_GONE_RECEIPTS: [number, number, number, boolean][] = [
-  [33, 11, 1001, false],
-  [24, 2, 0, false],
-  [24, 2, 0, false],
+  [34, 11, 1001, false],
+  [25, 2, 0, false],
+  [25, 2, 0, false],
 ];
 
 /** The queries, the queries of the step, the count, and the flag of each sweep of the old receipts case. */
 // Measured 2026-12-09 on the binding (plan 14b Task 9). The step of the gone receipts reads the
 // page of the user who stands and writes its cursor too: 27, 26, then 24 idle.
+// Plan 14c Task 9 (measured 2026-12-10): each sweep 1 more, the idle read of the owed trip
+// signals: 27 to 28, 26 to 27, and 24 to 25.
 const MEASURED_OLD_RECEIPTS: [number, number, number, boolean][] = [
-  [27, 2, 1000, true],
-  [26, 2, 1, false],
-  [24, 1, 0, false],
+  [28, 2, 1000, true],
+  [27, 2, 1, false],
+  [25, 1, 0, false],
 ];
 
 /**
@@ -332,18 +439,76 @@ const MEASURED_OLD_RECEIPTS: [number, number, number, boolean][] = [
 // 50 (MEASURED_BOUND, final re-review M3).
 // Plan 14c Task 10 (measured 2026-12-10, as derived): 50. The walk now ends at 43 here, so this
 // scene is the bound.
-const MEASURED_WORST = 50;
+// Plan 14c Task 9 (after the rebase on Task 10): with `agents.canary` on, the step of the owed
+// trip signals reads before the walk, so the scene of Task 10 sends 50 only with `canary: false`
+// (MEASURED_WORST_OFF). Each scene below has a pin of its steps, its counts, and its queries.
+
+/** The counts of a worst scene: each other agent step with a full page. */
+const FULL_PAGES = {
+  goneUserGrants: 994,
+  goneUserGrantsLeft: true,
+  goneUserReceiptsLeft: true,
+  agentGrants: 6,
+  agentGrantsLeft: false,
+  agentReceipts: 1000,
+  agentReceiptsLeft: true,
+};
 
 /**
- * The queries of each agent step in the worst sweep, and the receipts of gone users it deleted.
- * Plan 14c Task 10: the steps before the agent steps send 18 and the full page of the gone users
- * 8, so the walk starts at 26 under the limit 50 - 7 = 43: 1 + floor((17 - 7) / 5) = 3 pages.
- * The walk sends the cursor read, 3 pages of 5 (the page, the users, the canaries, the
- * approvals, the receipts), and the cursor write: 17. Then 5 and 2: 18 + 8 + 17 + 5 + 2 = 50.
- * Before plan 14c: [7, 18, 4, 2], 4000 receipts, and 49.
+ * The worst scene of Task 10 with `agents.canary` false: no step of the owed trip signals. The
+ * steps before send 18 and the gone users 8, so the walk starts at 26 under the limit
+ * 50 - 7 = 43: 1 + floor((17 - 7) / 5) = 3 pages: the cursor read, 3 pages of 5 (the page, the
+ * users, the canaries, the approvals, the receipts), and the cursor write: 17. Then 5 and 2:
+ * 18 + 8 + 17 + 5 + 2 = 50. Before plan 14c: [7, 18, 4, 2], 4000 receipts, and 49.
  */
-const MEASURED_WORST_STEPS = [8, 17, 5, 2];
-const MEASURED_WORST_GONE_RECEIPTS = 3000;
+const MEASURED_WORST_OFF = {
+  steps: [0, 8, 17, 5, 2],
+  counts: {
+    ...FULL_PAGES,
+    agentTripSignals: 0,
+    agentTripSignalsLeft: false,
+    goneUserReceipts: 3000,
+  },
+  queries: 50,
+};
+
+/**
+ * The same seed with `agents.canary` on and no owed row: the idle read of the trip step (1) comes
+ * before the walk, so it starts at 27: 1 + floor((16 - 7) / 5) = 2 pages, 12. Then 5 and 2:
+ * 18 + 1 + 8 + 12 + 5 + 2 = 46. Task 10 measured 50 here, with no trip step.
+ */
+const MEASURED_WORST = {
+  steps: [1, 8, 12, 5, 2],
+  counts: {
+    ...FULL_PAGES,
+    agentTripSignals: 0,
+    agentTripSignalsLeft: false,
+    goneUserReceipts: 2000,
+  },
+  queries: 46,
+};
+
+/**
+ * The seed with a full page of owed trip signals too (`owedTrip`, 5 rows), `canary` on. The trip
+ * step starts while 18 + 17 <= 50 - 8, and sends the read and one resend of 10 queries (the lease,
+ * the action, the mark, the second run, `actorsOf`, one receipt try of 3, the user read, the
+ * clear): 11. The meter adds 2 for the limiter and the notice `fetch` of the resend: 31. A second
+ * row needs 31 + 16 <= 50 - 22: no. The gone users send 8 (39). The walk starts while 39 + 7 <= 50:
+ * the cursor read, one page of 5, and the cursor write: 7 (46). The old grants need 5 and do not
+ * start (51); the old receipts send 2: the meter ends at 48, and the queries at 46.
+ */
+const MEASURED_WORST_TRIPS = {
+  steps: [11, 8, 7, 0, 2],
+  counts: {
+    ...FULL_PAGES,
+    agentTripSignals: 1,
+    agentTripSignalsLeft: true,
+    goneUserReceipts: 1000,
+    agentGrants: 0,
+    agentGrantsLeft: true,
+  },
+  queries: 46,
+};
 
 /**
  * The bound of the sweep (final re-review M3; lane FZ, measured 2026-12-09 19:48 CST on the
@@ -354,10 +519,45 @@ const MEASURED_WORST_GONE_RECEIPTS = 3000;
  * Plan 14c Task 10 (measured 2026-12-10, as derived): the seed of MEASURED_WORST with the owned
  * D1 limiter starts the walk at 27, so it reads 2 pages, ends at 39, and the sweep sends 46. The
  * end is 43, the bound, when S is 26, 31, 36, and so on: MEASURED_WORST is that scene now.
+ * Plan 14c Task 9 (after the rebase on Task 10): with `canary` on, the idle trip read moves the
+ * walk to S = 28 here: 2 pages, the walk ends at 40, then 5 and 2: 47. MEASURED_WORST_OFF is the
+ * scene at the bound (S = 26).
  */
-const MEASURED_BOUND = 46;
-const MEASURED_BOUND_STEPS = [8, 12, 5, 2];
-const MEASURED_BOUND_GONE_RECEIPTS = 2000;
+const MEASURED_BOUND = { ...MEASURED_WORST, queries: 47 };
+
+/**
+ * The seed of MEASURED_WORST_TRIPS with the owned D1 limiter. Its sweep is one query before the
+ * agent steps, and its `agents-trip:user` window is one query of the resend: the trip step sends
+ * 12. The meter reads 19 + 11 + 2 (the limiter and the `fetch` of the resend) = 32 after it, the
+ * gone users 40, the walk one page (47). The old grants need 5 and do not start; the old receipts
+ * send 2: the meter ends at 49 (it also counts the `fetch`), and the queries at 48.
+ */
+const MEASURED_BOUND_TRIPS = {
+  steps: [12, 8, 7, 0, 2],
+  counts: MEASURED_WORST_TRIPS.counts,
+  queries: 48,
+};
+
+/**
+ * The sweep of a full page of owed trip signals alone (plan 14c Task 9, the conditions of
+ * MEASURED_WORST), at the default budget and then at a budget of 1000: the queries, the queries
+ * of the trip step, the signals, and the flag. At 50 the step sends the read and one resend of
+ * 10, and the flag is true (a full page). At 1000 it sends the read and the 4 rows left, 10 each:
+ * 41, and the flag is false.
+ */
+const MEASURED_TRIP_PAGE: [number, number, number, boolean][] = [
+  [37, 11, 1, true],
+  [67, 41, 4, false],
+];
+
+/**
+ * The query plan of the read of the owed trip signals on the binding (plan 14c Task 9, read
+ * 2026-12-10): a range of the index `[tripDueAt]`, and a temp B-tree for the order of the due rows.
+ */
+const MEASURED_TRIP_PLAN = [
+  "SEARCH ta_agent_grant USING INDEX ix_ta_agent_grant__trip_due_at (trip_due_at<?)",
+  "USE TEMP B-TREE FOR ORDER BY",
+];
 
 /**
  * The step of the gone users for one gone user with 100 grants and 10 canaries each (ruling C47
@@ -366,7 +566,8 @@ const MEASURED_BOUND_GONE_RECEIPTS = 2000;
  * `DELETE ... RETURNING` for the undo. The page is not full and the cursor stays at the start, so
  * no cursor write: 6 queries, and the sweep 18 + 6 + 2 + 1 + 1 = 28. Plan 14c Task 10 (measured
  * 2026-12-10, as derived): the approval delete after the canary delete, with no transaction (no
- * RETURNING): 7, and the sweep 29.
+ * RETURNING): 7, and the sweep 29. Plan 14c Task 9 (measured 2026-12-10 after the rebase on Task
+ * 10): 29 to 30, the idle read of the owed trip signals.
  */
 const MEASURED_MANY_CANARIES = {
   step: [
@@ -380,7 +581,7 @@ const MEASURED_MANY_CANARIES = {
   ],
   returning: 2,
   count: [100, false],
-  queries: 29,
+  queries: 30,
 };
 
 /**
@@ -393,10 +594,13 @@ const MEASURED_MANY_CANARIES = {
  * Plan 14c Task 10 (measured 2026-12-10, as derived): pages of 5 under the limit 43, so
  * 1 + floor((23 - 7) / 5) = 4 pages: 20, 1, 4 pages of 5, and 2: 43. The second sweep: 20, 1,
  * two pages of 5, the empty page, and 2: 34.
+ * Plan 14c Task 9 (measured 2026-12-10 after the rebase on Task 10): the idle read of the owed
+ * trip signals comes before the walk, so it starts at 21 with 22 free calls:
+ * 1 + floor((22 - 7) / 5) = 4 pages still. 43 to 44, and 34 to 35.
  */
 const MEASURED_DEFAULT_PAGES: [number, boolean, number, number][] = [
-  [4000, true, 4, 43],
-  [2000, false, 3, 34],
+  [4000, true, 4, 44],
+  [2000, false, 3, 35],
 ];
 
 // Plan 14b Task 12: measured 2026-12-09 17:19 (UTC+8) on the binding, head 16cd88421 with the
@@ -487,9 +691,14 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(on.step[0]).toMatch(
       /FROM ta_agent_grant WHERE expires_at < \? ORDER BY expires_at ASC, depth DESC LIMIT \?$/,
     );
+    // Plan 14c Task 9: the idle step of the owed trip signals sends its read while `agents` and
+    // `agents.canary` are on.
+    expect(off.trip).toEqual([]);
+    expect(on.trip).toHaveLength(1);
     // Measured 2026-12-09 (plan 14b Task 9): 2, was 1. The idle step of the old receipts sends
-    // its read too, while `agents` is on.
-    expect(on.queries - off.queries).toBe(2);
+    // its read too, while `agents` is on. Measured 2026-12-10 (plan 14c Task 9): 3, the read of
+    // the owed trip signals.
+    expect(on.queries - off.queries).toBe(3);
     expect(on.swept).toMatchObject({ agentGrants: 0, agentGrantsLeft: false });
   });
 
@@ -776,8 +985,9 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
    * receipt each; more pages of the receipts of gone users whose grants went first than one sweep
    * walks; old grants with refresh rows; and a full page of old receipts of a user who stands.
    * That user id sorts after the others, so each page of the gone receipts holds gone users only.
+   * With `trips`, also a full page of owed trip signals of that user (plan 14c Task 9).
    */
-  async function seedWorst() {
+  async function seedWorst(trips = false) {
     await seedUser("uz");
     const store = createD1Adapter(env.DB);
     const gone = (i: number) => `ug${String(i).padStart(4, "0")}`.padEnd(64, "x");
@@ -806,49 +1016,122 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       "agentReceipt",
       Array.from({ length: 1001 }, (_, i) => receiptRow(`ar_o${i}`, "uz", old, i + 1)),
     );
+    // Plan 14c Task 9: a full page of owed trip signals (AGENT_TRIP_SIGNALS_MAX, 5) of `uz`.
+    if (trips) for (let i = 0; i < 5; i++) await owedTrip(i);
   }
 
   /**
-   * The agent steps and the counts of one sweep of the seed of `seedWorst`. Plan 14c Task 10:
-   * the walk of the owned-limiter scene reads one page less, so each scene names its steps and
-   * its receipts.
+   * The agent steps, the counts, and the queries of one sweep of the seed of `seedWorst`. Plan
+   * 14c Task 10: the walk of the owned-limiter scene reads one page less, so each scene names its
+   * steps and its counts. Plan 14c Task 9 adds the step of the owed trip signals first. The page
+   * of the gone users holds the 6 rows of u1, who stands, and 994 gone rows.
    */
-  function expectWorst(
-    s: Awaited<ReturnType<typeof sweep>>,
-    steps: number[],
-    goneUserReceipts: number,
-  ) {
-    expect([s.gone.length, s.goneReceipts.length, s.step.length, s.receipts.length]).toEqual(steps);
-    // The page of the gone users holds the 6 rows of u1, who stands, and 994 gone rows.
-    expect(s.swept).toMatchObject({
-      goneUserGrants: 994,
-      goneUserGrantsLeft: true,
-      goneUserReceipts,
-      goneUserReceiptsLeft: true,
-      agentGrants: 6,
-      agentReceipts: 1000,
-      agentReceiptsLeft: true,
-    });
+  function worstOf(s: Awaited<ReturnType<typeof sweep>>) {
+    return {
+      steps: [
+        s.trip.length,
+        s.gone.length,
+        s.goneReceipts.length,
+        s.step.length,
+        s.receipts.length,
+      ],
+      counts: {
+        agentTripSignals: s.swept.agentTripSignals,
+        agentTripSignalsLeft: s.swept.agentTripSignalsLeft,
+        goneUserGrants: s.swept.goneUserGrants,
+        goneUserGrantsLeft: s.swept.goneUserGrantsLeft,
+        goneUserReceipts: s.swept.goneUserReceipts,
+        goneUserReceiptsLeft: s.swept.goneUserReceiptsLeft,
+        agentGrants: s.swept.agentGrants,
+        agentGrantsLeft: s.swept.agentGrantsLeft,
+        agentReceipts: s.swept.agentReceipts,
+        agentReceiptsLeft: s.swept.agentReceiptsLeft,
+      },
+      queries: s.queries,
+    };
   }
 
-  it("the worst agent sweep: each of the four agent steps with a full page stays inside 50 queries", async () => {
+  it("the worst agent sweep with agents.canary false (plan 14c Task 10): each other agent step with a full page sends 50, the call budget", async () => {
+    await seedWorst();
+    const s = await sweep(true, 50, false, false);
+    const worst = worstOf(s);
+    console.log(`MEASURED worstOff ${JSON.stringify(worst)}`);
+    // At or under 50: the view refuses query 51, as D1 Free does.
+    expect(worst).toEqual(MEASURED_WORST_OFF);
+  });
+
+  it("the worst agent sweep: each agent step with a full page, and no owed trip, stays inside 50 queries", async () => {
     await seedWorst();
     const s = await sweep(true);
-    expectWorst(s, MEASURED_WORST_STEPS, MEASURED_WORST_GONE_RECEIPTS);
-    // At or under 50: the view refuses query 51, as D1 Free does. Plan 14c: this scene sends
-    // 50, the call budget.
-    expect(s.queries).toBe(MEASURED_WORST);
+    const worst = worstOf(s);
+    console.log(`MEASURED worst ${JSON.stringify(worst)}`);
+    expect(worst).toEqual(MEASURED_WORST);
   });
 
   it("the bound of the sweep (final re-review M3): one more statement before the walk makes the walk read one page less, and the sweep stays inside 50", async () => {
     await seedWorst();
-    // The owned D1 limiter: its sweep is one statement before the agent steps, so the walk starts
-    // at 27, not 26. Plan 14c Task 10: with pages of 5 it reads 2 pages and ends at 39.
+    // The owned D1 limiter: its sweep is one statement before the agent steps.
     const s = await sweep(true, 50, true);
-    expectWorst(s, MEASURED_BOUND_STEPS, MEASURED_BOUND_GONE_RECEIPTS);
+    const bound = worstOf(s);
+    console.log(`MEASURED bound ${JSON.stringify(bound)}`);
+    expect(s.swept.limits).toBe(0);
+    expect(bound).toEqual(MEASURED_BOUND);
+  });
+
+  it("plan 14c Task 9: the worst agent sweep with a full page of owed trip signals too stays inside 50 queries", async () => {
+    await seedWorst(true);
+    const s = await sweep(true);
+    const worst = worstOf(s);
+    console.log(`MEASURED worstTrips ${JSON.stringify(worst)}`);
+    expect(worst).toEqual(MEASURED_WORST_TRIPS);
+    // The owed row that the step took is the oldest one, and its signal went.
+    expect(await grantOf("ag_t4_c")).toMatchObject({ endReason: "canary", tripDueAt: null });
+    expect(await grantOf("ag_t3_c")).toMatchObject({
+      endedAt: null,
+      tripDueAt: new Date(NOW.getTime() - 3),
+    });
+  });
+
+  it("plan 14c Task 9: the same with the owned D1 limiter stays inside the call budget", async () => {
+    await seedWorst(true);
+    // The owned D1 limiter: its sweep is one statement before the agent steps, and the limiter of
+    // the trip notice is one more query in the resend.
+    const s = await sweep(true, 50, true);
+    const bound = worstOf(s);
+    console.log(`MEASURED boundTrips ${JSON.stringify(bound)}`);
     expect(s.swept.limits).toBe(0);
     // The view refuses query 51, as D1 Free does: 50 is the budget, and no scene sends more.
-    expect(s.queries).toBe(MEASURED_BOUND);
+    expect(bound).toEqual(MEASURED_BOUND_TRIPS);
+  });
+
+  it("plan 14c Task 9: a full page of owed trip signals alone, at the default budget and at 1000", async () => {
+    for (let i = 0; i < 5; i++) await owedTrip(i);
+    const runs: [number, number, number, boolean][] = [];
+    for (const budget of [50, 1000]) {
+      const s = await sweep(true, budget);
+      runs.push([s.queries, s.trip.length, s.swept.agentTripSignals, s.swept.agentTripSignalsLeft]);
+    }
+    console.log(`MEASURED tripPage ${JSON.stringify(runs)}`);
+    expect(runs).toEqual(MEASURED_TRIP_PAGE);
+    expect(await rows("ta_agent_grant")).toBe(10);
+    for (let i = 0; i < 5; i++)
+      expect(await grantOf(`ag_t${i}_c`)).toMatchObject({ endReason: "canary", tripDueAt: null });
+  });
+
+  it("plan 14c Task 9: the read of the owed trip signals uses the index on trip_due_at; a null never matches", async () => {
+    const on = await sweep(true);
+    const [read] = on.trip;
+    if (read === undefined) throw new Error("no read");
+    expect(read).toMatch(
+      /FROM ta_agent_grant WHERE trip_due_at <= \? ORDER BY trip_due_at IS NULL, trip_due_at ASC LIMIT \?$/,
+    );
+    const plan = await env.DB.prepare(`EXPLAIN QUERY PLAN ${read}`)
+      .bind(NOW.getTime(), 5)
+      .all<{ detail: string }>();
+    // A range of the index: SQLite reads only the entries at or below the bound, and a null is
+    // not one of them. The sort of the due rows is a temp B-tree, as the order term `IS NULL` of a
+    // nullable column needs (sql.ts, `nullsOrder` "explicit").
+    expect(plan.results.map((r) => r.detail)).toEqual(MEASURED_TRIP_PLAN);
   });
 
   it("C47 (c): one gone user with 100 grants and 10 canaries each: the canary delete comes before the transaction, and the step stays in its calls", async () => {

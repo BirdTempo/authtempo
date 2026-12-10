@@ -7,6 +7,7 @@ import { listChunks } from "../storage/batch.js";
 import { type Meter, meterOf } from "../storage/meter.js";
 import { type StorageAdapter, StorageError, type Where } from "../storage/port.js";
 import { endHeldOf, endTreesOfClient } from "./agent-grants.js";
+import { resendTrip } from "./agent-trip.js";
 import { ANONYMOUS_PAGE_CALLS, sweepAnonymous } from "./anonymous.js";
 import { deliverDueLogouts } from "./oauth-logout.js";
 import { writeLogoutPage } from "./oauth-outbox.js";
@@ -145,6 +146,20 @@ export interface SweepResult {
    * gone user stays, a trip or an in-process use can still write a receipt of that user.
    */
   goneUserReceiptsLeft: boolean;
+  /**
+   * Owed trip signals that the sweep sent again (plan 14c, ruling A14): the trip of each row
+   * stopped between its owed write and its clear. At most 5 per sweep, oldest due time first,
+   * each in its own calls. A resend that another run took first counts nothing. 0 while `agents`
+   * or `agents.canary` is off: then the owed rows stay (ruling A21).
+   */
+  agentTripSignals: number;
+  /**
+   * True when owed trip signals can still wait: the step did not start because its calls did
+   * not fit, it read a full page of 5, the calls stopped it before a row, or a storage fault
+   * stopped it or one resend. Then run the sweep again. False while `agents` or `agents.canary`
+   * is off.
+   */
+  agentTripSignalsLeft: boolean;
 }
 
 // The first delete removes every verification row past `expiresAt`,
@@ -1047,6 +1062,84 @@ async function walkPage<R extends { id: string; userId: string }>(
   return { deleted, full, next, whole: !cut && complete };
 }
 
+/**
+ * The most owed rows of one run of `sweepTripSignals` (plan 14c, plan ruling P-R10). A full page
+ * sets `agentTripSignalsLeft`. A row is due only when its trip stopped between the owed write and
+ * the clear, so few rows wait.
+ */
+export const AGENT_TRIP_SIGNALS_MAX = 5;
+
+/**
+ * The most calls of one resend (`resendTrip`, ruling A20; review M1 of plan 14c Task 8), by the
+ * count rule of `TRIP_RECEIPT_TRIES`: the lease 1, the action 1, the mark 1, the second run 1,
+ * `actorsOf` 1, the receipt tries 2 x 3 = 6 (`RESEND_RECEIPT_TRIES`), the undo of a failed insert
+ * 1, the user read 1, and the clear 1 are 14 storage statements. The limiter `agents-trip:user`
+ * and the notice `fetch` are 2 more, outside the storage counter. A broken row (ruling A34 (2))
+ * sends 1. The hook of the app can send its own fetch calls; the sweep does not count them, as
+ * a trip does not. Derived 2026-12-10 from `resendTrip`. Measured 2026-12-10 on D1 with no rival
+ * (adapter-d1 agent-sweep-budget.test.ts, MEASURED_WORST_TRIPS): 10 queries for a child grant with
+ * a receipt at its first try. Plan 14c Task 12 measures the worst case with a rival.
+ */
+export const AGENT_TRIP_RESEND_CALLS = 16;
+
+/** The calls that the step needs to start: the read and one resend (`AGENT_TRIP_RESEND_CALLS`). */
+export const AGENT_TRIP_SIGNAL_CALLS = 17;
+
+/**
+ * Sends each owed trip signal that is due (plan 14c, ruling A14): one read of the grant rows with
+ * `tripDueAt` at or before `now`, oldest due time first, at most `AGENT_TRIP_SIGNALS_MAX`, and
+ * `resendTrip` for each row. The index `[tripDueAt]` serves the read. A row with `tripDueAt` null
+ * never matches `lte` (the null rules of port.ts), so the read reaches the owed rows only. The
+ * grant row can be ended or expired: its owed signal still goes (ruling A33).
+ *
+ * The caller starts the step only while the read and one resend fit (`AGENT_TRIP_SIGNAL_CALLS`),
+ * so the first row needs no other room. Each later row starts only while one more resend
+ * (`AGENT_TRIP_RESEND_CALLS`) fits under `limit`. `meter.step` counts the storage statements of a
+ * resend, and `meter.add` the limiter and the notice `fetch`.
+ *
+ * A resend that answers `"lost"` counts no signal: another run took the lease, the trip cleared
+ * the fields first, or the row was broken (ruling A34 (2)). A resend that rejects emits
+ * `sweep.agent_trip_signals_stopped`, and the step goes on with the next row. A throw of the
+ * action or of the mark comes after the lease, which moved `tripDueAt` to the time of the resend
+ * plus `AGENT_TRIP_RESEND_SECONDS`. So the read does not take that row again before then, and a
+ * row that always throws there cannot hold the front of the read. The resend after the lease runs
+ * the trip again from the action (ruling C45). A throw of the lease itself changed no row: the
+ * storage failed, and the next sweep reads the row again.
+ *
+ * `full` is the flag `agentTripSignalsLeft`: a full page, a row that the calls left, or a resend
+ * that rejected.
+ */
+export async function sweepTripSignals(
+  config: ResolvedConfig,
+  storage: StorageAdapter,
+  now: Date,
+  meter: Meter,
+  limit: number,
+): Promise<{ sent: number; full: boolean }> {
+  const due = await storage.findMany(
+    "agentGrant",
+    [{ field: "tripDueAt", op: "lte", value: now }],
+    { sort: [{ field: "tripDueAt", dir: "asc" }], limit: AGENT_TRIP_SIGNALS_MAX },
+  );
+  meter.step(1);
+  let sent = 0;
+  let taken = 0;
+  let stopped = false;
+  for (const row of due) {
+    if (taken > 0 && meter.used + AGENT_TRIP_RESEND_CALLS > limit) break;
+    taken++;
+    try {
+      if ((await resendTrip(config, row)) === "sent") sent++;
+    } catch (e) {
+      config.observe.emit({ name: SOFT_STEPS["agent trip signals"], errorClass: e });
+      stopped = true;
+    }
+    meter.step(AGENT_TRIP_RESEND_CALLS - 2);
+    meter.add(2);
+  }
+  return { sent, full: stopped || taken < due.length || due.length >= AGENT_TRIP_SIGNALS_MAX };
+}
+
 /** The fault event of each last step: its log line names the step. */
 const SOFT_STEPS = {
   link: "sweep.link_stopped",
@@ -1068,6 +1161,8 @@ const SOFT_STEPS = {
   // the receipts past their retain days.
   "gone user receipts": "sweep.gone_user_receipts_stopped",
   "agent receipts": "sweep.agent_receipts_stopped",
+  // The owed trip signals of plan 14c (ruling A14).
+  "agent trip signals": "sweep.agent_trip_signals_stopped",
 } as const;
 
 /**
@@ -1314,6 +1409,33 @@ export async function sweepExpired(
       "sso expiry",
       sweepExpiry(config, kind, now, meter, budget - anonymousShare),
     );
+  // The owed trip signals (plan 14c, ruling A14), the first agent step (plan ruling P-R10): a trip
+  // signal is a security notice that a person waits for. It runs while `agents` is on and
+  // `agents.canary` is not null; else the owed rows stay until their grant rows go (ruling A21).
+  // It keeps the share of the anonymous step, and it starts only while the read and one resend
+  // fit and leave `GONE_USER_CALLS`: the step of the gone users keeps the promise of an account
+  // erasure, so this step never takes its calls. Each later row also leaves the most calls of
+  // the first page of each later agent step. A skip or a stop counts as rows left.
+  const tripsOn = config.agents !== null && config.agents.canary !== null;
+  const tripRoom = budget - anonymousShare - GONE_USER_CALLS;
+  const tripsFit = tripsOn && meter.used + AGENT_TRIP_SIGNAL_CALLS <= tripRoom;
+  let agentTripSignalsLeft = tripsOn;
+  const agentTripSignals = tripsFit
+    ? await softStep(
+        config.observe,
+        "agent trip signals",
+        sweepTripSignals(
+          config,
+          storage,
+          now,
+          meter,
+          tripRoom - GONE_RECEIPT_CALLS - AGENT_SWEEP_CALLS - AGENT_RECEIPT_SWEEP_CALLS,
+        ).then(({ sent, full }) => {
+          agentTripSignalsLeft = full;
+          return sent;
+        }),
+      )
+    : 0;
   // The agent grants of deleted users (ruling O-R7 of plan 14a), with `agents` on or off, in the
   // calls that stay, and it keeps the share of the anonymous step. It comes before the old
   // grants: a person asked to erase these rows. It starts only while its most calls fit, and it
@@ -1427,6 +1549,8 @@ export async function sweepExpired(
     agentReceiptsLeft,
     goneUserReceipts,
     goneUserReceiptsLeft,
+    agentTripSignals,
+    agentTripSignalsLeft,
   };
   // One event with every count of the result (plan 12h Task 6). The api flushes it (spec 31 item 4).
   config.observe.emit({

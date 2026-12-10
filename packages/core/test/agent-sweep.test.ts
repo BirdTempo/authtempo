@@ -741,12 +741,14 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     // (ruling T13-R4, apps/demo/test/node/no-secret.test.ts).
     expect(new Set(Object.values(SWEEP_KEYS))).toEqual(new Set([true]));
     // Ruling O-R7 adds the flag of the step of the gone users.
-    // Plan 14b Task 9 adds the flags of the receipt steps.
+    // Plan 14b Task 9 adds the flags of the receipt steps, and plan 14c Task 9 the flag of the
+    // owed trip signals.
     expect(Object.keys(SWEEP_FLAG_KEYS)).toEqual([
       "agentGrantsLeft",
       "goneUserGrantsLeft",
       "agentReceiptsLeft",
       "goneUserReceiptsLeft",
+      "agentTripSignalsLeft",
     ]);
     expect(EVENTS.sweep.fields).toMatchObject({
       agentGrants: { kind: "count" },

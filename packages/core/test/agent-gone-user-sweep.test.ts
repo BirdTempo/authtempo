@@ -802,6 +802,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     expect(Object.keys(SWEEP_FLAG_KEYS).sort()).toEqual([
       "agentGrantsLeft",
       "agentReceiptsLeft",
+      "agentTripSignalsLeft",
       "goneUserGrantsLeft",
       "goneUserReceiptsLeft",
     ]);
