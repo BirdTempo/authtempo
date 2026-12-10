@@ -327,6 +327,18 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
           passkeyReadyAt: null,
         },
       }),
+      // Rule A (extension Task 10): a young passkey, with a nonce that the page must not use.
+      defaultApprovalPage({
+        ...ASK,
+        presence: {
+          mode: "passkey",
+          ready: false,
+          hasPasskey: false,
+          until: null,
+          passkeyReadyAt: new Date("2026-01-02T00:00:00.000Z"),
+        },
+        nonce: "N0",
+      }),
       defaultApprovalPage({ step: "done", appName: "Example", decision: "allow", expiresAt: at }),
       defaultApprovalPage({ step: "done", appName: "Example", decision: "deny", expiresAt: at }),
       defaultApprovalPage({ step: "gone", appName: "Example" }),
@@ -563,6 +575,51 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
     expect(html).not.toContain('name="passkey"');
     expect(html.toLowerCase()).not.toContain("<script");
     expectFrames(html, "passkey none");
+  });
+
+  it("page young (rule A, extension Task 10): ready at 2026-12-11T10:00:00Z, the approval ends at 2026-12-10T10:10:00Z: no allow, no script; one paragraph with the ready time and the end; the Deny button", () => {
+    const young: Extract<ApprovalPageInput, { step: "ask" }> = {
+      ...NO_PASSKEY,
+      expiresAt: new Date("2026-12-10T10:10:00.000Z"),
+      presence: { ...NO_PASSKEY.presence, passkeyReadyAt: new Date("2026-12-11T10:00:00.000Z") },
+    };
+    // A nonce changes nothing: the young state has no script.
+    for (const nonce of [null, "N0"]) {
+      const html = defaultApprovalPage({ ...young, nonce });
+      const label = String(nonce);
+      expect(html, label).not.toContain('value="allow"');
+      expect(html, label).not.toContain('id="allow"');
+      expect(html, label).not.toContain('name="passkey"');
+      expect(html.toLowerCase(), label).not.toContain("<script");
+      expect(html, label).not.toContain("N0");
+      expect(
+        html.split(
+          "<p>A new passkey cannot confirm an allow yet. Your passkey can confirm an allow after Fri, 11 Dec 2026 10:00:00 GMT. This approval ends before then. You can deny now.</p>",
+        ),
+        label,
+      ).toHaveLength(2);
+      expect(html, label).not.toContain("Add a passkey in");
+      expect(html, label).toContain(DENY);
+      expectFrames(html, `young ${label}`);
+    }
+  });
+
+  it("page young, the edge of the end: a ready time before the end has no end sentence; a ready time equal to the end has it", () => {
+    const end = new Date("2026-12-10T10:10:00.000Z");
+    for (const [readyAt, ends] of [
+      [new Date("2026-12-10T10:09:59.000Z"), false],
+      [end, true],
+    ] as const) {
+      const html = defaultApprovalPage({
+        ...NO_PASSKEY,
+        expiresAt: end,
+        presence: { ...NO_PASSKEY.presence, passkeyReadyAt: readyAt },
+      });
+      const sentence = `Your passkey can confirm an allow after ${readyAt.toUTCString()}.`;
+      const label = readyAt.toISOString();
+      expect(html.split(sentence), label).toHaveLength(2);
+      expect(html.includes("This approval ends before then."), label).toBe(ends);
+    }
   });
 
   it("no nonce: a passkey and no nonce give no script and no allow (ruling D-R6: the route gives no nonce)", () => {

@@ -649,9 +649,17 @@ function lastByteFlipped(text: string): string {
 /**
  * The worst world of this file in the mode `presence`, with the cookie of U and, in mode
  * `"passkey"`, one passkey of U from the registration of core with a `SoftAuthenticator`.
+ * Mode `"passkey"` sets `passkeyAgeMinutes: 0`, because the world uses the passkey at once. The
+ * age rule reads no row (it tests the passkey row that the proof reads), so the counts are the
+ * counts of an old passkey under the default age.
  */
 async function presenceWorld(presence: "none" | "fresh" | "passkey") {
-  const w = await worstWorld({ passkey: RP, agents: { approval: { presence } } });
+  const w = await worstWorld({
+    passkey: RP,
+    agents: {
+      approval: { presence, ...(presence === "passkey" ? { passkeyAgeMinutes: 0 } : {}) },
+    },
+  });
   const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE });
   if (presence === "passkey") {
     const session = await w.setup.api.getSession(w.cookie.split("=")[1] ?? "");
@@ -745,7 +753,7 @@ const MEASURED_DECIDE = {
   getNone: { subrequests: 7, list: [...SESSION_HEAD, ...VIEW] },
   // Mode fresh reads no row more: the window comes from the session row.
   getFresh: { subrequests: 7, list: [...SESSION_HEAD, ...VIEW] },
-  // Mode passkey: one read of the passkeys of U (`hasApprovalPasskey`).
+  // Mode passkey: one read of the passkeys of U (`approvalPasskeyState`).
   getPasskey: { subrequests: 8, list: [...SESSION_HEAD, ...VIEW, "SELECT ta_passkey"] },
   // The count of the approve page, `decidable`, and the update.
   allowNone: { subrequests: 8, list: [...SESSION_HEAD, ...DECIDE, "UPDATE ta_agent_approval"] },

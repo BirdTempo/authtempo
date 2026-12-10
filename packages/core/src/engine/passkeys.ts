@@ -314,10 +314,18 @@ export function passkeyOldEnough(
   passkey: Pick<PasskeyRow, "createdAt">,
   now: Date,
 ): boolean {
-  const minutes =
-    config.agents?.approval?.passkeyAgeMinutes ?? AGENT_APPROVAL_PASSKEY_AGE_MINUTES.default;
+  const minutes = passkeyAgeMinutes(config);
   if (minutes === 0) return true;
   return now.getTime() - passkey.createdAt.getTime() >= minutes * 60_000;
+}
+
+/**
+ * The age of rule A in minutes: `agents.approval.passkeyAgeMinutes`, or the default (1440) with
+ * `agents.approval` off. The one source for `passkeyOldEnough` and for the ready time of
+ * `approvalPasskeyState`, so the page and the proof agree on the time.
+ */
+function passkeyAgeMinutes(config: ResolvedConfig): number {
+  return config.agents?.approval?.passkeyAgeMinutes ?? AGENT_APPROVAL_PASSKEY_AGE_MINUTES.default;
 }
 
 /** The event and the answer of a key algorithm outside the list (plan 16a D1). */
@@ -722,12 +730,19 @@ export async function passkeyAuthenticationOptions(
  * credential learns it: the id is random, and the person's own
  * authenticator gives it. A credential of another user and a bad signature
  * answer `passkey_failed`. The caller has consumed the challenge row first.
+ *
+ * `admit` (the extension of plan 14d, ruling E-R4): a test of the caller on the stored row of
+ * the passkey that made the assertion. It runs after the owner check and before the algorithm
+ * check and the seam. A refusal answers `passkey_failed` with no seam call and no counter
+ * write, and it costs no read: the row is the one read above. Only `proveApprovalPasskey`
+ * gives it (rule A). Each other ceremony gives none and keeps its calls.
  */
 async function checkAssertion(
   config: ResolvedConfig,
   response: unknown,
   challenge: string,
   userId: string | null,
+  admit?: (passkey: PasskeyRow) => boolean,
 ): Promise<Result<PasskeyRow>> {
   const rp = config.passkey;
   if (!rp) return fail("not_found");
@@ -738,6 +753,7 @@ async function checkAssertion(
   ]);
   if (!passkey) return fail("passkey_unknown");
   if (userId !== null && passkey.userId !== userId) return fail("passkey_failed");
+  if (admit !== undefined && !admit(passkey)) return fail("passkey_failed");
   // Before the signature check (plan 16a D1): a stored key outside the list
   // never signs in, also a key that registered before the list was set. The
   // counter does not move.
@@ -909,13 +925,11 @@ export async function provePasskeyOf(
 }
 
 /**
- * The passkeys of the user that can prove an allow of an approval (plan 14d, review M4): the
- * admitted ones (`admittedPasskeys`, plan 16a ruling F-R1). `checkAssertion` refuses a passkey
- * of a removed algorithm in each ceremony, so the options do not offer it, and a user with
- * only such passkeys has none. One storage read. The one source of the rule for
- * `approvalPasskeyChallenge` and `hasApprovalPasskey`.
+ * The admitted passkeys of the user (`admittedPasskeys`, plan 16a ruling F-R1), of any age.
+ * `checkAssertion` refuses a passkey of a removed algorithm in each ceremony, so no approval
+ * counts it. One storage read.
  */
-async function approvalPasskeys(config: ResolvedConfig, userId: string): Promise<PasskeyRow[]> {
+async function admittedPasskeysOf(config: ResolvedConfig, userId: string): Promise<PasskeyRow[]> {
   const rows = await config.storage.findMany("passkey", [
     { field: "userId", op: "eq", value: userId },
   ]);
@@ -923,22 +937,54 @@ async function approvalPasskeys(config: ResolvedConfig, userId: string): Promise
 }
 
 /**
- * True when `approvalPasskeyChallenge` would find at least one passkey of the user (plan 14d,
- * review M4), so the approve page and the options route agree on the state "no passkey". One
- * storage read and no limiter count. False with no read while the passkey feature is off.
+ * The passkeys of the user that can prove an allow of an approval at `now`: the admitted ones
+ * (plan 14d, review M4) that are old enough for rule A (`passkeyOldEnough`, contract a3d
+ * 11.1). One storage read. The one source of the set for `approvalPasskeyChallenge` and
+ * `approvalPasskeyState`. The set is no control by itself (ruling P24): `proveApprovalPasskey`
+ * applies rule A again to the passkey that made the assertion.
  */
-export async function hasApprovalPasskey(config: ResolvedConfig, userId: string): Promise<boolean> {
-  if (!config.passkey) return false;
-  return (await approvalPasskeys(config, userId)).length > 0;
+async function approvalPasskeys(
+  config: ResolvedConfig,
+  userId: string,
+  now: Date,
+): Promise<{ admitted: PasskeyRow[]; usable: PasskeyRow[] }> {
+  const admitted = await admittedPasskeysOf(config, userId);
+  return { admitted, usable: admitted.filter((p) => passkeyOldEnough(config, p, now)) };
+}
+
+/**
+ * The state of the passkeys of the user for the approve page (plan 14d review M4, ruling P29),
+ * from one storage read and with no limiter count:
+ *
+ * - `hasPasskey`: `approvalPasskeyChallenge` would offer at least one passkey now, so the page
+ *   and the options route agree.
+ * - `passkeyReadyAt`: with admitted passkeys and none old enough, the time at which the first of
+ *   them becomes old enough (the least `createdAt` plus `passkeyAgeMinutes`); else null.
+ *
+ * `{ hasPasskey: false, passkeyReadyAt: null }` with no read while the passkey feature is off.
+ */
+export async function approvalPasskeyState(
+  config: ResolvedConfig,
+  userId: string,
+): Promise<{ hasPasskey: boolean; passkeyReadyAt: Date | null }> {
+  if (!config.passkey) return { hasPasskey: false, passkeyReadyAt: null };
+  const { admitted, usable } = await approvalPasskeys(config, userId, config.clock.now());
+  if (usable.length > 0 || admitted.length === 0)
+    return { hasPasskey: usable.length > 0, passkeyReadyAt: null };
+  const first = Math.min(...admitted.map((p) => p.createdAt.getTime()));
+  return {
+    hasPasskey: false,
+    passkeyReadyAt: new Date(first + passkeyAgeMinutes(config) * 60_000),
+  };
 }
 
 /**
  * WebAuthn request options for the proof of presence of one allow of the approval
  * `approvalId` (plan 14d contract section 4): a challenge row for the user id of kind
- * `approval`, with `data.approvalId`, and the user's admitted passkeys (`approvalPasskeys`) in
- * `allowCredentials`. The per-IP limit of the sign-in options applies. A user with no
- * admitted passkey gets `approval_presence_unavailable`, and no row is written. The caller
- * checks that the user can decide the approval (`approvalView`).
+ * `approval`, with `data.approvalId`, and the user's admitted passkeys that are old enough for
+ * rule A (`approvalPasskeys`) in `allowCredentials`. The per-IP limit of the sign-in options
+ * applies. A user with no such passkey gets `approval_presence_unavailable`, and no row is
+ * written. The caller checks that the user can decide the approval (`approvalView`).
  */
 export async function approvalPasskeyChallenge(
   config: ResolvedConfig,
@@ -947,7 +993,7 @@ export async function approvalPasskeyChallenge(
   if (!config.passkey) return fail("not_found");
   if (!(await limit(config, "passkey-options:ip", ipKey(input.ip), OPTIONS_LIMIT)))
     return fail("rate_limited");
-  const keys = await approvalPasskeys(config, input.user.id);
+  const keys = (await approvalPasskeys(config, input.user.id, config.clock.now())).usable;
   if (keys.length === 0) return fail("approval_presence_unavailable");
   const { bytes } = await issueChallenge(config, input.user.id, "approval", {
     approvalId: input.approvalId,
@@ -1014,7 +1060,10 @@ function userPresentAndVerified(response: unknown): boolean {
  *    fails.
  * 3. The UP and UV bits (ruling P3). A refused flag moves no counter.
  * 4. `checkAssertion`: the seam (signature, challenge, origin, RP id) and the counter
- *    compare-and-set.
+ *    compare-and-set. Its `admit` test is rule A (contract a3d 11.1, rulings P24 and E-R4):
+ *    the passkey that made the assertion must be old enough (`passkeyOldEnough`). The options
+ *    list only such passkeys, but an assertion can come from any credential, so the proof
+ *    checks the age itself. A younger passkey fails before the seam, and no counter moves.
  */
 export async function proveApprovalPasskey(
   config: ResolvedConfig,
@@ -1036,7 +1085,10 @@ export async function proveApprovalPasskey(
   });
   if (!consumed.ok) return consumed;
   if (!userPresentAndVerified(response)) return fail("passkey_failed");
-  const checked = await checkAssertion(config, response, challenge, input.userId);
+  const now = config.clock.now();
+  const checked = await checkAssertion(config, response, challenge, input.userId, (p) =>
+    passkeyOldEnough(config, p, now),
+  );
   return checked.ok ? ok(true) : fail("passkey_failed");
 }
 

@@ -66,7 +66,16 @@ async function dWorld(
   names: { clientName?: string; agentName?: string } = {},
 ) {
   // The agent token lives 15 minutes, so a use after a stale window of 6 minutes still resolves.
-  const h = world({ passkey: RP, agents: { accessTtlMinutes: 15, approval: { presence } } });
+  // Mode "passkey" sets `passkeyAgeMinutes: 0`: the rows of plan 14d Task 5 register a passkey
+  // and use it at once, and they test the proof of the branch before rule A. Rule A has its own
+  // rows in `passkey-age.test.ts`.
+  const h = world({
+    passkey: RP,
+    agents: {
+      accessTtlMinutes: 15,
+      approval: { presence, ...(presence === "passkey" ? { passkeyAgeMinutes: 0 } : {}) },
+    },
+  });
   const c = await made(h, {
     name: names.clientName ?? "Mail app",
     authMethod: "client_secret_basic",

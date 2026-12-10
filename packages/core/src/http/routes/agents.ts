@@ -18,7 +18,7 @@ import { approveLimited, approvePagePath, approveSignIn } from "../../engine/oau
 import { authenticateClient } from "../../engine/oauth-client-auth.js";
 import { clearTaint } from "../../engine/oauth-grants.js";
 import { oauthFail } from "../../engine/oauth-result.js";
-import { approvalPasskeyChallenge, hasApprovalPasskey } from "../../engine/passkeys.js";
+import { approvalPasskeyChallenge, approvalPasskeyState } from "../../engine/passkeys.js";
 import { renewedSessionCookie, sessionFromRequest } from "../../engine/sessions.js";
 import { ERRORS, OAUTH_ERRORS } from "../../errors.js";
 import { ipKey } from "../../limiter/ip-key.js";
@@ -146,9 +146,11 @@ const PROOF_REFUSALS: ReadonlySet<string> = new Set([
  * - `"none"`: ready, with no read.
  * - `"fresh"`: `until` is `presenceFreshUntil`, the rule of `decidedApproval` (one source);
  *   ready when it is not null. No read.
- * - `"passkey"`: `hasApprovalPasskey`, one read over the passkeys that
+ * - `"passkey"`: `approvalPasskeyState`, one read over the passkeys that
  *   `approvalPasskeyChallenge` offers (ruling P17 (4)), so the page shows the Allow button
- *   exactly when the options route can answer. Only this state gets a nonce.
+ *   exactly when the options route can answer. Only this state gets a nonce. The same read
+ *   gives `passkeyReadyAt` (rule A, ruling P29): the time at which the first young passkey of
+ *   the user can confirm an allow.
  */
 async function presenceOf(
   config: ResolvedConfig,
@@ -158,8 +160,7 @@ async function presenceOf(
   nonce: string | null;
 }> {
   const mode = config.agents?.approval?.presence ?? "none";
-  // `passkeyReadyAt` (rule A): null in each mode here. Task 10 of the extension fills it in
-  // mode "passkey" from the same read as `hasPasskey`.
+  // `passkeyReadyAt` (rule A): null outside mode "passkey".
   if (mode === "fresh") {
     const until = presenceFreshUntil(config, session.freshAt, config.clock.now());
     return {
@@ -168,9 +169,9 @@ async function presenceOf(
     };
   }
   if (mode === "passkey") {
-    const hasPasskey = await hasApprovalPasskey(config, session.userId);
+    const { hasPasskey, passkeyReadyAt } = await approvalPasskeyState(config, session.userId);
     return {
-      presence: { mode, ready: hasPasskey, hasPasskey, until: null, passkeyReadyAt: null },
+      presence: { mode, ready: hasPasskey, hasPasskey, until: null, passkeyReadyAt },
       nonce: hasPasskey ? randomBase64Url(16) : null,
     };
   }

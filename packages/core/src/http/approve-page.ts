@@ -35,8 +35,9 @@ export type ApprovalPageInput =
       fields: Record<string, string>;
       /**
        * The proof of presence (plan 14d). `mode`: `agents.approval.presence`. `ready`: the page
-       * can send an allow now (ruling D-R5). `hasPasskey`: the user has a passkey; false outside
-       * mode `"passkey"`. `until`: in mode `"fresh"`, the end of the window of the session; else
+       * can send an allow now (ruling D-R5). `hasPasskey`: the user has a passkey that can
+       * confirm an allow now (admitted, and old enough for rule A); false outside mode
+       * `"passkey"`. `until`: in mode `"fresh"`, the end of the window of the session; else
        * null. `passkeyReadyAt` (rule A, contract a3d 11.1): in mode `"passkey"`, the time at
        * which the first passkey of the user becomes old enough, when the user has admitted
        * passkeys and none is old enough yet; else null.
@@ -231,7 +232,7 @@ function askState(input: Extract<ApprovalPageInput, { step: "ask" }>, appName: s
     after: "",
     script: "",
   });
-  const { mode, ready, hasPasskey, until } = input.presence;
+  const { mode, ready, hasPasskey, until, passkeyReadyAt } = input.presence;
   if (mode === "fresh") {
     if (!ready) return denyOnly(`${FRESH_NEEDED} ${confirmInApp(appName)}`);
     // Review M2: the line gives the earlier of the end of the window and the end of the approval.
@@ -245,6 +246,18 @@ function askState(input: Extract<ApprovalPageInput, { step: "ask" }>, appName: s
     return { lead: line, controls: `${allow}\n${deny}`, after: "", script: "" };
   }
   if (mode === "passkey") {
+    // Rule A (contract a3d 11.1): the user has passkeys, and each is too young to confirm an
+    // allow. The page gives the time at which the first one can. After the end of the approval
+    // no allow counts, so the page says when the approval ends first.
+    if (!hasPasskey && passkeyReadyAt !== null) {
+      const ends =
+        passkeyReadyAt.getTime() >= input.expiresAt.getTime()
+          ? " This approval ends before then."
+          : "";
+      return denyOnly(
+        `A new passkey cannot confirm an allow yet. Your passkey can confirm an allow after ${escapeHtml(passkeyReadyAt.toUTCString())}.${ends}`,
+      );
+    }
     if (!hasPasskey)
       return denyOnly(
         `An allow needs a passkey of your account. Add a passkey in ${appName}, then load this page again.`,

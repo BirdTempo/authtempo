@@ -7,7 +7,7 @@ import {
 } from "../src/engine/agent-approval.js";
 import {
   approvalPasskeyChallenge,
-  hasApprovalPasskey,
+  approvalPasskeyState,
   passkeyAuthenticationOptions,
   passkeyRegistrationOptions,
   reauthPasskeyChallenge,
@@ -104,11 +104,17 @@ function acceptingSeam(): WebAuthnSeam {
   };
 }
 
-/** U, G, the pending R of G, the session of V, and the mode `presence`. */
+/**
+ * U, G, the pending R of G, the session of V, and the mode `presence`. Mode `"passkey"` sets
+ * `passkeyAgeMinutes: 0`: the rows of this file test the proof of the branch before rule A, and
+ * each registers a passkey and uses it at once. Rule A has its own file, `passkey-age.test.ts`.
+ */
 async function presenceWorld(presence: ApprovalPresence, webauthn?: WebAuthnSeam) {
   const w = await grantWorld(null, {
     passkey: RP,
-    agents: { approval: { presence } },
+    agents: {
+      approval: { presence, ...(presence === "passkey" ? { passkeyAgeMinutes: 0 } : {}) },
+    },
     ...(webauthn ? { webauthn } : {}),
   });
   const r = await asked(w.h, w.gid);
@@ -701,14 +707,20 @@ describe("the presence rule: the fix round of Task 1 (review M1, M2, M5, M6)", (
     expect((await challengeRowOf(h, passkey)).consumedAt).toBeNull();
   });
 
-  it("hasApprovalPasskey (M4): one storage read and no limiter count; true with a passkey of U, false for V", async () => {
+  it("approvalPasskeyState (M4, ruling P29): one storage read and no limiter count; a passkey for U, none for V", async () => {
     const { h, u, v } = await presenceWorld("passkey");
     await registered(h, u);
     h.meter.limits = true;
-    const mine = await callsOf(h, () => hasApprovalPasskey(h.config, u.id));
-    const other = await callsOf(h, () => hasApprovalPasskey(h.config, v.user.id));
+    const mine = await callsOf(h, () => approvalPasskeyState(h.config, u.id));
+    const other = await callsOf(h, () => approvalPasskeyState(h.config, v.user.id));
     h.meter.limits = false;
-    expect(mine).toEqual({ value: true, calls: ["findMany:passkey"] });
-    expect(other).toEqual({ value: false, calls: ["findMany:passkey"] });
+    expect(mine).toEqual({
+      value: { hasPasskey: true, passkeyReadyAt: null },
+      calls: ["findMany:passkey"],
+    });
+    expect(other).toEqual({
+      value: { hasPasskey: false, passkeyReadyAt: null },
+      calls: ["findMany:passkey"],
+    });
   });
 });

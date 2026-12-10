@@ -68,7 +68,9 @@ async function approvalWorld(origin: string) {
       scopes: { read: "Read your mail" },
       registration: { cimd: false, dynamic: true },
     },
-    agents: { approval: { presence: "passkey" } },
+    // Age 0: the rows register a passkey and use it at once; they test the client call, not the
+    // age rule of core (rule A has its own rows in core `passkey-age.test.ts`).
+    agents: { approval: { presence: "passkey", passkeyAgeMinutes: 0 } },
   });
   const oauth = server.auth.api.oauth;
   if (!oauth) throw new Error("oauth is off");

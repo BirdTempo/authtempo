@@ -92,9 +92,20 @@ async function asked(h: World, gid: string): Promise<AgentApprovalRow> {
   });
 }
 
-/** U with a session, G, the pending R of G, and V with a session, in the mode `presence`. */
+/**
+ * U with a session, G, the pending R of G, and V with a session, in the mode `presence`. Mode
+ * `"passkey"` sets `passkeyAgeMinutes: 0`: the rows of this file test the routes of the branch
+ * before rule A, and each registers a passkey and uses it at once. Rule A has its own file,
+ * `passkey-age.test.ts`.
+ */
 async function presenceWorld(presence: ApprovalPresence, extra: Partial<AuthConfig> = {}) {
-  const w = await grantWorld(null, { passkey: RP, agents: { approval: { presence } }, ...extra });
+  const w = await grantWorld(null, {
+    passkey: RP,
+    agents: {
+      approval: { presence, ...(presence === "passkey" ? { passkeyAgeMinutes: 0 } : {}) },
+    },
+    ...extra,
+  });
   const r = await asked(w.h, w.gid);
   const v = await signedIn(w.h, "bob@example.com");
   return { ...w, u: w.s.user, v, r };
