@@ -16,16 +16,49 @@ const FS_MODULE = "node:fs";
  * 3.1: `decideApproval` (`pending` to `approved` or `denied`, Task 5) and
  * `consumeApproval` (`approved` to `used`, Task 4). Each other update of
  * `agentApproval` (the lease of the notice of Task 3) writes no `state`.
- * The key is the file and the name of the function around the call.
+ * The key is the file under `src/` and the name of the top-level declaration around the
+ * call. The value is the exact count of state writes in it: one each, so a
+ * second write in the same function fails, and so does a write in a later
+ * declaration of the file.
  */
-const STATE_WRITERS = ["agent-approval.ts:decideApproval", "agent-approval-ask.ts:consumeApproval"];
+const STATE_WRITERS: Readonly<Record<string, number>> = {
+  "engine/agent-approval.ts:decideApproval": 1,
+};
 
 /**
- * An update of the approval model: `.update`, also with a type argument such
- * as `update<"agentApproval">(`, with the model name as the first argument.
- * The pattern spans lines and spaces, so a split call still matches.
+ * The writers that a later task adds, in the form of the `later` lists of
+ * Task 0. Task 4 moves `consumeApproval` to `STATE_WRITERS` with the count 1
+ * and removes it here. Until then a state write in it fails the walk.
  */
-const CALL = /\.update\s*(<[^>]*>)?\s*\(\s*["'`]agentApproval["'`]/g;
+const LATER: readonly string[] = ["engine/agent-approval-ask.ts:consumeApproval"];
+
+/** The folders of `src/` that the walk reads: the engine and the routes. */
+const FOLDERS = ["engine/", "http/"];
+
+/**
+ * An update call: `.update`, also with a type argument such as
+ * `update<"agentApproval">(`. The pattern spans lines and spaces, so a
+ * split call still matches.
+ */
+const CALL = /\.update\s*(<[^>]*>)?\s*\(/g;
+
+/** A model name as a string literal: the first argument that the walk can read. */
+const LITERAL = /^["'`]([A-Za-z]+)["'`]$/;
+
+/**
+ * The update calls whose first argument is not a string literal, each with
+ * the reason that it cannot name `agentApproval`. The key is the file and
+ * the text of the first argument. A new call of this kind fails the walk
+ * until it names its model, or gets a row here with its reason.
+ */
+const UNREAD_MODELS: Readonly<Record<string, string>> = {
+  "engine/token-use.ts: model":
+    'spendUse: the parameter type is "apiToken" | "organizationToken", so the typecheck holds the model.',
+  "engine/sso/expiry.ts: EXPIRY_MODEL[kind]":
+    "a const map of three SSO models (ssoConnection, scimToken, ssoSetupLink), with `as const`.",
+  "http/routes/operator.ts: {":
+    "`api.users.update({ ... })`: a call of the users api with one object, not a storage call.",
+};
 
 /** The arguments of the call whose "(" is at `open`, as text, at depth one. */
 function argsOf(text: string, open: number): string[] {
@@ -59,27 +92,58 @@ function argsOf(text: string, open: number): string[] {
 /**
  * True when the data of the update can write `state`: a data argument that
  * is not an object literal (the scan cannot see its keys), a spread, or a
- * key `state`. A where term `{ field: "state", ... }` is no write.
+ * key `state`, also a quoted one. A where term `{ field: "state", ... }` is
+ * in the second argument, so it is no write.
  */
 function writesState(data: string | undefined): boolean {
   const literal = (data ?? "").trim();
   if (!literal.startsWith("{")) return true;
-  return literal.includes("...") || /(^|[{,\s])state\s*[:,}]/.test(literal);
+  return literal.includes("...") || /(^|[{,\s])(state\s*[:,}]|["'`]state["'`]\s*:)/.test(literal);
 }
 
-/** The name of the last `function` before `at`, or "(none)". */
-function functionAt(text: string, at: number): string {
-  const names = [...text.slice(0, at).matchAll(/\bfunction\s*\*?\s*([A-Za-z_$][\w$]*)/g)];
-  return names.at(-1)?.[1] ?? "(none)";
+/**
+ * A line that starts a top-level declaration: Biome puts it at column 0, and
+ * puts each line inside a body after an indent.
+ */
+const TOP =
+  /^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:function\*?|const|let|var|class)\s+([A-Za-z_$][\w$]*)/gm;
+
+/** The name of the last top-level declaration that starts before `at`, or "(top level)". */
+function declarationAt(text: string, at: number): string {
+  const names = [...text.slice(0, at).matchAll(TOP)];
+  return names.at(-1)?.[1] ?? "(top level)";
 }
 
-/** Each update of `agentApproval` in `text` that can write `state`, as `<file>:<function>`. */
+/** The update calls of `text`: the place of each, and its first and third arguments. */
+function updatesOf(text: string): { at: number; model: string; data: string | undefined }[] {
+  return [...text.matchAll(CALL)].map((m) => {
+    const at = m.index ?? 0;
+    const args = argsOf(text, at + m[0].length - 1);
+    return { at, model: (args[0] ?? "").trim(), data: args[2] };
+  });
+}
+
+/**
+ * Each update call of `text` whose model is not a string literal, as `<file>: <first argument>`.
+ * An object argument shows as its first line only.
+ */
+function unreadModels(file: string, text: string): string[] {
+  return updatesOf(text)
+    .filter((u) => !LITERAL.test(u.model))
+    .map((u) => `${file}: ${u.model.split("\n")[0]?.trim()}`);
+}
+
+/** Each update of `agentApproval` in `text` that can write `state`, as `<file>:<declaration>`. */
 function stateWrites(file: string, text: string): string[] {
-  const out: string[] = [];
-  for (const m of text.matchAll(CALL)) {
-    const open = (m.index ?? 0) + m[0].indexOf("(");
-    if (writesState(argsOf(text, open)[2])) out.push(`${file}:${functionAt(text, m.index ?? 0)}`);
-  }
+  return updatesOf(text)
+    .filter((u) => LITERAL.exec(u.model)?.[1] === "agentApproval" && writesState(u.data))
+    .map((u) => `${file}:${declarationAt(text, u.at)}`);
+}
+
+/** The count of each entry of `list`. */
+function countsOf(list: readonly string[]): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const key of list) out[key] = (out[key] ?? 0) + 1;
   return out;
 }
 
@@ -94,21 +158,49 @@ describe("the writers of the approval state (plan 14c Task 5, contract section 3
       `function f() { s.update(\n  "agentApproval",\n  ${where},\n  { updatedAt: now, state },\n); }`,
       `function f() { tx.update<"agentApproval">("agentApproval", ${where}, data); }`,
       `function f() { s.update("agentApproval", ${where}, { ...next }); }`,
+      `function f() { s.update("agentApproval", ${where}, { "state": "approved" }); }`,
     ];
     for (const text of cases) expect(stateWrites("a.ts", text)).toEqual(["a.ts:f"]);
   });
 
-  it("no file of the engine writes the state of an approval outside decideApproval and consumeApproval", async () => {
+  it("the scan: a write in a later declaration counts for that declaration, and a model in a variable is unread", () => {
+    const write = `s.update("agentApproval", [], { state: "approved" })`;
+    const text = [
+      "export async function decideApproval() {",
+      `  await ${write};`,
+      `  const inner = () => ${write};`,
+      "}",
+      "",
+      `export const forged = (s) => ${write};`,
+    ].join("\n");
+    expect(countsOf(stateWrites("a.ts", text))).toEqual({
+      "a.ts:decideApproval": 2,
+      "a.ts:forged": 1,
+    });
+    const variable = `const M = "agentApproval";\nfunction f() { s.update(M, [], { state: "approved" }); }`;
+    expect(unreadModels("a.ts", variable)).toEqual(["a.ts: M"]);
+    expect(unreadModels("a.ts", `function f() { s.update("agentApproval", [], {}); }`)).toEqual([]);
+  });
+
+  it("no file of the engine or the routes writes the state of an approval outside the named writers, each one time", async () => {
     const { readdirSync, readFileSync }: SourceFs = await import(/* @vite-ignore */ FS_MODULE);
-    const engine = new URL("../src/engine/", import.meta.url);
-    const files = readdirSync(engine, { recursive: true }).filter((file) => file.endsWith(".ts"));
-    // The scan must read the writer: a list with no file finds no hit.
-    expect(files).toContain("agent-approval.ts");
-    const writes = files.flatMap((file) =>
-      stateWrites(file, readFileSync(new URL(file, engine), "utf8")),
+    const src = new URL("../src/", import.meta.url);
+    const files = FOLDERS.flatMap((folder) =>
+      readdirSync(new URL(folder, src), { recursive: true })
+        .filter((file) => file.endsWith(".ts"))
+        .map((file) => `${folder}${file}`),
     );
-    // The scan reads real text: it finds the decide.
-    expect(writes).toContain("agent-approval.ts:decideApproval");
-    expect(writes.filter((w) => !STATE_WRITERS.includes(w))).toEqual([]);
+    // The scan must read the writer: a list with no file finds no hit.
+    expect(files).toContain("engine/agent-approval.ts");
+    const text = (file: string) => readFileSync(new URL(file, src), "utf8");
+    // A model name that the scan cannot read hides a write: each update names its model, or
+    // has a row with its reason. Each row must still match a call.
+    expect(files.flatMap((file) => unreadModels(file, text(file))).sort()).toEqual(
+      Object.keys(UNREAD_MODELS).sort(),
+    );
+    const writes = files.flatMap((file) => stateWrites(file, text(file)));
+    // The scan reads real text: it finds the decide, and the count of each writer is exact.
+    expect(countsOf(writes)).toEqual(STATE_WRITERS);
+    for (const key of LATER) expect(Object.keys(STATE_WRITERS)).not.toContain(key);
   });
 });
