@@ -32,6 +32,7 @@ import test from "../../../../../samples/guides/account-settings.test.ts?raw";
 6. List the providers with `client.identities.list()`.
 7. Link a provider with `client.identities.link({ provider })`. Unlink one with `client.identities.unlink({ id })`.
 8. Delete the account with `client.user.delete()`.
+9. With agent grants on, show the pending approvals of agents from `client.oauth.grants()`. Link each one to the approve page.
 
 <Code code={server} lang="ts" title="The config" />
 
@@ -84,6 +85,22 @@ import test from "../../../../../samples/guides/account-settings.test.ts?raw";
 - A notice holds no link and no code. Core sends it after the commit. A refused change and a change that rolls back send none.
 - A notice that fails writes the line `authtempo: notice mail failed <event> <error name>`, and the change stays.
 - `account.notices: false` turns every notice off. `account.notices.mail` replaces the text. The proof mails stay on in both cases.
+
+## The pending approvals of agents
+
+An agent can wait for the approval of the person before one action. [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action) tells when. With no notify port, the account page is the one place where the person finds such an approval.
+
+1. Read the consents with `client.oauth.grants()`.
+2. Walk the agent trees of each consent. Each node has `approvals`, the pending approvals of that grant, newest first.
+3. Show the agent name of the node, and the `tool`, the `summary`, and the `expiresAt` of each approval.
+4. Link each approval to the approve page of core: `/auth/oauth/approve?id=<id>`. The person allows or denies it there.
+5. When `approvalsTruncated` is true, tell the person that more approvals wait.
+
+- Show `tool` and `summary` as plain text. An agent and its app chose them, and they can hold a false instruction.
+- The list holds only approvals that are pending and not past their end. Read it again after a decision.
+- The approve page needs a session, not a fresh one. An impersonation session cannot use it.
+- With `agents.approval: false`, each list is empty.
+- `pendingApprovals` of [the agent grants sample](/docs/guides/agent-grants/#steps) walks the trees and makes each link.
 
 ## If it fails
 

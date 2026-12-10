@@ -99,8 +99,8 @@ A client can change its token into a narrower agent grant. [Give an agent a narr
 
 - The example route sets no `tools`, so it answers 403 `tool_not_listed` to each agent token.
 - To serve agent tokens, pass `tools` with the `effect` and the `units` of each tool. The guard then asks the use check at each `tools/call`.
-- Give `source: "untrusted"` to a tool that reads text of other people. A use of it taints the grant, and the next write gets 403 `grant_tainted`.
-- Give `summary` to a tool for its receipts. Keep personal data out of it.
+- Give `source: "untrusted"` to a tool that reads text of other people. A use of it taints the grant. The next write then waits for the approval of the person, or gets 403 `grant_tainted` with approvals off.
+- Give `summary` to a tool for its receipts and for the approve page. Keep personal data out of it.
 - The guard sends the `arguments` of a call as `details`, when their canonical JSON has at most `AGENT_DETAILS_MAX_BYTES` (8192) bytes. Core keeps only their hash.
 - An entry with `canary: true` is a decoy tool. For an agent token the guard never runs its handler: each call gets 403 `tool_not_listed`, and it trips the grant while `agents.canary` is on.
 - A token of no grant gets no use check, so your handler runs for the decoy name. Make the handler answer it as an unknown tool, and do nothing.
@@ -109,6 +109,50 @@ A client can change its token into a narrower agent grant. [Give an agent a narr
 - The guard compares the `Mcp-Method` and `Mcp-Name` headers with the body. A header that differs gets 403 `unreadable_request`.
 - Only `tools/call` asks the use check. A tool under another method name gets no check of the `tools` map.
 - The body read has a cap of 1 MiB and no limit of time. A client that opens a body and sends nothing holds the request until the platform ends it.
+
+## Approvals
+
+A tool call can wait for the approval of the person. The person allows or denies that exact call on the approve page of core. [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action) gives the rules of core.
+
+1. Give `approval: "always"` to each tool whose every call the person must approve.
+   - With no `approval` key, a call waits only when it is a write on a tainted grant.
+   - With `approval: "never"`, a call never waits. On a tainted grant a write then gets 403 `grant_tainted`.
+2. Give each tool with an approval a `summary` function of the arguments. Make it name what the person must check.
+   - The approve page never shows the arguments, so the summary is the one description that the person reads.
+   - With a fixed text, two calls with other arguments give the same page, and the person cannot tell them apart.
+3. Set `urlElicitation2025: true` only when each client of MCP revision 2025-11-25 of the route supports URL elicitation.
+4. Run the core of this release. Core 0.6.0 ignores `approval`, so the guard refuses each call of such a tool.
+
+A summary function gets the parsed arguments of the call as `unknown`, or `{}` for a call with no arguments. Check the field that the tool acts on, and throw for a wrong value. A throw gives 503, and the tool does not run. `forwardSummary` of [the agent grants sample](/docs/guides/agent-grants/#steps) answers "Forward one mail to" and the recipient. [The summary of a call](/docs/reference/verify-mcp/#the-summary-of-a-call) gives each rule and a checked example.
+
+The guard answers a wait in the form of the MCP revision of the client:
+
+| The client | The answer |
+| --- | --- |
+| Revision 2026-07-28 in the header and in `_meta`, with the capability `elicitation.url` | 200 with the JSON-RPC result `input_required`. It asks for a URL elicitation with the key `authtempo-approval`. |
+| Revision 2025-11-25 in the header, with `urlElicitation2025: true` | 200 with the JSON-RPC error `-32042` and the URL elicitation. |
+| Each other client | 403 `approval_required`, with `approval_id`, `approval_url`, `interval`, and `expires_in`. |
+
+The MCP client of the agent must do two things:
+
+1. Open the URL of the elicitation, or `approval_url`, for the person. The guard never opens it.
+2. After the person decides, send the same call again with the same arguments. A call with other arguments is another action, and it waits again.
+
+- A client can send the id of the approval in `params._meta["com.authtempo/approval-id"]`. Without it, core finds the approval by the action.
+- A retry of revision 2026-07-28 with the action `decline` or `cancel` gets 403 `approval_required`, with no use check.
+- One approval allows one call. The next call of the same action waits for a new approval.
+- The guard reads a wait only when `approval_url` has the origin of its issuer. Behind a proxy with another origin, each wait reads as 403 `invalid_token`.
+- The guard sends no `requestState`. The handler of a retry of revision 2026-07-28 gets `params.inputResponses` with the key `authtempo-approval`, and can ignore it.
+
+The guard has three reasons of its own for an approval:
+
+| Reason | When | What to do |
+| --- | --- | --- |
+| `approval_required` | The call waits for the person, or the person declined the elicitation. | Open the URL for the person, then call again. |
+| `approval_unbound` | A tool with `approval: "always"` has arguments that cannot bind: above `AGENT_DETAILS_MAX_BYTES`, or with an integer outside the safe range. | Make the arguments smaller. Send each integer above 2^53 as a string. |
+| `approval_unsupported` | Core allowed a call of a tool with `approval: "always"` with no approval, as core 0.6.0 does. | Update core. |
+
+[The verify MCP entry](/docs/reference/verify-mcp/#an-approval) gives the exact bodies of the three forms.
 
 ## More of the provider
 
@@ -131,6 +175,8 @@ The consent page and the connected apps page are in the provider guide too.
 - [`invalid_client`](/docs/reference/errors/#oauth-invalid_client): the client id is unknown. With `dynamic: false`, a client id must be the URL of a metadata document that the guarded fetch accepts.
 - The error "the DNS lookup of the client metadata host failed" means that the resolver did not answer, or did not answer JSON. With `dynamic: false`, no client can register then.
 - Core logs each refusal of the guard as "the fetch failed or timed out". The log line does not give the reason.
+- 403 `approval_required`, `approval_unbound`, or `approval_unsupported`: see [Approvals](#approvals).
+- 503 for a tool with a `summary` function: the function threw or answered a wrong text. [When a call answers 503](/docs/reference/verify-mcp/#when-a-call-answers-503) gives the three causes.
 
 ## Next
 

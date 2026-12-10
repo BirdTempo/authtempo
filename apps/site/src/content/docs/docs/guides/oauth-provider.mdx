@@ -178,8 +178,38 @@ While `agents` is on, a client can change its access token into a narrower agent
 - A public client delegates only from a DPoP-bound access token, with a proof of its key.
 - The built-in scope `delegate` lets a client give a grant to another client. Its consent text is "Give a part of this access to another app".
 - A consent revoke, a ban, a password reset, and a refresh reuse end the agent trees of the user grant too.
-- Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, and each trip. A use of untrusted content taints a grant, and a tainted grant refuses writes.
+- Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, each wait, and each trip.
+- A use of untrusted content taints a grant. A write on a tainted grant then waits for the approval of the person on the approve page.
 - A canary value or a decoy tool trips the grant of an agent that uses it. Introspection and userinfo answer a canary as an unknown token.
+
+## The approve page of an agent action
+
+`GET /auth/oauth/approve?id=<id>` is the page where the person allows or denies one action of an agent. It exists while `agents.approval` is on. [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action) tells when core asks for one.
+
+1. The agent gets the URL of the page in a wait, and opens it for the person.
+2. A person who is not signed in goes to the sign-in step first.
+3. After the sign-in, the person comes back to the page of that approval.
+4. The person allows or denies the action. The form posts to `POST /auth/oauth/approve`.
+
+The sign-in step:
+
+- With no `oauth.signInURL`, the page sends the person to the sign-in page of core, with a `next` of the approve page. `GET /oauth/sign-in` takes that `next`.
+- With `oauth.signInURL`, core holds a request for the approval and sends the person to your route with `?request_id=oq_…`, as for an authorize.
+- After the sign-in, send the browser to `continueAuthorizeURL` of `@authtempo/client/oauth`. Core then sends the person to the approve page one time.
+- Your route must not tell an authorize from an approval. It handles the `request_id` of each one in the same way.
+- An id that is not of the form of an approval id gets no sign-in step. The page answers 404 "This approval is not open".
+- Each signed-out GET counts on `oauth-authorize:ip`, as the device page does. So does each POST.
+
+The page:
+
+- It shows the tool, the summary of the call, the agent name, the purpose, the client name and id, and the end time. A label before each value says who chose it.
+- It never shows the arguments of the call. Core stores only their hash, and the page says so.
+- It has no script, and uses the policy and headers of each page of core. No hook of the app replaces it in this release.
+- The POST needs an `Origin` equal to `baseURL`, else 403 [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted).
+- An impersonation session cannot open or post the page. An anonymous user cannot post it.
+- An id that the person cannot decide answers 404 with one page. That is an unknown id, or an approval of another person, decided, ended, or of a grant that is not live.
+
+For a screen of your own, call `auth.api.oauth.decideApproval` in process ([A decide screen of your own](/docs/guides/agent-grants/#a-decide-screen-of-your-own)).
 
 ## Introspection
 
@@ -195,7 +225,7 @@ A resource server asks `POST /auth/oauth/introspect` whether a token is live now
 
 ## Sign-in and auth_time
 
-- `oauth.signInURL` replaces core's sign-in page with the app's own route. The route gets `?request_id=oq_…` alone.
+- `oauth.signInURL` replaces core's sign-in page with the app's own route. The route gets `?request_id=oq_…` alone. The device page and the approve page of an agent action send the person there too.
 - After the sign-in, send the browser to `continueAuthorizeURL` of `@authtempo/client/oauth`.
 - The route must ask for a new sign-in each time, also when the browser has a live session. A route that skips its form makes a redirect loop.
 - `prompt=login`, `max_age=0`, and a sign-in older than `max_age` seconds send the person to the sign-in step again.
