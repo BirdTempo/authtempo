@@ -314,6 +314,9 @@ export const CLIENT_CALLS = [
   { operation: "sessions.revokeAll", method: "POST", path: "/sessions/revoke-all" },
   { operation: "reauth", method: "POST", path: "/reauth" },
   { operation: "reauth.email.request", method: "POST", path: "/reauth/email" },
+  // The extension of plan 14d: `passkey.register` and `passkeys.delete` also send to this row
+  // for the passkey proof of rule B. It is the same route and the same ceremony as
+  // `reauth.passkey`, so the calls share the row, as the three proofs share the row "reauth".
   { operation: "reauth.passkey.options", method: "POST", path: "/reauth/passkey/options" },
   { operation: "user.update", method: "POST", path: "/user/update" },
   { operation: "user.changeEmail", method: "POST", path: "/user/change-email" },
