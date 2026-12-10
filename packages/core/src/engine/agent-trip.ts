@@ -195,8 +195,8 @@ export const AGENT_TRIP_NOTICES = { seconds: 3600, max: 5 };
 /**
  * The window of the limiter family `agents-trip:grant`, keyed by the grant id (ruling C48 of plan
  * 14b): at most 60 signals in one minute of the tool trips of one grant whose action changed no
- * grant row (each trip with `"report"`, a `"read-only"` trip of a tainted grant, an `"end"` trip
- * of an ended grant). Such a trip has no mark that bounds it. Inside the cap it writes its
+ * grant row (each trip with `"report"`, a `"read-only"` trip of a grant with the canary mark, an
+ * `"end"` trip of an ended grant). Such a trip has no mark that bounds it. Inside the cap it writes its
  * receipt and runs the hook, with no mail; past the cap it emits the event only. The deny
  * receipts count on `agents-deny:grant`: when the trips counted there too, a hijacked agent
  * filled that cap with 60 denied writes of its own and then called the decoy tool, and the trip
@@ -280,8 +280,8 @@ function emitChanged(config: ResolvedConfig, action: CanaryTripAction, count: nu
  *
  * A tool trip has no mark (ruling C28). One whose action changed a grant
  * row (in either run) signals with the notice. One whose action changed no
- * row (each trip with `"report"`, a `"read-only"` trip of a tainted grant,
- * an `"end"` trip of an ended grant) passes the limiter `agents-trip:grant`
+ * row (each trip with `"report"`, a `"read-only"` trip of a grant with the
+ * canary mark, an `"end"` trip of an ended grant) passes the limiter `agents-trip:grant`
  * of the grant (`AGENT_TOOL_TRIPS`, ruling C48): inside the cap it signals
  * with no notice; past the cap it emits the event only. A credential trip passes no
  * limiter: its mark bounds it. A throw of the hook writes one line and does
@@ -531,13 +531,14 @@ function tripFailedOf(
  * Plan ruling P-R9 (ruling A14): whether a trip owes its signal. A credential trip that is not a
  * repeat (the caller read the canary first): its mark ends each later signal. A tool trip whose
  * action can still change `row` as the caller read it: `"end"` on a row with no end, and
- * `"read-only"` on a row with no end and no taint (`taintGrants` skips an ended row). Each other
+ * `"read-only"` on a row with no end whose `taintedBy` is not the canary mark (`taintGrants`
+ * skips an ended row, and it writes the mark also over a taint of an untrusted read). Each other
  * tool trip changes no row and keeps ruling C48: at most one signal, under its limiter.
  */
 function owes(row: AgentGrantRow, trip: Trip, action: CanaryTripAction): boolean {
   if (trip.via === "credential") return true;
   if (action === "end") return row.endedAt === null;
-  if (action === "read-only") return row.endedAt === null && row.taintedAt === null;
+  if (action === "read-only") return row.endedAt === null && row.taintedBy !== AGENT_CANARY_MARK;
   return false;
 }
 

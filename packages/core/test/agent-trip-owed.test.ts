@@ -404,6 +404,74 @@ describe("the owed write and the clear of tripGrant (plan 14c Task 8, ruling A14
     }
   });
 
+  // Ruling A53 (3): a "read-only" trip changes a row that a use tainted (ruling A49), so it owes
+  // its signal. The rule is "the row is live and its taintedBy is not the canary mark".
+  it("tool read-only on G that a use tainted (ruling A53 (3)): a stop after the action and before the signal leaves the owed fields; the resend signals one time; a repeat owes nothing and changes no row", async () => {
+    // The stop is at the second run of the action. The update of the use is the first "act"
+    // write, and the first run of the trip is the second and the third.
+    const w = owedWorld({
+      agents: { canary: { onTrip: "read-only" } },
+      probe: probe({ step: "act", nth: 4, kind: "stop" }),
+    });
+    const { g, c } = await scene(w);
+    // G reads content from an untrusted source: the one update of its use writes the tool name.
+    const step = { receipt: null, taint: "mail", clean: false };
+    expect(await spendUnits(w.config, await read(w, g.id), 0, step)).toBe("spent");
+    expect(await read(w, g.id)).toMatchObject({ taintedBy: "mail" });
+    w.clock.advance(1000);
+    const t1 = w.clock.now();
+    const use = await exportUse();
+    w.probe.log.length = 0;
+    void tripGrant(w.config, await read(w, g.id), viaTool(use));
+    await w.probe.fired;
+    // The run of the action is two updates: the clean rows (C), then the rows that a use
+    // tainted (G).
+    expect(w.probe.log).toEqual([
+      { step: "owed", changed: 1 },
+      { step: "act", changed: 1 },
+      { step: "act", changed: 1 },
+      { step: "act", changed: "stopped" },
+    ]);
+    expect(await read(w, g.id)).toMatchObject({
+      ...live,
+      taintedBy: "canary",
+      taintedAt: t1,
+      tripDueAt: dueAt(t1),
+      tripOwed: { at: t1.toISOString(), action: "read-only", via: "tool", reader: "use", use },
+    });
+    expect(await read(w, c.id)).toMatchObject({ taintedBy: "canary", taintedAt: t1 });
+    expect(await receiptsOf(w, g.id)).toEqual([]);
+    expect(w.hooks).toEqual([]);
+    expect(w.mail).toEqual([]);
+    // The sweep sends the signal that the stop lost, one time.
+    w.clock.advance(RESEND_MS);
+    expect(await resendTrip(w.config, await read(w, g.id))).toBe("sent");
+    expect(await read(w, g.id)).toMatchObject({ tripDueAt: null, tripOwed: null });
+    expect((await receiptsOf(w, g.id)).map((r) => [r.decision, r.reason, r.tool])).toEqual([
+      ["trip", "read-only", "export"],
+    ]);
+    expect(w.hooks).toMatchObject([{ via: "tool", action: "read-only", at: t1 }]);
+    expect(w.mail).toHaveLength(1);
+    // A repeat on the marked tree: no owed write, no row of the tree changes, and the rule of
+    // ruling C48 (a signal with no mail).
+    const before = { g: await read(w, g.id), c: await read(w, c.id) };
+    w.probe.log.length = 0;
+    expect(await tripGrant(w.config, before.g, viaTool(use))).toEqual({
+      signal: true,
+      action: "read-only",
+    });
+    expect(w.probe.log).toEqual([
+      { step: "act", changed: 0 },
+      { step: "act", changed: 0 },
+      { step: "act", changed: 0 },
+      { step: "act", changed: 0 },
+      { step: "seq", changed: 1 },
+    ]);
+    expect(await read(w, g.id)).toEqual({ ...before.g, seq: before.g.seq + 1 });
+    expect(await read(w, c.id)).toEqual(before.c);
+    expect(w.mail).toHaveLength(1);
+  });
+
   it("second trip (A15): G owed by trip 1 at t0; trip 2 at t0 + 1 s signals one time, writes nothing owed, and clears nothing", async () => {
     const { w, g, c, k, t0 } = await owedByStop();
     w.clock.advance(1000);
