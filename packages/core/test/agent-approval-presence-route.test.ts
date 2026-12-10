@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import type { ApprovalPresence, AuthConfig, MailMessage } from "../src/config.js";
+import { describe, expect, it } from "vitest";
+import type { ApprovalPresence, AuthConfig, MailMessage, ResolvedConfig } from "../src/config.js";
 import { ANONYMOUS_REFUSED } from "../src/engine/anonymous.js";
 import { approvePagePath } from "../src/engine/oauth-authorize.js";
 import { addMember } from "../src/engine/organizations.js";
@@ -12,7 +12,13 @@ import { TRACE_HEADER } from "../src/observe/trace.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
 import { newId } from "../src/primitives/ids.js";
-import { AGENT_APPROVAL_PREFIX, type AgentApprovalRow, type UserRow } from "../src/schema.js";
+import {
+  AGENT_APPROVAL_FRESH_SKEW_SECONDS,
+  AGENT_APPROVAL_PREFIX,
+  AGENT_APPROVAL_PRESENCE_MINUTES,
+  type AgentApprovalRow,
+  type UserRow,
+} from "../src/schema.js";
 import { SoftAuthenticator } from "../src/testing/soft-authenticator.js";
 import { callsOf, grantOf, grantWorld, IP, type World } from "./agent-use-world.js";
 import { APP_ORIGIN, BASE_URL, type makeAuth, post, seedPlatform, sessionFor } from "./helpers.js";
@@ -29,17 +35,20 @@ import { enrolled, PASSWORD } from "./totp-helpers.js";
  * `reauth-proofs.test.ts` does. The page script runs at `baseURL`, so the RP origin is
  * `baseURL`.
  *
- * The route gives the page an input and sets the headers; the page bytes of each presence
- * state are Task 3. So the input that the route gives to `defaultApprovalPage` is read through
- * a spy on the page module: the spy calls the real page.
+ * Each row reads the page bytes of Task 3: the bytes show each fact of the input that the
+ * route gives to the page (the Allow button, the line with the end of the window, the script
+ * and its nonce). An expected page is `defaultApprovalPage` of the expected input, and a fact
+ * row also reads the bytes by name.
  */
-vi.mock("../src/http/approve-page.js", async (importOriginal) => {
-  const real = await importOriginal<typeof import("../src/http/approve-page.js")>();
-  return { ...real, defaultApprovalPage: vi.fn(real.defaultApprovalPage) };
-});
-const pageSpy = vi.mocked(defaultApprovalPage);
 
 const MINUTE_MS = 60_000;
+/** `presenceMinutes` of the default (`AGENT_APPROVAL_PRESENCE_MINUTES.default`). */
+const WINDOW_MS = AGENT_APPROVAL_PRESENCE_MINUTES.default * MINUTE_MS;
+/** The skew of ruling P17. */
+const SKEW_MS = AGENT_APPROVAL_FRESH_SKEW_SECONDS * 1000;
+/** The Allow button of mode none and fresh, and of the passkey state (page of Task 3). */
+const ALLOW_BUTTON = '<button type="submit" name="decision" value="allow">';
+const PASSKEY_BUTTON = '<button type="button" id="allow">';
 const APPROVE = `${BASE_URL}/auth/oauth/approve`;
 const OPTIONS = `${APPROVE}/passkey/options`;
 const RP = { rpID: "example.com", rpName: "Example", origins: [BASE_URL] };
@@ -90,14 +99,23 @@ async function presenceWorld(presence: ApprovalPresence, extra: Partial<AuthConf
   return { ...w, u: w.s.user, v, r };
 }
 
-/** A passkey of `user`, by a registration through the engine. */
-async function registered(h: World, user: UserRow): Promise<SoftAuthenticator> {
-  const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE_URL });
-  const options = await passkeyRegistrationOptions(h.config, {
+/**
+ * A passkey of `user`, by a registration through the engine. `config` is the config of the
+ * registration: a test passes the config of a deployment before it narrowed
+ * `passkey.algorithms`, as `passkey-algorithms.test.ts` does with its open view.
+ */
+async function registered(
+  h: World,
+  user: UserRow,
+  algorithm: "ES256" | "EdDSA" = "ES256",
+  config: ResolvedConfig = h.config,
+): Promise<SoftAuthenticator> {
+  const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE_URL, algorithm });
+  const options = await passkeyRegistrationOptions(config, {
     session: await sessionFor(h.config, user),
   });
   if (!options.ok) throw new Error(options.code);
-  const r = await verifyPasskeyRegistration(h.config, {
+  const r = await verifyPasskeyRegistration(config, {
     session: await sessionFor(h.config, user),
     response: await soft.register(options.value.challenge, new TextEncoder().encode(user.id)),
   });
@@ -166,13 +184,27 @@ async function answerOf(res: Response) {
   return { status: res.status, text: await res.text(), headers };
 }
 
-/** The answer of `request` and each input that the route gave to the page. */
+/** The status, the text, and each header but the trace id of the answer of `request`. */
 async function served(h: World, request: Request) {
-  pageSpy.mockClear();
-  const res = await answerOf(await h.auth.handle(request));
-  const inputs = pageSpy.mock.calls.map((call) => call[0]);
-  pageSpy.mockClear();
-  return { ...res, inputs };
+  return answerOf(await h.auth.handle(request));
+}
+
+/** Each nonce of each `<script` tag of a page. */
+const scriptNonces = (text: string) =>
+  [...text.matchAll(/<script\b[^>]*>/gi)].map((m) => /nonce="([^"]*)"/.exec(m[0])?.[1] ?? null);
+
+/** Each nonce of the policy header. */
+const policyNonces = (policy: string | undefined) =>
+  [...(policy ?? "").matchAll(/'nonce-([^']*)'/g)].map((m) => m[1]);
+
+/** The action of the one form of a page, and its hidden fields, as the browser reads them. */
+function formOf(text: string): { action: string; fields: [string, string][] } {
+  const forms = [...text.matchAll(/<form method="post" action="([^"]*)">/g)];
+  expect(forms).toHaveLength(1);
+  const fields = [...text.matchAll(/<input type="hidden" name="([^"]*)" value="([^"]*)">/g)].map(
+    (m): [string, string] => [m[1] ?? "", m[2] ?? ""],
+  );
+  return { action: forms[0]?.[1] ?? "", fields };
 }
 
 /** The options of the route for R, as the page script asks for them. */
@@ -254,7 +286,6 @@ function noScriptPage(h: World, input: ApprovalPageInput, status: number, posted
     status,
     text: defaultApprovalPage(input),
     headers: pageHeaders(noScriptPagePolicy(h.config), posted),
-    inputs: [input],
   };
 }
 
@@ -561,19 +592,56 @@ describe("POST /oauth/approve with a proof of presence (plan 14d Task 2)", () =>
     expect((await rowOf(h, r.id)).state).toBe("denied");
   });
 
-  it("passkey ok: the options from the route and the soft assertion as JSON text in the field passkey: 200 done; R approved; the challenge is spent; the verify counts on the IP (ruling P11)", async () => {
+  it("passkey ok: the fields that the page script sends (the hidden fields of the page, the assertion as JSON text in passkey, one decision allow) to the form action, with the options from the action plus /passkey/options: 200 done; R approved; the challenge is spent; the verify counts on the IP (ruling P11)", async () => {
     const { h, s, u, r } = await presenceWorld("passkey");
     const soft = await registered(h, u);
-    const options = await routeOptions(h, s.cookie, r.id);
+    const page = await served(h, pageGet(r.id, { cookie: s.cookie }));
+    const form = formOf(page.text);
+    expect(form).toEqual({
+      action: "/auth/oauth/approve",
+      fields: [
+        ["id", r.id],
+        ["passkey", ""],
+      ],
+    });
+    // The script: fetch(form action + "/passkey/options", { id }), same origin.
+    const res = await h.auth.handle(
+      new Request(`${BASE_URL}${form.action}/passkey/options`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: BASE_URL,
+          "cf-connecting-ip": IP,
+          cookie: s.cookie,
+        },
+        body: JSON.stringify({ id: form.fields[0]?.[1] }),
+      }),
+    );
+    expect(res.status).toBe(200);
+    const options = RequestOptionsJson.parse(await res.json());
     const assertion = await soft.authenticate(options.challenge);
+    // The script writes the JSON text into the field passkey and adds one decision allow.
+    const fields = new URLSearchParams(
+      form.fields.map(([k, v]): [string, string] => [
+        k,
+        k === "passkey" ? JSON.stringify(assertion) : v,
+      ]),
+    );
+    fields.append("decision", "allow");
     h.meter.limits = true;
     const out = await callsOf(h, () =>
       served(
         h,
-        pagePost(
-          { id: r.id, decision: "allow", passkey: JSON.stringify(assertion) },
-          { cookie: s.cookie },
-        ),
+        new Request(`${BASE_URL}${form.action}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            origin: BASE_URL,
+            "cf-connecting-ip": IP,
+            cookie: s.cookie,
+          },
+          body: fields.toString(),
+        }),
       ),
     );
     h.meter.limits = false;
@@ -688,11 +756,11 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
     expect(out.calls).toEqual(GET_CALLS);
   });
 
-  it("get fresh: a sign-in 1 minute ago: ready, until the sign-in plus 5 minutes, no nonce, noScriptPagePolicy; 6 minutes ago: not ready; no read more than mode none", async () => {
+  it("get fresh: a sign-in 1 minute ago: the line with the end of the window, the Allow button, no script, noScriptPagePolicy; 6 minutes ago: no Allow button and no line; no read more than mode none", async () => {
     const { h, s, c, r } = await presenceWorld("fresh");
     const signedInAt = s.session.freshAt;
     if (!(signedInAt instanceof Date)) throw new Error("the session is not fresh");
-    const until = new Date(signedInAt.getTime() + 5 * MINUTE_MS);
+    const until = new Date(signedInAt.getTime() + WINDOW_MS);
     h.clock.advance(MINUTE_MS);
     const ready = await callsOf(h, () => served(h, pageGet(r.id, { cookie: s.cookie })));
     expect(ready.value).toEqual(
@@ -703,27 +771,63 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
         false,
       ),
     );
+    expect(ready.value.text).toContain(
+      `<p class="small">You can allow with no new sign-in before ${until.toUTCString()}.</p>`,
+    );
+    expect(ready.value.text).toContain(ALLOW_BUTTON);
     expect(ready.value.text.toLowerCase()).not.toContain("<script");
     expect(ready.calls).toEqual(GET_CALLS);
-    // The window ends at `until`: the engine refuses an allow at that time (`age < window`).
-    h.clock.advance(4 * MINUTE_MS);
-    const edge = await served(h, pageGet(r.id, { cookie: s.cookie }));
-    expect(edge.inputs).toEqual([
-      askOf(h, r, c.id, { mode: "fresh", ready: false, hasPasskey: false, until }, null),
-    ]);
-    h.clock.advance(MINUTE_MS);
+    h.clock.advance(5 * MINUTE_MS);
     const stale = await served(h, pageGet(r.id, { cookie: s.cookie }));
     expect(stale).toEqual(
       noScriptPage(
         h,
-        askOf(h, r, c.id, { mode: "fresh", ready: false, hasPasskey: false, until }, null),
+        askOf(h, r, c.id, { mode: "fresh", ready: false, hasPasskey: false, until: null }, null),
         200,
         false,
       ),
     );
+    expect(stale.text).not.toContain(ALLOW_BUTTON);
+    expect(stale.text).not.toContain("You can allow with no new sign-in");
+    expect(stale.text).toContain(
+      '<button type="submit" name="decision" value="deny">Deny</button>',
+    );
   });
 
-  it("get passkey: U with a passkey: one more storage read than mode none, a nonce, and the script policy; U with none: no nonce and noScriptPagePolicy", async () => {
+  it("fresh edges (ruling P17, one rule with the engine): freshAt at now minus presenceMinutes, now plus 60 s, and now plus 61 s: the page shows the Allow button exactly when the allow of the same session counts", async () => {
+    // The clock of this server stands behind the clock of the server that opened the session
+    // (a negative age), or the window has run out (age equal to the window).
+    for (const [moveMs, counts] of [
+      [WINDOW_MS, false],
+      [-SKEW_MS, true],
+      [-(SKEW_MS + 1000), false],
+    ] as const) {
+      const { h, s, c, r } = await presenceWorld("fresh");
+      const freshAt = s.session.freshAt;
+      if (!(freshAt instanceof Date)) throw new Error("the session is not fresh");
+      h.clock.advance(moveMs);
+      expect(freshAt.getTime() - h.clock.now().getTime(), String(moveMs)).toBe(-moveMs);
+      const page = await served(h, pageGet(r.id, { cookie: s.cookie }));
+      const until = counts ? new Date(freshAt.getTime() + WINDOW_MS) : null;
+      expect(page, String(moveMs)).toEqual(
+        noScriptPage(
+          h,
+          askOf(h, r, c.id, { mode: "fresh", ready: counts, hasPasskey: false, until }, null),
+          200,
+          false,
+        ),
+      );
+      expect(page.text.includes(ALLOW_BUTTON), String(moveMs)).toBe(counts);
+      const allow = await served(
+        h,
+        pagePost({ id: r.id, decision: "allow" }, { cookie: s.cookie }),
+      );
+      expect(allow.status, String(moveMs)).toBe(counts ? 200 : 403);
+      expect((await rowOf(h, r.id)).state, String(moveMs)).toBe(counts ? "approved" : "pending");
+    }
+  });
+
+  it("get passkey: U with no passkey: no Allow button, no script, noScriptPagePolicy; U with a passkey: the passkey button, one <script nonce=, and the script policy; one passkey read in each", async () => {
     const { h, s, u, c, r } = await presenceWorld("passkey");
     const none = await callsOf(h, () => served(h, pageGet(r.id, { cookie: s.cookie })));
     expect(none.value).toEqual(
@@ -734,49 +838,89 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
         false,
       ),
     );
-    expect(none.calls).toEqual([...GET_CALLS, "findOne:passkey"]);
+    expect(none.value.text.toLowerCase()).not.toContain("<script");
+    expect(none.value.text).not.toContain(ALLOW_BUTTON);
+    expect(none.value.text).not.toContain(PASSKEY_BUTTON);
+    expect(none.calls).toEqual([...GET_CALLS, "findMany:passkey"]);
     await registered(h, u);
     const withKey = await callsOf(h, () => served(h, pageGet(r.id, { cookie: s.cookie })));
-    expect(withKey.calls).toEqual([...GET_CALLS, "findOne:passkey"]);
-    const [input] = withKey.value.inputs;
-    const nonce = input?.step === "ask" ? input.nonce : null;
-    if (nonce === null) throw new Error("no nonce");
+    expect(withKey.calls).toEqual([...GET_CALLS, "findMany:passkey"]);
+    const [nonce, ...more] = scriptNonces(withKey.value.text);
+    expect(more).toEqual([]);
+    if (typeof nonce !== "string") throw new Error("no script nonce");
     expect(nonce).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(withKey.value.text).toContain(`<script nonce="${nonce}">`);
+    expect(withKey.value.text).toContain(PASSKEY_BUTTON);
+    expect(withKey.value.text).not.toContain(ALLOW_BUTTON);
     expect(withKey.value).toEqual({
       status: 200,
       text: defaultApprovalPage(
         askOf(h, r, c.id, { mode: "passkey", ready: true, hasPasskey: true, until: null }, nonce),
       ),
       headers: pageHeaders(scriptPolicy(h, nonce), false),
-      inputs: [
-        askOf(h, r, c.id, { mode: "passkey", ready: true, hasPasskey: true, until: null }, nonce),
-      ],
     });
+    // The step gone of the same mode and user keeps the policy with no script.
+    expect(await served(h, pageGet(UNKNOWN, { cookie: s.cookie }))).toEqual(
+      noScriptPage(h, { step: "gone", appName: h.config.appName }, 404, false),
+    );
   });
 
   it("get passkey of V (hasPasskey agrees with the options route): V's passkey does not count for U", async () => {
     const { h, s, v, c, r } = await presenceWorld("passkey");
     await registered(h, v.user);
-    const page = await served(h, pageGet(r.id, { cookie: s.cookie }));
-    expect(page.inputs).toEqual([
-      askOf(h, r, c.id, { mode: "passkey", ready: false, hasPasskey: false, until: null }, null),
-    ]);
+    expect(await served(h, pageGet(r.id, { cookie: s.cookie }))).toEqual(
+      noScriptPage(
+        h,
+        askOf(h, r, c.id, { mode: "passkey", ready: false, hasPasskey: false, until: null }, null),
+        200,
+        false,
+      ),
+    );
     expect(
       await jsonOf(await h.auth.handle(optionsPost({ id: r.id }, { cookie: s.cookie }))),
     ).toEqual({ status: 409, body: { error: "approval_presence_unavailable" } });
   });
 
-  it("one nonce (RF6): two GETs: each policy has exactly one nonce, equal to the nonce of the page, connect-src 'self', and form-action of formAction; the two nonces differ", async () => {
+  it("removed algorithm (ruling P17 (4)): U's only passkey has an algorithm outside passkey.algorithms: no Allow button, no script, noScriptPagePolicy; the options route answers 409 approval_presence_unavailable", async () => {
+    // ES256 (-7) only. The EdDSA passkey of U comes from the deployment before the list.
+    const { h, s, u, c, r } = await presenceWorld("passkey", {
+      passkey: { ...RP, algorithms: [-7] },
+    });
+    const open = {
+      ...h.config,
+      passkey: h.config.passkey && { ...h.config.passkey, algorithms: null },
+    };
+    await registered(h, u, "EdDSA", open);
+    expect(
+      await h.storage.findMany("passkey", [{ field: "userId", op: "eq", value: u.id }]),
+    ).toHaveLength(1);
+    const page = await served(h, pageGet(r.id, { cookie: s.cookie }));
+    expect(page).toEqual(
+      noScriptPage(
+        h,
+        askOf(h, r, c.id, { mode: "passkey", ready: false, hasPasskey: false, until: null }, null),
+        200,
+        false,
+      ),
+    );
+    expect(page.text.toLowerCase()).not.toContain("<script");
+    expect(page.text).not.toContain(PASSKEY_BUTTON);
+    expect(
+      await jsonOf(await h.auth.handle(optionsPost({ id: r.id }, { cookie: s.cookie }))),
+    ).toEqual({ status: 409, body: { error: "approval_presence_unavailable" } });
+    expect(await approvalChallenges(h)).toEqual([]);
+  });
+
+  it("one nonce (RF6): two GETs: the policy holds exactly one nonce, equal to the nonce of the one <script tag of the body, connect-src 'self', and form-action of formAction; the two nonces differ", async () => {
     const { h, s, u, r } = await presenceWorld("passkey");
     await registered(h, u);
     const nonces: string[] = [];
     for (let i = 0; i < 2; i++) {
       const page = await served(h, pageGet(r.id, { cookie: s.cookie }));
-      const policy = page.headers["content-security-policy"] ?? "";
-      const found = [...policy.matchAll(/'nonce-([^']*)'/g)].map((m) => m[1]);
+      const policy = page.headers["content-security-policy"];
+      const found = policyNonces(policy);
       expect(found).toHaveLength(1);
-      const [input] = page.inputs;
-      expect(input?.step === "ask" ? input.nonce : null).toBe(found[0]);
+      expect(scriptNonces(page.text)).toEqual(found);
       expect(policy).toContain("script-src 'nonce-");
       expect(policy).toContain("connect-src 'self'");
       expect(policy).toContain(`form-action ${formAction(h.config)};`);
