@@ -6,8 +6,9 @@ import { addMember } from "../src/engine/organizations.js";
 import { passkeyRegistrationOptions, verifyPasskeyRegistration } from "../src/engine/passkeys.js";
 import { type ApprovalPageInput, defaultApprovalPage } from "../src/http/approve-page.js";
 import { RequestOptionsJson } from "../src/http/contract/shapes.js";
-import { formAction, noScriptPagePolicy } from "../src/http/csp.js";
+import { formAction, noncePagePolicy, noScriptPagePolicy } from "../src/http/csp.js";
 import { IMPERSONATION_REFUSED } from "../src/http/impersonation-rules.js";
+import { signInPageResponse } from "../src/http/sign-in-response.js";
 import { TRACE_HEADER } from "../src/observe/trace.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
@@ -473,7 +474,7 @@ describe("POST /oauth/approve/passkey/options (plan 14d Task 2)", () => {
     expect(await approvalChallenges(h)).toEqual([]);
   });
 
-  it("options same (RF5): an unknown id, the id of another user, and a decided id: 404 each, with equal status, body bytes, and headers; no challenge row", async () => {
+  it("options same (RF5): an unknown id, the id of another user, and a decided id: 404 each, with equal status, body bytes, headers, storage calls, and limiter calls; no passkey read, no passkey count, no challenge row", async () => {
     const { h, s, u, v, r, gid } = await presenceWorld("passkey");
     await registered(h, u);
     // V has a passkey too, so only the check of the approval refuses V.
@@ -483,19 +484,21 @@ describe("POST /oauth/approve/passkey/options (plan 14d Task 2)", () => {
       (await h.auth.handle(pagePost({ id: decided.id, decision: "deny" }, { cookie: s.cookie })))
         .status,
     ).toBe(200);
-    const unknown = await answerOf(
-      await h.auth.handle(optionsPost({ id: UNKNOWN }, { cookie: s.cookie })),
-    );
-    const cross = await answerOf(
-      await h.auth.handle(optionsPost({ id: r.id }, { cookie: v.cookie })),
-    );
-    const done = await answerOf(
-      await h.auth.handle(optionsPost({ id: decided.id }, { cookie: s.cookie })),
-    );
-    expect(unknown.status).toBe(404);
-    expect(JSON.parse(unknown.text)).toEqual(NOT_FOUND.body);
+    h.meter.limits = true;
+    const sent = async (id: string, cookie: string) =>
+      callsOf(h, async () => answerOf(await h.auth.handle(optionsPost({ id }, { cookie }))));
+    const unknown = await sent(UNKNOWN, s.cookie);
+    const cross = await sent(r.id, v.cookie);
+    const done = await sent(decided.id, s.cookie);
+    h.meter.limits = false;
+    expect(unknown.value.status).toBe(404);
+    expect(JSON.parse(unknown.value.text)).toEqual(NOT_FOUND.body);
     expect(cross).toEqual(unknown);
     expect(done).toEqual(unknown);
+    expect(unknown.calls).toContain("findOne:agentApproval");
+    expect(unknown.calls).toContain("limit:oauth-authorize:ip");
+    expect(unknown.calls).not.toContain("findMany:passkey");
+    expect(unknown.calls).not.toContain("limit:passkey-options:ip");
     expect(await approvalChallenges(h)).toEqual([]);
   });
 
@@ -677,7 +680,7 @@ describe("POST /oauth/approve with a proof of presence (plan 14d Task 2)", () =>
     expect((await rowOf(h, r.id)).state).toBe("denied");
   });
 
-  it("passkey field: text that is not JSON, JSON of 16 385 bytes, and JSON of 16 386 bytes in 8 194 characters: 400 invalid_request each; R pending; no challenge spent", async () => {
+  it("passkey field: an allow with text that is not JSON, JSON of 16 385 bytes, and JSON of 16 386 bytes in 8 194 characters: 400 invalid_request each; R pending; no challenge spent", async () => {
     const { h, s, u, r } = await presenceWorld("passkey");
     await registered(h, u);
     await routeOptions(h, s.cookie, r.id);
@@ -687,18 +690,46 @@ describe("POST /oauth/approve with a proof of presence (plan 14d Task 2)", () =>
     expect(new TextEncoder().encode(long).length).toBe(FIELD_MAX + 1);
     expect(new TextEncoder().encode(wide).length).toBe(FIELD_MAX + 2);
     expect(wide.length).toBeLessThan(FIELD_MAX);
-    for (const field of ["{not json", long, wide]) {
-      for (const decision of ["allow", "deny"])
-        expect(
-          await jsonOf(
-            await h.auth.handle(
-              pagePost({ id: r.id, decision, passkey: field }, { cookie: s.cookie }),
-            ),
+    for (const field of ["{not json", long, wide])
+      expect(
+        await jsonOf(
+          await h.auth.handle(
+            pagePost({ id: r.id, decision: "allow", passkey: field }, { cookie: s.cookie }),
           ),
-          `${decision} ${field.slice(0, 12)}`,
-        ).toEqual(INVALID_REQUEST);
-    }
+        ),
+        field.slice(0, 12),
+      ).toEqual(INVALID_REQUEST);
     expect(await rowOf(h, r.id)).toEqual(r);
+    expect(await approvalChallenges(h)).toEqual(before);
+  });
+
+  it("deny ignores the field (rulings P2 and P19): a deny with text that is not JSON, and with JSON of 16 385 bytes: 200 done; the row denied", async () => {
+    const { h, s, u, gid } = await presenceWorld("passkey");
+    await registered(h, u);
+    for (const field of ["{not json", JSON.stringify("a".repeat(FIELD_MAX - 1))]) {
+      const row = await asked(h, gid);
+      const res = await served(
+        h,
+        pagePost({ id: row.id, decision: "deny", passkey: field }, { cookie: s.cookie }),
+      );
+      expect(res, field.slice(0, 12)).toEqual(noScriptPage(h, doneOf(h, row, "deny"), 200, true));
+      expect((await rowOf(h, row.id)).state, field.slice(0, 12)).toBe("denied");
+    }
+  });
+
+  it("passkey not an object: JSON 5, null, [], and a string as the field of an allow: the engine answers approval_presence_failed, so 403 and the step prove each; R pending; no challenge spent", async () => {
+    const { h, s, u, r } = await presenceWorld("passkey");
+    await registered(h, u);
+    await routeOptions(h, s.cookie, r.id);
+    const before = await approvalChallenges(h);
+    for (const field of ["5", "null", "[]", '"x"']) {
+      const res = await served(
+        h,
+        pagePost({ id: r.id, decision: "allow", passkey: field }, { cookie: s.cookie }),
+      );
+      expect(res, field).toEqual(noScriptPage(h, proveOf(h, r, "passkey"), 403, true));
+      expect(await rowOf(h, r.id), field).toEqual(r);
+    }
     expect(await approvalChallenges(h)).toEqual(before);
   });
 
@@ -909,6 +940,66 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
       await jsonOf(await h.auth.handle(optionsPost({ id: r.id }, { cookie: s.cookie }))),
     ).toEqual({ status: 409, body: { error: "approval_presence_unavailable" } });
     expect(await approvalChallenges(h)).toEqual([]);
+  });
+
+  it("one policy text (review M2): for one config and one nonce, each directive of the passkey state policy equals the directive of the sign-in policy; with a captcha page only script-src and frame-src differ", async () => {
+    /** The directives of a policy, by name. */
+    const directives = (policy: string) =>
+      new Map(
+        policy
+          .split(";")
+          .map((d) => d.trim())
+          .filter((d) => d !== "")
+          .map((d): [string, string] => {
+            const [name = "", ...sources] = d.split(/\s+/);
+            return [name, sources.join(" ")];
+          }),
+      );
+    const CAPTCHA = "https://captcha.example";
+    for (const captcha of [false, true]) {
+      const { h } = await presenceWorld(
+        "passkey",
+        captcha
+          ? {
+              captcha: {
+                port: {
+                  verify: async () => "pass",
+                  page: {
+                    scriptSrc: `${CAPTCHA}/a.js`,
+                    widgetHtml: "<div></div>",
+                    responseField: "captcha",
+                    cspSources: [CAPTCHA],
+                  },
+                },
+              },
+            }
+          : {},
+      );
+      const signIn =
+        signInPageResponse(h.config, "/auth/oauth/approve").headers.get(
+          "content-security-policy",
+        ) ?? "";
+      const [nonce] = policyNonces(signIn);
+      if (nonce === undefined) throw new Error("the sign-in policy has no nonce");
+      const approve = directives(noncePagePolicy(h.config, nonce));
+      // The sign-in page adds the sources of the captcha widget (plan 12b): its script origin to
+      // script-src, and its frame in frame-src. The approve page has no captcha, so it has neither.
+      const expected = new Map(approve);
+      if (captcha) {
+        expected.set("script-src", `${approve.get("script-src")} ${CAPTCHA}`);
+        expected.set("frame-src", CAPTCHA);
+      }
+      expect(directives(signIn), String(captcha)).toEqual(expected);
+      expect([...approve.keys()]).toEqual([
+        "default-src",
+        "script-src",
+        "style-src",
+        "connect-src",
+        "form-action",
+        "base-uri",
+        "frame-ancestors",
+      ]);
+    }
   });
 
   it("one nonce (RF6): two GETs: the policy holds exactly one nonce, equal to the nonce of the one <script tag of the body, connect-src 'self', and form-action of formAction; the two nonces differ", async () => {

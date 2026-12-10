@@ -173,17 +173,23 @@ async function presenceOf(
 }
 
 /**
- * The proof of an allow from the form (contract a3d section 5, ruling D-R4): `null` for a
- * field that is too long or is not JSON, else the proof or `undefined`. Mode `"fresh"`: the
- * session of the request. Mode `"passkey"`: the parsed field `passkey`; an empty field is an
- * absent field, as the page posts it with a Deny. Mode `"none"` reads no field. The checks of
- * the field run for both decisions, so a bad field never reaches the engine.
+ * The proof of an allow from the form (contract a3d section 5, rulings D-R4 and P19): `null`
+ * for a field that is too long or is not JSON, else the proof or `undefined`.
+ *
+ * - A deny: `undefined` in each mode, with no read of the field. A deny needs no proof (ruling
+ *   P2), so no field can stop it (ruling P19).
+ * - An allow in mode `"fresh"`: the session of the request.
+ * - An allow in mode `"passkey"`: the parsed field `passkey`. An empty field is an absent field.
+ *   More than 16 384 UTF-8 bytes, or text that `JSON.parse` refuses, is `null`.
+ * - Mode `"none"` reads no field.
  */
 function proofOf(
   config: ResolvedConfig,
   form: URLSearchParams,
   session: SessionRow,
+  decision: "allow" | "deny",
 ): ApprovalProof | undefined | null {
+  if (decision === "deny") return undefined;
   const mode = config.agents?.approval?.presence ?? "none";
   if (mode === "fresh") return { session };
   if (mode !== "passkey") return undefined;
@@ -303,7 +309,7 @@ const approveRoutes: Route[] = [
       const decision = form?.get("decision");
       if (!form || typeof id !== "string" || (decision !== "allow" && decision !== "deny"))
         return json({ error: "invalid_request" }, OAUTH_ERRORS.invalid_request);
-      const proof = proofOf(ctx.config, form, session.session);
+      const proof = proofOf(ctx.config, form, session.session, decision);
       if (proof === null) return json({ error: "invalid_request" }, OAUTH_ERRORS.invalid_request);
       const r = await decidedApproval(ctx.config, {
         userId: session.user.id,
