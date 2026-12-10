@@ -19,7 +19,13 @@ const EXCHANGE = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS_URN = "urn:ietf:params:oauth:token-type:access_token";
 /** A second app origin: trusted, but not an origin of the passkey RP. */
 const OTHER_ORIGIN = "https://other.example.com";
-const RP = { rpID: "example.com", rpName: "Example", origins: [APP_ORIGIN] };
+// The origin of `baseURL` stands in `origins` too: mode "passkey" refuses a config without it,
+// because the approve page of core runs its passkey prompt on that origin.
+const RP = {
+  rpID: "example.com",
+  rpName: "Example",
+  origins: [new URL(BASE_URL).origin, APP_ORIGIN],
+};
 const IP = "203.0.113.9";
 
 const b64url = (bytes: Uint8Array) =>
