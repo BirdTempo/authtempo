@@ -26,6 +26,8 @@ A decoy call (`canary: true`) passes each input rule of `approval`, `approval_id
 
 An approval binds to the action: the grant, the tool, the SHA-256 hash of the canonical JSON of `details`, and the summary of the use. A use with another summary, or with none, is another action, and it gets its own approval. So an approval binds to the text that the person saw. A summary function must give the same text for the same arguments, else each call asks again. Core keeps only the hash. `approval_id` only names the approval that the caller waits for. An id of the correct form that names no approval of the action has no effect.
 
+A limit of the bind stays, found on Node 24.21.0 and 26.10.0. It is a fault of `JSON.parse` in V8. First a parse reads an object whose second key is one escaped backslash. A later parse of an object with the same first key can then read a second key of one escaped control character as a backslash. The guard of `@authtempo/verify` parses the body of a call with `JSON.parse`, and core parses `details` with `JSON.parse` at its use route. Two argument objects that differ only in such a key can then get one hash, so an approval of one binds the other. A tool that reads named fields is not affected.
+
 With no approval of the action, the use answers `wait` with `approval_id`, `approval_url`, `interval`, and `expires_in`. `approval_url` is the approve page of core. The agent sends the same call again after `interval` seconds. While the approval is pending, each such call answers the same `wait`.
 
 Two asks in a race can make two approvals of one action. The use then takes the first of these: a denied approval, the approval that `approval_id` names, the oldest approved one, and the newest pending one. So a deny wins over each other approval of the action, also over the one that the call names.
@@ -38,7 +40,7 @@ Three bounds limit the asks. A grant has a cap of pending approvals, which a sto
 
 Each new ask deletes the approvals of its grant that are past their end, in one more storage call with no transaction. So with a shared limiter, one grant holds only the approvals of about its last `ttlMinutes`. With the default memory limiter, each process adds its own window. When that delete fails, the ask emits no event, and the next ask deletes the rows.
 
-A use whose `units` are above the units left of the grant denies `budget_exhausted` before each approval answer. It asks the person nothing, and it does not use an approved approval. So a person never approves an action that the budget refuses. When the grant ends during an ask, or before the ask writes its row, the use denies `grant_ended`, and no approval stays.
+A use whose `units` are above the units left of the grant denies `budget_exhausted` before each approval answer. It asks the person nothing, and it does not use an approved approval. So a person never approves an action that the budget refuses. When the grant ends during an ask, or before the ask writes its row, the use denies `grant_ended`, and no approval stays that a person or a use can act on.
 
 Receipts: a new approval writes a receipt with the decision `wait` and `units` 0, under each `record` mode. An allow that uses an approval writes its receipt under each `record` mode. The receipts of these allows, and of the denies `approval_denied` and `approval_expired`, carry `approvalId`.
 
@@ -46,7 +48,7 @@ The approve page: `GET /oauth/approve?id=` shows one pending approval to its own
 
 The approve step asks for no fresh session and no proof that a person is present. So an agent that controls the browser of the person can open the page and press Allow.
 
-The GET writes no approval row. A signed-out GET with an approval id sends the person to the sign-in page, and the sign-in comes back to the approve page. With `oauth.signInURL`, the sign-in route of the app gets a held request, as for the device page. The POST needs an `Origin` equal to `baseURL`, else 403 `origin_not_trusted`. It needs a session, else 401. It refuses an impersonation session and an anonymous user. A wrong form answers 400 `invalid_request`. A signed-out GET counts on the limiter family `oauth-authorize:ip`, as the device page does. A POST counts there only when it has the `Origin` of `baseURL` and a session. Each id that the person cannot decide shows the one page "not open", with 404.
+The GET writes no approval row. A signed-out GET with an approval id sends the person to the sign-in page, and the sign-in comes back to the approve page. With `oauth.signInURL`, the sign-in route of the app gets a held request, as for the device page. The POST needs an `Origin` equal to `baseURL`, else 403 `origin_not_trusted`. It needs a session, else 401. It refuses an impersonation session and an anonymous user. The GET refuses an impersonation session too. A wrong form answers 400 `invalid_request`. A signed-out GET counts on the limiter family `oauth-authorize:ip`, as the device page does. A POST counts there only when it has the `Origin` of `baseURL` and a session. Each id that the person cannot decide shows the one page "not open", with 404.
 
 `auth.api.oauth.decideApproval({ userId, approvalId, decision })` decides in process, with the `decision` `"allow"` or `"deny"`. It answers `{ state: "approved" }` or `{ state: "denied" }`. It exists while `agents.approval` is on. It applies no session rule: check the session first, and pass the id of its user. An unknown id, an approval of another person, a decided approval, an approval past its end, and a grant that is not live answer `not_found`. The new type `DecideApprovalInput` is its input.
 
@@ -60,16 +62,21 @@ New events: `agents.approval`, with `change` `asked`, `approved`, `denied`, or `
 
 The approvals go with their grants. The sweep step of old grants, the client delete, and the two sweep steps of deleted users delete them. Each of these deletes has no transaction, and it runs before the transaction of the grant rows. When that transaction fails, the approvals of its grants are gone. No person could decide them. The account delete keeps the approvals of the person, and the sweep removes them. Each page of these sweep steps and of the client delete sends one more delete.
 
-The default consent page and the default device page change their text. The heading names no client: it is `Allow a client to use your ${appName} account?`, or `Allow a device to use your ${appName} account?`. The client name stands after the label "The client gives its own name:", and the client id after "Client id:". Each stands in its own frame and `<bdi>` element. For a client with no name, or with a name equal to its id, the page says that the client gave no name. The form fields and the answers of the routes do not change. An app that tests the text of a default page updates that test.
+Breaking: the default consent page and the default device page change their text. The title and the heading no longer state the client name as a fact. Each value that the client chose stands in a frame, with its label before it. Update each test that reads the text of a default page. An app with its own consent page or device page frames and labels each client value in the same way.
+
+The heading names no client: it is `Allow a client to use your ${appName} account?`, or `Allow a device to use your ${appName} account?`. The client name stands after the label "The client gives its own name:", and the client id after "Client id:". Each stands in its own frame and `<bdi>` element. For a client with no name, or with a name equal to its id, the page says that the client gave no name. The form fields and the answers of the routes do not change.
 
 An app with its own consent page or device page gets the client name as the client gave it. Show it after a label that says the client gives it, in its own `<bdi>` element, and never in the heading. First remove from it each control character, lone surrogate, line or paragraph separator, and format character but U+200C and U+200D. Wrap a long client id with `overflow-wrap: anywhere`.
 
-With `oauth` on and no `agents` key, a deployment of 0.6.0 gets these changes with no config change:
+With `oauth` on and no `agents` key, a deployment of 0.6.0 gets these changes of the approvals and of the default pages with no config change:
 
 - The routes `GET /oauth/approve` and `POST /oauth/approve`.
 - A write with `details` on a grant that an untrusted read tainted answers `wait`. Each new approval writes one approval row and one receipt, and deletes the approvals of its grant that are past their end.
 - One more storage read in the tree view of a person with a grant row.
-- One more delete in each page of the client delete and of the sweep steps `agentGrants`, `goneUserGrants`, and `goneUserReceipts`.
+- One more delete in each page of the client delete and of the sweep steps `agentGrants`, `goneUserGrants`, and `goneUserReceipts`. So the erase of the receipts of deleted users can read fewer pages in each sweep.
 - The start check of the length of the approval URL.
+- The new text of the default consent page and the default device page.
+
+The owed signal of a canary trip adds more changes with no config change: two more updates of the grant row in each trip that owes its signal, and one more read in each sweep. Its own paragraphs give them, and the numbers of the slower erase.
 
 `agents.approval: false` turns the approvals, the approve page, and `decideApproval` off.
