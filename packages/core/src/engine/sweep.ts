@@ -573,9 +573,11 @@ const OLDEST_DEEPEST = [
  * The approvals of the grants go first, by `grantId` (the prefix of the index `[grantId,
  * expiresAt]`, ruling A22), with no transaction (rulings A18 and A27 of plan 14c). Each new ask
  * deletes the dead rows of its grant, so one grant holds about the rows of its last window of
- * `AGENT_APPROVAL_ASKS`: 11 at `ttlMinutes` 10 with a shared limiter, and (ceil(60 T / 600) + 1)
- * x 6 - 1 at `ttlMinutes` T (41 at 60). The default limiter counts for each isolate, so each
- * isolate can add its own window: no fixed bound holds for one statement. On D1 a delete in a
+ * `AGENT_APPROVAL_ASKS`. With the default window of the limiter family `agents-approval:grant`
+ * and a shared limiter: 11 at `ttlMinutes` 10, and (ceil(60 T / 600) + 1) x 6 - 1 at `ttlMinutes`
+ * T (41 at 60). An app can change the window in `limits.windows`, and then these numbers change.
+ * The default limiter counts for each isolate, so each isolate can add its own window: no fixed
+ * bound holds for one statement. On D1 a delete in a
  * transaction reads each row back for the undo, so its answer grows with those rows. And no
  * transaction deletes an approval, so the lock order of ruling P-R10 does not change. When the
  * transaction then fails, the grants stay for the next run, and their approvals are gone. No
@@ -1484,9 +1486,16 @@ export async function sweepExpired(
   // delete guide states) for no other step. It cannot know whether a row is due, so room for step
   // 3 inside the floor would cut its pages in each sweep, also with no owed row. Past the floor it
   // takes a page only while one resend (`AGENT_TRIP_SIGNAL_CALLS`) still fits, while step 3 is on
-  // (config only, no query). So with an erase backlog an owed signal waits until the backlog ends,
-  // at most the sweeps of the bound of the erase, and the routine walk over the receipts of users
-  // who exist leaves room for it. A larger `callBudget` loses at most the calls of one resend.
+  // (config only, no query). A larger `callBudget` loses at most the calls of one resend. The
+  // walk leaves room only past its floor, so step 3 can miss a sweep, and many in a row:
+  // - With an erase backlog each floor page costs its most calls, and the walk ends above the
+  //   start limit of step 3.
+  // - A walk over the receipts of users who exist can end above it too. On D1 at a budget of 50
+  //   with `anonymous` on, 18 calls before the agent steps and 3 of an idle grant step, the floor
+  //   of 3 pages ends at 29, and the start limit is 45 - 17 = 28.
+  // While new account deletes keep the erase steps busy, no bound holds for the wait.
+  // `agentTripSignalsLeft` shows it. A larger `callBudget` sends the signal, or a later sweep
+  // whose erase steps leave the calls.
   //
   // The agent grants of deleted users (ruling O-R7 of plan 14a), in the calls that stay. A person
   // asked to erase these rows. A busy sweep can skip it: then `goneUserGrantsLeft` is true, and

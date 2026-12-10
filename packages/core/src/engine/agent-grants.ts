@@ -279,9 +279,10 @@ function outerTops(tops: readonly AgentGrantRow[]): AgentGrantRow[] {
  * deletes the approvals of those grants with no transaction, then runs its
  * transaction (rulings A27 and A29 (1) of plan 14c). Each new ask deletes the
  * dead rows of its grant, so one grant holds about the rows of its last
- * window of `AGENT_APPROVAL_ASKS` (11 at `ttlMinutes` 10 with a shared
- * limiter, 41 at 60), and the default limiter adds one window for each
- * isolate. On D1 a delete in a transaction reads each row back for the undo,
+ * window of `AGENT_APPROVAL_ASKS` (11 at `ttlMinutes` 10 and 41 at 60, with
+ * the default window of the limiter family `agents-approval:grant` and a
+ * shared limiter; an app can change the window in `limits.windows`), and the
+ * default limiter adds one window for each isolate. On D1 a delete in a transaction reads each row back for the undo,
  * so its answer grows with those rows, and no fixed bound holds for it. No
  * transaction deletes an approval, so the lock order of ruling P-R10 does not
  * change. An empty page ends the loop with no

@@ -939,8 +939,10 @@ async function writeUser(
   if (receipt.length > 0) return { kind: "clear", userId: rows.id };
   // Rulings A18 and A29 (2) of plan 14c: the account delete keeps the approvals of the user too.
   // Each new ask deletes the dead rows of its grant, so one grant holds about the rows of its last
-  // window of the ask limiter (11 at `ttlMinutes` 10 with a shared limiter, 41 at 60), and the
-  // default limiter adds one window for each isolate: no fixed bound holds for the user's rows. On
+  // window of the ask limiter (11 at `ttlMinutes` 10 and 41 at 60, with the default window of the
+  // family `agents-approval:grant` and a shared limiter; an app can change the window in
+  // `limits.windows`), and the default limiter adds one window for each isolate: no fixed bound
+  // holds for the user's rows. On
   // D1 a delete in a transaction sends each row back for the undo, so no transaction deletes an
   // approval (ruling A27). So one row ends the record with `clear` as a receipt does, and
   // `clearReceipts` deletes them.
