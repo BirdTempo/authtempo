@@ -686,7 +686,8 @@ export async function sweepAgentReceipts(
  *   load 17.42; again at head 70bac441a with the fix round, load 9.22): 836 001 bytes for clean
  *   rows, and 971 001 bytes for tainted rows with a mark (`taintedBy`) of 128 characters.
  *   Measured again 2026-12-10 at schema version 22 (plan 14c Task 1, base ddcf0c19d, load
- *   19.12; the pins hold at head da4973c0a, plan 14c Task 12): 872 001 and 1 007 001 bytes, 36
+ *   19.12; the pins held again 2026-12-10 14:11 UTC+8, base 455235233 with the change of this
+ *   commit, Apple M5 Max, 18 cores, load 7.15): 872 001 and 1 007 001 bytes, 36
  *   more for each row (`trip_due_at` and `trip_owed` null; MEASURED_PAGE and
  *   MEASURED_TAINTED_PAGE). Those
  *   seeds have short client ids; a CIMD URL of up to 2048 characters in `clientId` and in
@@ -1073,10 +1074,12 @@ async function walkPage<R extends { id: string; userId: string }>(
  * sets `agentTripSignalsLeft`. A row is due only when its trip stopped between the owed write and
  * the clear, so few rows wait.
  *
- * Keep (plan 14c Task 12, 2026-12-10, head da4973c0a, Apple M5 Max, 18 cores; MEASURED_TRIP_PAGE
- * of adapter-d1 agent-sweep-budget.test.ts, measured by Task 9): at the call budget of 50 the
- * step sends one resend and sets the flag, and at 1000 the page of 5 sends 41 queries. The page
- * bounds the read only; the call budget bounds the resends.
+ * Keep (plan 14c Task 12; MEASURED_TRIP_PAGE of adapter-d1 agent-sweep-budget.test.ts, pinned by
+ * Task 9, measured again 2026-12-10 14:11 UTC+8 on D1 (Miniflare), base 455235233 with the change
+ * of this commit, Apple M5 Max, 18 cores, load 7.15): with a full page of 5 owed rows, a sweep at
+ * the call budget of 50 sends the read and one resend, and sets the flag. At 1000 the next sweep
+ * sends the read and the 4 rows left, 10 each: 41, and clears the flag. The page bounds the read
+ * only; the call budget bounds the resends.
  */
 export const AGENT_TRIP_SIGNALS_MAX = 5;
 
@@ -1090,8 +1093,9 @@ export const AGENT_TRIP_SIGNALS_MAX = 5;
  * a trip does not. Derived 2026-12-10 from `resendTrip`. Measured 2026-12-10 on D1 with no rival
  * (adapter-d1 agent-sweep-budget.test.ts, MEASURED_WORST_TRIPS): 10 queries for a child grant with
  * a receipt at its first try. Plan 14c Task 12 measures the worst case with a rival.
- * Measured 2026-12-10 13:14 UTC+8 by plan 14c Task 12 on D1 (Miniflare), head da4973c0a, Apple M5
- * Max, 18 cores, load 7.33 (MEASURED_RESEND): a lost receipt try and a failed insert with its
+ * Measured 2026-12-10 13:14 UTC+8 by plan 14c Task 12 on D1 (Miniflare) before the landing of
+ * this commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, load
+ * 7.33 (MEASURED_RESEND): a lost receipt try and a failed insert with its
  * undo. The resend sends 14 storage statements, the limiter (a D1 query with the owned limiter),
  * and the mail of the notice: 16. Keep.
  */

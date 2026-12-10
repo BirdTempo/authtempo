@@ -38,10 +38,14 @@ import { appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
  * the clear: 3. With 1 read: 12 + 1 + 6 + 3 + 3k <= 49 gives k = 9, 49 subrequests. With 2 reads
  * the cap of the use (`floor((USE_TRY_QUERIES - used - WAIT_FIXED_QUERIES) / 3)`) gives 8: 47.
  *
- * Keep: measured on D1 (Miniflare) by Task 4 (2026-12-10 12:38 UTC+8, head ef341d3c1, load 19.71)
- * at 49 subrequests, as derived, and again by Task 12 (head da4973c0a). Task 12b (ruling A40)
- * adds the delete, and the cap of the use takes it: the pins of agent-receipts-budget.test.ts,
- * MEASURED_APPROVAL.wait and waitOneRead, hold the counts.
+ * Keep: measured on D1 (Miniflare) by Task 4 at 49 subrequests, as derived (2026-12-10 12:38
+ * UTC+8, base d6a358f6b with the change of plan 14c Task 4, Apple M5 Max, 18 cores, load 19.71),
+ * and again by Task 12 (2026-12-10 13:12 to 13:29 UTC+8 before the landing of this commit, base
+ * da4973c0a with the change of plan 14c Task 12, load 7 to 18). Task 12b (ruling A40) adds the
+ * delete, and the cap of the use takes it (`WAIT_FIXED_QUERIES`). The pins of adapter-d1
+ * agent-receipts-budget.test.ts hold the counts: MEASURED_APPROVAL.wait 47 and waitOneRead 49,
+ * measured again 2026-12-10 14:11 UTC+8, base 455235233 with the change of this commit, Apple M5
+ * Max, 18 cores, load 7.15.
  */
 export const WAIT_RECEIPT_TRIES = 9;
 
@@ -209,8 +213,16 @@ export async function askApproval(
  * and the clear of the notice (3); the read of the grant (ruling A36) and the delete of the dead
  * rows (ruling A40) (2); and 1 because the ask sends 3 (two limiters and the insert) where the
  * derivation of `USE_TRY_QUERIES` counts 2 (the rate limiter and the deny limiter). So the
- * receipt has 49 - 12 (the head of a wait) - 1 (`actorsOf`) - 3 - used - 2 - 3 = 28 - used =
- * 34 - used - 6 queries. With 1 read: 9 tries and 49 subrequests; with 2 reads: 8 tries and 47.
+ * receipt has 49 - 12 (the head of a wait) - 1 (`actorsOf`) - 3 (two limiters and the insert) -
+ * used - 2 (the grant read and the delete) - 3 (the notice) = 28 - used = 34 - used - 6 queries.
+ * With 1 read: 9 tries and 49 subrequests; with 2 reads: 8 tries and 47. With 3 in place of 6 the
+ * cap gave 9 tries with 2 reads too, and that wait sent 50 with the delete (Task 12b).
+ *
+ * Measured on D1 (Miniflare), the worst wait with a rival on each try but the last: 2 approval
+ * reads 47 subrequests (MEASURED_APPROVAL.wait), 1 approval read 49 (waitOneRead) in adapter-d1
+ * agent-receipts-budget.test.ts. Task 12b measured them 2026-12-10 13:53 UTC+8 before the landing
+ * of this commit (load 11.80); measured again 2026-12-10 14:11 UTC+8, base 455235233 with the
+ * change of this commit, Apple M5 Max, 18 cores, load 7.15.
  */
 const WAIT_FIXED_QUERIES = 6;
 
@@ -219,9 +231,11 @@ const WAIT_FIXED_QUERIES = 6;
  * now, in one statement with no transaction, by the index `[grantId, expiresAt]`. The row that
  * the ask just inserted ends in the future, so it stays. So one grant holds only the rows of
  * about the last `ttlMinutes` at the ask cap, and each delete of the approvals of a page of
- * grants stays small. A throw does not change the answer: the next ask deletes the rows. No
- * event of core fits this fault (`agents.approval_notify_failed` names the notice, and
- * `agents.receipt_failed` a receipt), so it emits none.
+ * grants stays small. A throw does not change the answer, and it emits no event: no event of core
+ * fits this fault (`agents.approval_notify_failed` names the notice, and `agents.receipt_failed`
+ * a receipt). The dead rows then stay. The next ask of the grant deletes them; with no next ask,
+ * the delete of the approvals with the grant rows removes them (the sweep of old grants, the
+ * client delete, or the sweep of a deleted user). Each read of live rows skips them by the end.
  */
 async function deleteDead(config: ResolvedConfig, grantId: string): Promise<void> {
   try {
@@ -230,7 +244,8 @@ async function deleteDead(config: ResolvedConfig, grantId: string): Promise<void
       { field: "expiresAt", op: "lte", value: config.clock.now() },
     ]);
   } catch {
-    // The dead rows stay until the next ask; the answer of this ask does not change.
+    // No event. The dead rows stay until the next ask of the grant, or until the delete of the
+    // approvals with the grant rows. The answer of this ask does not change.
   }
 }
 

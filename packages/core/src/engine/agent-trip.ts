@@ -93,10 +93,11 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  *   each: the owed write before the action, and the clear after the notice. Derived by hand by
  *   Task 8 of plan 14c (2026-12-10; the D1 tests could not run before the migration of Task 1):
  *   the worst trips send 47, the insert at 43. So 9 stays. Task 12 measures it.
- * - Measured 2026-12-10 13:12 UTC+8 by Task 12 of plan 14c (head da4973c0a with the files of
- *   the task, load 7.66): each worst trip sends 47, the insert at 43, and 48 when its insert
- *   fails at the last try. As the hand count. With 10 tries each sends 50 (51 with a failed
- *   insert), past the bound. So 9 stays. D1's own count is 38, as derived below.
+ * - Measured 2026-12-10 by Task 12 of plan 14c, before the landing of this commit (base
+ *   da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores): each worst trip
+ *   sends 47, the insert at 43 (13:09 UTC+8, load 7.80), and 48 when its insert fails at the last
+ *   try (13:12 UTC+8, load 7.66). As the hand count. With 10 tries each sends 50 (51 with a
+ *   failed insert), past the bound. So 9 stays. D1's own count is 38, as derived below.
  *
  * Where the end of the worst trip falls (after ruling A14, derived). When the insert succeeds:
  * the insert at 43, the limiter at 44, the user read at 45, the notice `fetch` at 46, and the
@@ -128,8 +129,9 @@ export const TRIP_RECEIPT_TRIES = 9;
  * spend takes a number. A resend under contention has no receipt, and `agents.receipt_failed`
  * counts it.
  *
- * Keep (plan 14c Task 12, measured 2026-12-10 13:14 UTC+8 on D1 (Miniflare), head da4973c0a,
- * Apple M5 Max, 18 cores, load 7.33; adapter-d1 agent-sweep-budget.test.ts, MEASURED_RESEND):
+ * Keep (plan 14c Task 12, measured 2026-12-10 13:14 UTC+8 on D1 (Miniflare) before the landing
+ * of this commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, load
+ * 7.33; adapter-d1 agent-sweep-budget.test.ts, MEASURED_RESEND):
  * the worst resend, a lost try and a failed insert, sends 14 storage statements, the limiter,
  * and the notice `fetch`: 16, as derived, and `AGENT_TRIP_RESEND_CALLS` holds it. Each more try
  * adds 3 calls to each resend of a sweep for a rival that only a deny receipt can be.
@@ -145,9 +147,11 @@ export const RESEND_RECEIPT_TRIES = 2;
  * goes on to the clear. 10 s is far above a normal hook or mail send. The trip of a reader keeps
  * its wait as in release a2: the caller of that request waits for it.
  *
- * Keep (plan 14c Task 12, 2026-12-10, head da4973c0a): the bound is on code of the app, so no
- * measurement of core decides it. The core part of a resend is 16 calls of one sweep, and at the
- * default call budget a sweep sends one resend (MEASURED_TRIP_PAGE), so one sweep waits for at
+ * Keep (plan 14c Task 12, 2026-12-10, before the landing of this commit, base da4973c0a with the
+ * change of plan 14c Task 12): the bound is on code of the app, so no measurement of core decides
+ * it. The core part of a resend is 16 calls of one sweep, and at the default call budget a sweep
+ * sends one resend (MEASURED_TRIP_PAGE, measured again 2026-12-10 14:11 UTC+8, base 455235233
+ * with the change of this commit, Apple M5 Max, 18 cores, load 7.15), so one sweep waits for at
  * most one hook and one notice of a resend. On Workers a wait for a network call is not CPU time
  * (Workers limits page, read 2026-12-10).
  */

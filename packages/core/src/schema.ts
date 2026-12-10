@@ -680,12 +680,14 @@ export const AGENT_APPROVAL_INTERVAL_SECONDS = 5;
  * The most pending approvals of one grant (ruling A11 (1)). A start value: Task 12 measures the
  * live read on D1. Past it a use that needs a new approval denies `rate_limited`.
  *
- * Keep (plan 14c Task 12, measured 2026-12-10 13:18 UTC+8 on D1 (Miniflare), head da4973c0a,
- * Apple M5 Max, 18 cores, load 16.36; adapter-d1 agent-approval-budget.test.ts): the count comes
- * from the live read and costs no query. Past it the worst use sends 13 subrequests and writes no
- * row. With 864 old rows and 3 live ones the live read reads 3 rows. No number asks for a change.
- * Plan 14c Task 12b (ruling A40): a new ask deletes the dead rows of its grant, so a grant holds
- * at most 2 x `AGENT_APPROVAL_ASKS.max` - 1 = 11 rows with the defaults and a shared limiter.
+ * Keep (plan 14c Task 12, measured 2026-12-10 13:18 UTC+8 on D1 (Miniflare) before the landing
+ * of this commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, load
+ * 16.36; adapter-d1 agent-approval-budget.test.ts): the count comes from the live read and costs
+ * no query. Past it the worst use sends 13 subrequests and writes no row. With 864 old rows and 3
+ * live ones the live read reads 3 rows. No number asks for a change. Plan 14c Task 12b (ruling
+ * A40): a new ask deletes the dead rows of its grant, so a grant holds at most 2 x
+ * `AGENT_APPROVAL_ASKS.max` - 1 = 11 rows with the defaults and a shared limiter (measured again
+ * 2026-12-10 14:11 UTC+8, base 455235233 with the change of this commit, load 7.15).
  */
 export const AGENT_APPROVALS_PENDING_MAX = 3;
 /**
@@ -693,9 +695,14 @@ export const AGENT_APPROVALS_PENDING_MAX = 3;
  *
  * Keep (Task 12, the conditions of `AGENT_APPROVALS_PENDING_MAX`): a user with 100 pending rows
  * and 864 old rows gets `GET /oauth/grants` in 9 queries, under 50. The approval read uses the
- * index `[userId, expiresAt]` and reads 200 rows, 2 for each live row (the index and the sort by
- * id), and no old row. Since ruling A40 (Task 12b) no grant holds 864 old rows: each new ask
- * deletes the dead rows of its grant.
+ * index `[userId, expiresAt]` and reads 2 rows for each live row of the user (the index and the
+ * sort by id), and no old row. The sort comes before the limit of 101, so the rows read grow
+ * with the live rows of the user, not with this cap: 200 rows at 100 live rows, and 300 at 150
+ * (adapter-d1 MEASURED_VIEW_PAST_CAP, review M1 of Task 12: 2026-12-10 14:09 UTC+8 on D1
+ * (Miniflare), base 455235233 with the change of this commit, Apple M5 Max, 18 cores, load 9.92;
+ * 9 queries, 100 shown, `approvalsTruncated` true). The asks of ruling A11 (2) in `ttlMinutes`
+ * bound the live rows of one grant. Since ruling A40 (Task 12b) no grant holds 864 old rows: each
+ * new ask deletes the dead rows of its grant.
  */
 export const AGENT_APPROVALS_VIEW_MAX = 100;
 /**
@@ -709,8 +716,9 @@ export const AGENT_APPROVAL_RENOTIFY_SECONDS = 30;
 /**
  * The seconds from a trip to the time when the sweep may send its owed signal (ruling A14).
  *
- * Keep (Task 12, measured 2026-12-10 13:14 UTC+8, head da4973c0a, Apple M5 Max, 18 cores, load
- * 7.33): no count depends on it, and the worst resend fits its 16 calls. A trip sends its own
+ * Keep (Task 12, measured 2026-12-10 13:14 UTC+8 before the landing of this commit, base
+ * da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, load 7.33): no count
+ * depends on it, and the worst resend fits its 16 calls. A trip sends its own
  * signal in the same call (the worst trip is 47 subrequests), so the sweep needs no shorter wait.
  */
 export const AGENT_TRIP_RESEND_SECONDS = 300;
