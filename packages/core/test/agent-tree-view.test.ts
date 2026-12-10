@@ -1217,7 +1217,7 @@ describe("the approvals of a grant that is not live (final review of plan 14c, i
     expect(JSON.stringify(grants)).not.toContain(onR);
   });
 
-  it("expired: a root of 60 s with an ask, then the clock 61 s on: the grant is past its expiresAt and its node shows approvals []; the row stays pending and live", async () => {
+  it("expired: a root of 60 s with an ask, then the clock 61 s on: the row stays pending and ends with its grant, so the read of the view does not take it, and the node shows approvals []", async () => {
     const { h, c, u, ut } = await treeWorld();
     const rs = await resourceServer(h);
     const short = await give(h, c, ut.access_token, { expires_in: "60" });
@@ -1228,9 +1228,29 @@ describe("the approvals of a grant that is not live (final review of plan 14c, i
     const grant = await grantOf(h, gid);
     expect(grant.endedAt).toBeNull();
     expect(grant.expiresAt.getTime()).toBeLessThan(h.clock.now().getTime());
+    // Final fix wave, item 18 of lane FA: an approval ends no later than its grant. So at
+    // +61 s the row is past its own end, and it stays pending (ruling A9).
     const row = await approvalRow(h, id);
     expect(row.state).toBe("pending");
-    expect(row.expiresAt.getTime()).toBeGreaterThan(h.clock.now().getTime());
+    expect(row.expiresAt).toEqual(grant.expiresAt);
+    // The row is past its own end, so the read of the pending rows does not take it. The
+    // filter of the live grants after the read does not decide it.
+    const taken: string[] = [];
+    const base = h.config.storage;
+    const seen: StorageAdapter = new Proxy(base, {
+      get(target, key, receiver) {
+        if (key !== "findMany") return Reflect.get(target, key, receiver);
+        return async (model: ModelName, w: unknown, o: unknown) => {
+          const find = base.findMany as (m: ModelName, w: unknown, o: unknown) => Promise<unknown>;
+          const rows = await find(model, w, o);
+          if (model === "agentApproval")
+            for (const r of rows as AgentApprovalRow[]) taken.push(r.id);
+          return rows;
+        };
+      },
+    });
+    expect((await listGrants({ ...h.config, storage: seen }, { userId: u.user.id })).ok).toBe(true);
+    expect(taken).toEqual([]);
     expect((await approvalsOf(h, u.cookie))[gid]).toEqual([]);
   });
 
