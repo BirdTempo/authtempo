@@ -355,7 +355,7 @@ An approval binds to the action: the grant, the tool, the SHA-256 of the canonic
 - A deny needs no proof in each mode. So a person who cannot prove presence can still stop a call.
 - The rule is in the engine. The approve page and `auth.api.oauth.decideApproval` both enforce it. So an app that forgets the proof gets a refusal, not an allow.
 - A refused allow answers `session_not_fresh` in mode `"fresh"`. In mode `"passkey"` it answers `approval_presence_required` with no proof, and `approval_presence_failed` with a bad proof. The approval stays `pending` in each case.
-- A proof has exactly one key, `session` or `passkey`. A `proof` of another form answers `invalid_body`, also with a deny.
+- A proof has exactly one key, `session` or `passkey`. From `decideApproval`, a `proof` of another form answers `invalid_body`, also with a deny.
 - Core checks the proof after the approval. An unknown id, an approval of another person, and a decided approval answer `not_found`, with or without a proof.
 
 Mode `"fresh"`:
@@ -379,9 +379,10 @@ Mode `"passkey"`:
 - The mode needs the passkey feature of core: with `passkey` off, `createAuth` throws.
 - The options list the passkeys of the person that `passkey.algorithms` admits. A person with none cannot allow, and can deny. The options route answers 409 `approval_presence_unavailable`, and the page shows no Allow button. The person adds a passkey in your app first.
 - For a person with a passkey, the page has one script, under a nonce, and only in this state. It asks for the options, runs the passkey prompt, and sends the form. With scripts off, no allow leaves the page, and Deny still works.
+- The form sends the assertion in the field `passkey`. An allow with an empty field has no proof. An allow with a field above 16384 bytes, or with text that is not JSON, answers 400 `invalid_request`. A deny ignores the field, so no value of it can stop a deny.
 - An assertion of another approval, of another user, or of another ceremony is refused. So are a spent or ended challenge, a bad signature, and an assertion with user presence or user verification clear. A refused proof spends the challenge when core found it.
 - Core reads the user-present and user-verified flags of the assertion itself, also with a replaced WebAuthn seam (`webauthn` of the config). A replaced seam that does not check the signature breaks each passkey ceremony, not only this one.
-- The app passes `ip`, the IP of the request. With it, a proof counts on `passkey-verify:ip`. Past the limit, 20 in 900 seconds for one IP, an allow answers `approval_presence_failed`, spends no challenge, and stays `pending`. Without `ip`, the limiter of a passkey proof does not count. The approve page gives the IP of its request.
+- The app passes `ip`, the IP of the request. With it, a proof counts on `passkey-verify:ip`. Past the limit, 20 in 900 seconds for one IP, an allow answers `approval_presence_failed`, spends no challenge, and stays `pending`. Without `ip`, the limiter of a passkey proof does not count. The approve page gives the client IP of its request. On a host that gives no client IP, the proof of the page does not count either.
 
 The limits of each mode:
 

@@ -32,7 +32,7 @@ The first two parts of a key are its family, such as `magic-link:email`. A refus
 | `social-link:user:<userId>` | 15 minutes | 10 | Link start of a provider, after the start key |
 | `social-callback:ip:<ip>` | 15 minutes | 30 | Callback form post of a provider, such as Apple's, before the read of its form. A post past it reads no byte. `CALLBACK_POST_LIMIT` |
 | `passkey-options:ip:<ip>` | 15 minutes | 30 | Passkey sign-in options, re-authentication options, and the options of the passkey proof of an approval (`POST /oauth/approve/passkey/options`) |
-| `passkey-verify:ip:<ip>` | 15 minutes | 20 | Passkey sign-in verify, passkey sign-up verify, and the passkey proof of an allow of an approval. The proof counts only when the caller gives an `ip`: the approve page gives it, and `api.oauth.decideApproval` takes it. Past the limit the allow answers `approval_presence_failed`, spends no challenge, and the approval stays pending |
+| `passkey-verify:ip:<ip>` | 15 minutes | 20 | Passkey sign-in verify, passkey sign-up verify, and the passkey proof of an allow of an approval. The proof counts only when the caller gives an `ip`. The approve page gives the client IP of its request, when the host gives one, and `api.oauth.decideApproval` takes it. Past the limit the allow answers `approval_presence_failed`, spends no challenge, and the approval stays pending |
 | `passkey-sign-up:ip:<ip>` | 1 hour | 10 | Passkey sign-up options, after the name rule and the sign-up rule, before the captcha |
 | `passkey-sign-up:all-day:deployment` | 24 hours | `passkey.signUp.dailyCap`, default 1000 | Passkey sign-up options, after the per-IP limit and the captcha. It needs a shared limiter |
 | `handoff-start:ip:<ip>` | 15 minutes | 30 | Handoff start |
