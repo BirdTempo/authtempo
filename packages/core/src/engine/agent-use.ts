@@ -5,6 +5,7 @@ import { agentText } from "../primitives/text.js";
 import { fail, ok, type Result } from "../result.js";
 import {
   AGENT_APPROVAL_INTERVAL_SECONDS,
+  AGENT_CANARY_MARK,
   AGENT_DETAILS_MAX_BYTES,
   AGENT_SUMMARY_MAX,
   AGENT_TOOL_MAX,
@@ -235,9 +236,17 @@ const taintOn = (config: ResolvedConfig): boolean => config.agents?.taint === tr
  * True when the use needs an approval (contract section 5): `agents.approval` is on, the use has
  * `details`, and `approval` is `"always"`, or the use is a write on a tainted grant while
  * `agents.taint` is on and `approval` is not `"never"`. No `details`, no approval (ruling A4).
+ *
+ * A write on a grant that a canary trip tainted (`taintedBy` is `AGENT_CANARY_MARK`, also on a
+ * child that copied the mark) never needs an approval, also with `"always"`: the rule `taint`
+ * denies it with `grant_tainted`. A trip is a sign that an attacker can hold the agent or its
+ * credential. An approval would then ask the user to pass the attacker's writes one by one. Only
+ * the clear of the taint by the user opens the writes again.
  */
 function needsApproval(config: ResolvedConfig, row: AgentGrantRow, use: CheckedUse): boolean {
   if (!config.agents?.approval || use.detailsHash === null) return false;
+  if (use.effect === "write" && taintOn(config) && row.taintedBy === AGENT_CANARY_MARK)
+    return false;
   if (use.approval === "always") return true;
   return (
     use.approval !== "never" && taintOn(config) && use.effect === "write" && row.taintedAt !== null
@@ -356,7 +365,8 @@ const USE_RULES: { readonly [R in UseRule]: UseRuleCheck } = {
   },
   // Spec 6.7 item 2: a tainted grant refuses writes until the user clears the mark. The spend
   // checks the row again in its update (ruling P-R6). Plan 14c: a write that needs an approval
-  // goes to the rule approval (contract section 5).
+  // goes to the rule approval (contract section 5). A write on a grant that a canary trip
+  // tainted never needs one, so it always denies here.
   taint: async (config, row, use) =>
     taintOn(config) &&
     use.effect === "write" &&

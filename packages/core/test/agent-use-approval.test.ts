@@ -11,9 +11,14 @@ import { type UseAnswer, type UseInput, useGrant } from "../src/engine/agent-use
 import { createMemoryLimiter } from "../src/limiter/memory.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
 import { newId } from "../src/primitives/ids.js";
-import { AGENT_APPROVAL_PREFIX, AGENT_APPROVALS_PENDING_MAX } from "../src/schema.js";
+import {
+  AGENT_APPROVAL_PREFIX,
+  AGENT_APPROVALS_PENDING_MAX,
+  AGENT_CANARY_MARK,
+} from "../src/schema.js";
 import {
   apiUse,
+  atResource,
   callerOf,
   callsOf,
   delegated,
@@ -25,6 +30,7 @@ import {
   userToken,
   type World,
 } from "./agent-use-world.js";
+import { recordCredential } from "./helpers.js";
 import { RESOURCE, signedIn } from "./oauth-helpers.js";
 
 /**
@@ -886,6 +892,88 @@ describe("the rule approval on a tainted grant (plan 14c Task 4, spec 6.7 item 4
     const r = await callsOf(w.h, () => use(w, { tool: "search", effect: "read", details: D }));
     expect(r.value).toStrictEqual({ decision: "allow" });
     expect(approvalReads(r.calls)).toEqual([]);
+  });
+});
+
+describe("a taint by a canary trip is not open to an approval (ruling A41)", () => {
+  /** A world with `onTrip` "read-only", so a trip taints the tree of the grant. */
+  const readOnlyWorld = () => approvalWorld({ agents: { canary: { onTrip: "read-only" } } });
+
+  /** A credential trip: the canary of G at `auth.caller`, as a stolen value reaches a resource. */
+  async function credentialTrip(w: ApprovalWorld) {
+    const made = await w.h.auth.api.agents?.canaries?.create({
+      grantId: w.gid,
+      shape: "access-token",
+    });
+    if (!made?.ok) throw new Error("no canary");
+    expect(await w.h.auth.caller(atResource(recordCredential(made.value.value)))).toBeNull();
+  }
+
+  /** A tool trip: one call of a decoy tool. */
+  async function toolTrip(w: ApprovalWorld) {
+    expect(await use(w, { tool: "export", effect: "read", canary: true })).toStrictEqual(
+      deny("canary"),
+    );
+  }
+
+  /** The writes of the scene: with D and no approval field, with D and always, and with no details. */
+  const writes: UseInput[] = [
+    { tool: "save", effect: "write", details: D },
+    save(),
+    { tool: "save", effect: "write" },
+  ];
+
+  for (const [name, trip] of [
+    ["a credential trip", credentialTrip],
+    ["a decoy tool trip", toolTrip],
+  ] as const)
+    it(`${name} with onTrip read-only: each write denies grant_tainted with 0 approval rows and 0 port calls; a read is as before; after clearTaint the write allows with no approval`, async () => {
+      const w = await readOnlyWorld();
+      await trip(w);
+      expect((await grantOf(w.h, w.gid)).taintedBy).toBe(AGENT_CANARY_MARK);
+      for (const input of writes) {
+        const r = await callsOf(w.h, () => use(w, input));
+        expect(r.value, JSON.stringify(input)).toStrictEqual(deny("grant_tainted"));
+        expect(approvalReads(r.calls)).toEqual([]);
+      }
+      expect(await rowsOf(w)).toEqual([]);
+      expect(w.p.calls).toEqual([]);
+      // A read with no approval field allows; a read with always asks, as on a clean grant.
+      expect(await use(w, { tool: "search", effect: "read", details: D })).toStrictEqual({
+        decision: "allow",
+      });
+      const read = idOf(
+        await use(w, { tool: "search", effect: "read", approval: "always", details: D }),
+      );
+      expect((await rowOf(w, read)).state).toBe("pending");
+      // The clear of the user opens the writes again, with no approval.
+      const cleared = await w.h.auth.api.oauth?.clearTaint?.({
+        userId: w.s.user.id,
+        grantId: w.gid,
+      });
+      expect(cleared).toEqual({ ok: true, value: { ok: true } });
+      expect(await use(w, { tool: "save", effect: "write", details: D })).toStrictEqual({
+        decision: "allow",
+      });
+      expect((await rowsOf(w)).map((x) => x.id)).toEqual([read]);
+    });
+
+  it("a child grant made after the trip copies the canary mark: a write with D and with always denies grant_tainted, and asks nothing", async () => {
+    const w = await readOnlyWorld();
+    await toolTrip(w);
+    const child = gidOf((await delegated(w.h, w.c, w.t.access_token)).access_token);
+    expect((await grantOf(w.h, child)).taintedBy).toBe(AGENT_CANARY_MARK);
+    for (const input of writes.slice(0, 2))
+      expect(await use(w, input, child)).toStrictEqual(deny("grant_tainted"));
+    expect(await rowsOf(w, child)).toEqual([]);
+    expect(w.p.calls).toEqual([]);
+  });
+
+  it("a taint by an untrusted read stays open to an approval: the same write with D waits", async () => {
+    const w = await readOnlyWorld();
+    await taint(w);
+    idOf(await use(w, { tool: "save", effect: "write", details: D }));
+    expect(w.p.calls).toHaveLength(1);
   });
 });
 

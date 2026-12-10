@@ -356,6 +356,24 @@ describe("swaps and replays (rulings A3, A8, A25 at core; plan rows swap args an
   });
 });
 
+describe("a canary taint at the use route (ruling A41)", () => {
+  it("a decoy call with onTrip read-only, then a write with approval always: deny grant_tainted; 0 approval rows; 0 port calls", async () => {
+    const n = notifyPort();
+    const w = await aWorld({
+      extra: { agents: { canary: { onTrip: "read-only" }, approval: { notify: n.port } } },
+    });
+    expect(await use(w, { tool: "export", effect: "read", units: "0", canary: "true" })).toEqual(
+      denyOf("canary"),
+    );
+    expect(await use(w, sendForm({ to: "a@example.com" }))).toEqual(denyOf("grant_tainted"));
+    // The same write with no approval field: before the canary rule it waited.
+    const { approval: _always, ...plain } = sendForm({ to: "a@example.com" });
+    expect(await use(w, plain)).toEqual(denyOf("grant_tainted"));
+    expect(await approvalsOf(w)).toEqual([]);
+    expect(n.sent).toEqual([]);
+  });
+});
+
 describe("races at the use route (rulings A8, A23)", () => {
   it("consume race: 4 uses at once on one approved row: 1 allow with the id; 3 deny approval_expired", async () => {
     const w = await aWorld();
