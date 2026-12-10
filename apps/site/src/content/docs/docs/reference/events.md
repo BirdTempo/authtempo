@@ -188,7 +188,7 @@ Each event has these fields too:
 | `anonymous.cleanup_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: the anonymous upgrade cleanup failed` |
 | `agents.receipt_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: an agent receipt was not written` |
 | `agents.trip_failed` | error | `rowId?: id`, `errorName: errorName` | `authtempo: a canary lookup or a trip failed` |
-| `agents.approval_notify_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: an approval notice was not sent` |
+| `agents.approval_notify_failed` | error | `rowId: id`, `errorName: errorName` | `authtempo: a step of an approval notice failed` |
 | `sso.guard_refused` | error | `step: enum` | `authtempo: sso guard refused` |
 | `sso.failed` | error | `connectionId: id`, `organizationId?: id`, `step: enum` | `authtempo: sso failed` |
 | `sso.denied` | error | `connectionId: id`, `organizationId?: id` | `authtempo: sso denied` |
@@ -201,7 +201,7 @@ Each event has these fields too:
 
 `agents.trip_failed` names a row in `rowId`. For a canary value it is the canary, once the lookup read its row; a fault before that read has no `rowId`. For a decoy tool call it is the grant of the call. Use it to find the grant tree.
 
-`agents.approval_notify_failed` names the approval in `rowId`. The notify port of `agents.approval` threw. The answer of the use does not change, and a later poll of the agent sends the notice again.
+`agents.approval_notify_failed` names the approval in `rowId`. A step of the notice failed. The step can be the user read, the limiter, the lease, or the notify port of `agents.approval`. It can also be a port that does not end in 5 seconds, or the clear after the port. A call whose approval is not of its grant also emits it. `errorName` names the error of the step. The notice may have gone out: after a clear fault, the port got it. The answer of the use does not change, and a later poll of the agent sends the notice again. So the port can get one approval two times.
 
 `passkey.algorithm_refused` fires when a key algorithm is outside `passkey.algorithms`. At registration, two checks can refuse. When the seam's pre-check refuses, the algorithm is the value that the response claims. No library check has verified it yet, so the event can come from a forged response. Each such response spends one challenge. When core's check after the seam refuses, the library has verified the response. At an assertion, the algorithm is the one of the stored key.
 

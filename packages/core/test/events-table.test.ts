@@ -133,9 +133,10 @@ const START_LIST: readonly string[] = [
   // Plan 14b Task 6 (ruling C35): the canary lookup of a reader, or its trip, threw. Review N2
   // of Task 4: the text names a trip too, as a fault after the commit of a trip is no lookup.
   "authtempo: a canary lookup or a trip failed",
-  // Plan 14c Task 0: the notify port of an approval threw (ruling A13), and the sweep step of
+  // Plan 14c Task 0: a step of the notice of an approval failed (ruling A13; review M1 of Task 3:
+  // also the user read, the limiter, the lease, the bound, and the clear), and the sweep step of
   // the owed trip signals (ruling A14).
-  "authtempo: an approval notice was not sent",
+  "authtempo: a step of an approval notice failed",
   "authtempo: the sweep agent trip signals step stopped",
 ];
 

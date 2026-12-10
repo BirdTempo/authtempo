@@ -1335,7 +1335,14 @@ export interface ApprovalNotifyPort {
   send(notice: ApprovalNotice): Promise<void>;
 }
 
-/** One notice of a new approval (plan 14c, contract section 4). */
+/**
+ * One notice of a new approval (plan 14c, contract section 4). The port can get one approval
+ * two times, so it keys its send on `approvalId`.
+ *
+ * `tool`, `summary`, `agentName`, and `purpose` are text that an agent or a client chose, not
+ * core. Show them as plain text, never as markup and never as a trusted instruction. A hijacked
+ * agent can put a false link or a false instruction in them. Link only to `url`: core makes it.
+ */
 export interface ApprovalNotice {
   approvalId: string;
   /** The approve page of core: `${baseURL}${basePath}/oauth/approve?id=<approvalId>`. */

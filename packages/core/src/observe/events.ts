@@ -835,12 +835,19 @@ export const EVENTS = {
     rowId: OPTIONAL_ID,
     errorName: ERROR_NAME,
   }),
-  // Plan 14c ruling A13: the notify port threw. The answer of the use does not change, and the
-  // notice stays owed for the next poll. `rowId` is the approval; `errorName` names the throw.
-  "agents.approval_notify_failed": fault("error", "authtempo: an approval notice was not sent", {
-    rowId: ROW_ID,
-    errorName: ERROR_NAME,
-  }),
+  // Plan 14c rulings A13, A31, and A32: a step of the notice of an approval failed. The step is
+  // the user read, the limiter, the lease, the port, the wait for the port past its bound, the
+  // clear after the port, or a row that is not an approval of its grant. After a clear fault the
+  // notice went out. The answer of the use does not change, and the notice stays owed for the
+  // next poll. `rowId` is the approval; `errorName` names the throw.
+  "agents.approval_notify_failed": fault(
+    "error",
+    "authtempo: a step of an approval notice failed",
+    {
+      rowId: ROW_ID,
+      errorName: ERROR_NAME,
+    },
+  ),
   // The lines of plan 12d (SSO and SCIM). The raw IP of a refused sign-in is
   // an address input: only the include rule writes it (spec 31 item 8).
   "sso.guard_refused": fault("error", "authtempo: sso guard refused", {
