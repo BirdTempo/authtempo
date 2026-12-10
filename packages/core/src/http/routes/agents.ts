@@ -1,5 +1,10 @@
 import type { ResolvedConfig } from "../../config.js";
-import { APPROVAL_ID_RE, approvalView, decidedApproval } from "../../engine/agent-approval.js";
+import {
+  APPROVAL_ID_RE,
+  type ApprovalProof,
+  approvalView,
+  decidedApproval,
+} from "../../engine/agent-approval.js";
 import { listReceipts } from "../../engine/agent-receipt-list.js";
 import {
   AGENT_USE_PER_CLIENT,
@@ -12,16 +17,20 @@ import { approveLimited, approvePagePath, approveSignIn } from "../../engine/oau
 import { authenticateClient } from "../../engine/oauth-client-auth.js";
 import { clearTaint } from "../../engine/oauth-grants.js";
 import { oauthFail } from "../../engine/oauth-result.js";
+import { approvalPasskeyChallenge } from "../../engine/passkeys.js";
 import { renewedSessionCookie, sessionFromRequest } from "../../engine/sessions.js";
-import { OAUTH_ERRORS } from "../../errors.js";
+import { ERRORS, OAUTH_ERRORS } from "../../errors.js";
 import { ipKey } from "../../limiter/ip-key.js";
 import { limit } from "../../limiter/limit.js";
+import { randomBase64Url } from "../../primitives/crypto.js";
+import { fail } from "../../result.js";
+import type { SessionRow } from "../../schema.js";
 import { type ApprovalPageInput, defaultApprovalPage } from "../approve-page.js";
-import { clearTaintBody, receiptsQuery } from "../contract/agents.js";
-import { noScriptPagePolicy, pageHeaders } from "../csp.js";
+import { approvePasskeyOptionsBody, clearTaintBody, receiptsQuery } from "../contract/agents.js";
+import { noncePagePolicy, noScriptPagePolicy, pageHeaders } from "../csp.js";
 import { json, readJson, respond } from "../json.js";
 import { redirect } from "../redirect.js";
-import type { Route } from "../router.js";
+import { originTrusted, type Route } from "../router.js";
 import { clientRefused, formParams, noCache, oauthJson } from "./oauth.js";
 import { readQuery } from "./sso.js";
 
@@ -98,15 +107,103 @@ export function agentRoutes(config: ResolvedConfig): Route[] {
     },
     ...(config.agents.taint ? [clearTaintRoute] : []),
     ...(config.agents.approval ? approveRoutes : []),
+    // Plan 14d: the one source of the condition. The route list and the served OpenAPI
+    // document follow this mount (`options.routes` of `openapi/document.ts`).
+    ...(config.agents.approval?.presence === "passkey" ? [approvePasskeyOptionsRoute] : []),
   ];
 }
 
-/** One step of the approve page, with the headers of each page of core and its no-script policy. */
-function approvePage(config: ResolvedConfig, input: ApprovalPageInput, status: 200 | 404) {
+/**
+ * One step of the approve page, with the headers of each page of core (plan 14d ruling D-R6).
+ * The route owns the policy: the step `ask` with a nonce gets the policy of that nonce, and
+ * each other step gets `noScriptPagePolicy`. The page writes its script only with a nonce.
+ */
+function approvePage(config: ResolvedConfig, input: ApprovalPageInput, status: 200 | 403 | 404) {
+  const nonce = input.step === "ask" ? input.nonce : null;
   return new Response(defaultApprovalPage(input), {
     status,
-    headers: pageHeaders(config, noScriptPagePolicy(config)),
+    headers: pageHeaders(
+      config,
+      nonce === null ? noScriptPagePolicy(config) : noncePagePolicy(config, nonce),
+    ),
   });
+}
+
+/** The largest form field `passkey`, in UTF-8 bytes (contract a3d section 5). */
+const PASSKEY_FIELD_MAX_BYTES = 16_384;
+
+/** The 403 of an allow with no valid proof (contract a3d section 5): the page step `prove`. */
+const PROOF_REFUSALS: ReadonlySet<string> = new Set([
+  "session_not_fresh",
+  "approval_presence_required",
+  "approval_presence_failed",
+]);
+
+/**
+ * The presence part of the step `ask` (plan 14d rulings D-R5 and D-R6, contract a3d section 6).
+ *
+ * - `"none"`: ready, with no read.
+ * - `"fresh"`: `until` is `freshAt` plus `presenceMinutes`; ready while now is before it. This
+ *   is the window of `decidedApproval`, which refuses an allow at `until` and after it. The
+ *   engine keeps the rule; the page only shows it. No read.
+ * - `"passkey"`: one read of a passkey of the user. `approvalPasskeyChallenge` offers every
+ *   passkey of the user and refuses only a user with none, so the page shows the Allow button
+ *   exactly when the options route can answer. Only this state gets a nonce.
+ */
+async function presenceOf(
+  config: ResolvedConfig,
+  session: Pick<SessionRow, "userId" | "freshAt">,
+): Promise<{
+  presence: Extract<ApprovalPageInput, { step: "ask" }>["presence"];
+  nonce: string | null;
+}> {
+  const approval = config.agents?.approval;
+  const mode = approval?.presence ?? "none";
+  if (mode === "fresh") {
+    const minutes = approval?.presenceMinutes ?? 0;
+    const until =
+      session.freshAt instanceof Date
+        ? new Date(session.freshAt.getTime() + minutes * 60_000)
+        : null;
+    const ready = until !== null && config.clock.now().getTime() < until.getTime();
+    return { presence: { mode, ready, hasPasskey: false, until }, nonce: null };
+  }
+  if (mode === "passkey") {
+    const key = await config.storage.findOne("passkey", [
+      { field: "userId", op: "eq", value: session.userId },
+    ]);
+    const hasPasskey = key !== null;
+    return {
+      presence: { mode, ready: hasPasskey, hasPasskey, until: null },
+      nonce: hasPasskey ? randomBase64Url(16) : null,
+    };
+  }
+  return { presence: { mode: "none", ready: true, hasPasskey: false, until: null }, nonce: null };
+}
+
+/**
+ * The proof of an allow from the form (contract a3d section 5, ruling D-R4): `null` for a
+ * field that is too long or is not JSON, else the proof or `undefined`. Mode `"fresh"`: the
+ * session of the request. Mode `"passkey"`: the parsed field `passkey`; an empty field is an
+ * absent field, as the page posts it with a Deny. Mode `"none"` reads no field. The checks of
+ * the field run for both decisions, so a bad field never reaches the engine.
+ */
+function proofOf(
+  config: ResolvedConfig,
+  form: URLSearchParams,
+  session: SessionRow,
+): ApprovalProof | undefined | null {
+  const mode = config.agents?.approval?.presence ?? "none";
+  if (mode === "fresh") return { session };
+  if (mode !== "passkey") return undefined;
+  const field = form.get("passkey");
+  if (field === null || field === "") return undefined;
+  if (new TextEncoder().encode(field).length > PASSKEY_FIELD_MAX_BYTES) return null;
+  try {
+    return { passkey: JSON.parse(field) as unknown };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -132,7 +229,14 @@ function approveIdOf(params: URLSearchParams): string | null {
  * The approve page of one agent action (plan 14c Task 6, contract section
  * 6, rulings A17, P-R6, P-R7, and P-R12). It exists while `agents.approval`
  * is on. The page of core is the one surface of a decision; no app hook
- * replaces it. Each step has no script and the policy of `noScriptPagePolicy`.
+ * replaces it. Each step has no script and the policy of `noScriptPagePolicy`,
+ * except the step `ask` in mode `"passkey"` for a user with a passkey: it has
+ * one script under a new nonce (plan 14d ruling D-R6).
+ *
+ * Plan 14d (contract a3d section 5): the GET gives the page the proof that an
+ * allow needs (`presenceOf`). The POST gives the engine the proof of the form
+ * (`proofOf`) and the IP; an allow with no valid proof gets the step `prove`
+ * with 403, and the approval stays open.
  *
  * The user id comes only from the session, through `sessionFromRequest`: it
  * refuses a banned user, a claimed session, and an ended one, as at
@@ -165,6 +269,7 @@ const approveRoutes: Route[] = [
           : await approvalView(ctx.config, { userId: session.user.id, approvalId: id });
       if (!view?.ok) return gonePage(ctx.config);
       const { approval, grant, clientName } = view.value;
+      const { presence, nonce } = await presenceOf(ctx.config, session.session);
       return approvePage(
         ctx.config,
         {
@@ -182,10 +287,9 @@ const approveRoutes: Route[] = [
           expiresAt: approval.expiresAt,
           // The form posts the id with the decision: the server holds no other state.
           fields: { id: approval.id },
-          // Plan 14d Task 0: the page of 0.7.0, with no proof and no script. Task 2 reads the
-          // mode of the config and the state of the session here.
-          presence: { mode: "none", ready: true, hasPasskey: false, until: null },
-          nonce: null,
+          // Plan 14d: the proof that an allow needs, and the nonce of the one script state.
+          presence,
+          nonce,
         },
         200,
       );
@@ -206,12 +310,17 @@ const approveRoutes: Route[] = [
       const form = await formParams(ctx.request);
       const id = form?.get("id");
       const decision = form?.get("decision");
-      if (typeof id !== "string" || (decision !== "allow" && decision !== "deny"))
+      if (!form || typeof id !== "string" || (decision !== "allow" && decision !== "deny"))
         return json({ error: "invalid_request" }, OAUTH_ERRORS.invalid_request);
+      const proof = proofOf(ctx.config, form, session.session);
+      if (proof === null) return json({ error: "invalid_request" }, OAUTH_ERRORS.invalid_request);
       const r = await decidedApproval(ctx.config, {
         userId: session.user.id,
         approvalId: id,
         decision,
+        ...(proof === undefined ? {} : { proof }),
+        // Ruling P11: the passkey proof counts on the IP of the request.
+        ip: ctx.ip,
       });
       if (r.ok)
         return approvePage(
@@ -222,10 +331,66 @@ const approveRoutes: Route[] = [
         );
       if (r.code === "invalid_body")
         return json({ error: "invalid_request" }, OAUTH_ERRORS.invalid_request);
+      // The engine reaches a proof only for an approval that the user can decide (ruling P5),
+      // so `retry` names an open approval of this user.
+      const mode = ctx.config.agents?.approval?.presence;
+      if (PROOF_REFUSALS.has(r.code) && (mode === "fresh" || mode === "passkey"))
+        return approvePage(
+          ctx.config,
+          {
+            step: "prove",
+            appName: ctx.config.appName,
+            mode,
+            retry: approvePagePath(ctx.config, id),
+          },
+          403,
+        );
       return gonePage(ctx.config);
     },
   },
 ];
+
+/**
+ * The options of the passkey proof of one allow (plan 14d, contract a3d section 5, rulings P11
+ * and P12). It exists while `agents.approval.presence` is `"passkey"`. The page script of core
+ * and the decide screen of an app call it with JSON.
+ *
+ * The order: the Origin, the session, the count, the body, the approval, the challenge.
+ *
+ * - The Origin is `baseURL` or a `trustedOrigins` entry (`originTrusted`, the rule of the
+ *   router). The router refuses a foreign Origin before the handler. It admits a POST with no
+ *   Origin, as from a script that is not a browser; this route refuses it before any read. A
+ *   browser sends an Origin with each `fetch` POST.
+ * - The session comes only from `sessionFromRequest`. The router refuses an impersonation
+ *   session and an anonymous user first.
+ * - The count is that of the approve page (`approveLimited`).
+ * - Each id that the user cannot decide gets the one `not_found` of `approvalView`: an unknown
+ *   id, an approval of another user, and a decided or ended one answer the same bytes.
+ * - `approvalPasskeyChallenge` counts the options on the IP, and refuses a user with no passkey
+ *   with `approval_presence_unavailable`.
+ */
+const approvePasskeyOptionsRoute: Route = {
+  method: "POST",
+  path: "/oauth/approve/passkey/options",
+  key: "POST /oauth/approve/passkey/options",
+  async handler(ctx) {
+    const origin = ctx.request.headers.get("origin");
+    if (origin === null || !originTrusted(ctx.config, origin))
+      return json({ error: "origin_not_trusted" }, ERRORS.origin_not_trusted);
+    const session = await sessionFromRequest(ctx.config, ctx.request);
+    if (!session) return json({ error: "unauthorized" }, ERRORS.unauthorized);
+    // The code of ERRORS, as the route row declares it in `codes`.
+    if (await approveLimited(ctx.config, ctx.ip)) return respond(fail("rate_limited"));
+    const body = await readJson(ctx.request, approvePasskeyOptionsBody);
+    if (!body.ok) return respond(body);
+    const approvalId = body.value.id;
+    const view = await approvalView(ctx.config, { userId: session.user.id, approvalId });
+    if (!view.ok) return respond(view);
+    return respond(
+      await approvalPasskeyChallenge(ctx.config, { user: session.user, approvalId, ip: ctx.ip }),
+    );
+  },
+};
 
 /**
  * The clear of a taint by the user (plan 14b Task 7). It exists while

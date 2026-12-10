@@ -135,6 +135,8 @@ function world(secretHash = "0".repeat(64)) {
       teams: {},
     },
     oauth: { resources: [RESOURCE], registration: { cimd: false, dynamic: true }, device: {} },
+    // Plan 14d Task 2: the passkey options of the approve step mount only with this mode.
+    agents: { approval: { presence: "passkey" } },
     // One secret with every scope, the user tools, and the impersonation of plan 12f.
     operator: {
       secrets: [
@@ -944,6 +946,13 @@ async function validBodies(w: World): Promise<{ rows: BodyRow[]; cookie: Record<
       session: true,
       refused: INVALID_BODY,
     },
+    // Plan 14d Task 2: an approval id that names no row answers 404 not_found after the body.
+    {
+      key: "POST /oauth/approve/passkey/options",
+      body: { id: APPROVAL_NONE },
+      session: true,
+      refused: INVALID_BODY,
+    },
     {
       key: "POST /password/change",
       body: { currentPassword: PASSWORD, newPassword: "another horse battery" },
@@ -1659,7 +1668,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 13a Task 3 mounts the open of a setup link: 113.
     // Plan 13a Task 11 mounts three link writes and three setup session writes: 119.
     // Plan 14b Task 7 adds the body of the clear of a taint: 120.
-    expect(withBody.length).toBe(120);
+    // Plan 14d Task 2 mounts the passkey options of the approve step: 121.
+    expect(withBody.length).toBe(121);
     let refusals = 0;
     for (const row of rows) {
       const contract = CONTRACT[row.key];
@@ -1694,7 +1704,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 13a Task 3 adds the refused body of the setup open: 111.
     // Plan 13a Task 11 adds the refused bodies of the six writes: 117.
     // Plan 14b Task 7 adds the refused body of the clear of a taint: 118.
-    expect(refusals).toBe(118);
+    // Plan 14d Task 2 adds the refused body of the passkey options of the approve step: 119.
+    expect(refusals).toBe(119);
   });
 
   it("names the media of a body by its read call", async () => {

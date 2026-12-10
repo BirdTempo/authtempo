@@ -866,5 +866,8 @@ describe("the route lists (plan 14c Task 6, ruling P-R12)", () => {
     expect(IMPERSONATION_REFUSED.has("POST /oauth/approve")).toBe(true);
     expect(ANONYMOUS_REFUSED.has("POST /oauth/approve")).toBe(true);
     expect(ANONYMOUS_REFUSED.has("GET /oauth/approve" as never)).toBe(false);
+    // Plan 14d Task 2: the passkey options of the approve step, a session POST.
+    expect(IMPERSONATION_REFUSED.has("POST /oauth/approve/passkey/options")).toBe(true);
+    expect(ANONYMOUS_REFUSED.has("POST /oauth/approve/passkey/options")).toBe(true);
   });
 });

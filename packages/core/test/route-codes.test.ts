@@ -406,6 +406,8 @@ function world(extra: Partial<AuthConfig> = {}) {
       registration: { cimd: false, dynamic: true },
       device: {},
     },
+    // Plan 14d Task 2: the passkey options of the approve step mount only with this mode.
+    agents: { approval: { presence: "passkey" } },
     // A secret with every scope, and the user tools of plan 12f. The hash admits no secret.
     operator: {
       secrets: [

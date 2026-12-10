@@ -27,6 +27,11 @@ const PLATFORM = {
   ranks: { viewer: 1, member: 2, admin: 3, owner: 4, operator: 5 },
 };
 
+/** A passkey config, the base of the passkey proof of an approval (plan 14d). */
+const PASSKEY = { rpID: "api.example.com", rpName: "Example", origins: [BASE] };
+/** The agents config that mounts each route of `agents` (plan 14d Task 2). */
+const PASSKEY_APPROVAL = { approval: { presence: "passkey" as const } };
+
 /** The features that each route module serves (plan 11g). A route's entry must have one of them. */
 const MODULE_FEATURES: Record<RouteModule, readonly RouteFeature[]> = {
   sessions: ["session", "account"],
@@ -237,28 +242,40 @@ describe("ROUTES (plan 11a)", () => {
       delta: { organizations: { teams: {} } },
       features: ["teams"],
     },
+    // Plan 14d Task 2: the passkey options of the approve step mount only with
+    // `agents.approval.presence` "passkey", which needs `passkey`. So each row of `agents`
+    // starts with `passkey` and sets that mode: the change then holds every route of `agents`.
+    // agent-approval-presence-route.test.ts proves that modes "none" and "fresh" do not mount it.
     {
       name: "oauth with dynamic registration",
+      start: { passkey: PASSKEY },
       delta: {
         oauth: { resources: [`${BASE}/mcp`], registration: { cimd: false, dynamic: true } },
+        agents: PASSKEY_APPROVAL,
       },
       // `agents` is on with `oauth` (ruling R1 of plan 14a).
       features: ["oauth", "oauthRegistration", "agents"],
     },
     {
       name: "oauth without dynamic registration",
+      start: { passkey: PASSKEY },
       delta: {
         oauth: {
           resources: [`${BASE}/mcp`],
           registration: { dynamic: false },
           fetch: async () => new Response(),
         },
+        agents: PASSKEY_APPROVAL,
       },
       features: ["oauth", "agents"],
     },
     {
       name: "agents off",
-      start: { oauth: { resources: [`${BASE}/mcp`], registration: { cimd: false } } },
+      start: {
+        passkey: PASSKEY,
+        oauth: { resources: [`${BASE}/mcp`], registration: { cimd: false } },
+        agents: PASSKEY_APPROVAL,
+      },
       delta: {
         oauth: { resources: [`${BASE}/mcp`], registration: { cimd: false } },
         agents: false,

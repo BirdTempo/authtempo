@@ -107,6 +107,8 @@ function features(extra: Partial<AuthConfig> = {}): Partial<AuthConfig> {
     username: {},
     phone: { sms: createRecordingSms(), regions: ["+1"], isolateLimiter: "allow" },
     anonymous: { isolateLimiter: "allow" },
+    // Plan 14d Task 2: the passkey options of the approve step mount only with this mode.
+    agents: { approval: { presence: "passkey" } },
     ...extra,
   };
 }

@@ -111,6 +111,8 @@ const NOT_FOUND_ANSWERED: readonly RouteKey[] = [
   // Plan 14c Task 6: the approve page with agents.approval false (agent-approval-route.test.ts).
   "GET /oauth/approve",
   "POST /oauth/approve",
+  // Plan 14d Task 2: the options in mode none, and an id that the user cannot decide.
+  "POST /oauth/approve/passkey/options",
   "POST /oauth/register",
   "POST /operator/impersonate",
   "POST /operator/impersonate/stop",
@@ -258,6 +260,8 @@ const ORIGIN_ANSWERED: readonly RouteKey[] = [
   "POST /oauth/grants/clear-taint",
   // Plan 14c Task 6: a post of the approve page with a foreign Origin (agent-approval-route.test.ts).
   "POST /oauth/approve",
+  // Plan 14d Task 2: the options with a foreign Origin and with none (agent-approval-presence-route.test.ts).
+  "POST /oauth/approve/passkey/options",
   "POST /oauth/introspect",
   "POST /oauth/register",
   "POST /oauth/revoke",
@@ -701,6 +705,8 @@ export const ANSWER_SHAPE_EXEMPT: readonly AnswerShapeExempt[] = [
   },
   ...optionsRows("POST /reauth/passkey/options", REQUEST_OPTION_KEYS),
   ...optionsRows("POST /second-factor/passkey/options", REQUEST_OPTION_KEYS),
+  // Plan 14d Task 2: the options of the passkey proof of an allow.
+  ...optionsRows("POST /oauth/approve/passkey/options", REQUEST_OPTION_KEYS),
   // A ban of the product always holds its reason: the ban takes one, and the unban keeps it.
   ...(["GET /operator/users", "GET /operator/users/search"] as const).map(
     (key): AnswerShapeExempt => ({

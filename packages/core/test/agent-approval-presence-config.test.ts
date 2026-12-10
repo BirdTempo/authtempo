@@ -209,8 +209,8 @@ describe("the codes, the event, and the route row (plan 14d Task 0)", () => {
     });
   });
 
-  it("lists: the key is unmounted until Task 2, and is in the impersonation and anonymous lists", () => {
-    expect(UNMOUNTED_ROUTES.has(KEY)).toBe(true);
+  it("lists: Task 2 mounts the key, and it is in the impersonation and anonymous lists", () => {
+    expect(UNMOUNTED_ROUTES.has(KEY)).toBe(false);
     expect(IMPERSONATION_REFUSED.has(KEY)).toBe(true);
     expect(ANONYMOUS_REFUSED.has(KEY)).toBe(true);
   });
