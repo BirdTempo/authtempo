@@ -277,7 +277,10 @@ describe("the column map (plan 12g)", () => {
     // Plan 14b Task 5 (ruling C20) adds 1: the deny receipts of one grant at the use check, on
     // the same family and key.
     // Plan 14b ruling C44 adds 1: the trip mails of one user, keyed by the user id.
-    expect(sites.length).toBe(129);
+    // Plan 14c Task 3 (ruling A11 (3)) adds 1: the approval notices of one user, keyed by the
+    // user id.
+    expect(sites.length).toBe(130);
+    expect(sites).toContain('engine/agent-approval-notice.ts "agents-approval:user" row.userId');
     // Ruling C48 moves the site of the trip to its own family, with no new site.
     expect(sites).toContain('engine/agent-trip.ts "agents-trip:grant" row.id');
     expect(sites).toContain('engine/agent-trip.ts "agents-trip:user" userId');
