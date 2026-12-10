@@ -92,28 +92,64 @@ ${script}</body>
  * of `PublicKeyCredential.parseRequestOptionsFromJSON` and `toJSON`, the
  * options as JSON, `navigator.credentials.get`, and `toJSON` of the result.
  * The script writes the JSON text into the hidden field `passkey`, adds the
- * decision `allow`, and sends the form. On a failure it writes one fixed
- * line with `textContent` and does not change the form, so the person can
- * try again or deny. The Deny button is a submit button and needs no script.
+ * decision `allow`, and sends the form.
+ *
+ * Review I1 and ruling P2: a Deny must always work. The route refuses a form
+ * with two `decision` values. So the script removes the added input and
+ * clears `passkey` directly after `form.submit()`: the submit builds its
+ * entry list before it returns. It also removes an older added input before
+ * it adds one, and on each failure. A page that comes back from the
+ * back/forward cache (`pageshow` with `persisted`) gets a clean form and an
+ * Allow button that works.
+ *
+ * Review M1: two fixed failure lines, written with `textContent`. One for a
+ * failed options request (no passkey ran), and one for a ceremony that did
+ * not finish. No detail of an answer goes into a line. After a failure the
+ * form is as it was, so the person can try again or deny. The Deny button is
+ * a submit button and needs no script.
  */
 const PASSKEY_SCRIPT = `(function () {
   var form = document.querySelector("form");
   var allow = document.getElementById("allow");
   var status = document.getElementById("status");
+  var added = null;
   function say(text) { status.textContent = text; }
+  function clean() {
+    form.elements.namedItem("passkey").value = "";
+    if (added) { form.removeChild(added); added = null; }
+  }
   if (typeof PublicKeyCredential === "undefined" || typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function" || typeof PublicKeyCredential.prototype.toJSON !== "function") {
     allow.hidden = true;
     say("This browser cannot use a passkey on this page. You can deny.");
     return;
   }
-  function fail() {
+  function fail(text) {
+    clean();
     allow.disabled = false;
-    say("The passkey did not confirm the allow. Try again, or deny.");
+    say(text);
   }
+  function send(json) {
+    clean();
+    form.elements.namedItem("passkey").value = json;
+    added = document.createElement("input");
+    added.type = "hidden";
+    added.name = "decision";
+    added.value = "allow";
+    form.appendChild(added);
+    form.submit();
+    clean();
+  }
+  window.addEventListener("pageshow", function (event) {
+    if (!event.persisted) return;
+    clean();
+    allow.disabled = false;
+    say("");
+  });
   allow.addEventListener("click", function () {
     allow.disabled = true;
     say("");
     var id = form.elements.namedItem("id").value;
+    var started = false;
     fetch(form.getAttribute("action") + "/passkey/options", {
       method: "POST",
       credentials: "same-origin",
@@ -123,17 +159,15 @@ const PASSKEY_SCRIPT = `(function () {
       if (res.status !== 200) throw new Error("options");
       return res.json();
     }).then(function (options) {
-      return navigator.credentials.get({ publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options) });
+      var publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
+      started = true;
+      return navigator.credentials.get({ publicKey: publicKey });
     }).then(function (cred) {
       if (!cred) throw new Error("no credential");
-      form.elements.namedItem("passkey").value = JSON.stringify(cred.toJSON());
-      var decision = document.createElement("input");
-      decision.type = "hidden";
-      decision.name = "decision";
-      decision.value = "allow";
-      form.appendChild(decision);
-      form.submit();
-    }).catch(fail);
+      send(JSON.stringify(cred.toJSON()));
+    }).catch(function () {
+      fail(started ? "The passkey did not confirm the allow. Try again, or deny." : "The page could not start the confirmation with a passkey. Load this page again, or deny.");
+    });
   });
 })();`;
 
@@ -168,10 +202,14 @@ function askState(input: Extract<ApprovalPageInput, { step: "ask" }>, appName: s
   const { mode, ready, hasPasskey, until } = input.presence;
   if (mode === "fresh") {
     if (!ready) return denyOnly(`${FRESH_NEEDED} ${confirmInApp(appName)}`);
+    // Review M2: the line gives the earlier of the end of the window and the end of the approval.
+    // After the end of the approval no allow counts, so a later time would not be true.
+    const end =
+      until === null ? null : until.getTime() < input.expiresAt.getTime() ? until : input.expiresAt;
     const line =
-      until === null
+      end === null
         ? ""
-        : `\n<p class="small">You can allow with no new sign-in before ${escapeHtml(until.toUTCString())}.</p>`;
+        : `\n<p class="small">You can allow with no new sign-in before ${escapeHtml(end.toUTCString())}.</p>`;
     return { lead: line, controls: `${allow}\n${deny}`, after: "", script: "" };
   }
   if (mode === "passkey") {

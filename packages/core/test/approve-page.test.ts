@@ -423,7 +423,8 @@ describe("defaultApprovalPage, the step prove (plan 14d Task 0, ruling P13)", ()
 });
 
 describe("defaultApprovalPage, the presence states of the step ask (plan 14d Task 3, contract section 6)", () => {
-  const UNTIL = new Date("2026-12-10T10:05:00.000Z");
+  // Five minutes before the end of the approval (`ASK.expiresAt`): the window ends first.
+  const UNTIL = new Date("2026-01-01T00:05:00.000Z");
   const FRESH: Extract<ApprovalPageInput, { step: "ask" }> = {
     ...ASK,
     presence: { mode: "fresh", ready: true, hasPasskey: false, until: UNTIL },
@@ -444,7 +445,7 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
   const ALLOW = '<button type="submit" name="decision" value="allow">Allow one time</button>';
   const DENY = '<button type="submit" name="decision" value="deny">Deny</button>';
   const UNTIL_LINE =
-    '<p class="small">You can allow with no new sign-in before Thu, 10 Dec 2026 10:05:00 GMT.</p>';
+    '<p class="small">You can allow with no new sign-in before Thu, 01 Jan 2026 00:05:00 GMT.</p>';
 
   /** The text from the open tag of the one script to the end of its close tag. */
   function scriptOf(html: string): string {
@@ -619,6 +620,50 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
       expect(script, text).toContain(text);
     for (const text of ["innerHTML", "outerHTML", "insertAdjacentHTML", "document.write", "eval"])
       expect(script, text).not.toContain(text);
+  });
+
+  it("fresh window after the end (review M2): a window that ends after the approval, or at the same time, gives the end of the approval in the line", () => {
+    for (const until of [
+      new Date("2026-01-01T00:20:00.000Z"),
+      new Date("2026-01-01T00:10:00.000Z"),
+    ]) {
+      const html = defaultApprovalPage({
+        ...ASK,
+        presence: { mode: "fresh", ready: true, hasPasskey: false, until },
+      });
+      const label = until.toISOString();
+      expect(
+        html.split(`<p class="small">You can allow with no new sign-in before ${END}.</p>`),
+        label,
+      ).toHaveLength(2);
+      expect(html, label).not.toContain("Thu, 01 Jan 2026 00:20:00 GMT");
+    }
+  });
+
+  it("fresh with no end (review M4): mode fresh, ready, and until null give the page of mode none, with no line", () => {
+    const html = defaultApprovalPage({
+      ...ASK,
+      presence: { mode: "fresh", ready: true, hasPasskey: false, until: null },
+    });
+    expect(html).not.toContain("You can allow with no new sign-in");
+    expect(html).toBe(defaultApprovalPage(ASK));
+  });
+
+  it("nonce escape (review M4): a nonce with a quote stays inside its attribute", () => {
+    const html = defaultApprovalPage({ ...PASSKEY, nonce: 'x" onload="1' });
+    expect(html).toContain('<script nonce="x&quot; onload=&quot;1">');
+    expect(html).not.toContain('onload="');
+    expect(html.match(/<script/g)).toHaveLength(1);
+  });
+
+  it("nonce outside the passkey state (review M4): a nonce in mode none or fresh writes no script and changes no byte", () => {
+    for (const input of [ASK, FRESH, STALE]) {
+      const html = defaultApprovalPage({ ...input, nonce: "N0" });
+      const label = `${input.presence.mode} ${input.presence.ready}`;
+      expect(html.toLowerCase(), label).not.toContain("<script");
+      expect(html, label).not.toContain("N0");
+      expect(html, label).toBe(defaultApprovalPage({ ...input, nonce: null }));
+    }
   });
 });
 
