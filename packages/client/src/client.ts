@@ -1450,6 +1450,27 @@ const isReceiptPage = (
   (typeof v.next === "string" || v.next === null) &&
   (typeof v.head === "string" || v.head === null);
 
+/**
+ * A core of an older release sends no `approvals` on a node and no `approvalsTruncated` on a
+ * grant. Such a core holds no approval, so the empty list and `false` are the true values. This
+ * fills each missing field at each depth, so app code that reads `node.approvals.length` does
+ * not throw. A field that the core sends stays as it is.
+ */
+function withApprovalFields(grants: OAuthGrantJSON[]): OAuthGrantJSON[] {
+  const node = (n: AgentGrantNodeJSON): AgentGrantNodeJSON => ({
+    ...n,
+    approvals: n.approvals ?? [],
+    children: (n.children ?? []).map(node),
+  });
+  // A body that is not a list stays as it is: this step does not check the shape.
+  if (!Array.isArray(grants)) return grants;
+  return grants.map((g) => ({
+    ...g,
+    approvalsTruncated: g.approvalsTruncated ?? false,
+    agents: (g.agents ?? []).map(node),
+  }));
+}
+
 export function createClient(options: ClientOptions): Client {
   const call = createRawTransport(options);
   /**
@@ -2359,7 +2380,10 @@ export function createClient(options: ClientOptions): Client {
       token: () => send<{ token: string }>("jwt.token"),
     },
     oauth: {
-      grants: () => part<{ grants: OAuthGrantJSON[] }, "oauth.grants">("oauth.grants"),
+      grants: async () => {
+        const r = await part<{ grants: OAuthGrantJSON[] }, "oauth.grants">("oauth.grants");
+        return r.ok ? ok(withApprovalFields(r.value)) : r;
+      },
       // The two keys only, as given: the server answers invalid_body for both or neither.
       revoke: (input) =>
         send<{ ok: true }>("oauth.revoke", { clientId: input.clientId, grantId: input.grantId }),
