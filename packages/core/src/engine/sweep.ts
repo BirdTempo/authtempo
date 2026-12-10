@@ -841,6 +841,18 @@ export const GONE_RECEIPT_CALLS = 7;
 export const GONE_RECEIPT_MORE_CALLS = 5;
 
 /**
+ * The floor of one run of `sweepGoneUserReceipts`: the pages that it is sure to read with `free`
+ * calls at its start (its `limit` less the calls used), when each page costs its most calls:
+ * 1 + floor((free - GONE_RECEIPT_CALLS) / GONE_RECEIPT_MORE_CALLS), at least 1. The delete guide
+ * states this count as the bound of the erase: on D1 a sweep of 50 calls with no other work reads
+ * 4 pages with `anonymous` off (free 23) and 3 with `anonymous` on (free 18). So the walk never
+ * reads fewer pages than the floor to leave calls for the step of the owed trip signals.
+ */
+export function goneReceiptFloor(free: number): number {
+  return Math.max(1, 1 + Math.floor((free - GONE_RECEIPT_CALLS) / GONE_RECEIPT_MORE_CALLS));
+}
+
+/**
  * Deletes the agent receipts and the canaries of the users that are gone (rulings C15 and C40
  * of plan 14b). The account delete keeps them (ruling C2), and a receipt outlives its grant row
  * (ruling C4). So the step of `sweepGoneUserGrants` cannot find a user whose grant rows the step
@@ -863,6 +875,14 @@ export const GONE_RECEIPT_MORE_CALLS = 5;
  * then is false. A user with more receipts than the pages of one run loses them over several
  * runs, and `full` stays true until the last page. Without `limit` a run reads one page.
  *
+ * `room`: the calls that a later step needs after the walk (one resend of the owed trip signals
+ * while that step is on, else 0). The walk reads the pages of its floor (`goneReceiptFloor`) by
+ * the rule above. Past the floor it takes a further page only while `room` still fits after that
+ * page. A page with no gone user sends 2 calls, not 5, so without `room` the routine walk over
+ * the receipts of users who exist took each call of the sweep, and the step of the owed trip
+ * signals never started. With a backlog each page costs its most calls, so the floor pages fill
+ * the walk as before, and the owed signal waits until the backlog ends.
+ *
  * One limit stays (ruling C40). A canary whose grant row is gone, of a gone user with no grant
  * row and no receipt, stays: no step reads it. `dropOwn` (agent-delegate.ts) of a failed
  * delegation, or a mint that races a client delete, can leave such a canary. It never trips: a
@@ -877,7 +897,11 @@ export function sweepGoneUserReceipts(
   now: Date,
   meter: Meter,
   limit?: number,
+  room = 0,
 ): Promise<{ deleted: number; full: boolean }> {
+  const floor = limit === undefined ? 1 : goneReceiptFloor(limit - meter.used);
+  // The pages that the run read: `more` runs after each page and before the next.
+  let pages = 1;
   return walkGoneUsers(config, storage, now, meter, {
     cursor: GONE_RECEIPT_CURSOR,
     page: GONE_RECEIPT_PAGE,
@@ -907,8 +931,14 @@ export function sweepGoneUserReceipts(
           : 0;
       return { deleted, complete: lists.length <= 1 };
     },
-    // One more page, and the cursor write that the run still owes.
-    more: () => limit !== undefined && meter.used + GONE_RECEIPT_MORE_CALLS + 1 <= limit,
+    // One more page, the cursor write that the run still owes, and past the floor `room`.
+    more: () => {
+      const after = pages >= floor ? room : 0;
+      if (limit === undefined || meter.used + GONE_RECEIPT_MORE_CALLS + 1 + after > limit)
+        return false;
+      pages++;
+      return true;
+    },
     stopped: SOFT_STEPS["gone user receipts"],
   });
 }
@@ -1450,9 +1480,13 @@ export async function sweepExpired(
   //    the steps before the agent steps send at least 18 on D1. The first resend reserves no
   //    call of steps 4 and 5; each later row leaves their most calls.
   // 4. Old grants, and 5. old receipts: retention. No person waits for them.
-  // The walk of step 2 leaves no calls for step 3. It cannot know whether a row is due, so that
-  // room would cut its pages in each sweep, also with no owed row. So with an erase backlog, an
-  // owed signal waits until the backlog ends: at most the sweeps of the bound of the erase.
+  // The walk of step 2 reads the pages of its floor (`goneReceiptFloor`, the erase bound that the
+  // delete guide states) for no other step. It cannot know whether a row is due, so room for step
+  // 3 inside the floor would cut its pages in each sweep, also with no owed row. Past the floor it
+  // takes a page only while one resend (`AGENT_TRIP_SIGNAL_CALLS`) still fits, while step 3 is on
+  // (config only, no query). So with an erase backlog an owed signal waits until the backlog ends,
+  // at most the sweeps of the bound of the erase, and the routine walk over the receipts of users
+  // who exist leaves room for it. A larger `callBudget` loses at most the calls of one resend.
   //
   // The agent grants of deleted users (ruling O-R7 of plan 14a), in the calls that stay. A person
   // asked to erase these rows. A busy sweep can skip it: then `goneUserGrantsLeft` is true, and
@@ -1474,8 +1508,10 @@ export async function sweepExpired(
   // stay, only while its first page fits, and it keeps the share of the anonymous step. Ruling
   // C47 (a): it then reads more pages while they fit, so a larger `callBudget` walks more rows.
   // The later pages leave the most calls of the two later agent steps, so a backlog of receipts
-  // never stops the old grants and the old receipts.
+  // never stops the old grants and the old receipts. Past its floor the walk also leaves one
+  // resend while the step of the owed trip signals is on.
   const agentsOn = config.agents !== null;
+  const tripsOn = config.agents !== null && config.agents.canary !== null;
   const goneReceiptsFit = meter.used + GONE_RECEIPT_CALLS <= budget - anonymousShare;
   const laterAgentCalls = agentsOn ? AGENT_SWEEP_CALLS + AGENT_RECEIPT_SWEEP_CALLS : 0;
   let goneUserReceiptsLeft = true;
@@ -1489,6 +1525,7 @@ export async function sweepExpired(
           now,
           meter,
           budget - anonymousShare - laterAgentCalls,
+          tripsOn ? AGENT_TRIP_SIGNAL_CALLS : 0,
         ).then(({ deleted, full }) => {
           goneUserReceiptsLeft = full;
           return deleted;
@@ -1500,7 +1537,6 @@ export async function sweepExpired(
   // fit (`AGENT_TRIP_SIGNAL_CALLS`), in the calls that the erase steps left. Each later row leaves
   // the most calls of the old grants and the old receipts. A row that a lease took leaves the due
   // set for `AGENT_TRIP_RESEND_SECONDS`.
-  const tripsOn = config.agents !== null && config.agents.canary !== null;
   const tripsFit = tripsOn && meter.used + AGENT_TRIP_SIGNAL_CALLS <= budget - anonymousShare;
   let agentTripSignalsLeft = tripsOn;
   const agentTripSignals = tripsFit

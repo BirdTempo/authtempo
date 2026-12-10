@@ -622,6 +622,24 @@ const MEASURED_FIRST_PAGES_TRIPS = {
 };
 
 /**
+ * Ruling A51: the walk reads the pages of its floor, and past the floor a page only while one
+ * resend still fits. 10 users who stand, each with 1000 receipts (a page with no gone user sends
+ * 2), and a full page of owed trip signals of `uz`. For `agents.canary` on and off: the queries,
+ * the page reads of the walk, the queries of the trip step, and the signals. Measured 2026-12-10
+ * 15:36 UTC+8 on D1 (Miniflare), base 2648a523c with the change of this commit, Apple M5 Max, 18
+ * cores, one-minute load 6.49; the first run had the pin at 0 and failed. On: 18 before, the
+ * idle gone users 3 (the rows of `uz`), the cursor read (22), the floor of 4 pages of 2 (30;
+ * free 43 - 21 = 22, 1 + floor(15 / 5) = 4), and the cursor write (31). A fifth page needs
+ * 30 + 6 + 17 <= 43: no. The trip step starts (31 + 17 <= 50) and sends 11; the idle old grants
+ * and old receipts 1 each: 44. Off: no trip step, so pages while 22 + 2k + 6 <= 43: 8 pages (38),
+ * the cursor write, and 1 and 1: 41, as the walk of the base.
+ */
+const MEASURED_FLOOR_TRIPS: [number, number, number, number][] = [
+  [44, 4, 11, 1],
+  [41, 8, 0, 0],
+];
+
+/**
  * The sweep of a full page of owed trip signals alone (plan 14c Task 9, the conditions of
  * MEASURED_WORST), at the default budget and then at a budget of 1000: the queries, the queries
  * of the trip step, the signals, and the flag. At 50 the step sends the read and one resend of
@@ -1459,6 +1477,31 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(s.swept.limits).toBe(0);
     // The view refuses query 51, as D1 Free does: 50 is the budget, and no scene sends more.
     expect(bound).toEqual(MEASURED_BOUND_TRIPS);
+  });
+
+  it("ruling A51: over the receipts of users who stand the walk reads its floor pages, and the trip step then sends one signal; with agents.canary false the walk reads each page that fits", async () => {
+    const live = (i: number) => `ul${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    for (let i = 0; i < 10; i++) {
+      await seedUser(live(i));
+      await createD1Adapter(env.DB).createMany(
+        "agentReceipt",
+        Array.from({ length: 1000 }, (_, k) =>
+          receiptRow(`ar_l${i}_${k}`, live(i), NOW, k + 1, `ag_l${i}`),
+        ),
+      );
+    }
+    for (let i = 0; i < 5; i++) await owedTrip(i);
+    const runs: [number, number, number, number][] = [];
+    for (const canary of [true, false]) {
+      // Each run starts the walk at the start of the round.
+      await env.DB.prepare("DELETE FROM ta_verification").run();
+      const s = await sweep(true, 50, false, canary);
+      const pages = s.goneReceipts.filter((q) => /FROM ta_agent_receipt WHERE user_id > /.test(q));
+      runs.push([s.queries, pages.length, s.trip.length, s.swept.agentTripSignals]);
+      expect(s.queries).toBeLessThanOrEqual(50);
+    }
+    console.log(`MEASURED floorTrips ${JSON.stringify(runs)}`);
+    expect(runs).toEqual(MEASURED_FLOOR_TRIPS);
   });
 
   it("ruling A48: after one full first page of each erase step the trip step starts and sends one signal, inside 50 queries", async () => {

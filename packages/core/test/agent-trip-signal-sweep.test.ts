@@ -11,8 +11,10 @@ import {
   AGENT_TRIP_SIGNALS_MAX,
   GONE_RECEIPT_CALLS,
   GONE_RECEIPT_CURSOR,
+  GONE_RECEIPT_PAGE,
   GONE_USER_CALLS,
   GONE_USER_CURSOR,
+  goneReceiptFloor,
   SWEEP_CALL_BUDGET,
   sweepExpired,
   sweepTripSignals,
@@ -113,6 +115,8 @@ function sweepWorld(opts: { agents?: AgentsConfig; anonymous?: boolean } = {}) {
   }[] = [];
   const leases: number[] = [];
   const goneAt: number[] = [];
+  /** The counter value before each page read of the walk of the gone-user receipts. */
+  const receiptPages: number[] = [];
   const batches: AuthEvent[][] = [];
   const around: Around = (s) => {
     const sent = () => (s.statementsSent?.() ?? 0) + state.jumps * state.extra + state.padded;
@@ -148,6 +152,7 @@ function sweepWorld(opts: { agents?: AgentsConfig; anonymous?: boolean } = {}) {
           marks.push({ name: "old grants", at: sent() });
         if (model === "agentReceipt" && by("createdAt", "lt"))
           marks.push({ name: "old receipts", at: sent() });
+        if (model === "agentReceipt" && by("userId", "gt")) receiptPages.push(sent());
         if (model === "agentGrant" && where.some((x) => x.field === "tripDueAt")) {
           marks.push({ name: "trip", at: sent() });
           reads.push({
@@ -202,7 +207,7 @@ function sweepWorld(opts: { agents?: AgentsConfig; anonymous?: boolean } = {}) {
     for (const config of configs) await config.observe.flush();
     return batches.flat().filter((e) => e.name === name);
   };
-  return { ...w, state, reads, leases, goneAt, marks, events, withAgents };
+  return { ...w, state, reads, leases, goneAt, marks, receiptPages, events, withAgents };
 }
 type SweepWorld = ReturnType<typeof sweepWorld>;
 
@@ -697,16 +702,18 @@ async function callsBefore(): Promise<number> {
 }
 
 /** One sweep of `w` at `callBudget`: the result, the counter at its start, and its step marks. */
-async function sweepOf(w: SweepWorld, callBudget = SWEEP_CALL_BUDGET) {
+async function sweepOf(w: SweepWorld, callBudget = SWEEP_CALL_BUDGET, config = w.config) {
   const from = w.marks.length;
+  const pagesFrom = w.receiptPages.length;
   const start = w.storage.statementsSent?.() ?? 0;
-  const result = await sweepExpired(w.config, { callBudget });
+  const result = await sweepExpired(config, { callBudget });
+  const pages = w.receiptPages.length - pagesFrom;
   const marks = w.marks.slice(from);
   const at = (name: StepMark) => marks.find((m) => m.name === name)?.at;
   const receiptsAt = marks.findIndex((m) => m.name === "gone receipts");
   // The calls that the two erase steps left: the counter at the first statement after them.
   const eraseEnd = receiptsAt < 0 ? undefined : marks[receiptsAt + 1]?.at;
-  return { result, start, marks, at, eraseEnd, tried: at("trip") !== undefined };
+  return { result, start, marks, at, eraseEnd, pages, tried: at("trip") !== undefined };
 }
 
 describe("the trip step after the erase steps (ruling A48)", () => {
@@ -853,5 +860,141 @@ describe("the trip step after the erase steps (ruling A48)", () => {
       "old grants",
       "old receipts",
     ]);
+  });
+});
+
+/** `n` receipts of `userId`, of a grant row that is gone (a receipt outlives its grant). */
+async function receiptsOf(w: SweepWorld, userId: string, n: number) {
+  const now = w.clock.now();
+  const grantId = `ag_${userId}`;
+  await w.mem.createMany(
+    "agentReceipt",
+    Array.from({ length: n }, (_, i) => ({
+      id: AGENT_RECEIPT_PREFIX + newId(now),
+      grantId,
+      seq: i + 1,
+      rootId: grantId,
+      userId,
+      clientId: "c_app",
+      actors: ["planner"],
+      tool: "send",
+      effect: "write" as const,
+      source: "trusted" as const,
+      units: 0,
+      detailsHash: null,
+      summary: null,
+      decision: "allow" as const,
+      reason: null,
+      approvalId: null,
+      createdAt: now,
+      updatedAt: now,
+    })),
+  );
+}
+
+/** `n` live users before u_ada in the order of `userId`, each with one page of receipts. */
+async function liveReceipts(w: SweepWorld, n: number) {
+  const now = w.clock.now();
+  for (let i = 0; i < n; i++) {
+    const id = `u_a${String(i).padStart(4, "0")}`;
+    await w.mem.create("user", {
+      id,
+      email: recordAddress(`${id}@example.com`),
+      emailVerified: true,
+      name: null,
+      image: null,
+      bannedAt: null,
+      banReason: null,
+      banUntil: null,
+      username: null,
+      displayUsername: null,
+      phone: null,
+      isAnonymous: false,
+      createdAt: now,
+      updatedAt: now,
+    });
+    await receiptsOf(w, id, GONE_RECEIPT_PAGE);
+  }
+}
+
+// Ruling A51 (lane FC of the final fix wave): the walk of the gone-user receipts reads its floor
+// pages (`goneReceiptFloor`, the count of the delete guide), and past the floor it takes a page
+// only while one resend (`AGENT_TRIP_SIGNAL_CALLS`) still fits. The memory store sends 17 calls
+// before the agent steps, and 3 for the idle step of the gone users (the grants of u_ada).
+describe("the floor of the walk and the room of one resend (ruling A51)", () => {
+  it("the floor holds with an owed row due: a backlog of a deleted user's receipts reads 4 pages with anonymous off and 3 with anonymous on", {
+    timeout: 60_000,
+  }, async () => {
+    for (const anonymous of [false, true]) {
+      const share = anonymous ? ANONYMOUS_PAGE_CALLS : 0;
+      const { w, rows } = await owedRows(1, { anonymous });
+      await receiptsOf(w, "u_gone", 6 * GONE_RECEIPT_PAGE);
+      moveTo(w, due((rows[0] as Awaited<ReturnType<typeof owed>>).t0));
+      const run = await sweepOf(w);
+      // F: the free calls at the start of the walk, less the 7 of the old grants and old receipts.
+      const free =
+        SWEEP_CALL_BUDGET - share - RETENTION_CALLS - ((run.at("gone receipts") ?? 0) - run.start);
+      expect({ anonymous, pages: run.pages }).toEqual({
+        anonymous,
+        pages: goneReceiptFloor(free),
+      });
+      expect({ anonymous, pages: run.pages }).toEqual({ anonymous, pages: anonymous ? 3 : 4 });
+      expect(run.result.goneUserReceipts).toBe(run.pages * GONE_RECEIPT_PAGE);
+    }
+  });
+
+  it("past the floor, anonymous off, a budget of 50: the walk over live receipts reads its 4 floor pages, and the trip step then sends one owed signal", {
+    timeout: 60_000,
+  }, async () => {
+    const { w, rows } = await owedRows(1);
+    await liveReceipts(w, 10);
+    moveTo(w, due((rows[0] as Awaited<ReturnType<typeof owed>>).t0));
+    const run = await sweepOf(w);
+    // 20 before the walk, the cursor read, 4 pages of 2 (29), and the cursor write (30). A fifth
+    // page needs 29 + 6 + 17 <= 43: no. The trip step starts at 30: 30 + 17 <= 50.
+    expect(run.pages).toBe(4);
+    expect((run.eraseEnd ?? 0) - run.start).toBe(30);
+    expect(run.tried).toBe(true);
+    expect(run.result).toMatchObject({ agentTripSignals: 1, agentTripSignalsLeft: false });
+    expect(w.mail).toHaveLength(1);
+  });
+
+  it("past the floor, anonymous on, a budget of 50: the trip step starts when the 3 floor pages end at its start limit of 28, and not one call later", {
+    timeout: 60_000,
+  }, async () => {
+    const runs: unknown[] = [];
+    for (const extra of [0, 1]) {
+      const { w, rows } = await owedRows(1, { anonymous: true });
+      await liveReceipts(w, 10);
+      moveTo(w, due((rows[0] as Awaited<ReturnType<typeof owed>>).t0));
+      w.state.extra = extra;
+      const run = await sweepOf(w);
+      runs.push({
+        extra,
+        pages: run.pages,
+        end: (run.eraseEnd ?? 0) - run.start,
+        tried: run.tried,
+        signals: run.result.agentTripSignals,
+        left: run.result.agentTripSignalsLeft,
+      });
+    }
+    // The start limit: 50 - 5 - 17 = 28. 20 (21) before the walk, the cursor read, 3 pages of 2,
+    // and the cursor write: 28 (29). The floor stays 3 pages in both.
+    expect(runs).toEqual([
+      { extra: 0, pages: 3, end: 28, tried: true, signals: 1, left: false },
+      { extra: 1, pages: 3, end: 29, tried: false, signals: 0, left: true },
+    ]);
+  });
+
+  it("agents.canary off: no trip step, so the walk reads each page that fits, as before this release", {
+    timeout: 60_000,
+  }, async () => {
+    const { w } = await owedRows(1);
+    await liveReceipts(w, 10);
+    const run = await sweepOf(w, SWEEP_CALL_BUDGET, w.withAgents({ canary: false }));
+    // 20 before the walk, the cursor read, then pages of 2 while 21 + 2k + 6 <= 43: 9 pages. The
+    // same count as the walk of the base 2648a523c, which left no room.
+    expect(run.pages).toBe(9);
+    expect(run.tried).toBe(false);
   });
 });

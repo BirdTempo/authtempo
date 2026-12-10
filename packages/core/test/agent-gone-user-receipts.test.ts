@@ -8,6 +8,7 @@ import {
   GONE_RECEIPT_MORE_CALLS,
   GONE_RECEIPT_PAGE,
   GONE_USER_CURSOR,
+  goneReceiptFloor,
   sweepExpired,
   sweepGoneUserReceipts,
 } from "../src/engine/sweep.js";
@@ -534,9 +535,13 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     // Ruling A48 (lane FC of the final fix wave): the trip step comes after the walk, so the walk
     // starts at 26 again and reads 6 pages (the cursor "ur_f", was "ur_e"). The second sweep reads
     // the last 3 pages and the empty page that ends the round.
+    // Ruling A51: past its floor the walk leaves one resend. It starts at 26 with 17 free calls,
+    // so its floor is 3 pages, and a fourth page needs 33 + 6 + 17 <= 43: no. So 3 pages (the
+    // cursor "ur_c", was "ur_f"). 5 live users, was 9: the second sweep reads the last 2 pages and
+    // the empty page that ends the round, inside its floor of 3.
     for (let i = 0; i <= GONE_RECEIPT_PAGE; i++)
       await w.storage.create("agentGrant", rootRow(w, `ug${pad(i)}`));
-    const live = Array.from({ length: 9 }, (_, i) => `ur_${String.fromCharCode(97 + i)}`);
+    const live = Array.from({ length: 5 }, (_, i) => `ur_${String.fromCharCode(97 + i)}`);
     for (const id of live) {
       await user(w, id);
       await sweptReceipts(w, id, GONE_RECEIPT_PAGE);
@@ -549,7 +554,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     });
     expect(await cursors(w)).toEqual({
       [GONE_USER_CURSOR]: `ug${pad(GONE_RECEIPT_PAGE - 1)}`,
-      [GONE_RECEIPT_CURSOR]: "ur_f",
+      [GONE_RECEIPT_CURSOR]: "ur_c",
     });
     expect(
       await w.storage.findMany("verification", [
@@ -564,7 +569,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       goneUserReceiptsLeft: false,
     });
     expect(await cursors(w)).toEqual({ [GONE_USER_CURSOR]: "", [GONE_RECEIPT_CURSOR]: "" });
-    expect(await receiptUsers(w)).toHaveLength(9 * GONE_RECEIPT_PAGE);
+    expect(await receiptUsers(w)).toHaveLength(5 * GONE_RECEIPT_PAGE);
   });
 
   it(`the calls: a full page of gone users with no cursor row yet sends ${GONE_RECEIPT_CALLS}, an idle step 2`, async () => {
@@ -804,6 +809,71 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       goneUserReceiptsLeft: false,
     });
     expect(await receiptUsers(w)).toEqual(["u_b"]);
+  });
+
+  // Ruling A51 (lane FC of the final fix wave): the walk reads its floor pages as before, and past
+  // the floor it takes a further page only while `room` (the calls of one resend) still fits.
+  describe("the floor of the walk and the room of one resend (ruling A51)", () => {
+    /** One run of the step alone with `free` calls and `room`: the page reads and the calls. */
+    async function walk(w: W, free: number, room: number) {
+      const reads = vi.spyOn(w.storage, "findMany");
+      const meter = meterOf(w.storage, 0);
+      const r = await sweepGoneUserReceipts(w.config, w.storage, w.clock.now(), meter, free, room);
+      const pages = reads.mock.calls.filter(
+        ([model, where]) =>
+          model === "agentReceipt" &&
+          (where as { field: string; op: string }[]).some(
+            (x) => x.field === "userId" && x.op === "gt",
+          ),
+      ).length;
+      reads.mockRestore();
+      return { r, pages, used: meter.used };
+    }
+
+    it("goneReceiptFloor: 1 + (F - 7) / 5 pages, rounded down, at least 1, as the delete guide states", () => {
+      // F 23: a sweep of 50 on D1 with no other work and `anonymous` off (4 pages); F 18: the same
+      // with `anonymous` on (3 pages).
+      expect([23, 18, 40, 12, 7, 6, 0].map(goneReceiptFloor)).toEqual([4, 3, 7, 2, 1, 1, 1]);
+    });
+
+    it("the floor holds: a backlog of a deleted user's receipts reads its floor pages with the room of one resend, as with no room", {
+      timeout: 60_000,
+    }, async () => {
+      const runs: number[] = [];
+      for (const room of [0, 17]) {
+        const w = world();
+        await sweptReceipts(w, "u_gone", 10 * GONE_RECEIPT_PAGE);
+        runs.push((await walk(w, 40, room)).pages);
+      }
+      // Each page deletes rows, so it sends 5: 1 + 5 x 7 = 36 <= 40, and an eighth page does not
+      // fit. The floor of 40 free calls is 7 pages.
+      expect(runs).toEqual([goneReceiptFloor(40), goneReceiptFloor(40)]);
+      expect(runs).toEqual([7, 7]);
+    });
+
+    it("past the floor a page is taken only while one resend still fits", {
+      timeout: 60_000,
+    }, async () => {
+      const runs: { pages: number; used: number }[] = [];
+      for (const room of [0, 17]) {
+        const w = world();
+        // 20 live users with one page of receipts each: a page with no gone user sends 2.
+        for (let i = 0; i < 20; i++) {
+          const id = `u_l${pad(i)}`;
+          await user(w, id);
+          await sweptReceipts(w, id, GONE_RECEIPT_PAGE);
+        }
+        const { pages, used } = await walk(w, 40, room);
+        runs.push({ pages, used });
+      }
+      // No room: pages while 1 + 2k + 6 <= 40, so 17, and the cursor write: 36. Room 17: the 7
+      // floor pages (15), then a page while 15 + 6 + 17 <= 40 and 17 + 6 + 17 <= 40: 9 pages,
+      // and the cursor write: 20. 20 + 17 <= 40: one resend still fits.
+      expect(runs).toEqual([
+        { pages: 17, used: 36 },
+        { pages: 9, used: 20 },
+      ]);
+    });
   });
 
   it("keys: SWEEP_KEYS holds goneUserReceipts and goneUserReceiptsLeft; the sweep event has a count and a flag", () => {
