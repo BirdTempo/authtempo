@@ -7,7 +7,13 @@ import { fromBase64Url, randomBase64Url, sha256Hex, toBase64Url } from "../primi
 import { newId } from "../primitives/ids.js";
 import type { PasskeyHint } from "../primitives/passkey-hints.js";
 import { fail, ok, type Result } from "../result.js";
-import type { PasskeyRow, SessionRow, UserRow, VerificationRow } from "../schema.js";
+import {
+  AGENT_APPROVAL_PASSKEY_AGE_MINUTES,
+  type PasskeyRow,
+  type SessionRow,
+  type UserRow,
+  type VerificationRow,
+} from "../schema.js";
 import {
   type AuthenticationResponseJSON,
   PasskeyAlgorithmError,
@@ -290,6 +296,28 @@ export function admittedPasskeys(
 ): PasskeyRow[] {
   if (!config.passkey?.algorithms) return [...rows];
   return rows.filter((p) => !algorithmRefused(config, fromBase64Url(p.publicKey)));
+}
+
+/**
+ * Rule A (the extension of plan 14d, contract a3d 11.1, ruling P29): the one compare of the
+ * age of a passkey. True when `agents.approval.passkeyAgeMinutes` is 0, or when `now` is at
+ * least that many minutes after `passkey.createdAt`. A passkey with a `createdAt` after `now`
+ * is not old enough, unless the rule is off.
+ *
+ * Only rule A calls it: the set of the approval options and the proof of an allow. Rule B
+ * counts each admitted passkey of any age (ruling P30), so it does not call this function.
+ * With `agents.approval` off, the default (1440) applies, so the compare never opens by a
+ * missing key. Not exported from `index.ts`.
+ */
+export function passkeyOldEnough(
+  config: ResolvedConfig,
+  passkey: Pick<PasskeyRow, "createdAt">,
+  now: Date,
+): boolean {
+  const minutes =
+    config.agents?.approval?.passkeyAgeMinutes ?? AGENT_APPROVAL_PASSKEY_AGE_MINUTES.default;
+  if (minutes === 0) return true;
+  return now.getTime() - passkey.createdAt.getTime() >= minutes * 60_000;
 }
 
 /** The event and the answer of a key algorithm outside the list (plan 16a D1). */

@@ -689,9 +689,11 @@ describe("noticeAllowed (ruling A11 (3))", () => {
     expect(w.config.agents?.approval).toEqual({
       ttlMinutes: 10,
       notify: null,
-      // Plan 14d Task 0: the presence keys at their defaults.
+      // Plan 14d Task 0: the presence keys at their defaults. Task 9 of the extension: the
+      // passkey age at its default.
       presence: "none",
       presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
     });
     const { r } = await scene(w);
     expect(await noticeAllowed(w.config, r)).toBe("refused");

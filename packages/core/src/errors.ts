@@ -159,6 +159,12 @@ export const ERRORS = {
   approval_presence_required: 403,
   approval_presence_failed: 403,
   approval_presence_unavailable: 409,
+  // The extension of plan 14d, rule B: while `agents.approval.presence` is "passkey", a session
+  // that adds or deletes a passkey of an account that has one needs the proof of a passkey of
+  // the account (`POST /passkey/register/options`, `POST /passkeys/delete`). No proof in the
+  // body; a proof that did not pass, also a limiter refusal of the proof.
+  passkey_proof_required: 403,
+  passkey_proof_failed: 403,
 } as const;
 
 export type ErrorCode = keyof typeof ERRORS;

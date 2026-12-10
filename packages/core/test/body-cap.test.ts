@@ -148,6 +148,16 @@ const OPEN_NODES: Readonly<Record<string, string>> = {
     "the WebAuthn seam checks the fields that it reads; the cap of the route and the shape scan bound the rest",
   "POST /reauth.passkey.response.*":
     "the WebAuthn seam checks the fields that it reads; the cap of the route and the shape scan bound the rest",
+  // Task 9 of the extension of plan 14d: the proof of a passkey change, the form of the proof of
+  // POST /reauth.
+  "POST /passkey/register/options.passkey.*":
+    "the WebAuthn seam checks the fields that it reads; the cap of the route and the shape scan bound the rest",
+  "POST /passkey/register/options.passkey.response.*":
+    "the WebAuthn seam checks the fields that it reads; the cap of the route and the shape scan bound the rest",
+  "POST /passkeys/delete.passkey.*":
+    "the WebAuthn seam checks the fields that it reads; the cap of the route and the shape scan bound the rest",
+  "POST /passkeys/delete.passkey.response.*":
+    "the WebAuthn seam checks the fields that it reads; the cap of the route and the shape scan bound the rest",
   "POST /passkey/register/verify.response.*":
     "the WebAuthn seam checks the fields that it reads; the cap of the route and the shape scan bound the rest",
   "POST /passkey/register/verify.response.response.*":

@@ -321,12 +321,14 @@ describe("schema version 22 (plan 14c)", () => {
       summary: string | null;
       expiresAt: Date;
     }>();
-    // Plan 14d Task 0 adds presence and presenceMinutes (contract a3d section 2).
+    // Plan 14d Task 0 adds presence and presenceMinutes (contract a3d section 2). Task 9 of
+    // the extension adds passkeyAgeMinutes (contract a3d 11.1).
     expectTypeOf<ResolvedAgents["approval"]>().toEqualTypeOf<{
       ttlMinutes: number;
       notify: ApprovalNotifyPort | null;
       presence: "none" | "fresh" | "passkey";
       presenceMinutes: number;
+      passkeyAgeMinutes: number;
     } | null>();
     expectTypeOf<ApprovalPageInput>().toEqualTypeOf<
       | {
@@ -349,6 +351,8 @@ describe("schema version 22 (plan 14c)", () => {
             ready: boolean;
             hasPasskey: boolean;
             until: Date | null;
+            // Task 9 of the extension (contract a3d 11.1): the time of rule A.
+            passkeyReadyAt: Date | null;
           };
           nonce: string | null;
         }
@@ -361,12 +365,14 @@ describe("schema version 22 (plan 14c)", () => {
   });
 
   it("default on (A19): oauth on and no agents resolves approval with ttlMinutes 10 and no port", () => {
-    // Plan 14d Task 0 adds the presence keys at their defaults (ruling P1).
+    // Plan 14d Task 0 adds the presence keys at their defaults (ruling P1). Task 9 of the
+    // extension adds passkeyAgeMinutes at its default.
     expect(configOf({}).agents?.approval).toEqual({
       ttlMinutes: 10,
       notify: null,
       presence: "none",
       presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
     });
   });
 
@@ -380,6 +386,7 @@ describe("schema version 22 (plan 14c)", () => {
       notify: null,
       presence: "none",
       presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
     });
   });
 
@@ -410,8 +417,9 @@ describe("schema version 22 (plan 14c)", () => {
   it.each([
     [
       { approval: { ttl: 1 } },
-      // Plan 14d Task 0 adds presence and presenceMinutes.
-      "agents.approval.ttl is not an option; core has ttlMinutes, notify, presence, and presenceMinutes",
+      // Plan 14d Task 0 adds presence and presenceMinutes; Task 9 of the extension adds
+      // passkeyAgeMinutes.
+      "agents.approval.ttl is not an option; core has ttlMinutes, notify, presence, presenceMinutes, and passkeyAgeMinutes",
     ],
     [
       { x: 1 },

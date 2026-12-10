@@ -23,7 +23,7 @@ const INPUT: Extract<ApprovalPageInput, { step: "ask" }> = {
   summary: "Save the draft",
   expiresAt: new Date("2026-01-01T00:10:00.000Z"),
   fields: { id: ID },
-  presence: { mode: "passkey", ready: true, hasPasskey: true, until: null },
+  presence: { mode: "passkey", ready: true, hasPasskey: true, until: null, passkeyReadyAt: null },
   nonce: "N0",
 };
 

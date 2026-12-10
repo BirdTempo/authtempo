@@ -27,7 +27,7 @@ const ASK: Extract<ApprovalPageInput, { step: "ask" }> = {
   expiresAt: new Date("2026-01-01T00:10:00.000Z"),
   fields: { id: "aa_01KCM0000000000000000000AA" },
   // Plan 14d: mode "none" and no nonce give the page of 0.7.0.
-  presence: { mode: "none", ready: true, hasPasskey: false, until: null },
+  presence: { mode: "none", ready: true, hasPasskey: false, until: null, passkeyReadyAt: null },
   nonce: null,
 };
 const END = "Thu, 01 Jan 2026 00:10:00 GMT";
@@ -301,19 +301,31 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
       defaultApprovalPage(ASK),
       defaultApprovalPage({
         ...ASK,
-        presence: { mode: "fresh", ready: true, hasPasskey: false, until },
+        presence: { mode: "fresh", ready: true, hasPasskey: false, until, passkeyReadyAt: null },
       }),
       defaultApprovalPage({
         ...ASK,
-        presence: { mode: "fresh", ready: false, hasPasskey: false, until },
+        presence: { mode: "fresh", ready: false, hasPasskey: false, until, passkeyReadyAt: null },
       }),
       defaultApprovalPage({
         ...ASK,
-        presence: { mode: "passkey", ready: false, hasPasskey: false, until: null },
+        presence: {
+          mode: "passkey",
+          ready: false,
+          hasPasskey: false,
+          until: null,
+          passkeyReadyAt: null,
+        },
       }),
       defaultApprovalPage({
         ...ASK,
-        presence: { mode: "passkey", ready: true, hasPasskey: true, until: null },
+        presence: {
+          mode: "passkey",
+          ready: true,
+          hasPasskey: true,
+          until: null,
+          passkeyReadyAt: null,
+        },
       }),
       defaultApprovalPage({ step: "done", appName: "Example", decision: "allow", expiresAt: at }),
       defaultApprovalPage({ step: "done", appName: "Example", decision: "deny", expiresAt: at }),
@@ -321,7 +333,13 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
     ];
     const passkey = defaultApprovalPage({
       ...ASK,
-      presence: { mode: "passkey", ready: true, hasPasskey: true, until: null },
+      presence: {
+        mode: "passkey",
+        ready: true,
+        hasPasskey: true,
+        until: null,
+        passkeyReadyAt: null,
+      },
       nonce: "N0",
     });
     expect(passkey.match(/<script/g)).toHaveLength(1);
@@ -427,20 +445,32 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
   const UNTIL = new Date("2026-01-01T00:05:00.000Z");
   const FRESH: Extract<ApprovalPageInput, { step: "ask" }> = {
     ...ASK,
-    presence: { mode: "fresh", ready: true, hasPasskey: false, until: UNTIL },
+    presence: { mode: "fresh", ready: true, hasPasskey: false, until: UNTIL, passkeyReadyAt: null },
   };
   const STALE: Extract<ApprovalPageInput, { step: "ask" }> = {
     ...ASK,
-    presence: { mode: "fresh", ready: false, hasPasskey: false, until: UNTIL },
+    presence: {
+      mode: "fresh",
+      ready: false,
+      hasPasskey: false,
+      until: UNTIL,
+      passkeyReadyAt: null,
+    },
   };
   const PASSKEY: Extract<ApprovalPageInput, { step: "ask" }> = {
     ...ASK,
-    presence: { mode: "passkey", ready: true, hasPasskey: true, until: null },
+    presence: { mode: "passkey", ready: true, hasPasskey: true, until: null, passkeyReadyAt: null },
     nonce: "N0",
   };
   const NO_PASSKEY: Extract<ApprovalPageInput, { step: "ask" }> = {
     ...ASK,
-    presence: { mode: "passkey", ready: false, hasPasskey: false, until: null },
+    presence: {
+      mode: "passkey",
+      ready: false,
+      hasPasskey: false,
+      until: null,
+      passkeyReadyAt: null,
+    },
   };
   const ALLOW = '<button type="submit" name="decision" value="allow">Allow one time</button>';
   const DENY = '<button type="submit" name="decision" value="deny">Deny</button>';
@@ -629,7 +659,7 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
     ]) {
       const html = defaultApprovalPage({
         ...ASK,
-        presence: { mode: "fresh", ready: true, hasPasskey: false, until },
+        presence: { mode: "fresh", ready: true, hasPasskey: false, until, passkeyReadyAt: null },
       });
       const label = until.toISOString();
       expect(
@@ -643,7 +673,13 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
   it("fresh with no end (review M4): mode fresh, ready, and until null give the page of mode none, with no line", () => {
     const html = defaultApprovalPage({
       ...ASK,
-      presence: { mode: "fresh", ready: true, hasPasskey: false, until: null },
+      presence: {
+        mode: "fresh",
+        ready: true,
+        hasPasskey: false,
+        until: null,
+        passkeyReadyAt: null,
+      },
     });
     expect(html).not.toContain("You can allow with no new sign-in");
     expect(html).toBe(defaultApprovalPage(ASK));

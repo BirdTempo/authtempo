@@ -402,6 +402,7 @@ export const CONFIG_KEYS = {
     notify: true,
     presence: true,
     presenceMinutes: true,
+    passkeyAgeMinutes: true,
   } satisfies Keys<NonNullable<Exclude<Part<"agents">["approval"], false>>>,
   "agents.receipts": { record: true, retainDays: true } satisfies Keys<
     NonNullable<Exclude<Part<"agents">["receipts"], false>>

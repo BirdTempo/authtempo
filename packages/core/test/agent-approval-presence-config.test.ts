@@ -51,12 +51,15 @@ const ID = `${AGENT_APPROVAL_PREFIX}${"0".repeat(26)}`;
 const KEY = "POST /oauth/approve/passkey/options";
 
 describe("the presence keys of agents.approval (plan 14d Task 0, contract section 2)", () => {
+  // Task 9 of the extension: each resolved approval holds passkeyAgeMinutes, 1440 outside
+  // mode "passkey".
   it("default: oauth on and no agents resolves approval with presence none and presenceMinutes 5", () => {
     expect(configOf({}).agents?.approval).toEqual({
       ttlMinutes: 10,
       notify: null,
       presence: "none",
       presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
     });
   });
 
@@ -66,6 +69,7 @@ describe("the presence keys of agents.approval (plan 14d Task 0, contract sectio
       notify: null,
       presence: "fresh",
       presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
     });
     for (const presenceMinutes of [1, 60])
       expect(approvalOf({ presence: "fresh", presenceMinutes })?.presenceMinutes).toBe(
@@ -107,14 +111,16 @@ describe("the presence keys of agents.approval (plan 14d Task 0, contract sectio
       notify: null,
       presence: "passkey",
       presenceMinutes: 5,
+      passkeyAgeMinutes: 1440,
     });
   });
 
-  it("keys: an unknown key of agents.approval names the four keys", () => {
+  it("keys: an unknown key of agents.approval names the five keys", () => {
     const make = () => approvalOf({ x: 1 });
     expect(make).toThrow(ConfigError);
+    // Task 9 of the extension adds passkeyAgeMinutes, last.
     expect(make).toThrow(
-      "agents.approval.x is not an option; core has ttlMinutes, notify, presence, and presenceMinutes",
+      "agents.approval.x is not an option; core has ttlMinutes, notify, presence, presenceMinutes, and passkeyAgeMinutes",
     );
   });
 
@@ -138,6 +144,7 @@ describe("the presence keys of agents.approval (plan 14d Task 0, contract sectio
           notify?: ApprovalNotifyPort;
           presence?: ApprovalPresence;
           presenceMinutes?: number;
+          passkeyAgeMinutes?: number;
         }
     >();
     expectTypeOf<ResolvedAgents["approval"]>().toEqualTypeOf<{
@@ -145,6 +152,7 @@ describe("the presence keys of agents.approval (plan 14d Task 0, contract sectio
       notify: ApprovalNotifyPort | null;
       presence: ApprovalPresence;
       presenceMinutes: number;
+      passkeyAgeMinutes: number;
     } | null>();
     expectTypeOf<ApprovalProof>().toEqualTypeOf<
       { session: Pick<SessionRow, "id" | "userId" | "freshAt"> } | { passkey: unknown }

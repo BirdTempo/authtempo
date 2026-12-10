@@ -37,9 +37,17 @@ export type ApprovalPageInput =
        * The proof of presence (plan 14d). `mode`: `agents.approval.presence`. `ready`: the page
        * can send an allow now (ruling D-R5). `hasPasskey`: the user has a passkey; false outside
        * mode `"passkey"`. `until`: in mode `"fresh"`, the end of the window of the session; else
-       * null.
+       * null. `passkeyReadyAt` (rule A, contract a3d 11.1): in mode `"passkey"`, the time at
+       * which the first passkey of the user becomes old enough, when the user has admitted
+       * passkeys and none is old enough yet; else null.
        */
-      presence: { mode: ApprovalPresence; ready: boolean; hasPasskey: boolean; until: Date | null };
+      presence: {
+        mode: ApprovalPresence;
+        ready: boolean;
+        hasPasskey: boolean;
+        until: Date | null;
+        passkeyReadyAt: Date | null;
+      };
       /** The nonce of the script of the passkey state; null for each other state (ruling D-R6). */
       nonce: string | null;
     }

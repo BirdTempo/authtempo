@@ -389,7 +389,6 @@ export const noFailingAnswer: [FailingAnswer] extends [never] ? true : FailingAn
 export const BODY_AS_INPUT = [
   "magicLink.verify",
   "handoff.redeem",
-  "passkeys.delete",
   "passkeys.rename",
   "password.resendVerification",
   "password.verifyEmail",
@@ -467,7 +466,6 @@ type BodyAsInput = (typeof BODY_AS_INPUT)[number];
 export const BODY_ROWS: { readonly [O in BodyAsInput]: BodyEqual<O> } = {
   "magicLink.verify": true,
   "handoff.redeem": true,
-  "passkeys.delete": true,
   "passkeys.rename": true,
   "password.resendVerification": true,
   "password.verifyEmail": true,
@@ -551,6 +549,18 @@ type RevokeInput = Input<Method<"oauth.revoke">>;
 type RevokeBody = BodyOf<KeyOf<"oauth.revoke">>;
 export type _revokeFormsAreBodies = Expect<RevokeInput extends RevokeBody ? true : false>;
 export type _revokeKeys = Expect<Equal<keyof RevokeInput, keyof RevokeBody>>;
+
+/**
+ * `passkeys.delete` sends its input as the body, and the client fills the field `passkey` of
+ * the body itself: the proof of a passkey change (the extension of plan 14d, Task 12). So the
+ * input equals the body with no `passkey`.
+ */
+export type _passkeysDeleteBody = Expect<
+  Equal<
+    Flat<Input<Method<"passkeys.delete">>>,
+    Flat<Omit<BodyOf<KeyOf<"passkeys.delete">>, "passkey">>
+  >
+>;
 
 /**
  * `oauth.receipts` sends its input as the query (plan 14b Task 11), so the

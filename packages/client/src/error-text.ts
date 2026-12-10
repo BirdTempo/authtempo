@@ -136,6 +136,8 @@ const CORE_TEXT: Readonly<Record<ErrorCode, string>> = {
   approval_presence_required: "Confirm that it is you, then allow the action again.",
   approval_presence_failed: "The confirmation did not pass. Try again.",
   approval_presence_unavailable: "Add a passkey to your account before you allow this action.",
+  passkey_proof_required: "Confirm with a passkey of your account, then try again.",
+  passkey_proof_failed: "The passkey did not confirm the change. Try again.",
 };
 
 const OAUTH_TEXT: Readonly<Record<OAuthErrorCode, string>> = {

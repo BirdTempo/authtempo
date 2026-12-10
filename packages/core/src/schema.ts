@@ -695,6 +695,14 @@ export const AGENT_APPROVAL_PRESENCE_MINUTES = { min: 1, max: 60, default: 5 } a
  * window for longer than `presenceMinutes`.
  */
 export const AGENT_APPROVAL_FRESH_SKEW_SECONDS = 60;
+/**
+ * The bounds and the default of `agents.approval.passkeyAgeMinutes` (rule A, contract a3d 11.1):
+ * with `"passkey"`, a passkey confirms an allow only when it is at least this old. Why: an agent
+ * with only the cookie of the person can register its own passkey, so a new passkey proves no
+ * presence until the person had time to see the notice `passkey_added`. 0 turns the rule off.
+ * The most is one week.
+ */
+export const AGENT_APPROVAL_PASSKEY_AGE_MINUTES = { min: 0, max: 10080, default: 1440 } as const;
 /** The `interval` of a `wait` answer: the seconds that the agent waits before it asks again. */
 export const AGENT_APPROVAL_INTERVAL_SECONDS = 5;
 /**

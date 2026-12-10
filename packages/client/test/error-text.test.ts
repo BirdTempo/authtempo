@@ -50,6 +50,15 @@ describe("error texts and docs links (plan 11d)", () => {
     expect(errorText("redirect_mismatch", "oauth")).toBe(ERROR_TEXT.sdk.redirect_mismatch);
   });
 
+  it("tells what to do for each code of the passkey proof of a passkey change (plan 14d extension, Task 9)", () => {
+    expect(errorText("passkey_proof_required")).toBe(
+      "Confirm with a passkey of your account, then try again.",
+    );
+    expect(errorText("passkey_proof_failed")).toBe(
+      "The passkey did not confirm the change. Try again.",
+    );
+  });
+
   it("tells a platform operator that operator_self is about the own account only (plan 12f)", () => {
     // An act on another platform operator answers operator_required, as the error page says.
     expect(errorText("operator_self")).toBe("You cannot do this action on your own account.");

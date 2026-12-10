@@ -158,18 +158,26 @@ async function presenceOf(
   nonce: string | null;
 }> {
   const mode = config.agents?.approval?.presence ?? "none";
+  // `passkeyReadyAt` (rule A): null in each mode here. Task 10 of the extension fills it in
+  // mode "passkey" from the same read as `hasPasskey`.
   if (mode === "fresh") {
     const until = presenceFreshUntil(config, session.freshAt, config.clock.now());
-    return { presence: { mode, ready: until !== null, hasPasskey: false, until }, nonce: null };
+    return {
+      presence: { mode, ready: until !== null, hasPasskey: false, until, passkeyReadyAt: null },
+      nonce: null,
+    };
   }
   if (mode === "passkey") {
     const hasPasskey = await hasApprovalPasskey(config, session.userId);
     return {
-      presence: { mode, ready: hasPasskey, hasPasskey, until: null },
+      presence: { mode, ready: hasPasskey, hasPasskey, until: null, passkeyReadyAt: null },
       nonce: hasPasskey ? randomBase64Url(16) : null,
     };
   }
-  return { presence: { mode: "none", ready: true, hasPasskey: false, until: null }, nonce: null };
+  return {
+    presence: { mode: "none", ready: true, hasPasskey: false, until: null, passkeyReadyAt: null },
+    nonce: null,
+  };
 }
 
 /**

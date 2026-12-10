@@ -780,7 +780,7 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
       h,
       r,
       c.id,
-      { mode: "none", ready: true, hasPasskey: false, until: null },
+      { mode: "none", ready: true, hasPasskey: false, until: null, passkeyReadyAt: null },
       null,
     );
     expect(out.value).toEqual(noScriptPage(h, input, 200, false));
@@ -797,7 +797,13 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
     expect(ready.value).toEqual(
       noScriptPage(
         h,
-        askOf(h, r, c.id, { mode: "fresh", ready: true, hasPasskey: false, until }, null),
+        askOf(
+          h,
+          r,
+          c.id,
+          { mode: "fresh", ready: true, hasPasskey: false, until, passkeyReadyAt: null },
+          null,
+        ),
         200,
         false,
       ),
@@ -813,7 +819,13 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
     expect(stale).toEqual(
       noScriptPage(
         h,
-        askOf(h, r, c.id, { mode: "fresh", ready: false, hasPasskey: false, until: null }, null),
+        askOf(
+          h,
+          r,
+          c.id,
+          { mode: "fresh", ready: false, hasPasskey: false, until: null, passkeyReadyAt: null },
+          null,
+        ),
         200,
         false,
       ),
@@ -843,7 +855,13 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
       expect(page, String(moveMs)).toEqual(
         noScriptPage(
           h,
-          askOf(h, r, c.id, { mode: "fresh", ready: counts, hasPasskey: false, until }, null),
+          askOf(
+            h,
+            r,
+            c.id,
+            { mode: "fresh", ready: counts, hasPasskey: false, until, passkeyReadyAt: null },
+            null,
+          ),
           200,
           false,
         ),
@@ -864,7 +882,13 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
     expect(none.value).toEqual(
       noScriptPage(
         h,
-        askOf(h, r, c.id, { mode: "passkey", ready: false, hasPasskey: false, until: null }, null),
+        askOf(
+          h,
+          r,
+          c.id,
+          { mode: "passkey", ready: false, hasPasskey: false, until: null, passkeyReadyAt: null },
+          null,
+        ),
         200,
         false,
       ),
@@ -886,7 +910,13 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
     expect(withKey.value).toEqual({
       status: 200,
       text: defaultApprovalPage(
-        askOf(h, r, c.id, { mode: "passkey", ready: true, hasPasskey: true, until: null }, nonce),
+        askOf(
+          h,
+          r,
+          c.id,
+          { mode: "passkey", ready: true, hasPasskey: true, until: null, passkeyReadyAt: null },
+          nonce,
+        ),
       ),
       headers: pageHeaders(scriptPolicy(h, nonce), false),
     });
@@ -902,7 +932,13 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
     expect(await served(h, pageGet(r.id, { cookie: s.cookie }))).toEqual(
       noScriptPage(
         h,
-        askOf(h, r, c.id, { mode: "passkey", ready: false, hasPasskey: false, until: null }, null),
+        askOf(
+          h,
+          r,
+          c.id,
+          { mode: "passkey", ready: false, hasPasskey: false, until: null, passkeyReadyAt: null },
+          null,
+        ),
         200,
         false,
       ),
@@ -929,7 +965,13 @@ describe("GET /oauth/approve with a proof of presence (plan 14d Task 2)", () => 
     expect(page).toEqual(
       noScriptPage(
         h,
-        askOf(h, r, c.id, { mode: "passkey", ready: false, hasPasskey: false, until: null }, null),
+        askOf(
+          h,
+          r,
+          c.id,
+          { mode: "passkey", ready: false, hasPasskey: false, until: null, passkeyReadyAt: null },
+          null,
+        ),
         200,
         false,
       ),
