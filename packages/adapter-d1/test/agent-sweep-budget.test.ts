@@ -1625,68 +1625,70 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       expect(await grantOf(`ag_t${i}_c`)).toMatchObject({ endReason: "canary", tripDueAt: null });
   });
 
-  it.each([
-    "end",
-    "read-only",
-  ] as const)("plan 14c Task 12, ruling A53 (2): the worst resend in a sweep (%s), each receipt try lost but the last, and the undo of a failed insert, fits AGENT_TRIP_RESEND_CALLS", async (action) => {
-    await owedTrip(0, action);
-    const gid = "ag_t0_c";
-    let rivals = RESEND_TRIES - 1;
-    const hooks: Hooks = {
-      // A rival deny receipt of another call takes the number first: each try but the last loses.
-      beforeUpdate: async (model, data) => {
-        if (model !== "agentGrant" || !("seq" in data) || rivals <= 0) return;
-        rivals--;
-        const row = await grantOf(gid);
-        await createD1Adapter(env.DB).update(
-          "agentGrant",
-          [{ field: "id", op: "eq", value: gid }],
-          {
-            seq: row.seq + 1,
-          },
-        );
-        const id = `ar_rival${row.seq + 1}`;
-        await createD1Adapter(env.DB).createMany("agentReceipt", [
-          { ...receiptRow(id, "uz", NOW, row.seq + 1, gid), decision: "deny" as const },
-        ]);
-      },
-      // The last try: D1 refuses the insert by the unique key [grantId, seq], after the update
-      // of `seq` ran, so the adapter undoes it. The fault of agent-receipt-undo.test.ts: a
-      // restore of `ta_agent_grant` alone leaves a receipt with the number that the row gives.
-      beforeCreate: async (model, data) => {
-        if (model !== "agentReceipt") return;
-        await createD1Adapter(env.DB).create("agentReceipt", {
-          ...data,
-          id: "ar_restored",
-        } as never);
-      },
-    };
-    mails.sent = 0;
-    const s = await sweep(true, 50, true, true, hooks);
-    const verbs = s.trip.map((q) => /^\s*(\w+)[\s\S]*?\b(ta_\w+)/.exec(q)?.slice(1).join(" ") ?? q);
-    const out = {
-      statements: s.trip.length,
-      mails: mails.sent,
-      list: verbs,
-      signals: [s.swept.agentTripSignals, s.swept.agentTripSignalsLeft],
-    };
-    console.log(`MEASURED resend ${action} ${JSON.stringify(out)}`);
-    expect(await grantOf(gid)).toMatchObject(
-      action === "end"
-        ? { endReason: "canary", tripDueAt: null }
-        : { endedAt: null, taintedBy: "canary", taintedAt: NOW, tripDueAt: null },
-    );
-    const receipts = await createD1Adapter(env.DB).findMany("agentReceipt", [
-      { field: "grantId", op: "eq", value: gid },
-    ]);
-    expect(receipts.map((r) => r.id).sort()).toEqual([
-      "ar_restored",
-      ...Array.from({ length: RESEND_TRIES - 1 }, (_, i) => `ar_rival${i + 1}`),
-    ]);
-    // The read and one resend: the storage statements and the limiter (owned D1), and the mail.
-    expect(out.statements - 1 + out.mails).toBeLessThanOrEqual(AGENT_TRIP_RESEND_CALLS_PIN);
-    expect(out).toEqual(MEASURED_RESEND[action]);
-  });
+  it.each(["end", "read-only"] as const)(
+    "plan 14c Task 12, ruling A53 (2): the worst resend in a sweep (%s), each receipt try lost but the last, and the undo of a failed insert, fits AGENT_TRIP_RESEND_CALLS",
+    async (action) => {
+      await owedTrip(0, action);
+      const gid = "ag_t0_c";
+      let rivals = RESEND_TRIES - 1;
+      const hooks: Hooks = {
+        // A rival deny receipt of another call takes the number first: each try but the last loses.
+        beforeUpdate: async (model, data) => {
+          if (model !== "agentGrant" || !("seq" in data) || rivals <= 0) return;
+          rivals--;
+          const row = await grantOf(gid);
+          await createD1Adapter(env.DB).update(
+            "agentGrant",
+            [{ field: "id", op: "eq", value: gid }],
+            {
+              seq: row.seq + 1,
+            },
+          );
+          const id = `ar_rival${row.seq + 1}`;
+          await createD1Adapter(env.DB).createMany("agentReceipt", [
+            { ...receiptRow(id, "uz", NOW, row.seq + 1, gid), decision: "deny" as const },
+          ]);
+        },
+        // The last try: D1 refuses the insert by the unique key [grantId, seq], after the update
+        // of `seq` ran, so the adapter undoes it. The fault of agent-receipt-undo.test.ts: a
+        // restore of `ta_agent_grant` alone leaves a receipt with the number that the row gives.
+        beforeCreate: async (model, data) => {
+          if (model !== "agentReceipt") return;
+          await createD1Adapter(env.DB).create("agentReceipt", {
+            ...data,
+            id: "ar_restored",
+          } as never);
+        },
+      };
+      mails.sent = 0;
+      const s = await sweep(true, 50, true, true, hooks);
+      const verbs = s.trip.map(
+        (q) => /^\s*(\w+)[\s\S]*?\b(ta_\w+)/.exec(q)?.slice(1).join(" ") ?? q,
+      );
+      const out = {
+        statements: s.trip.length,
+        mails: mails.sent,
+        list: verbs,
+        signals: [s.swept.agentTripSignals, s.swept.agentTripSignalsLeft],
+      };
+      console.log(`MEASURED resend ${action} ${JSON.stringify(out)}`);
+      expect(await grantOf(gid)).toMatchObject(
+        action === "end"
+          ? { endReason: "canary", tripDueAt: null }
+          : { endedAt: null, taintedBy: "canary", taintedAt: NOW, tripDueAt: null },
+      );
+      const receipts = await createD1Adapter(env.DB).findMany("agentReceipt", [
+        { field: "grantId", op: "eq", value: gid },
+      ]);
+      expect(receipts.map((r) => r.id).sort()).toEqual([
+        "ar_restored",
+        ...Array.from({ length: RESEND_TRIES - 1 }, (_, i) => `ar_rival${i + 1}`),
+      ]);
+      // The read and one resend: the storage statements and the limiter (owned D1), and the mail.
+      expect(out.statements - 1 + out.mails).toBeLessThanOrEqual(AGENT_TRIP_RESEND_CALLS_PIN);
+      expect(out).toEqual(MEASURED_RESEND[action]);
+    },
+  );
 
   it("plan 14c Task 9: the read of the owed trip signals uses the index on trip_due_at; a null never matches", async () => {
     const on = await sweep(true);

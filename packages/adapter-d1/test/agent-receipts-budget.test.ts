@@ -1050,9 +1050,7 @@ const MEASURED_TRIP_WORST = {
   introspect: endTrip(tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT])),
   use: endTrip(tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT])),
   // The proof jti of DPoP takes the place of the client limit.
-  token: endTrip(
-    tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
-  ),
+  token: endTrip(tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"])),
 };
 
 /**
