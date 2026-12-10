@@ -216,25 +216,29 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
     const start = w.h.clock.now().getTime();
     let waits = 0;
     let mostPending = 0;
+    // Ruling A40: a new ask deletes the rows of the grant past their end, so the test counts the
+    // rows that each ask wrote (the ids that were not there before it), not the rows that stay.
+    const written = new Set<string>();
     for (let i = 0; i < 1000; i++) {
-      const rowsBefore = (await approvalsOf(w)).length;
+      const before = new Set((await approvalsOf(w)).map((r) => r.id));
       const a = await use(w, sendForm({ n: i }));
       const rows = await approvalsOf(w);
+      const added = rows.filter((r) => !before.has(r.id)).map((r) => r.id);
       const now = w.h.clock.now().getTime();
       const pending = rows.filter((r) => r.state === "pending" && r.expiresAt.getTime() > now);
       mostPending = Math.max(mostPending, pending.length);
       if (a.body.decision === "wait") {
         waits += 1;
-        expect(rows).toHaveLength(rowsBefore + 1);
+        expect(added).toEqual([a.body.approval_id]);
+        written.add(String(a.body.approval_id));
       } else {
         expect(a, `ask ${i}`).toEqual(denyOf("rate_limited"));
-        expect(rows).toHaveLength(rowsBefore);
+        expect(added).toEqual([]);
       }
       w.h.clock.advance(600);
     }
     expect(w.h.clock.now().getTime() - start).toBe(600_000);
-    const rows = await approvalsOf(w);
-    expect(rows).toHaveLength(waits);
+    expect(written.size).toBe(waits);
     expect(waits).toBeGreaterThan(AGENT_APPROVALS_PENDING_MAX);
     expect(waits).toBeLessThanOrEqual(AGENT_APPROVAL_ASKS.max);
     expect(mostPending).toBe(AGENT_APPROVALS_PENDING_MAX);
@@ -248,18 +252,23 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
     const w = await aWorld({
       extra: { agents: { accessTtlMinutes: 15, approval: { ttlMinutes: 1, notify: n.port } } },
     });
+    // Ruling A40: a new ask deletes the rows of the grant past their end, so the test keeps each
+    // new row as the ask wrote it, read just after that ask.
+    const rows: AgentApprovalRow[] = [];
     for (let i = 0; i < 1000; i++) {
       const a = await use(w, sendForm({ n: i }));
-      if (a.body.decision !== "wait") expect(a, `ask ${i}`).toEqual(denyOf("rate_limited"));
+      if (a.body.decision === "wait") rows.push(await rowOf(w, String(a.body.approval_id)));
+      else expect(a, `ask ${i}`).toEqual(denyOf("rate_limited"));
       w.h.clock.advance(899);
     }
     expect(899 * 1000).toBeLessThan(AGENT_APPROVAL_NOTICES.seconds * 1000);
-    const rows = await approvalsOf(w);
+    expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
     expect(rows.length).toBeGreaterThan(AGENT_APPROVAL_NOTICES.max);
     expect(rows.length).toBeLessThanOrEqual(2 * AGENT_APPROVAL_ASKS.max);
     expect(n.sent).toHaveLength(AGENT_APPROVAL_NOTICES.max);
     // Past the cap the row exists with no notice owed (ruling A12): the tree view shows it.
     const unsent = rows.filter((r) => !n.sent.some((x) => x.approvalId === r.id));
+    expect(unsent.length).toBe(rows.length - AGENT_APPROVAL_NOTICES.max);
     expect(unsent.every((r) => r.notifyDueAt === null)).toBe(true);
   });
 });
