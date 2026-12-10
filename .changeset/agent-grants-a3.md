@@ -1,0 +1,54 @@
+---
+"@authtempo/core": minor
+---
+
+Agent grants get the approval of one action.
+
+Breaking: `agents.approval` is on by default, with `{ ttlMinutes: 10 }`. A write with `details` on a tainted grant now answers `wait`, where 0.6.0 answered deny `grant_tainted`. To keep the deny, set `agents.approval: false`, or send `approval: "never"` with the use. A guard of `@authtempo/verify` 0.6 reads the `wait` as the deny `invalid_token`, so update `@authtempo/verify` in each resource server. To let the person approve, show the `approval_url` of the wait, or set `agents.approval.notify`.
+
+Breaking: the type `UseAnswer` gains the decision `wait`, and its allow gains the optional `approval_id`. `UseDenyReason` gains `approval_denied` and `approval_expired`. A `switch` over the decisions or the deny reasons with no default fails its type check.
+
+Breaking: `AgentGrantNode` gains the required field `approvals`, and `OAuthGrantSummary` gains the required field `approvalsTruncated`. A test double of a grant summary needs them.
+
+The use check runs the rules `live`, `canary`, `taint`, `approval`, `rate`, and `budget`, in this order. The use route `POST /oauth/agents/use` takes the form fields `approval` (`never` or `always`) and `approval_id`. `api.agents.use` takes `approval` and `approvalId`. A wrong field answers 400 `invalid_request`, and `invalid_body` in process. A use that needs no approval sends no new storage call.
+
+A use needs an approval while `agents.approval` is on and the use has `details`. With `approval: "always"`, each use needs one. With no `approval` field, a write on a tainted grant needs one while `agents.taint` is on. With `approval: "never"`, no use needs one, and a tainted write denies `grant_tainted`. A use with `approval: "always"` and no `details` is a wrong input. A tainted write with no `details` denies `grant_tainted`, as in 0.6.0. With `agents.approval: false`, `approval: "always"` is a wrong input, and `"never"` is accepted.
+
+An approval binds to the action: the grant, the tool, and the SHA-256 hash of the canonical JSON of `details`. Core keeps only the hash. `approval_id` only names the approval that the caller waits for. An id of the correct form that names no approval of the action has no effect.
+
+With no approval of the action, the use answers `wait` with `approval_id`, `approval_url`, `interval`, and `expires_in`. `approval_url` is the approve page of core. The agent sends the same call again after `interval` seconds. While the approval is pending, each such call answers the same `wait`.
+
+One approval allows one use. The rule `budget` changes the approval to used in one conditional update before the spend. Of two uses at one time, only one uses the approval, and the other denies `approval_expired`. An allow that used an approval carries `approval_id`. A deny of the rule `rate` keeps the approval for the next try. A deny of the spend after the update uses the approval, so the person must approve again. An approved write runs on a tainted grant, and the grant stays tainted.
+
+An approval has one end time: its creation time plus `ttlMinutes`. The person decides before it, and the agent uses the approval before it. After it, the action needs a new approval. When `approval_id` names an approval of the action that is used or past its end, the use denies `approval_expired`. A denied action denies `approval_denied` until the end of that approval, and core asks nothing. A call with other arguments asks again.
+
+Three bounds limit the asks. A grant has a cap of pending approvals, which a storage read counts; calls in a race can pass it. The limiter family `agents-approval:grant` bounds the new approvals of one grant. The limiter family `agents-approval:user` bounds the notices to one person. Past the first two bounds, the use denies `rate_limited` and writes no row. Past the third, the approval exists and no notice goes. With the default memory limiter, the two families count in each process. Set `limiter` to a shared `LimiterPort` for exact bounds.
+
+A use whose `units` are above the units left of the grant denies `budget_exhausted` before it asks. So a person never approves an action that the budget refuses. When the grant ends during an ask, the ask deletes its own approval and the use denies `grant_ended`.
+
+Receipts: a new approval writes a receipt with the decision `wait` and `units` 0, under each `record` mode. An allow that uses an approval writes its receipt under each `record` mode. The receipts of these allows, and of the denies `approval_denied` and `approval_expired`, carry `approvalId`.
+
+The approve page: `GET /oauth/approve?id=` shows one pending approval to its own person, and `POST /oauth/approve` allows or denies it. Both exist while `agents.approval` is on. The page has no script, and no app hook replaces it. It shows the tool, the summary of the call, the agent name, the purpose, the client name, the client id, and the end time. It does not show the arguments of the call, because core keeps only their hash. The page says so. Each value that an agent or a client chose stands in its own `<bdi>` element, after a label that says who chose it.
+
+The GET changes no row. A signed-out GET with an approval id sends the person to the sign-in page, and the sign-in comes back to the approve page. With `oauth.signInURL`, the sign-in route of the app gets a held request, as for the device page. The POST needs an `Origin` equal to `baseURL`, else 403 `origin_not_trusted`. It needs a session, else 401. It refuses an impersonation session and an anonymous user. A wrong form answers 400 `invalid_request`. A signed-out GET and each POST count on the limiter family `oauth-authorize:ip`, as the device page does. Each id that the person cannot decide shows the one page "not open", with 404.
+
+`auth.api.oauth.decideApproval({ userId, approvalId, decision })` decides in process, with the `decision` `"allow"` or `"deny"`. It answers `{ state: "approved" }` or `{ state: "denied" }`. It exists while `agents.approval` is on. It applies no session rule: check the session first, and pass the id of its user. An unknown id, an approval of another person, a decided approval, an approval past its end, and a grant that is not live answer `not_found`. The new type `DecideApprovalInput` is its input.
+
+The tree view of `GET /oauth/grants` shows the pending approvals of each agent grant in `approvals`, newest first. Each has `id`, `tool`, `summary`, `createdAt`, and `expiresAt`, and no hash of `details`. An approval past its end does not show. `approvalsTruncated` is true when the person has more pending approvals than the view shows. Then a shown grant can have an empty list. While `agents.approval` is off, `approvals` is empty and `approvalsTruncated` is false. While `agents.approval` is on, the view of a person with a grant row sends one more storage read. The new type `AgentApprovalNode` is one entry.
+
+The notify port: `agents.approval.notify` is an object with the function `send(notice)` (`ApprovalNotifyPort`). Core sends no mail for an approval. With no port, a person finds an approval in the tree view, or at the `approval_url` that the agent shows. Core calls the port after each new approval with an `ApprovalNotice`. It has `approvalId`, `url`, `user`, `grantId`, `clientId`, `agentName`, `purpose`, `tool`, `summary`, and `expiresAt`. An agent or a client chose `tool`, `summary`, `agentName`, and `purpose`. Show them as plain text, and link only to `url`.
+
+Core sends each notice at least one time. The approval row owes the notice until the port resolves. A port that throws, or that does not resolve in 5 seconds, emits `agents.approval_notify_failed`. The answer of the use does not change. A later call of the agent after the due time takes a lease and sends the notice again. So the port can get one approval two times: key the send on `approvalId`. An agent that never calls again causes no second send. A person whose account is gone gets no notice.
+
+New events: `agents.approval`, with `change` `asked`, `approved`, `denied`, or `used`, and the fault event `agents.approval_notify_failed`. The event `agents.use` gains the decision `wait`. New limiter families: `agents-approval:grant` and `agents-approval:user`.
+
+The approvals go with their grants. The sweep step of old grants, the client delete, and the two sweep steps of deleted users delete them. Each of these deletes has no transaction, and it runs before the transaction of the grant rows. When that transaction fails, the approvals of its grants are gone. No person could decide them. The account delete keeps the approvals of the person, and the sweep removes them. Each of these sweep steps, and each page of the client delete, sends one more delete.
+
+With `oauth` on and no `agents` key, a deployment of 0.6.0 gets these changes with no config change:
+
+- The routes `GET /oauth/approve` and `POST /oauth/approve`.
+- A write with `details` on a tainted grant answers `wait`. Each new approval writes one approval row and one receipt.
+- One more storage read in the tree view of a person with a grant row.
+- One more delete in the client delete and in each sweep step that deletes grants.
+
+`agents.approval: false` turns the approvals, the approve page, and `decideApproval` off.
