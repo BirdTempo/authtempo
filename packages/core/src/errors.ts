@@ -153,6 +153,12 @@ export const ERRORS = {
   // `limits.noClientIp: "refuse"`: the request has no client IP, so the router answers
   // it before any route. A request with no IP did not come through the proxy that sets it.
   client_ip_missing: 403,
+  // plan 14d: the proof of presence of an allow (`agents.approval.presence`). An allow with no
+  // proof of the passkey form; a passkey proof that did not pass; a user with no passkey at
+  // the options of the proof. The approval stays pending in each case.
+  approval_presence_required: 403,
+  approval_presence_failed: 403,
+  approval_presence_unavailable: 409,
 } as const;
 
 export type ErrorCode = keyof typeof ERRORS;

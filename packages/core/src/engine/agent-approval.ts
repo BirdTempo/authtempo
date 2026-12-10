@@ -1,6 +1,11 @@
 import type { ResolvedConfig } from "../config.js";
 import { fail, ok, type Result } from "../result.js";
-import { AGENT_APPROVAL_PREFIX, type AgentApprovalRow, type AgentGrantRow } from "../schema.js";
+import {
+  AGENT_APPROVAL_PREFIX,
+  type AgentApprovalRow,
+  type AgentGrantRow,
+  type SessionRow,
+} from "../schema.js";
 import { grantLive } from "./agent-grants.js";
 
 /**
@@ -86,6 +91,16 @@ export interface ApprovalView {
 }
 
 /**
+ * The proof of presence of an allow (plan 14d contract section 3). Exactly one key. `session`:
+ * the session of the request, for `agents.approval.presence` `"fresh"`. `passkey`: the JSON of
+ * one passkey assertion over the challenge of this approval, for `"passkey"`. Core checks each
+ * value: a caller can give any value here.
+ */
+export type ApprovalProof =
+  | { session: Pick<SessionRow, "id" | "userId" | "freshAt"> }
+  | { passkey: unknown };
+
+/**
  * The input of `decideApproval`: the user of the app's session, the approval, and the
  * decision. A named type: the limiter source rule (no-direct-limiter.test.ts) reads an inline
  * object type with the word allow, before an arrow, as a destructure of the limiter call.
@@ -94,6 +109,13 @@ export interface DecideApprovalInput {
   userId: string;
   approvalId: string;
   decision: "allow" | "deny";
+  /** The proof of presence of an allow. A deny ignores it. */
+  proof?: ApprovalProof;
+  /**
+   * The IP of the request, for the limiter of a passkey proof (ruling P11). An in-process
+   * caller that gives none is not counted.
+   */
+  ip?: string | null;
 }
 
 /** True when `input` has a string `userId` and a string `approvalId`. */

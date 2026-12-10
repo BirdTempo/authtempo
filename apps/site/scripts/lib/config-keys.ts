@@ -397,9 +397,12 @@ export const CONFIG_KEYS = {
   "agents.canary": { onTrip: true } satisfies Keys<
     NonNullable<Exclude<Part<"agents">["canary"], false>>
   >,
-  "agents.approval": { ttlMinutes: true, notify: true } satisfies Keys<
-    NonNullable<Exclude<Part<"agents">["approval"], false>>
-  >,
+  "agents.approval": {
+    ttlMinutes: true,
+    notify: true,
+    presence: true,
+    presenceMinutes: true,
+  } satisfies Keys<NonNullable<Exclude<Part<"agents">["approval"], false>>>,
   "agents.receipts": { record: true, retainDays: true } satisfies Keys<
     NonNullable<Exclude<Part<"agents">["receipts"], false>>
   >,

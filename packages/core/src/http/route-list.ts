@@ -2462,6 +2462,24 @@ export const ROUTES = Object.freeze([
     oauthCodes: ["invalid_request", "rate_limited"],
   },
   {
+    // Plan 14d: the options of the passkey proof of one allow. Mounted while
+    // `agents.approval.presence` is `"passkey"`. Its 404 `not_found` and 403
+    // `origin_not_trusted` are router codes (`ROUTER_CODES`), so no entry lists them.
+    method: "POST",
+    path: "/oauth/approve/passkey/options",
+    feature: "agents",
+    auth: ["session"],
+    codes: [
+      "unauthorized",
+      "invalid_body",
+      "rate_limited",
+      "impersonation_session",
+      "anonymous_refused",
+      "approval_presence_unavailable",
+    ],
+    oauthCodes: [],
+  },
+  {
     method: "GET",
     path: "/sso/domains",
     feature: "sso",

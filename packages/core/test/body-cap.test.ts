@@ -214,6 +214,8 @@ const OPEN_NODES: Readonly<Record<string, string>> = {
     "GRANT_ID_RE of revokeAgentGrant: an id of another form answers ok with no read (engine/oauth-grants.ts, plan 14a Task 11)",
   "POST /oauth/grants/clear-taint.grantId":
     "GRANT_ID_RE of clearTaint: an id of another form answers ok with no read (engine/oauth-grants.ts, plan 14b Task 7)",
+  "POST /oauth/approve/passkey/options.id":
+    "APPROVAL_ID_RE of approvePasskeyOptionsBody: the zod parse refuses an id of another form with invalid_body (http/contract/agents.ts, plan 14d Task 0)",
   "POST /operator/impersonate.reason": "operatorReason: REASON_MAX, 500 units (engine/operator)",
   "POST /operator/impersonate/stop.reason":
     "operatorReason: REASON_MAX, 500 units, in operatorAct before any write (engine/operator/audit.ts)",
@@ -227,7 +229,12 @@ describe("the request body cap (rulings 43 and 46 of the 12j lane)", () => {
     // so the setup connection route is in the rows with its cap of 4 MiB (ruling R5).
     const all = largestBodies();
     const rows = all.filter((r) => !UNMOUNTED_ROUTES.has(r.key));
-    expect(rows).toHaveLength(all.length);
+    // Plan 14d Task 0 adds the body of the passkey options of the approve step, and Task 2
+    // mounts its route. So each route that waits for its mount has a body, and no other is out.
+    expect(all.filter((r) => UNMOUNTED_ROUTES.has(r.key)).map((r) => r.key)).toEqual([
+      ...UNMOUNTED_ROUTES,
+    ]);
+    expect(rows).toHaveLength(all.length - UNMOUNTED_ROUTES.size);
     expect(
       rows
         .filter((r) => derivedCap(r.bytes) > BODY_CAP_FLOOR && r.key.includes("/setup/"))

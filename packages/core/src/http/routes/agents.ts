@@ -182,6 +182,10 @@ const approveRoutes: Route[] = [
           expiresAt: approval.expiresAt,
           // The form posts the id with the decision: the server holds no other state.
           fields: { id: approval.id },
+          // Plan 14d Task 0: the page of 0.7.0, with no proof and no script. Task 2 reads the
+          // mode of the config and the state of the session here.
+          presence: { mode: "none", ready: true, hasPasskey: false, until: null },
+          nonce: null,
         },
         200,
       );

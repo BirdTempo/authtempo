@@ -133,6 +133,9 @@ const CORE_TEXT: Readonly<Record<ErrorCode, string>> = {
   body_too_large: "The request was too large. Send less data.",
   body_busy: "The server is busy with large requests. Try again in a moment.",
   body_timeout: "The request took too long to send. Check the connection and try again.",
+  approval_presence_required: "Confirm that it is you, then allow the action again.",
+  approval_presence_failed: "The confirmation did not pass. Try again.",
+  approval_presence_unavailable: "Add a passkey to your account before you allow this action.",
 };
 
 const OAUTH_TEXT: Readonly<Record<OAuthErrorCode, string>> = {

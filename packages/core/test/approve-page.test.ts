@@ -26,6 +26,9 @@ const ASK: Extract<ApprovalPageInput, { step: "ask" }> = {
   summary: "Save the draft",
   expiresAt: new Date("2026-01-01T00:10:00.000Z"),
   fields: { id: "aa_01KCM0000000000000000000AA" },
+  // Plan 14d: mode "none" and no nonce give the page of 0.7.0.
+  presence: { mode: "none", ready: true, hasPasskey: false, until: null },
+  nonce: null,
 };
 const END = "Thu, 01 Jan 2026 00:10:00 GMT";
 
@@ -349,5 +352,45 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
       "<p>The approval does not exist, is decided, has ended, or is for another account. Or the access of the agent ended. You can close this page.</p>",
     );
     expect(html).not.toContain("<form");
+  });
+});
+
+describe("defaultApprovalPage, the step prove (plan 14d Task 0, ruling P13)", () => {
+  const RETRY = "/auth/oauth/approve?id=aa_01KCM0000000000000000000AA";
+  const prove = (mode: "fresh" | "passkey", appName = "Acme", retry = RETRY) =>
+    defaultApprovalPage({ step: "prove", appName, mode, retry });
+  /** The one link of the step: back to the page of the same approval. */
+  const LINK = `<p><a href="/auth/oauth/approve?id=aa_01KCM0000000000000000000AA">Open the approval again</a></p>`;
+
+  it("prove fresh: one heading, a paragraph that says to confirm in the app and load the page again, the link, no form, no script", () => {
+    const html = prove("fresh");
+    expect(html.split("<h1>")).toHaveLength(2);
+    expect(html).toContain("<h1>The allow did not count.</h1>");
+    expect(html).toContain(
+      "<p>An allow needs a recent confirmation that it is you. The action is not allowed, and the approval stays open. Confirm that it is you in Acme: sign in again, or confirm with your password or passkey. Then load this page again.</p>",
+    );
+    expect(html).toContain(LINK);
+    expect(html).not.toContain("<form");
+    expect(html.toLowerCase()).not.toContain("<script");
+  });
+
+  it("prove passkey: a paragraph that says the passkey did not confirm the allow, the link, no form, no script", () => {
+    const html = prove("passkey");
+    expect(html.split("<h1>")).toHaveLength(2);
+    expect(html).toContain("<h1>The allow did not count.</h1>");
+    expect(html).toContain(
+      "<p>Your passkey did not confirm the allow. The action is not allowed, and the approval stays open. Load this page again to try again.</p>",
+    );
+    expect(html).toContain(LINK);
+    expect(html).not.toContain("Confirm that it is you in");
+    expect(html).not.toContain("<form");
+    expect(html.toLowerCase()).not.toContain("<script");
+  });
+
+  it("prove escape: the app name and the link are escaped", () => {
+    const html = prove("fresh", HOSTILE, `/a?x="><b>`);
+    expect(html).not.toContain("<img");
+    expect(html).toContain(ESCAPED);
+    expect(html).toContain('<a href="/a?x=&quot;&gt;&lt;b&gt;">');
   });
 });

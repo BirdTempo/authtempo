@@ -100,7 +100,8 @@ describe("ROUTES (plan 11a)", () => {
     // Plan 14b Task 8 adds GET /oauth/grants/receipts.
     // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
     // Plan 14c Task 6 adds GET and POST /oauth/approve.
-    expect(listed.length).toBe(229);
+    // Plan 14d Task 0 adds POST /oauth/approve/passkey/options (ruling P14: in each config).
+    expect(listed.length).toBe(230);
   });
 
   it("lists only routes that no module mounts as unmounted (plan 13a)", () => {

@@ -213,6 +213,9 @@ describe("GET /oauth/approve (plan 14c Task 6)", () => {
           summary: "<b>x</b>",
           expiresAt: r.expiresAt,
           fields: { id: r.id },
+          // Plan 14d Task 0: the default mode "none" gives the page of 0.7.0.
+          presence: { mode: "none", ready: true, hasPasskey: false, until: null },
+          nonce: null,
         },
         200,
       ),
@@ -264,6 +267,9 @@ describe("GET /oauth/approve (plan 14c Task 6)", () => {
         summary: "<b>x</b>",
         expiresAt: r.expiresAt,
         fields: { id: r.id },
+        // Plan 14d Task 0: the default mode "none" gives the page of 0.7.0.
+        presence: { mode: "none", ready: true, hasPasskey: false, until: null },
+        nonce: null,
       }),
     );
     expect(res.text).toContain("This client gave no name.");

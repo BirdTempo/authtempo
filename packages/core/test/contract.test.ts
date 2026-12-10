@@ -1020,7 +1020,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 14b Task 8 adds GET /oauth/grants/receipts.
     // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
     // Plan 14c Task 6 adds GET and POST /oauth/approve.
-    expect(keys.length).toBe(229);
+    // Plan 14d Task 0 adds the contract of POST /oauth/approve/passkey/options (ruling P14).
+    expect(keys.length).toBe(230);
     // Every mounted route of every module has a key with a contract, and every contract is mounted.
     const mounted = new Set<string>();
     const modules = coreRouteModules(everyFeature());
@@ -1728,7 +1729,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 14a Task 9 adds the use route to form.
     // Plan 14b Task 7 adds the body of the clear of a taint to json.
     // Plan 14c Task 6 adds the form of the approve page to form.
-    expect(counts).toEqual({ json: 109, both: 12, form: 10 });
+    // Plan 14d Task 0 adds the body of the passkey options of the approve step to json.
+    expect(counts).toEqual({ json: 110, both: 12, form: 10 });
     // The valid body as a form: a `json` route refuses it, and a route that reads a form does not.
     for (const row of rows) {
       const path = row.path ?? row.key.slice("POST ".length);

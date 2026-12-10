@@ -106,8 +106,10 @@ function registeredName(name: string | undefined): string | null {
  * `second-factor`: a ceremony bound to one `tf_` challenge (plan 12c).
  * `reauth`: a re-authentication of one signed-in user (plan 12a).
  * `sign-up`: the registration of a passkey-first sign-up (plan 12i Task 8).
+ * `approval`: the proof of presence of one allow of one agent approval (plan 14d contract
+ * section 4). The row binds the user and the approval id.
  */
-type Kind = "registration" | "authentication" | "second-factor" | "reauth" | "sign-up";
+type Kind = "registration" | "authentication" | "second-factor" | "reauth" | "sign-up" | "approval";
 
 export interface PasskeySummary {
   id: string;

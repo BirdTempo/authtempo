@@ -18,6 +18,7 @@ export type {
   AnonymousConfig,
   ApprovalNotice,
   ApprovalNotifyPort,
+  ApprovalPresence,
   AuthConfig,
   DraftSummary,
   DynamicRolesConfig,
@@ -90,7 +91,7 @@ export {
 } from "./create-auth.js";
 export type { AccountDelete } from "./engine/account-delete.js";
 export { type AccountMailInput, defaultAccountMail } from "./engine/account-mail.js";
-export type { DecideApprovalInput } from "./engine/agent-approval.js";
+export type { ApprovalProof, DecideApprovalInput } from "./engine/agent-approval.js";
 export type { ReceiptPage, ReceiptPageInput } from "./engine/agent-receipt-list.js";
 export type { UseAnswer, UseDenyReason, UseInput } from "./engine/agent-use.js";
 export {

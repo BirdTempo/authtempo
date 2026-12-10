@@ -1,11 +1,19 @@
+import type { ApprovalPresence } from "../config.js";
 import { clientLines, escapeHtml, FRAME_STYLE, framed, signedInAs } from "./confirm-page.js";
 
 /**
- * What the approve page gets (plan 14c, contract section 6). The page has
- * three steps and no script. `ask`: the action of one pending approval, with
- * the form that allows or denies it. `done`: the decision is stored, and
- * `expiresAt` is the end of the approval as its row holds it. `gone`: the one
- * page of each id that the user cannot decide; it answers 404.
+ * What the approve page gets (plan 14c, contract section 6). `ask`: the
+ * action of one pending approval, with the form that allows or denies it.
+ * `done`: the decision is stored, and `expiresAt` is the end of the approval
+ * as its row holds it. `gone`: the one page of each id that the user cannot
+ * decide; it answers 404.
+ *
+ * Plan 14d (contract a3d section 6, ruling P13): `ask` gains `presence`, the
+ * proof of presence that an allow needs, and `nonce`, the nonce of the one
+ * script of the page. Only the step `ask` in mode `"passkey"` with a passkey
+ * has a script; the route gives a `nonce` only for that state. `prove`: an
+ * allow that did not count for want of a proof; it answers 403, and `retry`
+ * is the page URL of the same approval.
  */
 export type ApprovalPageInput =
   | {
@@ -25,9 +33,19 @@ export type ApprovalPageInput =
       expiresAt: Date;
       /** The hidden fields of the form. */
       fields: Record<string, string>;
+      /**
+       * The proof of presence (plan 14d). `mode`: `agents.approval.presence`. `ready`: the page
+       * can send an allow now (ruling D-R5). `hasPasskey`: the user has a passkey; false outside
+       * mode `"passkey"`. `until`: in mode `"fresh"`, the end of the window of the session; else
+       * null.
+       */
+      presence: { mode: ApprovalPresence; ready: boolean; hasPasskey: boolean; until: Date | null };
+      /** The nonce of the script of the passkey state; null for each other state (ruling D-R6). */
+      nonce: string | null;
     }
   | { step: "done"; appName: string; decision: "allow" | "deny"; expiresAt: Date }
-  | { step: "gone"; appName: string };
+  | { step: "gone"; appName: string }
+  | { step: "prove"; appName: string; mode: "fresh" | "passkey"; retry: string };
 
 const STYLE = `body { font-family: system-ui, sans-serif; margin: 0; display: flex; min-height: 100vh; align-items: center; justify-content: center; background: #f6f6f6; color: #111; }
 main { background: #fff; padding: 2rem; border-radius: 0.5rem; box-shadow: 0 1px 4px rgba(0,0,0,0.12); max-width: 28rem; overflow-wrap: anywhere; }
@@ -83,6 +101,21 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
       `<h1>This approval is not open.</h1>
 <p>The approval does not exist, is decided, has ended, or is for another account. Or the access of the agent ended. You can close this page.</p>`,
     );
+  if (input.step === "prove") {
+    // Plan 14d contract section 6 and ruling P8: core has no re-authentication page of its
+    // own. So the step tells the person how to give the proof, and links back to the page of
+    // the same approval. No form and no script: a deny is on that page.
+    const why =
+      input.mode === "fresh"
+        ? `<p>An allow needs a recent confirmation that it is you. The action is not allowed, and the approval stays open. Confirm that it is you in ${appName}: sign in again, or confirm with your password or passkey. Then load this page again.</p>`
+        : "<p>Your passkey did not confirm the allow. The action is not allowed, and the approval stays open. Load this page again to try again.</p>";
+    return page(
+      "Allow did not count",
+      `<h1>The allow did not count.</h1>
+${why}
+<p><a href="${escapeHtml(input.retry)}">Open the approval again</a></p>`,
+    );
+  }
   if (input.step === "done") {
     const end = escapeHtml(input.expiresAt.toUTCString());
     // A deny holds only to the end of the approval: until then a use that needs an approval of

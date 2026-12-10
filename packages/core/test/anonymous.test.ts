@@ -45,6 +45,7 @@ import { observed } from "./observe-helpers.js";
 import { OPERATOR_SECRETS, operatorFixture, operatorHeader } from "./operator-helpers.js";
 import { FAST } from "./password-helpers.js";
 import { verifiedSession } from "./totp-helpers.js";
+import { UNMOUNTED_ROUTES } from "./unmounted-routes.js";
 
 /**
  * The routes that an anonymous session must not reach (plan 12i Task 6),
@@ -78,6 +79,7 @@ const REFUSED: readonly RouteKey[] = [
   "POST /oauth/authorize",
   "POST /oauth/device",
   "POST /oauth/approve",
+  "POST /oauth/approve/passkey/options",
 ];
 
 afterEach(() => {
@@ -447,7 +449,10 @@ describe("ANONYMOUS_REFUSED (plan 12i Task 6)", () => {
     expect([...DECLARING].sort()).toEqual([...ANONYMOUS_REFUSED].sort());
   });
 
-  it.each([...REFUSED])("refuses each listed route to an anonymous session: %s", async (key) => {
+  // A route that no module mounts yet answers 404 before any refusal (plan 13a), so it has no
+  // row here. The two list tests above still read each key.
+  const mounted = REFUSED.filter((k) => !UNMOUNTED_ROUTES.has(k));
+  it.each(mounted)("refuses each listed route to an anonymous session: %s", async (key) => {
     const w = world();
     const a = await anonymous(w);
     for (const credential of [{ cookie: a.cookie }, { authorization: `Bearer ${a.token}` }]) {
