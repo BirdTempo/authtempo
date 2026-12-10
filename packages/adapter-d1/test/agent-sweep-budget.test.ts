@@ -149,8 +149,9 @@ async function seedUser(id: string) {
 /**
  * A root and its child that expired 31 days ago, the child with a refresh row. The user `u1`
  * stands: the step of the gone users takes the rows of a deleted user first (ruling O-R7).
+ * `child` is the id of the child: an id of product length (29 characters) needs its own.
  */
-async function seedTree(id: string) {
+async function seedTree(id: string, child = `${id}_c`) {
   await seedUser("u1");
   const store = createD1Adapter(env.DB);
   const expiresAt = new Date(NOW.getTime() - 31 * DAY);
@@ -189,10 +190,10 @@ async function seedTree(id: string) {
   });
   await store.create("agentGrant", {
     ...base,
-    id: `${id}_c`,
+    id: child,
     rootId: id,
     parentId: id,
-    path: `${id}/${id}_c/`,
+    path: `${id}/${child}/`,
     depth: 2,
     children: 0,
   });
@@ -208,7 +209,7 @@ async function seedTree(id: string) {
     usedAt: null,
     parentId: null,
     dpopJkt: null,
-    grantId: `${id}_c`,
+    grantId: child,
     createdAt: base.createdAt,
     updatedAt: base.createdAt,
   });
@@ -566,7 +567,9 @@ const MEASURED_BOUND_TRIPS = {
  * MEASURED_WORST), at the default budget and then at a budget of 1000: the queries, the queries
  * of the trip step, the signals, and the flag. At 50 the step sends the read and one resend of
  * 10, and the flag is true (a full page). At 1000 it sends the read and the 4 rows left, 10 each:
- * 41, and the flag is false.
+ * 41, and the flag is false. The second sweep runs after the first, so it finds only the 4 rows
+ * that the first left. Measured again 2026-12-10 14:11 (UTC+8) on Miniflare, base 455235233 with
+ * the change of this commit, Apple M5 Max, 18 cores, one-minute load 7.15: the same.
  */
 const MEASURED_TRIP_PAGE: [number, number, number, boolean][] = [
   [37, 11, 1, true],
@@ -582,8 +585,9 @@ const AGENT_TRIP_RESEND_CALLS_PIN = 16;
 /**
  * The worst resend of plan 14c Task 12, in a sweep with the owned D1 limiter: a credential trip
  * of a child grant with "end", its first receipt try lost to a rival number, and its second
- * insert refused. Measured 2026-12-10 13:14 (UTC+8), head da4973c0a with the files of the task,
- * Apple M5 Max, 18 cores, one-minute load 7.33; the first run had the pin at 0 and failed. The
+ * insert refused. Measured 2026-12-10 13:14 (UTC+8) before the landing of this commit, base
+ * da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute load 7.33;
+ * the first run had the pin at 0 and failed. The
  * step sends the read and 15 statements: the lease, the action, the mark, the second run,
  * `actorsOf`, the lost try (3), the failed try (3), the undo (1), the limiter, the user read, and
  * the clear. With the mail `fetch` the resend is 16 calls: `AGENT_TRIP_RESEND_CALLS` 16 holds, as
@@ -725,32 +729,37 @@ const MEASURED_APPROVAL_ROWS = 11;
 
 /**
  * `MEASURED_APPROVAL_ROWS` approvals of grant `gid` (the `i`th grant of a seed), of the user
- * `userId`, in the shape that the product makes (plan 14c Task 12b): 5 asks at `from` + 599 s
- * and 6 at `from` + 600 s, each denied by the user at once, each with its end 10 minutes later
- * (`ttlMinutes`), a tool of 128 characters and a summary of 200: the widest row that the ask
- * writes. Plan 14c
- * Task 12: the rows go in by one SQL insert for each grant, with the columns of migration 0022
- * (dates as epoch milliseconds), for speed. The product reaches this state: the test "the most
- * rows of one grant through the product" of agent-approval-budget.test.ts makes the 11 rows of
- * one grant through the route (plan 14c Task 12b).
+ * `userId` and the client `clientId` of that grant (an ask copies both from its grant), in the
+ * shape that the product makes (plan 14c Task 12b): 5 asks at `from` + 599 s and 6 at `from` +
+ * 600 s, each denied by the user at once, each with its end 10 minutes later (`ttlMinutes`), a
+ * tool of 128 characters and a summary of 200. Each id has the length of a product id: `aa_` and
+ * 26 characters (review M2 of plan 14c Task 12). The bytes of a row grow with the width of its
+ * client id and its user id, and a CIMD client id can have 2048 characters: so the bytes of a
+ * seed are a lower bound, not the widest row. Plan 14c Task 12: the rows go in by one SQL insert
+ * for each grant, with the columns of migration 0022 (dates as epoch milliseconds), for speed.
+ * The product reaches this state: the test "the most rows of one grant through the product" of
+ * agent-approval-budget.test.ts makes the 11 rows of one grant through the route (plan 14c Task
+ * 12b).
  */
-async function seedApprovals(gid: string, i: number, userId: string, from: Date) {
+async function seedApprovals(gid: string, i: number, userId: string, clientId: string, from: Date) {
   await env.DB.prepare(
     `INSERT INTO ta_agent_approval (id, created_at, updated_at, grant_id, user_id, client_id, tool,
        summary, details_hash, state, expires_at, decided_at, notify_due_at)
      WITH RECURSIVE k(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM k WHERE n < ?1 - 1),
        t(n, at) AS (SELECT n, ?3 + 599000 + (CASE WHEN n >= 5 THEN 1000 ELSE 0 END) FROM k)
-     SELECT ?2 || printf('%04d', n), at, at, ?4, ?5, 'cl_C', ?6, ?7,
+     SELECT ?2 || printf('%04d', n), at, at, ?4, ?5, ?8, ?6, ?7,
        printf('%064d', n), 'denied', at + 600000, at, NULL FROM t`,
   )
     .bind(
       MEASURED_APPROVAL_ROWS,
-      `aa_${String(i).padStart(3, "0")}_`,
+      // 25 characters and the 4 of the row number: 29, as `aa_` and the 26 of `newId`.
+      `aa_${String(i).padStart(3, "0")}`.padEnd(25, "A"),
       from.getTime(),
       gid,
       userId,
       "t".repeat(128),
       "s".repeat(200),
+      clientId,
     )
     .run();
 }
@@ -801,8 +810,9 @@ const LIST_DELETES = { approvals: 80, tokens: 227, grants: 370, canaries: 165 };
 /**
  * Plan 14c Task 12 (A27): the step of old grants with a full page of 100 grants, each with the
  * 864 approvals of a day at the ask cap (`AGENT_APPROVAL_ASKS`). Measured 2026-12-10 13:22
- * (UTC+8) on Miniflare, head da4973c0a with the files of the task, Apple M5 Max, 18 cores,
- * one-minute load 17.37; the first run had the pin at 0 and failed. The approval delete is one
+ * (UTC+8) on Miniflare before the landing of this commit, base da4973c0a with the change of plan
+ * 14c Task 12, Apple M5 Max, 18 cores, one-minute load 17.37; the first run had the pin at 0 and
+ * failed. The seed had ids of 6 to 11 characters. The approval delete is one
  * statement with no transaction: 86 400 rows written, 173 099 rows read (2 for each row: the
  * index of `grant_id` and the table, and the 100 ids of the list), 40 003 200 bytes of row text,
  * 1 bound parameter (one JSON list of 1205 bytes). Its time on Miniflare was 331 ms at load 18.06
@@ -814,14 +824,23 @@ const LIST_DELETES = { approvals: 80, tokens: 227, grants: 370, canaries: 165 };
  * gives the choice of a fix to the controller.
  *
  * Plan 14c Task 12b (ruling A40, the fix): each grant holds at most MEASURED_APPROVAL_ROWS (11)
- * rows, so the approval delete of a full page is at most 1100 rows. Measured again with that
- * seed on 2026-12-10 13:53 (UTC+8), Miniflare, head 03a90882e with this file, Apple M5 Max, 18
- * cores, one-minute load 11.80; the first run had the moved pins at 0 and failed: 1100 rows
- * written, 2499 read, 508 200 bytes of row text, 1 ms. Before A40: 86 400 rows written, 173 099
- * read, 40 003 200 bytes of row text.
+ * rows, so the approval delete of a full page is at most 1100 rows. Task 12b measured that seed
+ * on 2026-12-10 13:53 (UTC+8) on Miniflare before the landing of this commit (base da4973c0a with
+ * the change of plan 14c Tasks 12 and 12b, Apple M5 Max, 18 cores, one-minute load 11.80): 1100
+ * rows written, 2499 read, 508 200 bytes of row text, 1 ms. Before A40: 86 400 rows written,
+ * 173 099 read, 40 003 200 bytes of row text.
+ *
+ * Review M2 of Task 12: the seed now has ids of product length (`aa_` and `ag_` with 26
+ * characters) and the client id of each grant. Measured again 2026-12-10 14:08 (UTC+8) on
+ * Miniflare, base 455235233 with the change of this commit, Apple M5 Max, 18 cores, one-minute
+ * load 4.94; the first run had the old pins and failed. `textBytes` 508 200 to 552 200 (40 more
+ * for each row: 18 of the id and 22 of the grant id), and `paramBytes` of each list 1205 to 3405
+ * (100 ids of 29 characters). The rows read and written do not change. The client id of these
+ * grants is `cl_C` and the user id `u1`; a CIMD client id can have 2048 characters, so 552 200 is
+ * a lower bound of the row text of a full page.
  */
 const MEASURED_OLD_PAGE = {
-  textBytes: 508_200,
+  textBytes: 552_200,
   statements: [
     {
       statement: "SELECT ta_agent_grant",
@@ -837,7 +856,7 @@ const MEASURED_OLD_PAGE = {
       rowsWritten: 1100,
       sqlBytes: LIST_DELETES.approvals,
       params: 1,
-      paramBytes: 1205,
+      paramBytes: 3405,
     },
     {
       statement: "DELETE ta_oauth_token",
@@ -845,7 +864,7 @@ const MEASURED_OLD_PAGE = {
       rowsWritten: 0,
       sqlBytes: LIST_DELETES.tokens,
       params: 1,
-      paramBytes: 1205,
+      paramBytes: 3405,
     },
     {
       statement: "DELETE ta_agent_grant",
@@ -853,7 +872,7 @@ const MEASURED_OLD_PAGE = {
       rowsWritten: 100,
       sqlBytes: LIST_DELETES.grants,
       params: 1,
-      paramBytes: 1205,
+      paramBytes: 3405,
     },
     {
       statement: "DELETE ta_agent_canary",
@@ -861,7 +880,7 @@ const MEASURED_OLD_PAGE = {
       rowsWritten: 0,
       sqlBytes: LIST_DELETES.canaries,
       params: 1,
-      paramBytes: 1205,
+      paramBytes: 3405,
     },
   ],
 };
@@ -876,13 +895,20 @@ const MEASURED_OLD_PAGE = {
  * rows.
  *
  * Plan 14c Task 12b (ruling A40): each grant holds at most MEASURED_APPROVAL_ROWS (11) rows, so a
- * page deletes at most 550. Measured again with that seed in the run of MEASURED_OLD_PAGE (first
+ * page deletes at most 550. Task 12b measured that seed in its run of MEASURED_OLD_PAGE (first
  * run at 0, failed): 550 rows written, 649 read, 279 400 bytes, 1 ms. Before A40: 43 200 rows
  * written, 43 299 read, 21 988 800 bytes.
+ *
+ * Review M2 and M3 of Task 12: the approval ids have product length, and each row has the client
+ * id of its grant, the product client C (no row of `cl_C` any more). Measured again in the run of
+ * MEASURED_OLD_PAGE (2026-12-10 14:08, base 455235233 with the change of this commit, load 4.94;
+ * the first run had the old pin and failed): `textBytes` 279 400 to 312 400, 60 more for each row
+ * (18 of the id, 42 of the client id). The rest does not change. A CIMD client id can have 2048
+ * characters, so 312 400 is a lower bound.
  */
 const MEASURED_CLIENT_PAGE = {
   queries: 23,
-  textBytes: 279_400,
+  textBytes: 312_400,
   page: [
     {
       statement: "DELETE ta_agent_approval",
@@ -1655,11 +1681,15 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
 
   it("plan 14c Task 12 (A27): a full page of old grants, each with the most approvals that it can hold (A40): the statements, the rows read and written, and the bytes of each", async () => {
     // 50 trees of 2 rows: AGENT_SWEEP_MAX (100) old grants, with refresh rows on the children.
-    for (let t = 0; t < 50; t++) await seedTree(`ag_p${String(t).padStart(2, "0")}`);
-    const grants = (await createD1Adapter(env.DB).findMany("agentGrant", [])).map((g) => g.id);
+    // Each grant id has the length of a product id: `ag_` and 26 characters (review M2).
+    const idOf = (t: number, kind: string) =>
+      `ag_p${String(t).padStart(2, "0")}${kind}`.padEnd(29, "G");
+    for (let t = 0; t < 50; t++) await seedTree(idOf(t, "R"), idOf(t, "C"));
+    const grants = await createD1Adapter(env.DB).findMany("agentGrant", []);
     expect(grants).toHaveLength(100);
+    expect(grants.every((g) => g.id.length === 29)).toBe(true);
     for (const [i, g] of grants.entries())
-      await seedApprovals(g, i, "u1", new Date(NOW.getTime() - 32 * DAY));
+      await seedApprovals(g.id, i, g.userId, g.clientId, new Date(NOW.getTime() - 32 * DAY));
     expect(await rows("ta_agent_approval")).toBe(100 * MEASURED_APPROVAL_ROWS);
     const text = await textBytes();
     const s = await sweep(true);
@@ -1696,7 +1726,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
         clientId: c,
         rootClientId: c,
       });
-      await seedApprovals(id, i, user, new Date(NOW.getTime() - DAY));
+      // Review M3: the approvals carry the client id of their grant, as an ask copies it.
+      await seedApprovals(id, i, user, c, new Date(NOW.getTime() - DAY));
     }
     expect(await rows("ta_agent_approval")).toBe(50 * MEASURED_APPROVAL_ROWS);
     const text = await textBytes();

@@ -1,22 +1,34 @@
 import { createAuth } from "@authtempo/core";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { createPostgresAdapter, createPostgresLimiter } from "../src/index.js";
-import { freshDatabase } from "./db.js";
+import { createPostgresAdapter, createPostgresLimiter } from "../../src/index.js";
+import { freshDatabase } from "../db.js";
 
-// The Postgres half of the "time" row of plan 14c Task 12, in the test gate as
-// agent-receipts-measure.test.ts is: 200 calls of the use route for an approved write (the live
-// read, the consume of the approved row, and the spend with its receipt) and 200 for a plain
-// recorded write (no approval), with the Postgres limiter on the same database. The ask and the
-// decide of each approved write are not timed. A time from a loaded machine is no evidence, so
-// the test asserts each answer and the one use of each approval, and no time. Run vitest with
-// --silent=false through `node scripts/test-servers.mjs run --only postgres --` to see the line.
-// One engine serves each call, as a long-lived Node server does. One grant takes 6 asks in 10
-// minutes (`AGENT_APPROVAL_ASKS`), so the calls go round 34 root grants.
+// The Postgres half of the "time" row of plan 14c Task 12, a named measure out of the default
+// test gate (vitest.measure.config.ts), as the D1 half is. It times 200 calls of the use route for
+// an approved write (the live read, the consume of the approved row, and the spend with its
+// receipt) and 200 for a plain recorded write (no approval), with the Postgres limiter on the
+// same database. The ask and the decide of each approved write are not timed. A time from a
+// loaded machine is no evidence, so the test asserts each answer and the one use of each
+// approval, and no time. Run it by name after the wait-quiet script: `node
+// scripts/test-servers.mjs run --only postgres -- pnpm --filter @authtempo/adapter-postgres exec
+// vitest run --config vitest.measure.config.ts test/measure/agent-approval.measure.ts
+// --silent=false`, and read the line that it writes. One engine serves each call, as a
+// long-lived Node server does. One grant takes 6 asks in 10 minutes (`AGENT_APPROVAL_ASKS`), so
+// the calls go round 34 root grants.
 //
-// Measured 2026-12-10 13:39 (UTC+8), head 2f93df1cc, Apple M5 Max, 18 cores, Postgres of
-// test-servers.mjs in a local container, one-minute load 10.27 at the start and 9.93 at the end:
-// approved write p50 4.12 ms, p95 6.76 ms; plain write p50 3.47 ms, p95 5.68 ms. A first run at
-// load 18.22 (not evidence) gave 5.26 and 7.33 ms, 4.26 and 6.10 ms.
+// Out of the gate (review M4 of plan 14c Task 12): each `pnpm test` ran it two times, at 600
+// route calls each. Its check "each approval was used one time" is sequential. The gate keeps a
+// stronger proof: agent-approval-race.test.ts sends 4 uses of one approved row at one time, for 50
+// rounds, and pins 1 allow and the state `used`.
+//
+// Measured 2026-12-10 13:39 (UTC+8) before the landing of this commit, base da4973c0a with the
+// change of plan 14c Task 12, Apple M5 Max, 18 cores, Postgres of test-servers.mjs in a local
+// container, one-minute load 10.27 at the start and 9.93 at the end: approved write p50 4.12 ms,
+// p95 6.76 ms; plain write p50 3.47 ms, p95 5.68 ms. A first run at load 18.22 (not evidence)
+// gave 5.26 and 7.33 ms, 4.26 and 6.10 ms. Measured again after the move, 2026-12-10 14:08
+// (UTC+8), base 455235233 with the change of this commit, the same machine and container,
+// one-minute load 8.33 at the start and 7.74 at the end: approved write p50 2.85 ms, p95 3.90
+// ms; plain write p50 2.38 ms, p95 3.24 ms.
 
 const BASE = "https://api.example.com";
 const ISSUER = `${BASE}/auth`;

@@ -110,8 +110,9 @@ const MARK = "UPDATE ta_agent_canary";
 /**
  * Plan 14c, ruling A14: a trip that owes its signal writes `tripDueAt` and `tripOwed` on its grant
  * row before the action, and clears them after its last signal step. Each is one update with no
- * transaction, so 1 statement (measured 2026-12-10 13:09 (UTC+8), head da4973c0a with the files
- * of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute load 7.80).
+ * transaction, so 1 statement (measured 2026-12-10 13:09 (UTC+8) before the landing of this
+ * commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute
+ * load 7.80).
  */
 const OWE = UPDATE;
 const CLEAR = UPDATE;
@@ -931,8 +932,9 @@ const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_clie
  * credential trip 2 fewer (47 to 45, the insert at 42). `TRIP_RECEIPT_TRIES` stays 9 in this
  * round. `d1Count` stays 36: a batch was one query by D1's own count.
  *
- * Plan 14c Task 12, ruling A14 (measured 2026-12-10 13:09 (UTC+8), head da4973c0a with the files
- * of the task, Apple M5 Max, 18 cores, one-minute load 7.80): the owed write before the action
+ * Plan 14c Task 12, ruling A14 (measured 2026-12-10 13:09 (UTC+8) before the landing of this
+ * commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute
+ * load 7.80): the owed write before the action
  * and the clear after the notice are one update each with no transaction. Each worst trip sends
  * 2 more (45 to 47), and the insert moves by the owed write only (42 to 43). The hand count of
  * Task 8 (47, the insert at 43) holds. `d1Count` 36 to 38. `TRIP_RECEIPT_TRIES` stays 9: with 10
@@ -981,8 +983,9 @@ const MEASURED_TRIP_WORST = {
 /**
  * Plan 14c Task 12: each worst trip of MEASURED_TRIP_WORST whose receipt insert fails at its last
  * try. The hand count of Task 8: the undo at 44, then the limiter, the user read, the notice
- * `fetch`, and the clear: 48. Measured 2026-12-10 13:12 (UTC+8), head da4973c0a with the files of
- * the task, Apple M5 Max, 18 cores, one-minute load 7.66; the first run had each pin at 0 and
+ * `fetch`, and the clear: 48. Measured 2026-12-10 13:12 (UTC+8) before the landing of this
+ * commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute
+ * load 7.66; the first run had each pin at 0 and
  * failed: 48 for each, as the hand count. The undo of the update of `seq` is 1 statement.
  */
 const FAILED_TAIL = [RECEIPT, UPDATE, LIMIT, USER, CLEAR];
@@ -1157,7 +1160,9 @@ const NO_ROW = `aa_${"0".repeat(26)}`;
  *
  * The first run had each pin at 0 and failed; the counts below are that run's: 2026-12-10
  * 12:38 (UTC+8) on Miniflare, head ef341d3c1 with this file, Apple M5 Max, 18 cores, one-minute
- * load 19.71 at the start of the run. Each measured count is the derived one (the comments of
+ * load 19.71 at the start of the run. That head is not in the history after a rebase: it is base
+ * d6a358f6b with the change of plan 14c Task 4, which landed as 5ac8b0dca and f2dfaecc7. Each
+ * measured count is the derived one (the comments of
  * `WAIT_RECEIPT_TRIES` and `ASK_ENDED_QUERIES` of core, and the pins of agent-use-route.test.ts
  * of core plus the schema check and the `jwks_uri` fetch). So no try count moves.
  */
@@ -1168,8 +1173,10 @@ const MEASURED_APPROVAL = {
   // limiters, the insert, the read of the grant (A36), the delete of the dead rows of the grant
   // (A40), actorsOf, the receipt wait at its 8th try (floor((34 - 2 - 6) / 3) = 8), the user
   // read, the port, and the clear. Before A40: 47 queries and 49 subrequests with 9 tries.
-  // Measured 2026-12-10 13:53 (UTC+8) on Miniflare, head 03a90882e with this file, Apple M5 Max,
-  // 18 cores, one-minute load 11.80; the first run had the pin at 0 and failed.
+  // Task 12b measured it 2026-12-10 13:53 (UTC+8) on Miniflare before the landing of this
+  // commit, one-minute load 11.80; the first run had the pin at 0 and failed. Measured again
+  // 2026-12-10 14:11 (UTC+8), base 455235233 with the change of this commit, Apple M5 Max, 18
+  // cores, one-minute load 7.15: the same, and waitOneRead 49.
   wait: {
     queries: 45,
     fetches: 1,

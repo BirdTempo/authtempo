@@ -33,6 +33,13 @@ import {
 // each statement of a batch counted, and each call of the notify port one more subrequest (the
 // port of an app on Workers sends one `fetch`).
 //
+// No row of this file counts an ask that writes an approval row. The worst asks are the rows
+// MEASURED_APPROVAL.wait (2 approval reads, 47 subrequests) and waitOneRead (1 read, 49) of
+// agent-receipts-budget.test.ts, with a rival on each receipt try. Review of Task 12, "Cannot
+// verify": one more read after the limiter in `askApproval` makes waitOneRead send 50 there
+// (2026-12-10 14:10 UTC+8, base 455235233 with the change of this commit, load 6.79), and no pin
+// of this file fails.
+//
 // The limits, read 2026-12-10 13:16 (UTC+8) with curl. The Cloudflare page "D1 limits" (last
 // updated 2026-11-30): "Queries per Worker invocation" 50 on Free and 1000 on Paid, one
 // `db.batch()` one query; the SQL statement length 100 000 bytes; 100 bound parameters per query;
@@ -146,9 +153,10 @@ const APPROVAL = "SELECT ta_agent_approval";
 
 /**
  * The pins of the use rows. The first run had each pin at 0 and failed; the counts below are that
- * run's: 2026-12-10 13:18 (UTC+8) on Miniflare, head da4973c0a with the files of the task, Apple
- * M5 Max, 18 cores, one-minute load 16.36 at the start of the run (a count of statements does
- * not depend on the load). Each has the `jwks_uri` fetch of the worst world.
+ * run's: 2026-12-10 13:18 (UTC+8) on Miniflare before the landing of this commit, base
+ * da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute load 16.36 at
+ * the start of the run (a count of statements does not depend on the load). Each has the
+ * `jwks_uri` fetch of the worst world.
  */
 const MEASURED_ROWS = {
   // The live read holds the named row, so no read by id; then the lease (one update of
@@ -293,7 +301,8 @@ describe("the use rows of an approval on D1 (plan 14c Task 12)", () => {
  * only: the range `expires_at > ?` of the index `[grant_id, expires_at]`. The tree view sends 9
  * queries (Task 7 pinned 8 and 9 with fewer rows) and shows the 100 rows. Its approval read reads
  * 200 rows: 2 for each of the 100 live rows, the range of the index `[user_id, expires_at]` and
- * the sort of the temp B-tree for `ORDER BY id`.
+ * the sort of the temp B-tree for `ORDER BY id`. The sort comes before the LIMIT, so the read
+ * reads each live row of the user: MEASURED_VIEW_PAST_CAP pins 300 rows for 150 live rows.
  *
  * Plan 14c Task 12b (ruling A40): the day of asks no longer leaves 864 old rows. Each ask deletes
  * the dead rows of its grant, so the old rows are those of the last window only (`rows`). The
@@ -302,8 +311,10 @@ describe("the use rows of an approval on D1 (plan 14c Task 12)", () => {
 const MEASURED_READS = {
   // Plan 14c Task 12b (ruling A40): the rows of the grant after the day, before and after the 3
   // new asks: [rows, rows past expiresAt]. Before A40 the grant held 867 rows, 864 of them dead.
-  // Measured 2026-12-10 13:53 (UTC+8) on Miniflare, head 03a90882e with this file, Apple M5 Max,
-  // 18 cores, one-minute load 11.80; the first run had the pin at 0 and failed.
+  // Task 12b measured them 2026-12-10 13:53 (UTC+8) on Miniflare before the landing of this
+  // commit, one-minute load 11.80; the first run had the pin at 0 and failed. Measured again
+  // 2026-12-10 14:11 (UTC+8), base 455235233 with the change of this commit, Apple M5 Max, 18
+  // cores, one-minute load 7.15: the same.
   rows: { stopped: [6, 6], afterAsks: [3, 0] },
   live: {
     rowsRead: 3,
@@ -320,6 +331,27 @@ const MEASURED_READS = {
       "USE TEMP B-TREE FOR ORDER BY",
     ],
   },
+};
+
+/** The roots of the user in the scene past the cap of the tree view, each with 3 pending rows. */
+const VIEW_ROOTS = 50;
+
+/**
+ * The tree view past AGENT_APPROVALS_VIEW_MAX (review M1 of plan 14c Task 12): 150 live pending
+ * rows of one user. Measured 2026-12-10 14:09 (UTC+8) on Miniflare, base 455235233 with the change
+ * of this commit, Apple M5 Max, 18 cores, one-minute load 9.92; the first run had the pin at 0
+ * and failed. The view still sends 9 queries and shows 100 rows, and `approvalsTruncated` is
+ * true. The approval read reads 300 rows: 2 for each of the 150 live rows, so the rows read grow
+ * with the live rows of the user, past the 200 of MEASURED_READS at 100 rows. The asks of ruling
+ * A11 (2) in `ttlMinutes` bound the live rows of one grant; the count of grants of the user
+ * bounds the rest.
+ */
+const MEASURED_VIEW_PAST_CAP = {
+  live: 150,
+  queries: 9,
+  shown: 100,
+  rowsRead: 300,
+  truncated: [true],
 };
 
 describe("the live read and the tree view with a day of old approvals on D1 (plan 14c Task 12, ruling A22)", () => {
@@ -440,6 +472,59 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
     expect(out).toEqual(MEASURED_READS);
   }, 600_000);
 
+  it("the tree view of a user with more live pending rows than AGENT_APPROVALS_VIEW_MAX: the rows read grow with the live rows, and approvalsTruncated is true", async () => {
+    // Review M1 of Task 12: the read of the view sorts by id with a temp B-tree, so it reads each
+    // live row of the user before its LIMIT. The product makes each row: 50 roots of one user,
+    // each with 3 pending asks (AGENT_APPROVALS_PENDING_MAX), inside the window of each grant.
+    const setup = engineOn(env.DB, {});
+    const c = await clientOf(setup, {
+      name: "Mail app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: FULL,
+    });
+    const rs = await clientOf(setup, {
+      name: "Mail server",
+      authMethod: "client_secret_basic",
+      grantTypes: ["client_credentials"],
+      credentialsScopes: ["read"],
+      introspect: true,
+    });
+    const cookie = await signIn(setup);
+    const u = await userToken(setup, c, cookie);
+    let k = 0;
+    for (let r = 0; r < VIEW_ROOTS; r++) {
+      const t = await tokens(await setup.handle(await delegation(c, u.access_token)));
+      for (let i = 0; i < 3; i++) {
+        const res = await setup.handle(await useForm(rs, t.access_token, askForm(k++)));
+        expect(((await res.json()) as Record<string, unknown>).decision).toBe("wait");
+      }
+    }
+    const view = await invocation(
+      (auth) => auth.handle(new Request(`${ISSUER}/oauth/grants`, { headers: { cookie } })),
+      {},
+    );
+    expect(view.value.status).toBe(200);
+    const body = (await view.value.json()) as {
+      grants: { approvalsTruncated: boolean; agents: { approvals?: unknown[] }[] }[];
+    };
+    const shown = body.grants.flatMap((x) => x.agents).flatMap((a) => a.approvals ?? []);
+    const viewRead = view.count.reads.find((r) =>
+      /FROM ta_agent_approval WHERE user_id = \?/.test(r.sql),
+    );
+    if (viewRead === undefined) throw new Error("no view read");
+    const out = {
+      live: k,
+      queries: view.count.queries,
+      shown: shown.length,
+      rowsRead: viewRead.rows,
+      truncated: body.grants.map((x) => x.approvalsTruncated),
+    };
+    console.log(`MEASURED viewPastCap ${JSON.stringify(out)}`);
+    expect(out.queries).toBeLessThanOrEqual(50);
+    expect(out).toEqual(MEASURED_VIEW_PAST_CAP);
+  }, 600_000);
+
   /**
    * Plan 14c Task 12b (ruling A40): the most rows that one grant can hold at one time through the
    * product, with the shared D1 limiter. The window of `agents-approval:grant` starts at its first
@@ -448,7 +533,10 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
    * of t, which ended then. So 11 rows, 2 x AGENT_APPROVAL_ASKS.max - 1, live at one time, and all
    * dead from t + 1199 s on. A grant that stops asking keeps these rows until its grant row goes:
    * agent-sweep-budget.test.ts deletes that many for each grant of a page. The user denies each
-   * row, so AGENT_APPROVALS_PENDING_MAX does not refuse an ask.
+   * row, so AGENT_APPROVALS_PENDING_MAX does not refuse an ask. Task 12b measured 11 and 11 on
+   * 2026-12-10 before the landing of this commit. Measured again 2026-12-10 14:11 (UTC+8) on
+   * Miniflare, base 455235233 with the change of this commit, Apple M5 Max, 18 cores, one-minute
+   * load 7.15: 11 and 11.
    */
   it("the most rows of one grant through the product: 2 x AGENT_APPROVAL_ASKS.max - 1 = 11 at one time", async () => {
     const setup = engineOn(env.DB, {});
