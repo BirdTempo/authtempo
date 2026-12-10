@@ -560,6 +560,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 - The receipt needs `agents.receipts`. A trip can stand with no receipt: a failed receipt never undoes the action.
 - The receipt of a trip gets `TRIP_RECEIPT_TRIES` tries for its number. When other receipts of the grant take each of them first, the trip writes no receipt, and `agents.receipt_failed` counts it.
 - Then the person gets the notice `agent_tripped`, unless `account.notices` is false. A decoy call sends it only when its action changed a grant. Past `AGENT_TRIP_NOTICES` of the person, no notice goes.
+- Two trips of one tree in the same instant can each change a grant. For example, one marks a clean child, and the other marks a grant that an untrusted read tainted. Then each trip sends the notice, so the person gets two mails. The limiter `agents-trip:user` bounds them.
 - A trip of a canary value marks the canary. A later use of the value emits `agents.canary_tripped` only. It writes nothing and sends no mail.
 - A decoy call has no mark, so each call trips again. A decoy call whose action changed no grant passes `agents-trip:grant` first (`AGENT_TOOL_TRIPS`).
 - Inside that cap it writes the receipt and runs the hook, with no mail. Past the cap it emits `agents.canary_tripped` only.
@@ -569,7 +570,7 @@ A reader looks a value up as a canary only after the real check fails. Five read
 
 ### The owed signal of a trip
 
-A trip writes its signal as owed on its grant row before its action. It clears the row after its last signal step. So a stop of the process in the middle of a trip loses no signal: the sweep sends it. The owed signal lives on its grant row, so it has one limit:
+A trip writes its signal as owed on its grant row before its action. It clears the row after its last signal step. So a stop of the process in the middle of a trip that owes its signal loses no signal: the sweep sends it. The owed signal lives on its grant row, so it has one limit:
 
 - A delete of the grant row before the resend loses the signal. A client delete, the sweep step `goneUserGrants`, or an import that reuses the id of a deleted user can do it.
 - Until the sweep in which `goneUserGrants` reaches a deleted user, a due owed row of that user is sent again like each other row.
@@ -581,6 +582,8 @@ The rules of an owed signal:
 - A credential trip that is not a repeat owes its signal.
 - A decoy call owes its signal when its action can still change the grant. That is `"end"` on a grant that has not ended, or `"read-only"` on a grant that has not ended and has no canary mark. A grant that an untrusted read tainted owes the signal too.
 - Each other decoy call changes no row and owes nothing. It signals at most one time, under `AGENT_TOOL_TRIPS`.
+- This rule reads only the grant of the decoy call. Take a grant with the canary mark, and a grant below it whose taint the person cleared.
+- A `"read-only"` decoy call on the first grant then marks the grant below it again and sends the notice, but it owes nothing. A stop of the process before the notice loses that notice. The marks stand.
 - The owed fields are `tripDueAt` and `tripOwed` of the grant row. `tripDueAt` is the time of the trip plus `AGENT_TRIP_RESEND_SECONDS`.
 - One grant has one owed slot. A second trip of a grant with an owed signal writes no owed signal, and signals at most one time.
 
