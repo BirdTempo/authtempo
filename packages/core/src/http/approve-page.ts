@@ -15,8 +15,8 @@ export type ApprovalPageInput =
       appName: string;
       /** The signed-in user's address. Null for a user with no address. */
       email: string | null;
-      /** The client's own name, or its client id when it gave none. A claim of the client, not a fact. */
-      clientName: string;
+      /** The client's own name: a claim of the client, not a fact. Null: the client gave no name. */
+      clientName: string | null;
       clientId: string;
       agentName: string;
       purpose: string;
@@ -96,6 +96,13 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
       }
 <p>You can close this page and go back to the agent.</p>`,
     );
+  // The label comes before the name, as each other label. A name that is empty after the
+  // strip of refused characters is no name: the page shows no empty element.
+  const clientName = removeRefusedChars(input.clientName ?? "");
+  const clientLine =
+    clientName === ""
+      ? "This client gave no name."
+      : `The client gives its own name: <strong>${chosen(clientName)}</strong>.`;
   const summary =
     input.summary === null
       ? "<p>The app gave no summary of this call.</p>"
@@ -112,7 +119,7 @@ ${summary}
 <p>This page shows the tool and a summary of the call that the app gave. This page does not show the arguments of the call. An allow is for one call with the arguments that the agent sent. Another call needs a new approval.</p>
 <p>The agent calls itself <strong>${chosen(input.agentName)}</strong>.</p>
 <p>The agent states its purpose: ${chosen(input.purpose)}</p>
-<p>The client of the agent is <strong>${chosen(removeRefusedChars(input.clientName))}</strong>. The client gives its own name. Client id: <code>${chosen(input.clientId)}</code>.</p>
+<p>${clientLine} Client id: <code>${chosen(input.clientId)}</code>.</p>
 <p class="small">Decide before ${escapeHtml(input.expiresAt.toUTCString())}.</p>
 <p class="small">${signedInAs(input.email)}</p>
 <form method="post" action="${escapeHtml(input.action)}">

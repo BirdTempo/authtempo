@@ -69,7 +69,9 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
     for (const value of ["Mail app", "cl_mail", "sorter", "sort mail", "save", "Save the draft"])
       expect(html, value).toContain(`<bdi>${value}</bdi>`);
     expect(html.match(/<bdi>/g)).toHaveLength(6);
-    expect(html).toContain("The client gives its own name.");
+    expect(html).toContain("The client gives its own name: <strong><bdi>Mail app</bdi></strong>");
+    expect(html).toContain("Client id: <code><bdi>cl_mail</bdi></code>");
+    expect(html).not.toContain("This client gave no name.");
     expect(html).toContain("The agent calls itself <strong><bdi>sorter</bdi></strong>.");
     expect(html).toContain("The agent states its purpose: <bdi>sort mail</bdi>");
     expect(html).toContain("What the app says this call does: <bdi>Save the draft</bdi>");
@@ -84,6 +86,33 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
       expect(html.includes(" "), JSON.stringify(mark)).toBe(false);
       expect(html).toContain("<bdi>elif_daer loot</bdi>");
     }
+  });
+
+  it("no name: a client with no name, and a name of only U+202E characters, get the fixed sentence, no empty element, and no name label; the id line stays", () => {
+    for (const clientName of [null, "‮‮‮"]) {
+      const html = defaultApprovalPage({ ...ASK, clientName });
+      const name = JSON.stringify(clientName);
+      expect(html, name).toContain("This client gave no name.");
+      expect(html, name).not.toContain("<bdi></bdi>");
+      expect(html, name).not.toContain("gives its own name");
+      expect(html.includes("‮"), name).toBe(false);
+      expect(html, name).toContain("Client id: <code><bdi>cl_mail</bdi></code>");
+      // The client name has no element: five values in their own <bdi>.
+      expect(html.match(/<bdi>/g), name).toHaveLength(5);
+    }
+  });
+
+  it("name label: the label comes before the name in the page bytes, and a name that holds the label text stays inside its own <bdi> after the real label", () => {
+    const html = defaultApprovalPage(ASK);
+    const label = html.indexOf("The client gives its own name:");
+    expect(label).toBeGreaterThanOrEqual(0);
+    expect(label).toBeLessThan(html.indexOf("<bdi>Mail app</bdi>"));
+    const fake = "The client gives its own name: Bank";
+    const spoof = defaultApprovalPage({ ...ASK, clientName: fake });
+    const real = spoof.indexOf("The client gives its own name:");
+    const inside = spoof.indexOf(`<bdi>${fake}</bdi>`);
+    expect(inside).toBeGreaterThan(real);
+    expect(spoof.indexOf("The client gives its own name:", real + 1)).toBe(inside + "<bdi>".length);
   });
 
   it("arguments: the page says what it shows and what it does not show, and never claims an exact action (ruling A37 (1))", () => {

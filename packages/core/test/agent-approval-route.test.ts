@@ -3,6 +3,7 @@ import type { AuthConfig, MailMessage } from "../src/config.js";
 import { approvalUrl } from "../src/engine/agent-approval.js";
 import { ANONYMOUS_REFUSED } from "../src/engine/anonymous.js";
 import { approvePagePath } from "../src/engine/oauth-authorize.js";
+import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import { addMember } from "../src/engine/organizations.js";
 import { type ApprovalPageInput, defaultApprovalPage } from "../src/http/approve-page.js";
 import { noScriptPagePolicy } from "../src/http/csp.js";
@@ -18,9 +19,20 @@ import {
   type ModelName,
   schema,
 } from "../src/schema.js";
-import { callsOf, grantOf, grantWorld, IP, type World } from "./agent-use-world.js";
+import {
+  callsOf,
+  delegated,
+  gidOf,
+  grantOf,
+  grantWorld,
+  IP,
+  made,
+  userToken,
+  type World,
+  world,
+} from "./agent-use-world.js";
 import { APP_ORIGIN, BASE_URL, type makeAuth, post, seedPlatform } from "./helpers.js";
-import { RESOURCE, signedIn } from "./oauth-helpers.js";
+import { REDIRECT, RESOURCE, signedIn } from "./oauth-helpers.js";
 import { OPERATOR_EMAIL, OPERATOR_SECRETS } from "./operator-helpers.js";
 import { FAST, signUpAndVerify } from "./password-helpers.js";
 import { enrolled, PASSWORD } from "./totp-helpers.js";
@@ -223,6 +235,39 @@ describe("GET /oauth/approve (plan 14c Task 6)", () => {
     expect([...res.text.matchAll(/<form [^>]*>/g)].map((m) => m[0])).toEqual([
       '<form method="post" action="/auth/oauth/approve">',
     ]);
+  });
+
+  it("no name: the grant of a client that gave no name: the page gets clientName null, says that the client gave no name, and puts no id in the place of a name", async () => {
+    const h = world();
+    const c = await made(h, {
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+    });
+    const s = await signedIn(h);
+    const u = await userToken(h, c, s.cookie);
+    const gid = gidOf((await delegated(h, c, u.access_token)).access_token);
+    const r = await asked(h, gid);
+    const res = await pageOf(await h.auth.handle(pageGet(r.id, { cookie: s.cookie })));
+    expect(res.status).toBe(200);
+    expect(res.text).toBe(
+      defaultApprovalPage({
+        step: "ask",
+        action: "/auth/oauth/approve",
+        appName: h.config.appName,
+        email: "ada@example.com",
+        clientName: null,
+        clientId: c.id,
+        agentName: "sorter",
+        purpose: "sort mail",
+        tool: "save",
+        summary: "<b>x</b>",
+        expiresAt: r.expiresAt,
+        fields: { id: r.id },
+      }),
+    );
+    expect(res.text).toContain("This client gave no name.");
+    expect(res.text).not.toContain(`<strong><bdi>${c.id}</bdi></strong>`);
   });
 
   it("escape: a client name, an agent name, a purpose, a tool, and a summary with markup and quotes stay text on the page", async () => {

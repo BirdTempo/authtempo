@@ -331,7 +331,8 @@ describe("schema version 22 (plan 14c)", () => {
           action: string;
           appName: string;
           email: string | null;
-          clientName: string;
+          // Fix round 2 of Task 6: null when the client gave no name.
+          clientName: string | null;
           clientId: string;
           agentName: string;
           purpose: string;

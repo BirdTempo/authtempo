@@ -172,7 +172,8 @@ const approveRoutes: Route[] = [
           action: approvePagePath(ctx.config, null),
           appName: ctx.config.appName,
           email: session.user.email,
-          clientName: clientName ?? grant.clientId,
+          // Null when the client gave no name: the page says so, and never shows the id as a name.
+          clientName,
           clientId: grant.clientId,
           agentName: grant.agentName,
           purpose: grant.purpose,
