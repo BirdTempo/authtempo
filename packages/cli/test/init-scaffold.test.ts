@@ -267,8 +267,9 @@ const PASSES: Readonly<Record<Stack, readonly string[]>> = {
   ],
   node: ["node-e2e: PASS", "bun-e2e: PASS"],
   bun: ["node-e2e: PASS", "bun-e2e: PASS"],
-  // The MCP example: its test file has five tests, and the guarded fetch's file has 44.
-  "mcp-server": ["Test Files  2 passed (2)", "Tests  49 passed (49)"],
+  // The MCP example: its test file has seven tests, and the guarded fetch's file has 44.
+  // Two of the seven put the guard before a tool of the MCP SDK and approve one call.
+  "mcp-server": ["Test Files  2 passed (2)", "Tests  51 passed (51)"],
 };
 
 /**
