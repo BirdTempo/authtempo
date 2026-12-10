@@ -20,11 +20,13 @@ With no approval of the action, the use answers `wait` with `approval_id`, `appr
 
 One approval allows one use. The rule `budget` changes the approval to used in one conditional update before the spend. Of two uses at one time, only one uses the approval, and the other denies `approval_expired`. An allow that used an approval carries `approval_id`. A deny of the rule `rate` keeps the approval for the next try. A deny of the spend after the update uses the approval, so the person must approve again. An approved write runs on a tainted grant, and the grant stays tainted.
 
-An approval has one end time: its creation time plus `ttlMinutes`. The person decides before it, and the agent uses the approval before it. After it, the action needs a new approval. When `approval_id` names an approval of the action that is used or past its end, the use denies `approval_expired`. A denied action denies `approval_denied` until the end of that approval, and core asks nothing. A call with other arguments asks again.
+An approval has one end time: its creation time plus `ttlMinutes`. The person decides before it, and the agent uses the approval before it. After it, the action needs a new approval. When `approval_id` names an approval of the action that is used or past its end, and no later ask deleted it, the use denies `approval_expired`. Each new ask deletes the approvals of its grant that are past their end. An id of a deleted approval names no approval, so it has no effect, and the use can ask again. A denied action denies `approval_denied` until the end of that approval, and core asks nothing. A call with other arguments asks again.
 
 Three bounds limit the asks. A grant has a cap of pending approvals, which a storage read counts; calls in a race can pass it. The limiter family `agents-approval:grant` bounds the new approvals of one grant. The limiter family `agents-approval:user` bounds the notices to one person. Past the first two bounds, the use denies `rate_limited` and writes no row. Past the third, the approval exists and no notice goes. With the default memory limiter, the two families count in each process. Set `limiter` to a shared `LimiterPort` for exact bounds.
 
-A use whose `units` are above the units left of the grant denies `budget_exhausted` before it asks. So a person never approves an action that the budget refuses. When the grant ends during an ask, the ask deletes its own approval and the use denies `grant_ended`.
+Each new ask deletes the approvals of its grant that are past their end, in one more storage call with no transaction. So with a shared limiter, one grant holds only the approvals of about its last `ttlMinutes`. With the default memory limiter, each process adds its own window. When that delete fails, the ask emits no event, and the next ask deletes the rows.
+
+A use whose `units` are above the units left of the grant denies `budget_exhausted` before each approval answer. It asks the person nothing, and it does not use an approved approval. So a person never approves an action that the budget refuses. When the grant ends during an ask, the ask deletes its own approval and the use denies `grant_ended`.
 
 Receipts: a new approval writes a receipt with the decision `wait` and `units` 0, under each `record` mode. An allow that uses an approval writes its receipt under each `record` mode. The receipts of these allows, and of the denies `approval_denied` and `approval_expired`, carry `approvalId`.
 
@@ -42,13 +44,13 @@ Core sends each notice at least one time. The approval row owes the notice until
 
 New events: `agents.approval`, with `change` `asked`, `approved`, `denied`, or `used`, and the fault event `agents.approval_notify_failed`. The event `agents.use` gains the decision `wait`. New limiter families: `agents-approval:grant` and `agents-approval:user`.
 
-The approvals go with their grants. The sweep step of old grants, the client delete, and the two sweep steps of deleted users delete them. Each of these deletes has no transaction, and it runs before the transaction of the grant rows. When that transaction fails, the approvals of its grants are gone. No person could decide them. The account delete keeps the approvals of the person, and the sweep removes them. Each of these sweep steps, and each page of the client delete, sends one more delete.
+The approvals go with their grants. The sweep step of old grants, the client delete, and the two sweep steps of deleted users delete them. Each of these deletes has no transaction, and it runs before the transaction of the grant rows. When that transaction fails, the approvals of its grants are gone. No person could decide them. The account delete keeps the approvals of the person, and the sweep removes them. Each page of these sweep steps and of the client delete sends one more delete.
 
 With `oauth` on and no `agents` key, a deployment of 0.6.0 gets these changes with no config change:
 
 - The routes `GET /oauth/approve` and `POST /oauth/approve`.
-- A write with `details` on a tainted grant answers `wait`. Each new approval writes one approval row and one receipt.
+- A write with `details` on a tainted grant answers `wait`. Each new approval writes one approval row and one receipt, and deletes the approvals of its grant that are past their end.
 - One more storage read in the tree view of a person with a grant row.
-- One more delete in the client delete and in each sweep step that deletes grants.
+- One more delete in each page of the client delete and of the sweep steps `agentGrants`, `goneUserGrants`, and `goneUserReceipts`.
 
 `agents.approval: false` turns the approvals, the approve page, and `decideApproval` off.
