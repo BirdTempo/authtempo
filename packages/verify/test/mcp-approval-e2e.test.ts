@@ -1,6 +1,5 @@
 import type { AuthConfig } from "@authtempo/core";
 import { canonicalJson } from "@authtempo/core/credentials";
-import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { describe, expect, it } from "vitest";
 import { agentUseCall, USE_ANSWER_MAX_BYTES } from "../src/agent-use.js";
 import { createVerifier } from "../src/index.js";
@@ -671,59 +670,9 @@ describe.each(SOURCES)("doubles of another core, source %s (rulings A6, A35 (3))
   });
 });
 
-describe("hand-off 6: a tool of the MCP server SDK behind the guard (@modelcontextprotocol/server 2.3.1)", () => {
-  it("the retry of revision 2026-07-28 reaches the SDK tool, which runs and gets inputResponses with the key authtempo-approval", async () => {
-    const w = await world();
-    const inputs: unknown[] = [];
-    const sdk = createMcpHandler(
-      () => {
-        const server = new McpServer(
-          { name: "t16", version: "0.0.0" },
-          { capabilities: { tools: {} } },
-        );
-        server.registerTool("send", { description: "Sends a mail." }, async (ctx) => {
-          inputs.push(ctx.mcpReq.inputResponses);
-          return { content: [{ type: "text" as const, text: "sent" }] };
-        });
-        return server;
-      },
-      { legacy: "stateless" },
-    );
-    const route = requireMcpAuth(w.server.auth, (request) => sdk.fetch(request), {
-      resource: MCP,
-      tools: TOOLS,
-    });
-    const headers = {
-      "mcp-protocol-version": "2026-07-28",
-      "mcp-method": "tools/call",
-      "mcp-name": "send",
-    };
-    const meta = {
-      ...META_2026,
-      "io.modelcontextprotocol/clientInfo": { name: "c", version: "1" },
-    };
-    const args = { to: "a@example.com" };
-    const first = await factsOf(await route(call(w, "send", { args, meta, headers })));
-    expect(first.body?.result.resultType).toBe("input_required");
-    await decide(w, waitUrl(first));
-    const answer = await route(
-      call(w, "send", {
-        id: 2,
-        args,
-        meta,
-        headers,
-        params: { inputResponses: { [INPUT_KEY]: { action: "accept" } } },
-      }),
-    );
-    expect(answer.status).toBe(200);
-    expect(await answer.json()).toMatchObject({
-      jsonrpc: "2.0",
-      id: 2,
-      result: { content: [{ type: "text", text: "sent" }] },
-    });
-    expect(inputs).toEqual([{ [INPUT_KEY]: { action: "accept" } }]);
-  });
-});
+// Hand-off 6, a tool of the MCP server SDK behind the guard, is in examples/mcp-server/test/
+// mcp.test.ts: verify does not depend on the SDK (packages/mcp/test/sdk-seam.test.ts), and the
+// example owns the seam.
 
 describe("hand-off 7: the longest wait answer of core at the config bound is under USE_ANSWER_MAX_BYTES", () => {
   it("a baseURL of 2048 characters, basePath /auth, ttlMinutes 60: the wait fits the cap and reads as a wait; the margin is stated", async () => {
