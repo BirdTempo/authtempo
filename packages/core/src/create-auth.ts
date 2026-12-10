@@ -682,23 +682,35 @@ export interface AgentsApi {
    * One tool call of the caller that `auth.caller` answered for the request
    * (ruling R12: the caller, not the DPoP proof). It reads the grant by
    * `caller.agent.grantId`, and the row must agree with the caller. The
-   * answer is allow, or deny with a reason. A caller with no `agent`, a
+   * answer is allow, deny with a reason, or wait. A caller with no `agent`, a
    * caller of another kind, and a wrong field fail with `invalid_body`.
    * `tool` is 1 to 128 UTF-16 units with no control character. `units` is a
    * whole number from 0 to 2147483647, default 1. `source` is `"trusted"`
    * (default) or `"untrusted"`. `summary` is 1 to 200 UTF-16 code units, with
    * the rule of `tool`. `details` is a JSON value whose canonical JSON has at
    * most 8192 UTF-8 bytes; core stores its SHA-256 only. `canary` is absent
-   * or `true`. A failed storage call rejects: treat it as a deny.
+   * or `true`. `approval` is absent, `"never"`, or `"always"`; `"always"`
+   * needs `details` and `agents.approval` on. `approvalId` has the form of an
+   * approval id. A failed storage call rejects: treat it as a deny.
    *
    * The rules, in order: `live`, `canary` (a decoy tool: the trip of
    * `agents.canary.onTrip`, then deny `canary`), `taint` (a write on a
-   * tainted grant: deny `grant_tainted`), `rate`, and `budget`. An allowed
-   * use with `source: "untrusted"` taints a clean grant while `agents.taint`
-   * is on. A deny writes a receipt, except `invalid_token` and
-   * `rate_limited`, and past the cap of `agents-deny:grant`. An allow writes
-   * one under `agents.receipts.record`: each use with `"all"`, a write with
-   * `"writes"`.
+   * tainted grant: deny `grant_tainted`, unless it needs an approval),
+   * `approval`, `rate`, and `budget`. A use needs an approval while
+   * `agents.approval` is on and it has `details`: with `approval: "always"`,
+   * or for a write on a tainted grant unless `approval` is `"never"`. The
+   * approval binds to the grant, the tool, and the hash of `details`. With
+   * no live approval the use answers `wait` with the approve page; the agent
+   * asks again after `interval` seconds. An approved action allows one time,
+   * with `approval_id`: the rule `budget` changes the approval to used before
+   * the spend, so a later deny of the spend needs a new approval. A denied
+   * action denies `approval_denied` until its end; a used or ended approval
+   * that `approvalId` names denies `approval_expired`. An allowed use with
+   * `source: "untrusted"` taints a clean grant while `agents.taint` is on. A
+   * deny writes a receipt, except `invalid_token` and `rate_limited`, and past
+   * the cap of `agents-deny:grant`. An allow writes one under
+   * `agents.receipts.record`: each use with `"all"`, a write with `"writes"`,
+   * and each use of an approval. A wait writes one too.
    */
   use(input: UseInput & { caller: Caller }): Promise<Result<UseAnswer>>;
   /**

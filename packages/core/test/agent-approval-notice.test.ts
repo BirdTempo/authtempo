@@ -4,6 +4,7 @@ import {
   AGENT_APPROVAL_NOTICES,
   AGENT_APPROVAL_NOTIFY_MS,
   approvalUrl,
+  decideApproval,
 } from "../src/engine/agent-approval.js";
 import {
   type NoticeAnswer,
@@ -621,19 +622,16 @@ describe("renoticeApproval (ruling A13)", () => {
 
   it("decided: an approved row with notifyDueAt set gets no storage call", async () => {
     const w = noticeWorld();
-    const { g, r } = await scene(w);
-    // The decide update of Task 5 (`decideApproval`): `state` and `decidedAt`, where `state` is
-    // `pending`. It does not change `notifyDueAt`. Task 5 lands at the same time as this task.
-    await w.mem.update(
-      "agentApproval",
-      [
-        { field: "id", op: "eq", value: r.id },
-        { field: "state", op: "eq", value: "pending" },
-      ],
-      { state: "approved", decidedAt: at(10), updatedAt: at(10) },
-    );
-    w.clock.advance(30_000);
+    const { u, g, r } = await scene(w);
+    // The decide of Task 5 at t0 + 10 s. It does not change `notifyDueAt`.
+    w.clock.advance(10_000);
+    expect(
+      await decideApproval(w.config, { userId: u.id, approvalId: r.id, decision: "allow" }),
+    ).toEqual({ ok: true, value: { state: "approved" } });
+    w.clock.advance(20_000);
+    w.calls.length = 0;
     const read = await rowOf(w, r.id);
+    expect(read).toMatchObject({ state: "approved", decidedAt: at(10) });
     expect(read.notifyDueAt).toEqual(at(30));
     await renoticeApproval(w.config, read, g);
     expect(w.calls).toEqual([]);

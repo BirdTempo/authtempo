@@ -1,0 +1,213 @@
+import type { ResolvedConfig } from "../config.js";
+import { limit } from "../limiter/limit.js";
+import { newId } from "../primitives/ids.js";
+import {
+  AGENT_APPROVAL_PREFIX,
+  AGENT_APPROVAL_RENOTIFY_SECONDS,
+  AGENT_APPROVALS_PENDING_MAX,
+  type AgentApprovalRow,
+  type AgentGrantRow,
+} from "../schema.js";
+import { AGENT_APPROVAL_ASKS } from "./agent-approval.js";
+import { noticeAllowed, sendApprovalNotice } from "./agent-approval-notice.js";
+import { USE_TRY_QUERIES } from "./agent-budget.js";
+import { appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
+
+/**
+ * The approval of one action at the use check (plan 14c Task 4, contract section 5). The rule
+ * `approval` of agent-use.ts finds the live row of the action (`liveApproval`) and asks for a new
+ * one (`askApproval`). The rule `budget` uses an approved row one time (`consumeApproval`), as the
+ * last step before the spend (ruling A7).
+ *
+ * The promise "one approval allows exactly one use of exactly one action" is kept here and in
+ * the storage adapter, never by a supplier. The bind is the action: the grant, the tool, and the
+ * hash of `details` (ruling A3). An `approvalId` only names the row that the caller waits for.
+ * The one conditional update from `approved` to `used` has one winner (ruling A8).
+ */
+
+/**
+ * The most append tries of the receipt `wait` of one ask. A start value: Task 12 measures it on
+ * D1. The derivation (ruling P-R5, the bound of 49 subrequests of ruling C38): the worst wait is
+ * a child grant at the use route with each optional part on. Before the rule `approval`: 10 port
+ * calls (the 11 of the comment of `BUDGET_TRIES` less the limiter of the rule `rate`, which runs
+ * after this rule), +1 schema check of a cold adapter, +1 `jwks_uri` fetch: 12. The rule reads 2
+ * (the live rows, and the row of an `approvalId` that the first read does not hold). The ask
+ * sends the limiters `agents-approval:grant` and `agents-approval:user`, the insert, and
+ * `actorsOf`: 4. The notice sends the user read, the port (a `fetch` of the app counts), and the
+ * clear: 3. So 12 + 2 + 4 + 3 + 3k <= 49 gives k = 9: 48 subrequests. The cap of the use
+ * (`floor((USE_TRY_QUERIES - used - 3) / 3)`) also gives 9 with 2 reads.
+ */
+export const WAIT_RECEIPT_TRIES = 9;
+
+/** The action of one use (ruling A3): an approval binds to these three values. */
+export interface ApprovalAction {
+  grantId: string;
+  tool: string;
+  detailsHash: string;
+}
+
+/** True when `row` is an approval of `action`. */
+function ofAction(row: AgentApprovalRow, action: ApprovalAction): boolean {
+  return (
+    row.grantId === action.grantId &&
+    row.tool === action.tool &&
+    row.detailsHash === action.detailsHash
+  );
+}
+
+/** The order of two rows by `createdAt`, then by `id`: a negative number when `a` is older. */
+function age(a: AgentApprovalRow, b: AgentApprovalRow): number {
+  const d = a.createdAt.getTime() - b.createdAt.getTime();
+  return d !== 0 ? d : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+}
+
+/**
+ * The live row of `action` and the facts of the ask (rulings A22, A23, P-R1, P-R4).
+ *
+ * One `findMany` of the rows of the grant where `expiresAt` is after now, by the index
+ * `[grantId, expiresAt]`. The `where` has no other term: the asks of ruling A11 (2) in
+ * `ttlMinutes` bound the rows, and the same read gives the count of A11 (1). A row past its end
+ * stays `pending` (ruling A9), so a term on the state would still scan each old row.
+ *
+ * From the rows of the action with a state other than `used`, the live row is the first of: the
+ * row that `approvalId` names; a `denied` row; the oldest `approved` row; the newest `pending`
+ * row. Two asks in a race can make two rows, and a client of MCP revision 2025-11-25 retries
+ * with no id. A deny of one row wins over an approval of another, except for the named row.
+ *
+ * One `findOne` by the primary key only when `approvalId` is set and names no row of the read.
+ * A named row of another grant or of another action is ignored, as if no id came. `stale`: the
+ * named row when it is a row of the action and `used` or at or past `expiresAt`. `pending`: the
+ * count of `pending` rows of the read, of each action of the grant. `queries`: the storage calls.
+ */
+export async function liveApproval(
+  config: ResolvedConfig,
+  action: ApprovalAction,
+  approvalId: string | null,
+): Promise<{
+  live: AgentApprovalRow | null;
+  stale: AgentApprovalRow | null;
+  pending: number;
+  queries: number;
+}> {
+  const now = config.clock.now();
+  const rows = await config.storage.findMany("agentApproval", [
+    { field: "grantId", op: "eq", value: action.grantId },
+    { field: "expiresAt", op: "gt", value: now },
+  ]);
+  let queries = 1;
+  let named: AgentApprovalRow | null = null;
+  if (approvalId !== null) {
+    named = rows.find((r) => r.id === approvalId) ?? null;
+    if (named === null) {
+      named = await config.storage.findOne("agentApproval", [
+        { field: "id", op: "eq", value: approvalId },
+      ]);
+      queries += 1;
+    }
+    // Ruling P-R4: an id of the form that names no row of this action is ignored.
+    if (named !== null && !ofAction(named, action)) named = null;
+  }
+  const pending = rows.filter((r) => r.state === "pending").length;
+  const stale =
+    named !== null && (named.state === "used" || named.expiresAt.getTime() <= now.getTime())
+      ? named
+      : null;
+  const mine = rows.filter((r) => ofAction(r, action) && r.state !== "used");
+  const approved = mine.filter((r) => r.state === "approved").sort(age);
+  const waiting = mine.filter((r) => r.state === "pending").sort(age);
+  const live =
+    (stale === null ? named : null) ??
+    mine.find((r) => r.state === "denied") ??
+    approved[0] ??
+    waiting.at(-1) ??
+    null;
+  return { live, stale, pending, queries };
+}
+
+/**
+ * A new approval of `action` on the grant `row`, the row as the rule `live` read it, in the order
+ * of ruling P-R3 with ruling A32:
+ *
+ * 1. the count of ruling A11 (1): `wait.pending`, from the read of `liveApproval`. The ask sends
+ *    no count read, and a refused ask spends no window of the limiter;
+ * 2. the limiter `agents-approval:grant` of ruling A11 (2). A throw goes to the caller;
+ * 3. `noticeAllowed`: the limiter `agents-approval:user` of ruling A11 (3), only with a port;
+ * 4. the insert: `pending`, the end at now plus `ttlMinutes`, and `notifyDueAt` now plus
+ *    `AGENT_APPROVAL_RENOTIFY_SECONDS`, or null when `noticeAllowed` refused;
+ * 5. the event `agents.approval` `asked`;
+ * 6. the receipt `wait` while `agents.receipts` is on, under each record mode, by
+ *    `appendOrReport`: a receipt that cannot be written leaves the wait (ruling C33). Its tries:
+ *    `min(WAIT_RECEIPT_TRIES, floor((USE_TRY_QUERIES - wait.used - 3) / 3))`; the 3 are the
+ *    user read, the port `fetch`, and the clear of the notice;
+ * 7. the notice, when `noticeAllowed` allowed it. It never rejects, and its wait has the bound
+ *    of ruling A31.
+ *
+ * `"bounded"`: past A11 (1) or (2). Then no row and no receipt; the use denies `rate_limited`.
+ * Past A11 (3) the row exists, and no notice goes: the tree view shows it (ruling A12).
+ */
+export async function askApproval(
+  config: ResolvedConfig,
+  row: AgentGrantRow,
+  action: ApprovalAction,
+  wait: { summary: string | null; draft: ReceiptDraft; used: number; pending: number },
+): Promise<AgentApprovalRow | "bounded"> {
+  const approval = config.agents?.approval;
+  if (!approval) throw new Error("askApproval needs agents.approval");
+  if (wait.pending >= AGENT_APPROVALS_PENDING_MAX) return "bounded";
+  if (!(await limit(config, "agents-approval:grant", row.id, AGENT_APPROVAL_ASKS)))
+    return "bounded";
+  const now = config.clock.now();
+  const draft: AgentApprovalRow = {
+    id: AGENT_APPROVAL_PREFIX + newId(now),
+    grantId: row.id,
+    userId: row.userId,
+    clientId: row.clientId,
+    tool: action.tool,
+    summary: wait.summary,
+    detailsHash: action.detailsHash,
+    state: "pending",
+    expiresAt: new Date(now.getTime() + approval.ttlMinutes * 60_000),
+    decidedAt: null,
+    notifyDueAt: new Date(now.getTime() + AGENT_APPROVAL_RENOTIFY_SECONDS * 1000),
+    createdAt: now,
+    updatedAt: now,
+  };
+  // Ruling A32: a limiter fault keeps the notice owed, so a poll asks the limiter again.
+  const notice = await noticeAllowed(config, draft);
+  const asked = await config.storage.create(
+    "agentApproval",
+    notice === "refused" ? { ...draft, notifyDueAt: null } : draft,
+  );
+  config.observe.emit({ name: "agents.approval", change: "asked" });
+  if (config.agents?.receipts) {
+    const tries = Math.min(WAIT_RECEIPT_TRIES, Math.floor((USE_TRY_QUERIES - wait.used - 3) / 3));
+    await appendOrReport(config, row, { ...wait.draft, approvalId: asked.id }, { tries });
+  }
+  if (notice === "allowed") await sendApprovalNotice(config, asked, row);
+  return asked;
+}
+
+/**
+ * Uses the approved row `approval` one time (rulings A7 and A8): one update to `used` where `id`,
+ * `state` `approved`, and `expiresAt` after now. Of two uses at one time only one changes the row;
+ * the other gets false and denies `approval_expired`. A row at its end also gives false. True
+ * emits `agents.approval` `used`. No other code writes `used`.
+ */
+export async function consumeApproval(
+  config: ResolvedConfig,
+  approval: AgentApprovalRow,
+): Promise<boolean> {
+  const now = config.clock.now();
+  const n = await config.storage.update(
+    "agentApproval",
+    [
+      { field: "id", op: "eq", value: approval.id },
+      { field: "state", op: "eq", value: "approved" },
+      { field: "expiresAt", op: "gt", value: now },
+    ],
+    { state: "used", updatedAt: now },
+  );
+  if (n !== 1) return false;
+  config.observe.emit({ name: "agents.approval", change: "used" });
+  return true;
+}

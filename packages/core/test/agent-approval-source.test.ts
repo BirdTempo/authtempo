@@ -23,14 +23,8 @@ const FS_MODULE = "node:fs";
  */
 const STATE_WRITERS: Readonly<Record<string, number>> = {
   "engine/agent-approval.ts:decideApproval": 1,
+  "engine/agent-approval-ask.ts:consumeApproval": 1,
 };
-
-/**
- * The writers that a later task adds, in the form of the `later` lists of
- * Task 0. Task 4 moves `consumeApproval` to `STATE_WRITERS` with the count 1
- * and removes it here. Until then a state write in it fails the walk.
- */
-const LATER: readonly string[] = ["engine/agent-approval-ask.ts:consumeApproval"];
 
 /** The folders of `src/` that the walk reads: the engine and the routes. */
 const FOLDERS = ["engine/", "http/"];
@@ -201,6 +195,5 @@ describe("the writers of the approval state (plan 14c Task 5, contract section 3
     const writes = files.flatMap((file) => stateWrites(file, text(file)));
     // The scan reads real text: it finds the decide, and the count of each writer is exact.
     expect(countsOf(writes)).toEqual(STATE_WRITERS);
-    for (const key of LATER) expect(Object.keys(STATE_WRITERS)).not.toContain(key);
   });
 });

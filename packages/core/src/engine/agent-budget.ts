@@ -385,6 +385,13 @@ export interface SpendStep {
   receipt: ReceiptDraft | null;
   taint: string | null;
   clean: boolean;
+  /**
+   * Plan 14c Task 4: the use holds an approved row, which it used before the spend. The spend
+   * then sends its update also with nothing else to write (`updatedAt` only), so that the store
+   * checks `endedAt` null and `expiresAt` after now before the allow. Else an end of the grant
+   * after the read lets an approval allow on an ended grant while `agents.receipts` is off.
+   */
+  approved?: true;
 }
 
 /** One try of a step, the update and, with a receipt, the insert. Null: the try won. */
@@ -415,16 +422,24 @@ export const RECEIPT_TRY_QUERIES = 3;
  * `spendUnits` with a step, for the use check: the answer and the costs.
  * `units` is a whole number from 0 to 2147483647; another value throws a
  * `RangeError`, as `spendUnits` does.
+ *
+ * `opts.used` (plan 14c, ruling P-R5): the queries that the use sent before
+ * the spend, from the one budget `USE_TRY_QUERIES` (the reads of the rule
+ * `approval` and the consume). With `used` above 0 the spend takes at most
+ * `floor((USE_TRY_QUERIES - used) / cost)` tries, cost 2 or 3. With `used` 0
+ * each count of 0.6.0 stays, so a use that needs no approval sends no new
+ * query.
  */
 export async function spendOfUse(
   config: ResolvedConfig,
   row: AgentGrantRow,
   units: number,
   step: SpendStep,
+  opts: { used?: number } = {},
 ): Promise<UseSpend> {
   if (!whole(units, 0))
     throw new RangeError("spendUnits takes a whole number of units from 0 to 2147483647");
-  return spendStep(config, row, units, step);
+  return spendStep(config, row, units, step, opts.used ?? 0);
 }
 
 /**
@@ -432,8 +447,9 @@ export async function spendOfUse(
  * storage call: `"ended"` for an ended or expired row, `"tainted"` for a
  * tainted row and a step that needs a clean grant, and `"exhausted"` for
  * `unitsLeft` below `units`. A step that spends no unit, takes no receipt,
- * and sets no taint answers `"spent"` with no storage call: it checks the
- * row as read (ruling P-R6).
+ * sets no taint, and holds no approval answers `"spent"` with no storage
+ * call: it checks the row as read (ruling P-R6). A step with `approved`
+ * writes `updatedAt` only, so the store checks the end (plan 14c Task 4).
  *
  * Else it sends one update. The `where`: `id`; `endedAt` null; `expiresAt`
  * after now; `unitsLeft` as read (a spend); `seq` as read (a receipt);
@@ -459,10 +475,13 @@ async function spendStep(
   row: AgentGrantRow,
   units: number,
   step: SpendStep,
+  before = 0,
 ): Promise<UseSpend> {
   const { receipt } = step;
-  const most = receipt === null ? BUDGET_TRIES : RECEIPT_TRIES;
   const cost = receipt === null ? TRY_QUERIES : RECEIPT_TRY_QUERIES;
+  const full = receipt === null ? BUDGET_TRIES : RECEIPT_TRIES;
+  // Ruling P-R5: the queries of the use before the spend come out of the one budget.
+  const most = before > 0 ? Math.min(full, Math.floor((USE_TRY_QUERIES - before) / cost)) : full;
   let actors: string[] | null = null;
   let current = row;
   let used = 0;
@@ -476,7 +495,7 @@ async function spendStep(
     const spend = units > 0 && left !== null;
     if (left !== null && left < units) return done("exhausted");
     const mark = step.taint !== null && current.taintedAt === null;
-    if (!spend && receipt === null && !mark) return done("spent");
+    if (!spend && receipt === null && !mark && step.approved !== true) return done("spent");
     const where: Where<"agentGrant">[] = [
       { field: "id", op: "eq", value: current.id },
       { field: "endedAt", op: "eq", value: null },
@@ -499,6 +518,8 @@ async function spendStep(
       data.taintedAt = now;
       data.taintedBy = step.taint;
     }
+    // An approved use with nothing else to write still checks the end in the store.
+    if (Object.keys(data).length === 0) data.updatedAt = now;
     const seen = current;
     const attempt: StepTry = async (s) => {
       const n = await s.update("agentGrant", where, data);

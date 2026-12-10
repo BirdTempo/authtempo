@@ -1,0 +1,974 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ApprovalNotice, ApprovalNotifyPort, AuthConfig } from "../src/config.js";
+import {
+  AGENT_APPROVAL_ASKS,
+  APPROVAL_ID_RE,
+  approvalUrl,
+  decideApproval,
+} from "../src/engine/agent-approval.js";
+import { WAIT_RECEIPT_TRIES } from "../src/engine/agent-approval-ask.js";
+import { type UseAnswer, type UseInput, useGrant } from "../src/engine/agent-use.js";
+import { createMemoryLimiter } from "../src/limiter/memory.js";
+import { detailsHashOf } from "../src/primitives/canonical-json.js";
+import { newId } from "../src/primitives/ids.js";
+import { AGENT_APPROVAL_PREFIX, AGENT_APPROVALS_PENDING_MAX } from "../src/schema.js";
+import {
+  apiUse,
+  callerOf,
+  callsOf,
+  delegated,
+  ended,
+  gidOf,
+  grantOf,
+  grantWorld,
+  receiptsOf,
+  type World,
+} from "./agent-use-world.js";
+import { RESOURCE } from "./oauth-helpers.js";
+
+/**
+ * The rule `approval` and the consume before the spend (plan 14c Task 4,
+ * contract section 5, rulings A3 to A11, A22 to A24, A32, P-R1 to P-R5).
+ *
+ * The cases: approval on, `ttlMinutes` 10, a port double P. G is a clean root
+ * grant with no budget, from a real delegation. T is G after a real untrusted
+ * use of the tool "fetch". Receipts have the default `record: "writes"`.
+ * D = { path: "a.txt" }, H its hash. t0 is the time after the setup. The user
+ * token lives 60 minutes, so the grant lives past t0 + 600 s.
+ *
+ * Each `approved` and `denied` row comes from `decideApproval`. Each `used`
+ * row comes from a use. Each row past its end comes from the test clock.
+ */
+
+const SCOPES = { read: "Read your mail", write: "Change your mail" };
+const D = { path: "a.txt" };
+const MINUTE_MS = 60_000;
+
+/** The port double P: it records each notice, and `behave` gives the answer of each call. */
+function portDouble() {
+  const calls: ApprovalNotice[] = [];
+  const state = { behave: (_n: ApprovalNotice): Promise<void> => Promise.resolve() };
+  const port: ApprovalNotifyPort = {
+    send: (n) => {
+      calls.push(n);
+      return state.behave(n);
+    },
+  };
+  return { calls, port, state };
+}
+
+type Agents = Exclude<AuthConfig["agents"], false | undefined>;
+
+/**
+ * The world of the cases. `ttl`: `ttlMinutes`, default 10. `port` false: no
+ * notify port. `approval` false: `agents.approval` off. `agents`: more keys of
+ * `agents`.
+ */
+async function approvalWorld(
+  opts: {
+    budget?: { units: number; per_minute?: number } | null;
+    ttl?: number;
+    port?: boolean;
+    approval?: false;
+    agents?: Partial<Agents>;
+  } = {},
+) {
+  const p = portDouble();
+  const approval =
+    opts.approval === false
+      ? false
+      : { ttlMinutes: opts.ttl ?? 10, ...(opts.port === false ? {} : { notify: p.port }) };
+  const w = await grantWorld(opts.budget ?? null, {
+    oauth: {
+      resources: [RESOURCE],
+      scopes: SCOPES,
+      registration: { cimd: false, dynamic: true },
+      accessTtlMinutes: 60,
+    },
+    agents: { approval, ...opts.agents },
+  });
+  const H = await detailsHashOf(D);
+  if (H === null) throw new Error("no hash");
+  return { ...w, p, t0: w.h.clock.now(), H };
+}
+type ApprovalWorld = Awaited<ReturnType<typeof approvalWorld>>;
+
+/** The time t0 + `seconds`. */
+const at = (w: ApprovalWorld, seconds: number) => new Date(w.t0.getTime() + seconds * 1000);
+
+/** A write of the tool "save" with D that asks for an approval, with `extra`. */
+const save = (extra: Partial<UseInput> = {}): UseInput => ({
+  tool: "save",
+  effect: "write",
+  approval: "always",
+  details: D,
+  ...extra,
+});
+
+/** One use of the grant `gid` (default G) in process, with no caller. */
+const use = (w: ApprovalWorld, input: UseInput, gid = w.gid) => useGrant(w.h.config, gid, input);
+
+/** The id of a `wait` answer; another answer fails the test. */
+function idOf(answer: UseAnswer): string {
+  if (answer.decision !== "wait") throw new Error(`no wait: ${JSON.stringify(answer)}`);
+  return answer.approval_id;
+}
+
+/** The wait answer of the row `id` with `expires` seconds to its end. */
+const waitOf = (w: ApprovalWorld, id: string, expires: number) => ({
+  decision: "wait",
+  approval_id: id,
+  approval_url: approvalUrl(w.h.config, id),
+  interval: 5,
+  expires_in: expires,
+});
+
+const deny = (reason: string) => ({ decision: "deny", reason });
+
+/** The decision of the user of G on the row `id`, by the engine of Task 5. */
+async function decide(w: ApprovalWorld, id: string, decision: "allow" | "deny") {
+  const r = await decideApproval(w.h.config, { userId: w.s.user.id, approvalId: id, decision });
+  expect(r).toEqual({ ok: true, value: { state: decision === "allow" ? "approved" : "denied" } });
+}
+
+/** The approval rows of the grant `gid` (default G). */
+const rowsOf = (w: ApprovalWorld, gid = w.gid) =>
+  w.h.storage.findMany("agentApproval", [{ field: "grantId", op: "eq", value: gid }]);
+
+/** The approval row `id`. */
+async function rowOf(w: ApprovalWorld, id: string) {
+  const row = await w.h.storage.findOne("agentApproval", [{ field: "id", op: "eq", value: id }]);
+  if (!row) throw new Error(`no approval ${id}`);
+  return row;
+}
+
+/**
+ * The events of the world with the name `name`. `h.config` is a second resolve of the same input
+ * with its own buffer, so the in-process use of these cases flushes it too.
+ */
+async function named(w: { h: World }, name: string) {
+  await w.h.config.observe.flush();
+  return (await w.h.events()).filter((e) => e.name === name) as unknown as Record<
+    string,
+    unknown
+  >[];
+}
+
+/** Taints G by a real use: an untrusted read of 0 units of the tool "fetch". */
+async function taint(w: ApprovalWorld) {
+  expect(
+    await use(w, { tool: "fetch", effect: "read", source: "untrusted", units: 0 }),
+  ).toStrictEqual({ decision: "allow" });
+  expect((await grantOf(w.h, w.gid)).taintedBy).toBe("fetch");
+}
+
+/** The reads of `agentApproval` in a call list. */
+const approvalReads = (calls: string[]) =>
+  calls.filter((c) => c === "findMany:agentApproval" || c === "findOne:agentApproval");
+
+/**
+ * Two pending rows of one action from two asks in a race (ruling A23). The
+ * first ask holds before its insert, so the second ask, 1 s later, reads no
+ * row of the action and inserts its own. Then the first insert goes on.
+ */
+async function raced(w: ApprovalWorld): Promise<{ older: string; newer: string }> {
+  let reach: () => void = () => {};
+  const reached = new Promise<void>((r) => {
+    reach = r;
+  });
+  let release: () => void = () => {};
+  const opened = new Promise<void>((r) => {
+    release = r;
+  });
+  let n = 0;
+  w.h.meter.before = async (call) => {
+    if (call !== "create:agentApproval") return;
+    n += 1;
+    if (n !== 1) return;
+    reach();
+    await opened;
+  };
+  const one = use(w, save());
+  await reached;
+  w.h.clock.advance(1_000);
+  const newer = idOf(await use(w, save()));
+  release();
+  const older = idOf(await one);
+  w.h.meter.before = undefined;
+  const rows = await rowsOf(w);
+  expect(rows.map((r) => [r.id, r.state, r.createdAt]).sort()).toEqual(
+    [
+      [older, "pending", w.t0],
+      [newer, "pending", at(w, 1)],
+    ].sort(),
+  );
+  return { older, newer };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe("the rule approval: the ask and the poll (plan 14c Task 4)", () => {
+  it("first ask: wait with a new id; one pending row; the receipt wait; the events; one call of P; notifyDueAt null", async () => {
+    const w = await approvalWorld();
+    w.h.meter.limits = true;
+    const r = await callsOf(w.h, () => use(w, save()));
+    w.h.meter.limits = false;
+    const id = idOf(r.value);
+    expect(id).toMatch(APPROVAL_ID_RE);
+    expect(r.value).toStrictEqual(waitOf(w, id, 600));
+    expect(Object.keys(r.value)).toEqual([
+      "decision",
+      "approval_id",
+      "approval_url",
+      "interval",
+      "expires_in",
+    ]);
+    const grant = await grantOf(w.h, w.gid);
+    // Hand-off 3: the fields of the helper `asked` of agent-approval-decide.test.ts.
+    expect(await rowsOf(w)).toStrictEqual([
+      {
+        id,
+        grantId: w.gid,
+        userId: grant.userId,
+        clientId: grant.clientId,
+        tool: "save",
+        summary: null,
+        detailsHash: w.H,
+        state: "pending",
+        expiresAt: at(w, 600),
+        decidedAt: null,
+        notifyDueAt: null,
+        createdAt: w.t0,
+        updatedAt: w.t0,
+      },
+    ]);
+    expect(await receiptsOf(w.h, w.gid)).toMatchObject([
+      {
+        seq: 1,
+        decision: "wait",
+        units: 0,
+        reason: null,
+        approvalId: id,
+        tool: "save",
+        detailsHash: w.H,
+      },
+    ]);
+    expect(await named(w, "agents.approval")).toMatchObject([{ change: "asked" }]);
+    expect(await named(w, "agents.use")).toMatchObject([{ decision: "wait" }]);
+    expect(w.p.calls.map((n) => n.approvalId)).toEqual([id]);
+    // P-R3 with ruling A32: the live read, the two limiters, the insert with notifyDueAt due,
+    // the receipt, then the notice: the user read and the clear after the port resolved.
+    expect(r.calls).toEqual([
+      "findOne:agentGrant",
+      "findMany:agentApproval",
+      "limit:agents-approval:grant",
+      "limit:agents-approval:user",
+      "create:agentApproval",
+      "transaction",
+      "update:agentGrant",
+      "create:agentReceipt",
+      "findOne:user",
+      "update:agentApproval",
+    ]);
+  });
+
+  it("summary: the row holds the summary of the use", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save({ summary: "save a.txt" })));
+    expect((await rowOf(w, id)).summary).toBe("save a.txt");
+    expect(w.p.calls[0]?.summary).toBe("save a.txt");
+  });
+
+  it("poll: at t0 + 5 s the same use answers wait with the same id, expires_in 595, and no write", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    w.h.clock.advance(5_000);
+    const r = await callsOf(w.h, () => use(w, save()));
+    expect(r.value).toStrictEqual(waitOf(w, id, 595));
+    expect(r.calls).toEqual(["findOne:agentGrant", "findMany:agentApproval"]);
+    expect(w.p.calls).toHaveLength(1);
+    expect(await named(w, "agents.use")).toMatchObject([
+      { decision: "wait" },
+      { decision: "wait" },
+    ]);
+  });
+
+  it("expires_in is at least 1: a poll 0.5 s before the end answers 1", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    w.h.clock.advance(599_500);
+    expect(await use(w, save())).toStrictEqual(waitOf(w, id, 1));
+  });
+
+  it("poll, port threw at the ask: the poll at t0 + 30 s takes the lease of the row that it read and sends again", async () => {
+    const w = await approvalWorld();
+    w.p.state.behave = () => Promise.reject(new TypeError("port down"));
+    const id = idOf(await use(w, save()));
+    expect((await rowOf(w, id)).notifyDueAt).toEqual(at(w, 30));
+    w.p.state.behave = () => Promise.resolve();
+    w.h.clock.advance(29_000);
+    expect(idOf(await use(w, save()))).toBe(id);
+    expect(w.p.calls).toHaveLength(1);
+    w.h.clock.advance(1_000);
+    expect(idOf(await use(w, save()))).toBe(id);
+    expect(w.p.calls.map((n) => n.approvalId)).toEqual([id, id]);
+    expect((await rowOf(w, id)).notifyDueAt).toBeNull();
+  });
+
+  it("ask, limiter fault (ruling A32): wait; no call of P; notifyDueAt t0 + 30 s; one fault event", async () => {
+    const w = await approvalWorld();
+    w.h.meter.limiterFails = "agents-approval:user";
+    const id = idOf(await use(w, save()));
+    expect(w.p.calls).toEqual([]);
+    expect((await rowOf(w, id)).notifyDueAt).toEqual(at(w, 30));
+    expect(await named(w, "agents.approval_notify_failed")).toMatchObject([{ rowId: id }]);
+  });
+
+  it("no port: wait; notifyDueAt null; no call of the limiter agents-approval:user", async () => {
+    const w = await approvalWorld({ port: false });
+    w.h.meter.limits = true;
+    const r = await callsOf(w.h, () => use(w, save()));
+    w.h.meter.limits = false;
+    const id = idOf(r.value);
+    expect((await rowOf(w, id)).notifyDueAt).toBeNull();
+    expect(r.calls).not.toContain("limit:agents-approval:user");
+    expect(r.calls).toContain("limit:agents-approval:grant");
+  });
+
+  it("wait receipt fault: the receipt insert throws; wait stands; one agents.receipt_failed", async () => {
+    const w = await approvalWorld();
+    w.h.meter.before = async (call) => {
+      if (call === "create:agentReceipt") throw new TypeError("receipt store down");
+    };
+    const id = idOf(await use(w, save()));
+    w.h.meter.before = undefined;
+    expect((await rowOf(w, id)).state).toBe("pending");
+    expect(await receiptsOf(w.h, w.gid)).toEqual([]);
+    expect(await named(w, "agents.receipt_failed")).toMatchObject([
+      { rowId: w.gid, errorName: "TypeError" },
+    ]);
+  });
+
+  it("states WAIT_RECEIPT_TRIES as 9", () => {
+    expect(WAIT_RECEIPT_TRIES).toBe(9);
+  });
+});
+
+describe("the rule approval: the approved use and the consume (plan 14c Task 4)", () => {
+  it("approved: allow with approval_id; the row used; receipt seq 2 allow with approvalId; event used", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    const r = await use(w, save({ approvalId: id }));
+    expect(r).toStrictEqual({ decision: "allow", approval_id: id });
+    expect(Object.keys(r)).toEqual(["decision", "approval_id"]);
+    expect((await rowOf(w, id)).state).toBe("used");
+    expect(await receiptsOf(w.h, w.gid)).toMatchObject([
+      { seq: 1, decision: "wait", approvalId: id },
+      { seq: 2, decision: "allow", approvalId: id, units: 1, reason: null, detailsHash: w.H },
+    ]);
+    expect(await named(w, "agents.approval")).toMatchObject([
+      { change: "asked" },
+      { change: "approved" },
+      { change: "used" },
+    ]);
+    expect(await named(w, "agents.use")).toMatchObject([
+      { decision: "wait" },
+      { decision: "allow" },
+    ]);
+  });
+
+  it("one use: after the row is used, the same use with no id answers wait with a new id", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    expect(await use(w, save())).toStrictEqual({ decision: "allow", approval_id: id });
+    const next = idOf(await use(w, save()));
+    expect(next).not.toBe(id);
+    expect((await rowOf(w, id)).state).toBe("used");
+    expect((await rowOf(w, next)).state).toBe("pending");
+  });
+
+  it("approved read (P-R2, A24): a read with approval always allows, with a receipt under writes", async () => {
+    const w = await approvalWorld();
+    const read: UseInput = { tool: "search", effect: "read", approval: "always", details: D };
+    const id = idOf(await use(w, read));
+    await decide(w, id, "allow");
+    expect(await use(w, read)).toStrictEqual({ decision: "allow", approval_id: id });
+    expect(await receiptsOf(w.h, w.gid)).toMatchObject([
+      { seq: 1, decision: "wait", effect: "read", approvalId: id },
+      { seq: 2, decision: "allow", effect: "read", approvalId: id },
+    ]);
+  });
+
+  it("approved read under record all and with receipts off: one allow receipt, and none", async () => {
+    const all = await approvalWorld({ agents: { receipts: { record: "all" } } });
+    const read: UseInput = { tool: "search", effect: "read", approval: "always", details: D };
+    const id = idOf(await use(all, read));
+    await decide(all, id, "allow");
+    expect(await use(all, read)).toStrictEqual({ decision: "allow", approval_id: id });
+    expect((await receiptsOf(all.h, all.gid)).map((r) => [r.decision, r.approvalId])).toEqual([
+      ["wait", id],
+      ["allow", id],
+    ]);
+    const off = await approvalWorld({ agents: { receipts: false } });
+    const offId = idOf(await use(off, read));
+    await decide(off, offId, "allow");
+    expect(await use(off, read)).toStrictEqual({ decision: "allow", approval_id: offId });
+    expect(await receiptsOf(off.h, off.gid)).toEqual([]);
+  });
+
+  it("denied: at t0 + 10 s deny approval_denied with a receipt of the id, no new row, no call of P; at t0 + 600 s wait with a new id", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "deny");
+    w.h.clock.advance(10_000);
+    expect(await use(w, save())).toStrictEqual(deny("approval_denied"));
+    expect(await use(w, save({ approvalId: id }))).toStrictEqual(deny("approval_denied"));
+    expect((await rowsOf(w)).map((r) => r.id)).toEqual([id]);
+    expect(w.p.calls).toHaveLength(1);
+    expect(await receiptsOf(w.h, w.gid)).toMatchObject([
+      { seq: 1, decision: "wait", approvalId: id },
+      { seq: 2, decision: "deny", reason: "approval_denied", units: 0, approvalId: id },
+      { seq: 3, decision: "deny", reason: "approval_denied", units: 0, approvalId: id },
+    ]);
+    w.h.clock.advance(590_000);
+    const next = idOf(await use(w, save()));
+    expect(next).not.toBe(id);
+    expect((await rowOf(w, id)).state).toBe("denied");
+  });
+
+  it("changed args: an approval for D does not allow { path: b.txt }: wait with a new id; the first row stays approved", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    const other = idOf(await use(w, save({ details: { path: "b.txt" } })));
+    expect(other).not.toBe(id);
+    expect((await rowOf(w, id)).state).toBe("approved");
+    // The id of the approval of D does not move it to the other action (ruling A3).
+    expect(await use(w, save({ details: { path: "b.txt" }, approvalId: id }))).toStrictEqual(
+      waitOf(w, other, 600),
+    );
+    expect((await rowOf(w, id)).state).toBe("approved");
+  });
+
+  it("other tool: an approval of save does not allow delete with the same D", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    const other = idOf(await use(w, save({ tool: "delete" })));
+    expect(other).not.toBe(id);
+    expect((await rowOf(w, id)).state).toBe("approved");
+  });
+
+  it("stale id: row 1 used and no live row; the use with approvalId row 1 denies approval_expired with a receipt of row 1, and no new row", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    expect(await use(w, save({ approvalId: id }))).toStrictEqual({
+      decision: "allow",
+      approval_id: id,
+    });
+    expect(await use(w, save({ approvalId: id }))).toStrictEqual(deny("approval_expired"));
+    expect((await rowsOf(w)).map((r) => [r.id, r.state])).toEqual([[id, "used"]]);
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      seq: 3,
+      decision: "deny",
+      reason: "approval_expired",
+      approvalId: id,
+    });
+  });
+
+  it("expired id: row 1 pending at t0 + 600 s; the use with approvalId row 1 denies approval_expired", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    w.h.clock.advance(600_000);
+    const r = await callsOf(w.h, () => use(w, save({ approvalId: id })));
+    expect(r.value).toStrictEqual(deny("approval_expired"));
+    // The read of the live rows does not hold row 1, so one read by its id.
+    expect(approvalReads(r.calls)).toEqual(["findMany:agentApproval", "findOne:agentApproval"]);
+    expect((await rowsOf(w)).map((r) => [r.id, r.state])).toEqual([[id, "pending"]]);
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      decision: "deny",
+      reason: "approval_expired",
+      approvalId: id,
+    });
+  });
+
+  it("end time: an approved row at expiresAt exactly does not allow; 1 ms before it allows", async () => {
+    const late = await approvalWorld();
+    const id = idOf(await use(late, save()));
+    await decide(late, id, "allow");
+    late.h.clock.advance(600_000);
+    expect(await use(late, save({ approvalId: id }))).toStrictEqual(deny("approval_expired"));
+    expect((await rowOf(late, id)).state).toBe("approved");
+    // With no id the row is no live row: a new ask.
+    expect(idOf(await use(late, save()))).not.toBe(id);
+    const edge = await approvalWorld();
+    const edgeId = idOf(await use(edge, save()));
+    await decide(edge, edgeId, "allow");
+    edge.h.clock.advance(599_999);
+    expect(await use(edge, save({ approvalId: edgeId }))).toStrictEqual({
+      decision: "allow",
+      approval_id: edgeId,
+    });
+  });
+
+  it("foreign id (Review Focus 2): an id of a row of grant B, then of tool delete, is ignored: the answer of the same use with no id, and no write to that row", async () => {
+    const w = await approvalWorld();
+    const mine = idOf(await use(w, save()));
+    // B: another grant of the same user, with an approved row of the same tool and details.
+    const bid = gidOf((await delegated(w.h, w.c, w.u.access_token)).access_token);
+    const ofB = idOf(await use(w, save(), bid));
+    await decide(w, ofB, "allow");
+    // A row of G of the tool delete, approved.
+    const ofDelete = idOf(await use(w, save({ tool: "delete" })));
+    await decide(w, ofDelete, "allow");
+    // An id of the form that names no row.
+    const none = AGENT_APPROVAL_PREFIX + newId(w.h.clock.now());
+    expect(await use(w, save())).toStrictEqual(waitOf(w, mine, 600));
+    for (const foreign of [ofB, ofDelete, none]) {
+      const before = await w.h.storage.findOne("agentApproval", [
+        { field: "id", op: "eq", value: foreign },
+      ]);
+      expect(await use(w, save({ approvalId: foreign })), foreign).toStrictEqual(
+        waitOf(w, mine, 600),
+      );
+      expect(
+        await w.h.storage.findOne("agentApproval", [{ field: "id", op: "eq", value: foreign }]),
+      ).toEqual(before);
+    }
+    expect((await rowOf(w, ofB)).state).toBe("approved");
+    expect((await rowOf(w, ofDelete)).state).toBe("approved");
+  });
+
+  it("race, no id (A23): two pending rows of one action; the user approves the older; a retry with no id allows with the older id; the newer stays pending", async () => {
+    const w = await approvalWorld();
+    const { older, newer } = await raced(w);
+    await decide(w, older, "allow");
+    expect(await use(w, save())).toStrictEqual({ decision: "allow", approval_id: older });
+    expect((await rowOf(w, older)).state).toBe("used");
+    expect((await rowOf(w, newer)).state).toBe("pending");
+  });
+
+  it("race, no id (A23): with both rows pending, a poll answers the newer row", async () => {
+    const w = await approvalWorld();
+    const { newer } = await raced(w);
+    expect(idOf(await use(w, save()))).toBe(newer);
+  });
+
+  it("race, two approved (A23): the oldest approved row allows first", async () => {
+    const w = await approvalWorld();
+    const { older, newer } = await raced(w);
+    await decide(w, newer, "allow");
+    await decide(w, older, "allow");
+    expect(await use(w, save())).toStrictEqual({ decision: "allow", approval_id: older });
+    expect(await use(w, save())).toStrictEqual({ decision: "allow", approval_id: newer });
+  });
+
+  it("deny wins (A23): one row denied and one approved; the use with no id denies approval_denied; the approved row stays approved", async () => {
+    for (const denied of ["older", "newer"] as const) {
+      const w = await approvalWorld();
+      const ids = await raced(w);
+      const approved = denied === "older" ? ids.newer : ids.older;
+      await decide(w, ids[denied], "deny");
+      await decide(w, approved, "allow");
+      expect(await use(w, save()), denied).toStrictEqual(deny("approval_denied"));
+      expect((await rowOf(w, approved)).state).toBe("approved");
+    }
+  });
+
+  it("named wins (A23): the use with the id of the approved row allows; that row used; the denied row stays denied", async () => {
+    const w = await approvalWorld();
+    const { older, newer } = await raced(w);
+    await decide(w, newer, "deny");
+    await decide(w, older, "allow");
+    expect(await use(w, save({ approvalId: older }))).toStrictEqual({
+      decision: "allow",
+      approval_id: older,
+    });
+    expect((await rowOf(w, older)).state).toBe("used");
+    expect((await rowOf(w, newer)).state).toBe("denied");
+  });
+
+  it("consume race (Review Focus 1): two uses held between the read and the update; one allow, one deny approval_expired; the row used; one receipt of each", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    let open: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      open = r;
+    });
+    let arrived = 0;
+    w.h.meter.before = async (call) => {
+      if (call !== "update:agentApproval") return;
+      arrived += 1;
+      if (arrived === 2) open();
+      await gate;
+    };
+    const answers = await Promise.all([use(w, save()), use(w, save())]);
+    w.h.meter.before = undefined;
+    expect(arrived).toBe(2);
+    expect(answers.map((a) => a.decision).sort()).toEqual(["allow", "deny"]);
+    expect(answers).toContainEqual({ decision: "allow", approval_id: id });
+    expect(answers).toContainEqual(deny("approval_expired"));
+    expect((await rowOf(w, id)).state).toBe("used");
+    const after = (await receiptsOf(w.h, w.gid)).slice(1);
+    expect(after.map((r) => [r.decision, r.reason, r.approvalId]).sort()).toEqual([
+      ["allow", null, id],
+      ["deny", "approval_expired", id],
+    ]);
+    expect(await named(w, "agents.approval")).toMatchObject([
+      { change: "asked" },
+      { change: "approved" },
+      { change: "used" },
+    ]);
+  });
+
+  it("rate keeps (A7): approved; G with perMinute 1 used; deny rate_limited; the row stays approved; after 60 s allow", async () => {
+    const w = await approvalWorld({ budget: { units: 10, per_minute: 1 } });
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    expect(await use(w, { tool: "search", effect: "read" })).toStrictEqual({ decision: "allow" });
+    expect(await use(w, save())).toStrictEqual(deny("rate_limited"));
+    expect((await rowOf(w, id)).state).toBe("approved");
+    w.h.clock.advance(60_000);
+    expect(await use(w, save())).toStrictEqual({ decision: "allow", approval_id: id });
+    expect((await rowOf(w, id)).state).toBe("used");
+  });
+
+  it("spend after (A7): approved; a grant with unitsLeft 0; deny budget_exhausted; the row used", async () => {
+    const w = await approvalWorld({ budget: { units: 1 } });
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    expect(await use(w, { tool: "search", effect: "read" })).toStrictEqual({ decision: "allow" });
+    expect((await grantOf(w.h, w.gid)).unitsLeft).toBe(0);
+    expect(await use(w, save())).toStrictEqual(deny("budget_exhausted"));
+    expect((await rowOf(w, id)).state).toBe("used");
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      decision: "deny",
+      reason: "budget_exhausted",
+      approvalId: id,
+    });
+  });
+
+  it("units above the budget after an approval: deny budget_exhausted; the row used", async () => {
+    const w = await approvalWorld({ budget: { units: 5 } });
+    const id = idOf(await use(w, save({ units: 6 })));
+    await decide(w, id, "allow");
+    expect(await use(w, save({ units: 6 }))).toStrictEqual(deny("budget_exhausted"));
+    expect((await rowOf(w, id)).state).toBe("used");
+    expect((await grantOf(w.h, w.gid)).unitsLeft).toBe(5);
+  });
+
+  it("hand-off 1: the grant ends after the live read and before the consume; the consume wins, the spend denies grant_ended, and the row stays used", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    w.h.meter.before = async (call) => {
+      if (call !== "update:agentApproval") return;
+      w.h.meter.before = undefined;
+      await ended(w.h, w.gid);
+    };
+    expect(await use(w, save())).toStrictEqual(deny("grant_ended"));
+    // Ruling A7: the end shows at the spend, after the consume. A deny of the spend keeps used.
+    expect((await rowOf(w, id)).state).toBe("used");
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      decision: "deny",
+      reason: "grant_ended",
+      approvalId: id,
+    });
+  });
+
+  it("hand-off 1, receipts off: an approved use with nothing to write still writes the grant where endedAt is null, so the end denies grant_ended", async () => {
+    const w = await approvalWorld({ agents: { receipts: false } });
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    w.h.meter.before = async (call) => {
+      if (call !== "update:agentApproval") return;
+      w.h.meter.before = undefined;
+      await ended(w.h, w.gid);
+    };
+    const r = await callsOf(w.h, () => use(w, save()));
+    expect(r.value).toStrictEqual(deny("grant_ended"));
+    expect(r.calls).toEqual([
+      "findOne:agentGrant",
+      "findMany:agentApproval",
+      "update:agentApproval",
+      "update:agentGrant",
+      "findOne:agentGrant",
+    ]);
+    expect((await rowOf(w, id)).state).toBe("used");
+  });
+
+  it("hand-off 2: an approved row of a grant that ended between the decide read and its update never allows; the rule live denies first", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    // The decide reads the grant live, then the user ends it, then the decide updates.
+    w.h.meter.before = async (call) => {
+      if (call !== "update:agentApproval") return;
+      w.h.meter.before = undefined;
+      await ended(w.h, w.gid);
+    };
+    await decide(w, id, "allow");
+    expect((await grantOf(w.h, w.gid)).endedAt).not.toBeNull();
+    const r = await callsOf(w.h, () => use(w, save({ approvalId: id })));
+    expect(r.value).toStrictEqual(deny("grant_ended"));
+    expect(approvalReads(r.calls)).toEqual([]);
+    expect((await rowOf(w, id)).state).toBe("approved");
+  });
+
+  it("canary: a decoy call with approval always never reaches the rule approval", async () => {
+    const w = await approvalWorld();
+    const r = await callsOf(w.h, () => use(w, save({ canary: true })));
+    expect(r.value).toStrictEqual(deny("canary"));
+    expect(approvalReads(r.calls)).toEqual([]);
+    expect(await rowsOf(w)).toEqual([]);
+  });
+});
+
+describe("the rule approval on a tainted grant (plan 14c Task 4, spec 6.7 item 4)", () => {
+  it("tainted write: T, no approval field; a write with D waits; T stays tainted", async () => {
+    const w = await approvalWorld();
+    await taint(w);
+    const before = await grantOf(w.h, w.gid);
+    const id = idOf(await use(w, { tool: "save", effect: "write", details: D }));
+    expect((await rowOf(w, id)).state).toBe("pending");
+    const after = await grantOf(w.h, w.gid);
+    expect([after.taintedAt, after.taintedBy]).toEqual([before.taintedAt, "fetch"]);
+  });
+
+  it("tainted approved: the write with D allows one time; taintedAt unchanged; the next write waits again", async () => {
+    const w = await approvalWorld();
+    await taint(w);
+    const before = await grantOf(w.h, w.gid);
+    const write: UseInput = { tool: "save", effect: "write", details: D };
+    const id = idOf(await use(w, write));
+    await decide(w, id, "allow");
+    expect(await use(w, write)).toStrictEqual({ decision: "allow", approval_id: id });
+    const after = await grantOf(w.h, w.gid);
+    expect([after.taintedAt, after.taintedBy]).toEqual([before.taintedAt, "fetch"]);
+    expect(idOf(await use(w, write))).not.toBe(id);
+  });
+
+  it("never: T, approval never; a write with D denies grant_tainted, with no read of agentApproval", async () => {
+    const w = await approvalWorld();
+    await taint(w);
+    const r = await callsOf(w.h, () =>
+      use(w, { tool: "save", effect: "write", details: D, approval: "never" }),
+    );
+    expect(r.value).toStrictEqual(deny("grant_tainted"));
+    expect(approvalReads(r.calls)).toEqual([]);
+  });
+
+  it("no details: T; a write with no details denies grant_tainted; 0 reads of agentApproval", async () => {
+    const w = await approvalWorld();
+    await taint(w);
+    const r = await callsOf(w.h, () => use(w, { tool: "save", effect: "write" }));
+    expect(r.value).toStrictEqual(deny("grant_tainted"));
+    expect(approvalReads(r.calls)).toEqual([]);
+  });
+
+  it("taint off: T, a write with D and no approval field allows with no read of agentApproval", async () => {
+    const w = await approvalWorld({ agents: { taint: false } });
+    const r = await callsOf(w.h, () => use(w, { tool: "save", effect: "write", details: D }));
+    expect(r.value).toStrictEqual({ decision: "allow" });
+    expect(approvalReads(r.calls)).toEqual([]);
+  });
+
+  it("tainted read: T, a read with D allows with no read of agentApproval", async () => {
+    const w = await approvalWorld();
+    await taint(w);
+    const r = await callsOf(w.h, () => use(w, { tool: "search", effect: "read", details: D }));
+    expect(r.value).toStrictEqual({ decision: "allow" });
+    expect(approvalReads(r.calls)).toEqual([]);
+  });
+});
+
+describe("the inputs of the rule approval (plan 14c Task 4, rulings A4, A5, P-R4)", () => {
+  const INVALID_BODY = { ok: false, code: "invalid_body", status: 400 };
+
+  it("always, no details (A4): invalid_body in process with 0 storage calls; useGrant throws a RangeError", async () => {
+    const w = await approvalWorld();
+    const caller = await callerOf(w.h, w.t.access_token);
+    const r = await callsOf(w.h, () =>
+      apiUse(w.h, caller, { tool: "save", effect: "write", approval: "always" }),
+    );
+    expect([r.value, r.calls]).toEqual([INVALID_BODY, []]);
+    const thrown = await callsOf(w.h, () =>
+      use(w, { tool: "save", effect: "write", approval: "always" }).catch((e: unknown) => e),
+    );
+    expect(thrown.value).toBeInstanceOf(RangeError);
+    expect((thrown.value as RangeError).message).toContain("approval");
+    expect(thrown.calls).toEqual([]);
+  });
+
+  it("wrong approval and approvalId (P-R4): invalid_body with 0 storage calls", async () => {
+    const w = await approvalWorld();
+    const caller = await callerOf(w.h, w.t.access_token);
+    const wrong: Partial<Record<keyof UseInput, unknown>>[] = [
+      { approval: "x" },
+      { approval: "ALWAYS" },
+      { approval: null },
+      { approval: true },
+      { approvalId: "abc" },
+      { approvalId: null },
+      { approvalId: 5 },
+      { approvalId: "" },
+      { approvalId: `${AGENT_APPROVAL_PREFIX}${"a".repeat(26)}` },
+      { approvalId: `ag_${newId(w.h.clock.now())}` },
+      { approvalId: `${AGENT_APPROVAL_PREFIX}${newId(w.h.clock.now())}x` },
+    ];
+    for (const extra of wrong) {
+      const r = await callsOf(w.h, () =>
+        apiUse(w.h, caller, { tool: "save", effect: "write", details: D, ...extra }),
+      );
+      expect([r.value, r.calls], JSON.stringify(extra)).toEqual([INVALID_BODY, []]);
+    }
+    expect(await rowsOf(w)).toEqual([]);
+    // An id of the form with approval never is no wrong input: it is ignored.
+    const id = AGENT_APPROVAL_PREFIX + newId(w.h.clock.now());
+    expect(
+      await apiUse(w.h, caller, {
+        tool: "save",
+        effect: "write",
+        approval: "never",
+        approvalId: id,
+      }),
+    ).toEqual({ ok: true, value: { decision: "allow" } });
+  });
+
+  it("off (A5): with approval false, always is invalid_body; never allows; a write with D on T denies grant_tainted", async () => {
+    const w = await approvalWorld({ approval: false });
+    expect(w.h.config.agents?.approval).toBeNull();
+    const caller = await callerOf(w.h, w.t.access_token);
+    const r = await callsOf(w.h, () =>
+      apiUse(w.h, caller, { tool: "save", effect: "write", approval: "always", details: D }),
+    );
+    expect([r.value, r.calls]).toEqual([INVALID_BODY, []]);
+    expect(await use(w, save({ approval: "never" }))).toStrictEqual({ decision: "allow" });
+    await taint(w);
+    const t = await callsOf(w.h, () => use(w, { tool: "save", effect: "write", details: D }));
+    expect(t.value).toStrictEqual(deny("grant_tainted"));
+    expect(approvalReads(t.calls)).toEqual([]);
+  });
+
+  it("no need: G, a write with D and no approval field allows with the storage calls of 0.6.0 and 0 reads of agentApproval", async () => {
+    const w = await approvalWorld();
+    const r = await callsOf(w.h, () => use(w, { tool: "save", effect: "write", details: D }));
+    expect(r.value).toStrictEqual({ decision: "allow" });
+    expect(Object.keys(r.value)).toEqual(["decision"]);
+    expect(r.calls).toEqual([
+      "findOne:agentGrant",
+      "transaction",
+      "update:agentGrant",
+      "create:agentReceipt",
+    ]);
+    const caller = await callerOf(w.h, w.t.access_token);
+    const api = await callsOf(w.h, () =>
+      apiUse(w.h, caller, { tool: "save", effect: "write", details: D }),
+    );
+    expect(api.value).toEqual({ ok: true, value: { decision: "allow" } });
+    expect(api.calls).toEqual([
+      "findOne:agentGrant",
+      "findOne:user",
+      "transaction",
+      "update:agentGrant",
+      "create:agentReceipt",
+    ]);
+  });
+});
+
+describe("the bounds of the asks (plan 14c Task 4, ruling A11)", () => {
+  it("bound 1: 3 pending rows of G (tools a, b, c); a 4th ask (tool d) denies rate_limited; no row; no receipt; no limiter call", async () => {
+    expect(AGENT_APPROVALS_PENDING_MAX).toBe(3);
+    const w = await approvalWorld();
+    for (const tool of ["a", "b", "c"]) idOf(await use(w, save({ tool })));
+    w.h.meter.limits = true;
+    const r = await callsOf(w.h, () => use(w, save({ tool: "d" })));
+    w.h.meter.limits = false;
+    expect(r.value).toStrictEqual(deny("rate_limited"));
+    expect(r.calls).toEqual(["findOne:agentGrant", "findMany:agentApproval"]);
+    expect((await rowsOf(w)).map((x) => x.tool).sort()).toEqual(["a", "b", "c"]);
+    expect(await receiptsOf(w.h, w.gid)).toHaveLength(3);
+  });
+
+  it("bound 1 edge: 2 pending rows; an ask waits; 3 pending rows", async () => {
+    const w = await approvalWorld();
+    for (const tool of ["a", "b"]) idOf(await use(w, save({ tool })));
+    idOf(await use(w, save({ tool: "c" })));
+    expect((await rowsOf(w)).filter((x) => x.state === "pending")).toHaveLength(3);
+  });
+
+  it("bound 1 counts only live pending rows: a row past its end and a denied row do not count", async () => {
+    const w = await approvalWorld();
+    idOf(await use(w, save({ tool: "a" })));
+    w.h.clock.advance(600_000);
+    const b = idOf(await use(w, save({ tool: "b" })));
+    await decide(w, b, "deny");
+    idOf(await use(w, save({ tool: "c" })));
+    idOf(await use(w, save({ tool: "d" })));
+    idOf(await use(w, save({ tool: "e" })));
+    expect(await use(w, save({ tool: "f" }))).toStrictEqual(deny("rate_limited"));
+  });
+
+  it("bound 2: 6 asks of G in 600 s, each denied by the user; a 7th ask denies rate_limited; no row", async () => {
+    expect(AGENT_APPROVAL_ASKS).toEqual({ seconds: 600, max: 6 });
+    const w = await approvalWorld();
+    for (let i = 1; i <= 6; i++) {
+      const id = idOf(await use(w, save({ tool: `t${i}` })));
+      await decide(w, id, "deny");
+      w.h.clock.advance(10_000);
+    }
+    expect(await use(w, save({ tool: "t7" }))).toStrictEqual(deny("rate_limited"));
+    expect(await rowsOf(w)).toHaveLength(6);
+    expect(await receiptsOf(w.h, w.gid)).toHaveLength(6);
+    expect(await named(w, "limit.hit")).toMatchObject([{ family: "agents-approval:grant" }]);
+  });
+
+  it("bound 3: 10 notices to the user in 3600 s; an 11th ask on another grant waits; its row has notifyDueAt null; 0 calls of P", async () => {
+    const w = await approvalWorld();
+    const another = async () => gidOf((await delegated(w.h, w.c, w.u.access_token)).access_token);
+    // Four grants of the user: 3 + 3 + 3 + 1 asks, inside the bounds (1) and (2) of each grant.
+    const asks: [string, number][] = [[w.gid, 3]];
+    for (const count of [3, 3, 1]) asks.push([await another(), count]);
+    for (const [g, count] of asks)
+      for (let i = 0; i < count; i++) idOf(await use(w, save({ tool: `t${i}` }), g));
+    expect(w.p.calls).toHaveLength(10);
+    const last = await another();
+    const id = idOf(await use(w, save(), last));
+    expect((await rowOf(w, id)).notifyDueAt).toBeNull();
+    expect(w.p.calls).toHaveLength(10);
+  });
+
+  it("one read (A22): 40 rows of the action past expiresAt; an ask sends 1 read of agentApproval, by grantId and expiresAt after now only, and waits with a new id", async () => {
+    // ttlMinutes 1: each row ends 60 s after its ask, so 40 asks fit in the life of G. Each ask
+    // runs on its own memory limiter, as 40 isolates of a deployment with the default limiter
+    // do: the count of A11 (2) is for each isolate.
+    const w = await approvalWorld({ ttl: 1 });
+    const isolate = () => ({ ...w.h.config, limiter: createMemoryLimiter(w.h.clock) });
+    for (let i = 0; i < 40; i++) {
+      idOf(await useGrant(isolate(), w.gid, save()));
+      w.h.clock.advance(MINUTE_MS);
+    }
+    const rows = await rowsOf(w);
+    expect(rows).toHaveLength(40);
+    expect(rows.every((r) => r.expiresAt.getTime() <= w.h.clock.now().getTime())).toBe(true);
+    const findMany = vi.spyOn(w.h.storage, "findMany");
+    const r = await callsOf(w.h, () => useGrant(isolate(), w.gid, save()));
+    const id = idOf(r.value);
+    expect(rows.map((x) => x.id)).not.toContain(id);
+    expect(approvalReads(r.calls)).toEqual(["findMany:agentApproval"]);
+    expect(findMany.mock.calls.filter((c) => c[0] === "agentApproval")).toEqual([
+      [
+        "agentApproval",
+        [
+          { field: "grantId", op: "eq", value: w.gid },
+          { field: "expiresAt", op: "gt", value: w.h.clock.now() },
+        ],
+      ],
+    ]);
+  });
+});

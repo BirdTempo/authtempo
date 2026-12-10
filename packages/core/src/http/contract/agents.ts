@@ -7,6 +7,7 @@ import {
   AGENT_TOOL_MAX,
   CANARY_TRIP_ACTIONS,
   RECEIPT_DECISIONS,
+  USE_APPROVALS,
   USE_DENY_REASONS,
   USE_EFFECTS,
   USE_SOURCES,
@@ -24,6 +25,10 @@ import type { RouteContract } from "./types.js";
  * UTF-16 code units), `details` (a JSON text whose canonical JSON has at most 8192
  * UTF-8 bytes), and `canary` (the text `true` only). A wrong field answers
  * 400 `invalid_request`. The engine rules on each value.
+ *
+ * Plan 14c Task 4 (contract section 5) adds `approval` (`never` or `always`;
+ * `always` needs `details` and `agents.approval` on, rulings A4 and A5) and
+ * `approval_id` (the approval id form, ruling P-R4).
  */
 export const agentUseBody = z.object({
   token: z.string().min(1),
@@ -34,16 +39,30 @@ export const agentUseBody = z.object({
   summary: z.string().min(1).max(AGENT_SUMMARY_MAX).optional(),
   details: z.string().optional(),
   canary: z.literal("true").optional(),
+  approval: z.enum(USE_APPROVALS).optional(),
+  approval_id: z.string().regex(APPROVAL_ID_RE).optional(),
   client_id: z.string().optional(),
   client_secret: z.string().optional(),
   client_assertion_type: z.string().optional(),
   client_assertion: z.string().optional(),
 });
 
-/** The answer of one use: allow, or deny with its reason. */
+/**
+ * The answer of one use: allow, deny with its reason, or wait (plan 14c Task 4,
+ * contract section 5). An allow that used an approval carries `approval_id`,
+ * which does not narrow the allow (ruling A6). A wait waits for the user at
+ * `approval_url`; `interval` and `expires_in` are whole seconds, at least 1.
+ */
 export const UseAnswerJson = z.union([
-  z.strictObject({ decision: z.literal("allow") }),
+  z.strictObject({ decision: z.literal("allow"), approval_id: z.string().optional() }),
   z.strictObject({ decision: z.literal("deny"), reason: z.enum(USE_DENY_REASONS) }),
+  z.strictObject({
+    decision: z.literal("wait"),
+    approval_id: z.string(),
+    approval_url: z.string(),
+    interval: z.number().int().min(1),
+    expires_in: z.number().int().min(1),
+  }),
 ]);
 
 /**
