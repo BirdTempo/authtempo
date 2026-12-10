@@ -273,6 +273,40 @@ describe.each(["core", "verifier"] as const)(
       },
     );
 
+    // Final review 6, I1: a changed answer of the guard for the same request. The guard of
+    // release a2 sent no details for a call with no arguments, so core denied grant_tainted. The
+    // guard now sends {} (ruling A25), so the same write waits. `approval: "never"` keeps the deny.
+    it("fetch then save with no arguments (ruling A25): the write waits for an approval; with approval never it denies grant_tainted", async () => {
+      for (const [tools, facts] of [
+        [TOOLS, "wait"],
+        [{ ...TOOLS, save: { effect: "write", approval: "never" } }, "deny"],
+      ] as const) {
+        const w = await world();
+        const r = recorder();
+        const route = requireMcpAuth(sourceOf(name, w.server, w.rs), r.handler, {
+          resource: MCP,
+          tools: tools as Record<string, McpTool>,
+        });
+        expect(
+          (await route(post(w.agent.token, callBody("fetch", { url: "https://a.test" })))).status,
+        ).toBe(200);
+        const body = JSON.parse(
+          (await factsOf(await route(post(w.agent.token, callBody("save"))))).body,
+        );
+        const rows = await w.server.storage.findMany("agentApproval", []);
+        if (facts === "wait") {
+          expect(body).toMatchObject({ error: "agent_denied", reason: "approval_required" });
+          expect(rows.map((row) => [row.tool, row.detailsHash])).toEqual([
+            ["save", await hashOf({})],
+          ]);
+        } else {
+          expect(body).toEqual({ error: "agent_denied", reason: "grant_tainted" });
+          expect(rows).toEqual([]);
+        }
+        expect(r.seen).toHaveLength(1);
+      }
+    });
+
     it.each(["end", "read-only", "report"] as const)(
       "export with onTrip %s: the bytes of an unknown tool; the handler never runs; the action holds; a trip receipt",
       async (onTrip) => {

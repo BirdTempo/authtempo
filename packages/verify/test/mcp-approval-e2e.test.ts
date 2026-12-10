@@ -1,7 +1,7 @@
 import type { AuthConfig } from "@authtempo/core";
 import { canonicalJson } from "@authtempo/core/credentials";
-import { describe, expect, it } from "vitest";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
+import { describe, expect, it } from "vitest";
 import { agentUseCall, USE_ANSWER_MAX_BYTES } from "../src/agent-use.js";
 import { createVerifier } from "../src/index.js";
 import { type McpSource, type McpTool, requireMcpAuth } from "../src/mcp.js";
@@ -725,11 +725,15 @@ describe("hand-off 6: a tool of the MCP server SDK behind the guard (@modelconte
   });
 });
 
-describe("hand-off 7: the longest wait answer of the real core against USE_ANSWER_MAX_BYTES", () => {
+describe("hand-off 7: the longest wait answer of core at the config bound is under USE_ANSWER_MAX_BYTES", () => {
   it("a baseURL of 2048 characters, basePath /auth, ttlMinutes 60: the wait fits the cap and reads as a wait; the margin is stated", async () => {
-    // The config has no bound of the length of `baseURL` or `basePath` (config.ts,
-    // `checkBaseOrigin` and the basePath rule). So the case of ruling A26 is a baseURL of 2048
-    // characters. A list keeps the harness origin for the flows; the first entry is primary.
+    // Parked item 6 (ruling A26): the start check of core's config bounds the byte length of
+    // the approval URL (`${baseURL}${basePath}/oauth/approve?id=<id>`). That bound keeps the
+    // longest wait answer under USE_ANSWER_MAX_BYTES, so a wait never reads as invalid_token for
+    // its length. This row measures the answer at a baseURL of 2048 characters, the measure of
+    // Task 16 (2214 bytes). The bound of core and this number are tied after the core change
+    // lands: the URL at the bound must give an answer at most USE_ANSWER_MAX_BYTES bytes. A list
+    // keeps the harness origin for the flows; the first entry is primary.
     const label = "a".repeat(63);
     let host = "";
     while (`https://${host}${label}.example`.length <= 2048) host += `${label}.`;
@@ -762,6 +766,7 @@ describe("hand-off 7: the longest wait answer of the real core against USE_ANSWE
     expect(JSON.parse(text)).toMatchObject({ decision: "wait", expires_in: 3600 });
     const bytes = new TextEncoder().encode(text).byteLength;
     expect(bytes).toBe(2214);
+    expect(bytes).toBeLessThanOrEqual(USE_ANSWER_MAX_BYTES);
     expect(USE_ANSWER_MAX_BYTES - bytes).toBe(1882);
     // The verifier reads the same answer as a wait: the cap and the origin rule hold.
     const read = await agentUseCall(
