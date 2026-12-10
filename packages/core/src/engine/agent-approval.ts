@@ -1,6 +1,7 @@
 import type { ApprovalPresence, ResolvedConfig } from "../config.js";
 import { fail, ok, type Result } from "../result.js";
 import {
+  AGENT_APPROVAL_FRESH_SKEW_SECONDS,
   AGENT_APPROVAL_PREFIX,
   type AgentApprovalRow,
   type AgentGrantRow,
@@ -92,10 +93,17 @@ export interface ApprovalView {
 }
 
 /**
- * The proof of presence of an allow (plan 14d contract section 3). Exactly one key. `session`:
- * the session of the request, for `agents.approval.presence` `"fresh"`. `passkey`: the JSON of
- * one passkey assertion over the challenge of this approval, for `"passkey"`. Core checks each
- * value: a caller can give any value here.
+ * The proof of presence of an allow (plan 14d contract section 3). Exactly one key.
+ *
+ * `session`: the session of the request, for `agents.approval.presence` `"fresh"`. Core
+ * compares the `userId` and the `freshAt` of the object that the caller gives. It does not
+ * read the session row again. The approve route gives the session of its request. An
+ * in-process caller is trusted for this object, as it is for `userId` (ruling P6): pass the
+ * session that your own session check gave for this request.
+ *
+ * `passkey`: the JSON of one passkey assertion over the challenge of this approval, for
+ * `"passkey"`. Core checks this value in full: the challenge, the flags, the signature, and
+ * the counter.
  */
 export type ApprovalProof =
   | { session: Pick<SessionRow, "id" | "userId" | "freshAt"> }
@@ -126,57 +134,102 @@ function idsOf(input: unknown): input is { userId: string; approvalId: string } 
 }
 
 /**
- * True when `proof` is absent, or is an object with exactly one key, `session` or `passkey`
- * (plan 14d ruling D-R1). A `session` must be an object with a string `userId`. A `passkey`
- * can hold any value: `proveApprovalPasskey` checks it. An object with both keys, with
- * neither, or with one more key is a fault of the caller, in each mode and for each decision.
+ * The proof of a decide, read one time (review M1). Each later step reads only this value, so
+ * no step sees a key that the form check did not see.
  */
-function proofForm(proof: unknown): boolean {
-  if (proof === undefined) return true;
-  if (typeof proof !== "object" || proof === null || Array.isArray(proof)) return false;
-  const keys = Object.keys(proof);
-  if (keys.length !== 1) return false;
-  if (keys[0] === "passkey") return true;
-  if (keys[0] !== "session") return false;
-  const session = (proof as { session?: unknown }).session as { userId?: unknown } | null;
-  return typeof session === "object" && session !== null && typeof session.userId === "string";
+type ParsedProof =
+  | { kind: "none" }
+  | { kind: "session"; userId: string; freshAt: unknown }
+  | { kind: "passkey"; response: unknown };
+
+/** True when `value` is an object whose prototype is `Object.prototype` or null. */
+function plainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null) return false;
+  const proto: unknown = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * The parsed `proof`, or null for a proof of another form (plan 14d ruling D-R1). Absent is
+ * `none`. Else the proof must be a plain object with exactly one own key, `session` or
+ * `passkey`, and that key must be enumerable: a key on the prototype, a hidden key, or a
+ * symbol key is another form. Each key is read one time, with `Object.hasOwn`. A `session`
+ * must be an object with an own string `userId`; its own `freshAt` is read one time. A
+ * `passkey` can hold any value: `proveApprovalPasskey` checks it. A proof of another form is a
+ * fault of the caller, in each mode and for each decision.
+ */
+function parsedProof(proof: unknown): ParsedProof | null {
+  if (proof === undefined) return { kind: "none" };
+  if (!plainObject(proof)) return null;
+  const keys = Reflect.ownKeys(proof);
+  if (keys.length !== 1 || Object.keys(proof).length !== 1) return null;
+  if (Object.hasOwn(proof, "passkey")) return { kind: "passkey", response: proof.passkey };
+  if (!Object.hasOwn(proof, "session")) return null;
+  const session: unknown = proof.session;
+  if (typeof session !== "object" || session === null) return null;
+  const userId: unknown = Object.hasOwn(session, "userId")
+    ? (session as { userId: unknown }).userId
+    : undefined;
+  if (typeof userId !== "string") return null;
+  const freshAt: unknown = Object.hasOwn(session, "freshAt")
+    ? (session as { freshAt: unknown }).freshAt
+    : null;
+  return { kind: "session", userId, freshAt };
 }
 
 /**
  * The check of the proof of presence of an allow, by `agents.approval.presence` (plan 14d
- * contract section 3, step 3). Null when the allow can count.
+ * contract section 3, step 3). Null when the allow can count. It reads only `proof`, the value
+ * of `parsedProof`.
  *
  * - `"none"`: no check. A given proof is ignored.
  * - `"fresh"`: the `session` form, of the user of the decide, with `freshAt` less than
- *   `presenceMinutes` minutes before now. Else `session_not_fresh`.
+ *   `presenceMinutes` minutes before now, and at most `AGENT_APPROVAL_FRESH_SKEW_SECONDS` after
+ *   now (ruling P17). Else `session_not_fresh`.
  * - `"passkey"`: the `passkey` form, else `approval_presence_required`. Then
  *   `proveApprovalPasskey`. Each of its failures, also `rate_limited`, is
  *   `approval_presence_failed`.
+ * - Any other value: `approval_presence_required` (review M2). The check fails closed.
  */
 async function presenceRefusal(
   config: ResolvedConfig,
   mode: ApprovalPresence,
+  proof: ParsedProof,
   input: DecideApprovalInput,
 ): Promise<Result<never> | null> {
-  const proof = input.proof;
-  if (mode === "fresh") {
-    const session = proof !== undefined && "session" in proof ? proof.session : null;
-    const freshAt = session?.userId === input.userId ? session.freshAt : null;
-    const minutes = config.agents?.approval?.presenceMinutes ?? 0;
-    const age = freshAt instanceof Date ? config.clock.now().getTime() - freshAt.getTime() : NaN;
-    return age < minutes * 60_000 ? null : fail("session_not_fresh");
+  switch (mode) {
+    case "none":
+      return null;
+    case "fresh": {
+      const freshAt =
+        proof.kind === "session" && proof.userId === input.userId ? proof.freshAt : null;
+      const minutes = config.agents?.approval?.presenceMinutes ?? 0;
+      const age = freshAt instanceof Date ? config.clock.now().getTime() - freshAt.getTime() : NaN;
+      const fresh = age >= -AGENT_APPROVAL_FRESH_SKEW_SECONDS * 1000 && age < minutes * 60_000;
+      return fresh ? null : fail("session_not_fresh");
+    }
+    case "passkey": {
+      if (proof.kind !== "passkey") return fail("approval_presence_required");
+      const proved = await proveApprovalPasskey(config, {
+        userId: input.userId,
+        approvalId: input.approvalId,
+        response: proof.response,
+        ip: input.ip ?? null,
+      });
+      return proved.ok ? null : fail("approval_presence_failed");
+    }
+    default:
+      return unknownMode(mode);
   }
-  if (mode === "passkey") {
-    if (proof === undefined || !("passkey" in proof)) return fail("approval_presence_required");
-    const proved = await proveApprovalPasskey(config, {
-      userId: input.userId,
-      approvalId: input.approvalId,
-      response: proof.passkey,
-      ip: input.ip ?? null,
-    });
-    return proved.ok ? null : fail("approval_presence_failed");
-  }
-  return null;
+}
+
+/**
+ * The answer for a mode that `presenceRefusal` does not name: a mutation of the resolved
+ * config, or a later member of `ApprovalPresence`. The type `never` makes a new member a
+ * compile error here; at run time the allow fails closed.
+ */
+function unknownMode(_mode: never): Result<never> {
+  return fail("approval_presence_required");
 }
 
 /**
@@ -253,19 +306,17 @@ export async function decidedApproval(
   config: ResolvedConfig,
   input: DecideApprovalInput,
 ): Promise<Result<{ state: "approved" | "denied"; expiresAt: Date }>> {
-  if (
-    !idsOf(input) ||
-    (input.decision !== "allow" && input.decision !== "deny") ||
-    !proofForm(input.proof)
-  )
+  if (!idsOf(input) || (input.decision !== "allow" && input.decision !== "deny"))
     return fail("invalid_body");
+  const proof = parsedProof(input.proof);
+  if (proof === null) return fail("invalid_body");
   const found = await decidable(config, input);
   if (found === null) return fail("not_found");
   // After `decidable` (ruling P5): no answer for an id that the user cannot decide depends on
   // the proof, and no challenge is spent for it. A deny needs no proof (ruling P2).
   const presence = config.agents?.approval?.presence ?? "none";
   if (input.decision === "allow") {
-    const refused = await presenceRefusal(config, presence, input);
+    const refused = await presenceRefusal(config, presence, proof, input);
     if (refused !== null) return refused;
   }
   const state = input.decision === "allow" ? "approved" : "denied";

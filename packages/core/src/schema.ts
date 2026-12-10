@@ -687,6 +687,14 @@ export const APPROVAL_PRESENCE = ["none", "fresh", "passkey"] as const;
  * global rule proves nothing about presence.
  */
 export const AGENT_APPROVAL_PRESENCE_MINUTES = { min: 1, max: 60, default: 5 } as const;
+/**
+ * With `"fresh"`, the most seconds that `session.freshAt` can stand after now at an allow
+ * (ruling P17). Two servers of one app can have clocks that differ by a few seconds, so a
+ * session opened on one server can show a `freshAt` in the future on another. A `freshAt`
+ * further in the future is a clock fault or a bad row, and with no bound it would open the
+ * window for longer than `presenceMinutes`.
+ */
+export const AGENT_APPROVAL_FRESH_SKEW_SECONDS = 60;
 /** The `interval` of a `wait` answer: the seconds that the agent waits before it asks again. */
 export const AGENT_APPROVAL_INTERVAL_SECONDS = 5;
 /**

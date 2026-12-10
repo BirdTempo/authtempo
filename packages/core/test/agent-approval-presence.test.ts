@@ -595,3 +595,106 @@ describe("the presence rule of an allow (plan 14d Task 1)", () => {
     ).toEqual(APPROVED);
   });
 });
+
+describe("the presence rule: the fix round of Task 1 (review M1, M2, M5, M6)", () => {
+  it("hidden session (M1): a session key on the prototype or not enumerable answers invalid_body with 0 calls, in each mode and for each decision", async () => {
+    for (const mode of MODES) {
+      const { h, s, u, r } = await presenceWorld(mode);
+      // A fresh session of U, hidden so that a read of the own enumerable keys does not see it.
+      const fresh = { id: s.session.id, userId: u.id, freshAt: h.clock.now() };
+      const hidden: unknown[] = [
+        Object.assign(Object.create({ session: fresh }) as object, { passkey: {} }),
+        Object.create({ session: fresh }),
+        Object.defineProperty({ passkey: {} }, "session", { value: fresh, enumerable: false }),
+        Object.defineProperty({}, "session", { value: fresh, enumerable: false }),
+      ];
+      const loose = decideOf(h) as unknown as (i: unknown) => Promise<unknown>;
+      for (const proof of hidden)
+        for (const decision of ["allow", "deny"])
+          expect(
+            await callsOf(h, () => loose({ userId: u.id, approvalId: r.id, decision, proof })),
+            `${mode} ${decision}`,
+          ).toEqual({ value: INVALID, calls: [] });
+      expect(await rowOf(h, r.id)).toEqual(r);
+    }
+  });
+
+  it("unknown mode (M2): a resolved presence outside the three, forced by a cast, answers approval_presence_required; R pending", async () => {
+    // The state of a later fourth member of `ApprovalPresence` that this code does not name.
+    const { h, s, u, r } = await presenceWorld("fresh");
+    const approval = h.config.agents?.approval as { presence: string } | null | undefined;
+    if (!approval) throw new Error("approval is off");
+    approval.presence = "always";
+    expect(
+      await decideApproval(h.config, {
+        userId: u.id,
+        approvalId: r.id,
+        decision: "allow",
+        proof: { session: s.session },
+      }),
+    ).toEqual(REQUIRED);
+    expect(await rowOf(h, r.id)).toEqual(r);
+  });
+
+  it("skew (M5, ruling P17): a freshAt 60 s after now passes; 61 s after now answers session_not_fresh", async () => {
+    // The clock of this server stands behind the clock of the server that opened the session.
+    for (const [skewMs, answer] of [
+      [60_000, APPROVED],
+      [61_000, NOT_FRESH],
+    ] as const) {
+      const { h, s, u, r } = await presenceWorld("fresh");
+      h.clock.advance(-skewMs);
+      expect(s.session.freshAt?.getTime()).toBe(h.clock.now().getTime() + skewMs);
+      expect(
+        await decideOf(h)({
+          userId: u.id,
+          approvalId: r.id,
+          decision: "allow",
+          proof: { session: s.session },
+        }),
+      ).toEqual(answer);
+    }
+  });
+
+  it("ended (M6): the challenge of R at 5 minutes and 1 ms: approval_presence_failed; R pending; the row not spent", async () => {
+    const { h, u, r } = await presenceWorld("passkey");
+    const soft = await registered(h, u);
+    const passkey = await assertionFor(h, u, r.id, soft);
+    h.clock.advance(WINDOW_MS + 1);
+    expect(
+      await decideOf(h)({ userId: u.id, approvalId: r.id, decision: "allow", proof: { passkey } }),
+    ).toEqual(FAILED);
+    expect(await rowOf(h, r.id)).toEqual(r);
+    expect((await challengeRowOf(h, passkey)).consumedAt).toBeNull();
+  });
+
+  it("bad signature (M6): the real seam; the last byte of the signature changed: approval_presence_failed; R pending; no counter move", async () => {
+    const { h, u, r } = await presenceWorld("passkey");
+    const soft = await registered(h, u);
+    const a = await assertionFor(h, u, r.id, soft);
+    const bytes = fromBase64Url(a.response.signature);
+    bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
+    const passkey = { ...a, response: { ...a.response, signature: toBase64Url(bytes) } };
+    const out = await callsOf(h, () =>
+      decideOf(h)({ userId: u.id, approvalId: r.id, decision: "allow", proof: { passkey } }),
+    );
+    expect(out.value).toEqual(FAILED);
+    expect(out.calls).not.toContain("update:passkey");
+    expect(await rowOf(h, r.id)).toEqual(r);
+    const key = await h.storage.findOne("passkey", [
+      { field: "credentialId", op: "eq", value: soft.credentialId },
+    ]);
+    expect(key?.counter).toBe(0);
+  });
+
+  it("deny with a proof (M6, P2): mode passkey; a deny with a well-formed assertion over the challenge of R: denied; 3 calls; the challenge not spent", async () => {
+    const { h, u, r } = await presenceWorld("passkey");
+    const soft = await registered(h, u);
+    const passkey = await assertionFor(h, u, r.id, soft);
+    const out = await callsOf(h, () =>
+      decideOf(h)({ userId: u.id, approvalId: r.id, decision: "deny", proof: { passkey } }),
+    );
+    expect(out).toEqual({ value: DENIED, calls: ALLOW_CALLS });
+    expect((await challengeRowOf(h, passkey)).consumedAt).toBeNull();
+  });
+});
