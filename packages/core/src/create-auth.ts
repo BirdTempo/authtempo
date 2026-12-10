@@ -674,7 +674,10 @@ export interface OAuthApi {
    * proof answers `approval_presence_required`, and a bad assertion answers
    * `approval_presence_failed`. A deny needs no proof. `ip` is the IP of the
    * request, for the limiter of a passkey proof. A call with no `ip` is not
-   * counted: pass the IP of the browser request.
+   * counted: pass the IP of the browser request. With an `ip`, a passkey
+   * proof counts on `passkey-verify:ip`, 20 in 900 seconds. Past the limit,
+   * an allow answers `approval_presence_failed`, spends no challenge, and the
+   * approval stays `pending`.
    */
   decideApproval?: (
     input: DecideApprovalInput,

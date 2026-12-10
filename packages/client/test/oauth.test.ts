@@ -480,6 +480,29 @@ describe("the passkey proof of an approval (plan 14d Task 4)", () => {
       expect(asked, JSON.stringify(bad)).toEqual([]);
     }
   });
+
+  it("answers cancelled with no WebAuthn call when passkey.abort() comes before the options answer", async () => {
+    const { seam, asked } = await soft();
+    // The fetch holds the options answer until the test lets it go.
+    let answer: (r: Response) => void = () => {};
+    const held = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const sent: string[] = [];
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = new Request(input, init);
+      sent.push(`${req.method} ${new URL(req.url).pathname.replace(/^\/auth/, "")}`);
+      return held;
+    }) as typeof globalThis.fetch;
+    const client = createClient({ baseURL: "https://api.example.com", fetch, webauthn: seam });
+    const waiting = client.oauth.approvalPasskey({ id: ID });
+    // The shared control of each passkey get ends this call too.
+    client.passkey.abort();
+    answer(Response.json(OPTIONS));
+    expect(await waiting).toEqual({ ok: false, code: "cancelled", status: 0 });
+    expect(asked).toEqual([]);
+    expect(sent).toEqual(["POST /oauth/approve/passkey/options"]);
+  });
 });
 
 describe("the pending approvals of an agent grant (plan 14c Task 7)", () => {
