@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { APPROVAL_ID_RE } from "../../engine/agent-approval.js";
 import { USE_UNITS_RE } from "../../engine/agent-use.js";
 import { GRANT_ID_RE } from "../../engine/oauth-grants.js";
 import {
@@ -90,6 +91,24 @@ export const ReceiptPageJson = z.strictObject({
  */
 export const clearTaintBody = z.strictObject({ grantId: z.string() });
 
+/**
+ * The query of the approve page (plan 14c Task 6), read by hand. `id` is an
+ * approval id (`APPROVAL_ID_RE`): an id of another form, two ids, and no id
+ * show the page `gone`. The route ignores each other key.
+ */
+export const approveQuery = z.object({ id: z.string().regex(APPROVAL_ID_RE) });
+
+/**
+ * A post of the approve page (plan 14c Task 6), read by hand from the form.
+ * Each field comes once. No `id`, or a `decision` other than `allow` and
+ * `deny`, answers 400 `invalid_request`. An `id` of another form, and an id
+ * that the user cannot decide, show the page `gone`.
+ */
+export const approveBody = z.object({
+  id: z.string().regex(APPROVAL_ID_RE),
+  decision: z.enum(["allow", "deny"]),
+});
+
 /** The contract of `routes/agents.ts` (plan 14a). */
 export const AGENTS_CONTRACT = {
   "POST /oauth/agents/use": {
@@ -103,5 +122,18 @@ export const AGENTS_CONTRACT = {
   "POST /oauth/grants/clear-taint": {
     body: { schema: clearTaintBody, media: ["json"], parsedBy: "zod" },
     answer: { kind: "json", schema: OkAnswer },
+  },
+  // The approve page of plan 14c Task 6, in the form of the device page. Each id that the
+  // user cannot decide gets the page `gone` with 404 (contract section 6).
+  "GET /oauth/approve": {
+    query: { schema: approveQuery, parsedBy: "hand" },
+    // The page with a session; else the sign-in step.
+    answer: { kind: "html" },
+    alt: [{ kind: "redirect" }, { kind: "html", status: 404 }],
+  },
+  "POST /oauth/approve": {
+    body: { schema: approveBody, media: ["form"], parsedBy: "hand" },
+    answer: { kind: "html" },
+    alt: { kind: "html", status: 404 },
   },
 } as const satisfies Partial<Record<RouteKey, RouteContract>>;

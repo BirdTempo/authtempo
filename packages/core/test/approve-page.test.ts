@@ -1,0 +1,110 @@
+import { describe, expect, it } from "vitest";
+import { type ApprovalPageInput, defaultApprovalPage } from "../src/http/approve-page.js";
+
+/**
+ * The approve page of core (plan 14c Task 6, contract section 6, ruling
+ * A17). The page has three steps and no script. Each value that an agent or
+ * a client chose is text: the agent name and the purpose (the delegation),
+ * the client name and id (the registration), and the tool and the summary
+ * (the ask). The page escapes each of them.
+ */
+
+/** A value with markup, both quotes, an entity, and a `javascript:` text. */
+const HOSTILE = `<img src=x onerror="alert(1)">'&amp;javascript:alert(2)`;
+const ESCAPED = "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&#39;&amp;amp;javascript:alert(2)";
+
+const ASK: Extract<ApprovalPageInput, { step: "ask" }> = {
+  step: "ask",
+  action: "/auth/oauth/approve",
+  appName: "Example",
+  email: "ada@example.com",
+  clientName: "Mail app",
+  clientId: "cl_mail",
+  agentName: "sorter",
+  purpose: "sort mail",
+  tool: "save",
+  summary: "Save the draft",
+  expiresAt: new Date("2026-01-01T00:10:00.000Z"),
+  fields: { id: "aa_01KCM0000000000000000000AA" },
+};
+
+/** The attribute values of each tag of `html`. */
+function attributeValues(html: string): string[] {
+  return [...html.matchAll(/="([^"]*)"/g)].map((m) => m[1] ?? "");
+}
+
+describe("defaultApprovalPage (plan 14c Task 6)", () => {
+  it("ask: shows the agent, the client name and id, the purpose, the tool, the summary, the end time, and the address, with one form of the hidden id and two decisions", () => {
+    const html = defaultApprovalPage(ASK);
+    for (const text of [
+      "sorter",
+      "Mail app",
+      "cl_mail",
+      "sort mail",
+      "<code>save</code>",
+      "Save the draft",
+      "Thu, 01 Jan 2026 00:10:00 GMT",
+      "Signed in as ada@example.com.",
+    ])
+      expect(html, text).toContain(text);
+    expect(html.match(/<form /g)).toHaveLength(1);
+    expect(html).toContain('<form method="post" action="/auth/oauth/approve">');
+    expect(html).toContain('<input type="hidden" name="id" value="aa_01KCM0000000000000000000AA">');
+    expect(html).toContain('<button type="submit" name="decision" value="allow">');
+    expect(html).toContain('<button type="submit" name="decision" value="deny">');
+    expect(html).toContain('<meta name="referrer" content="strict-origin">');
+    expect(html).toContain('<meta name="robots" content="noindex">');
+  });
+
+  it("ask: a user with no address and an ask with no summary: the page names no address and says that no summary came", () => {
+    const html = defaultApprovalPage({ ...ASK, email: null, summary: null });
+    expect(html).toContain("Signed in.");
+    expect(html).not.toContain("Signed in as");
+    expect(html).toContain("The agent gave no summary.");
+  });
+
+  it("escape: each value that an agent or a client chose is escaped: markup, quotes, and a javascript: text stay text", () => {
+    const fields = ["agentName", "purpose", "tool", "summary", "clientName", "clientId"] as const;
+    for (const field of fields) {
+      const html = defaultApprovalPage({ ...ASK, [field]: HOSTILE });
+      expect(html, field).toContain(ESCAPED);
+      expect(html, field).not.toContain("<img");
+      expect(html, field).not.toContain('"alert(1)"');
+      // The value is never an attribute: a javascript: text can be no link or source.
+      for (const value of attributeValues(html)) expect(value, field).not.toContain("javascript:");
+    }
+    const html = defaultApprovalPage({ ...ASK, appName: HOSTILE, fields: { id: HOSTILE } });
+    expect(html).not.toContain("<img");
+    expect(html).toContain(`value="${ESCAPED}"`);
+  });
+
+  it("no script: no step has a script, an event handler, a link, a frame, or a remote source", () => {
+    const pages = [
+      defaultApprovalPage(ASK),
+      defaultApprovalPage({ step: "done", appName: "Example", decision: "allow" }),
+      defaultApprovalPage({ step: "done", appName: "Example", decision: "deny" }),
+      defaultApprovalPage({ step: "gone", appName: "Example" }),
+    ];
+    for (const html of pages) {
+      expect(html.toLowerCase()).not.toContain("<script");
+      expect(html).not.toMatch(/\son[a-z]+=/i);
+      expect(html).not.toMatch(/<(a|iframe|img|link|object|embed)\b/i);
+      expect(html).not.toMatch(/\s(href|src)=/i);
+    }
+  });
+
+  it("done: the allow and the deny each say the decision; neither has a form", () => {
+    const allow = defaultApprovalPage({ step: "done", appName: "Example", decision: "allow" });
+    const deny = defaultApprovalPage({ step: "done", appName: "Example", decision: "deny" });
+    expect(allow).toContain("You allowed the action. The agent can run it one time.");
+    expect(deny).toContain("You denied the action. The agent cannot run it.");
+    expect(allow).not.toContain("<form");
+    expect(deny).not.toContain("<form");
+  });
+
+  it("gone: one page with no form, which names no reason", () => {
+    const html = defaultApprovalPage({ step: "gone", appName: "Example" });
+    expect(html).toContain("This approval is not open.");
+    expect(html).not.toContain("<form");
+  });
+});

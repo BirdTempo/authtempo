@@ -89,9 +89,12 @@ function answerOf(kind: AnswerKind, schemaOf: SchemaOf): [string, OpenApiRespons
       ];
     case "html":
       return [
-        "200",
+        String(kind.status ?? 200),
         {
-          description: "A page of core.",
+          description:
+            kind.status === 404
+              ? "A page of core that refuses the request with no code."
+              : "A page of core.",
           content: { "text/html": { schema: { type: "string" } } },
         },
       ];
@@ -265,7 +268,16 @@ export function responsesOf(
         },
       };
     }
-    out[String(status)] = response;
+    // A page of a refusal has the status of a code (plan 14c Task 6): the answer holds both.
+    const page = out[String(status)];
+    out[String(status)] =
+      page?.content?.["text/html"] === undefined
+        ? response
+        : {
+            ...response,
+            description: `${page.description} ${response.description}`,
+            content: { ...page.content, ...response.content },
+          };
   }
   return out;
 }

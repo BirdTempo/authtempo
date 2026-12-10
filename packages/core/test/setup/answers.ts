@@ -326,12 +326,17 @@ vi.mock("../../src/http/router.js", async (importOriginal) => {
         };
       return { ...base, verdict: codeVerdict(key as RouteKey, code, status, false) };
     }
+    // A page with the status of its kind: 200, or the 404 of a page that refuses with no code
+    // (the page `gone` of the approve page, plan 14c Task 6). Only a kind of the contract admits it.
+    if (
+      type === "text/html" &&
+      allowed.some((k) => k.kind === "html" && (k.status ?? 200) === status)
+    )
+      return { ...base, verdict: "ok" };
     if (status >= 400) return { ...base, verdict: `a ${status} ${type} answer carries no code` };
     if (type === "application/json") return { ...base, ...jsonVerdict(contract, status, body) };
-    if (type === "text/html") {
-      if (allowed.some((k) => k.kind === "html")) return { ...base, verdict: "ok" };
+    if (type === "text/html")
       return { ...base, verdict: "an HTML answer fits no kind of the contract" };
-    }
     // The SP metadata of a SAML connection is XML (plan 12d Task 8, SAML Metadata 2.0 section 4.1.1).
     if (type === "application/samlmetadata+xml" && status === 200) {
       if (allowed.some((k) => k.kind === "metadata" && k.standard === "saml-metadata"))

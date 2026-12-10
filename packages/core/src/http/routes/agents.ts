@@ -1,4 +1,5 @@
 import type { ResolvedConfig } from "../../config.js";
+import { APPROVAL_ID_RE, approvalView, decideApproval } from "../../engine/agent-approval.js";
 import { listReceipts } from "../../engine/agent-receipt-list.js";
 import {
   AGENT_USE_PER_CLIENT,
@@ -7,6 +8,7 @@ import {
   useOfToken,
 } from "../../engine/agent-use.js";
 import { requireFresh } from "../../engine/fresh.js";
+import { approveLimited, approvePagePath, approveSignIn } from "../../engine/oauth-authorize.js";
 import { authenticateClient } from "../../engine/oauth-client-auth.js";
 import { clearTaint } from "../../engine/oauth-grants.js";
 import { oauthFail } from "../../engine/oauth-result.js";
@@ -14,8 +16,11 @@ import { renewedSessionCookie, sessionFromRequest } from "../../engine/sessions.
 import { OAUTH_ERRORS } from "../../errors.js";
 import { ipKey } from "../../limiter/ip-key.js";
 import { limit } from "../../limiter/limit.js";
+import { type ApprovalPageInput, defaultApprovalPage } from "../approve-page.js";
 import { clearTaintBody, receiptsQuery } from "../contract/agents.js";
+import { noScriptPagePolicy, pageHeaders } from "../csp.js";
 import { json, readJson, respond } from "../json.js";
+import { redirect } from "../redirect.js";
 import type { Route } from "../router.js";
 import { clientRefused, formParams, noCache, oauthJson } from "./oauth.js";
 import { readQuery } from "./sso.js";
@@ -92,8 +97,129 @@ export function agentRoutes(config: ResolvedConfig): Route[] {
       },
     },
     ...(config.agents.taint ? [clearTaintRoute] : []),
+    ...(config.agents.approval ? approveRoutes : []),
   ];
 }
+
+/** One step of the approve page, with the headers of each page of core and its no-script policy. */
+function approvePage(config: ResolvedConfig, input: ApprovalPageInput, status: 200 | 404) {
+  return new Response(defaultApprovalPage(input), {
+    status,
+    headers: pageHeaders(config, noScriptPagePolicy(config)),
+  });
+}
+
+/**
+ * The page `gone` (contract section 6): the one answer of each id that the
+ * user cannot decide. An unknown id, an id of another form, an approval of
+ * another user, a decided one, an ended one, and one of a grant that is not
+ * live each get the same status, bytes, and headers.
+ */
+const gonePage = (config: ResolvedConfig) =>
+  approvePage(config, { step: "gone", appName: config.appName }, 404);
+
+/** The 429 of the authorize step's count. */
+const rateLimited = () => json({ error: "rate_limited" }, OAUTH_ERRORS.rate_limited);
+
+/** The one `id` of the query when it has the approval id form; else null. The page ignores each other key. */
+function approveIdOf(params: URLSearchParams): string | null {
+  const ids = params.getAll("id");
+  const id = ids.length === 1 ? ids[0] : undefined;
+  return id !== undefined && APPROVAL_ID_RE.test(id) ? id : null;
+}
+
+/**
+ * The approve page of one agent action (plan 14c Task 6, contract section
+ * 6, rulings A17, P-R6, P-R7, and P-R12). It exists while `agents.approval`
+ * is on. The page of core is the one surface of a decision; no app hook
+ * replaces it. Each step has no script and the policy of `noScriptPagePolicy`.
+ *
+ * The user id comes only from the session, through `sessionFromRequest`: it
+ * refuses a banned user, a claimed session, and an ended one, as at
+ * `POST /oauth/authorize` and `POST /oauth/device`. The router refuses an
+ * impersonation session at both routes, and an anonymous user at the POST.
+ *
+ * The GET reads only: a cross-site top-level GET carries the session cookie,
+ * so it must change no row. With no session it is the sign-in step, which
+ * counts on the key of the authorize step. The POST decides.
+ */
+const approveRoutes: Route[] = [
+  {
+    method: "GET",
+    path: "/oauth/approve",
+    key: "GET /oauth/approve",
+    async handler(ctx) {
+      const id = approveIdOf(ctx.url.searchParams);
+      const session = await sessionFromRequest(ctx.config, ctx.request);
+      if (!session) {
+        // Each signed-out GET counts, also one of an id that no row can hold. Such an id gets
+        // no sign-in step: the sign-in route refuses its `next`, and no row is held for it.
+        if (id === null)
+          return (await approveLimited(ctx.config, ctx.ip)) ? rateLimited() : gonePage(ctx.config);
+        const location = await approveSignIn(ctx.config, id, ctx.ip);
+        return location === null ? rateLimited() : redirect(location);
+      }
+      const view =
+        id === null
+          ? null
+          : await approvalView(ctx.config, { userId: session.user.id, approvalId: id });
+      if (!view?.ok) return gonePage(ctx.config);
+      const { approval, grant, clientName } = view.value;
+      return approvePage(
+        ctx.config,
+        {
+          step: "ask",
+          action: approvePagePath(ctx.config, null),
+          appName: ctx.config.appName,
+          email: session.user.email,
+          clientName: clientName ?? grant.clientId,
+          clientId: grant.clientId,
+          agentName: grant.agentName,
+          purpose: grant.purpose,
+          tool: approval.tool,
+          summary: approval.summary,
+          expiresAt: approval.expiresAt,
+          // The form posts the id with the decision: the server holds no other state.
+          fields: { id: approval.id },
+        },
+        200,
+      );
+    },
+  },
+  {
+    method: "POST",
+    path: "/oauth/approve",
+    key: "POST /oauth/approve",
+    async handler(ctx) {
+      // The page posts from this origin only. The router admits a POST with no Origin, as from
+      // a script; a person's form always sends one. So the check comes before each read here.
+      if (ctx.request.headers.get("origin") !== ctx.config.baseURL)
+        return json({ error: "origin_not_trusted" }, 403);
+      const session = await sessionFromRequest(ctx.config, ctx.request);
+      if (!session) return json({ error: "unauthorized" }, 401);
+      if (await approveLimited(ctx.config, ctx.ip)) return rateLimited();
+      const form = await formParams(ctx.request);
+      const id = form?.get("id");
+      const decision = form?.get("decision");
+      if (typeof id !== "string" || (decision !== "allow" && decision !== "deny"))
+        return json({ error: "invalid_request" }, OAUTH_ERRORS.invalid_request);
+      const r = await decideApproval(ctx.config, {
+        userId: session.user.id,
+        approvalId: id,
+        decision,
+      });
+      if (r.ok)
+        return approvePage(
+          ctx.config,
+          { step: "done", appName: ctx.config.appName, decision },
+          200,
+        );
+      if (r.code === "invalid_body")
+        return json({ error: "invalid_request" }, OAUTH_ERRORS.invalid_request);
+      return gonePage(ctx.config);
+    },
+  },
+];
 
 /**
  * The clear of a taint by the user (plan 14b Task 7). It exists while

@@ -77,6 +77,7 @@ const REFUSED: readonly RouteKey[] = [
   "POST /tokens",
   "POST /oauth/authorize",
   "POST /oauth/device",
+  "POST /oauth/approve",
 ];
 
 afterEach(() => {

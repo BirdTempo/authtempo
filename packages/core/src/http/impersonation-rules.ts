@@ -158,6 +158,9 @@ export const IMPERSONATION_REFUSED: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /oauth/grants/revoke",
   "GET /oauth/end-session",
   "POST /oauth/end-session",
+  // The approve page of plan 14c (ruling P-R12): a decision outlives the impersonation, as for the device page.
+  "GET /oauth/approve",
+  "POST /oauth/approve",
 ]);
 
 /** The credential is in the request, and the route reads no session. */

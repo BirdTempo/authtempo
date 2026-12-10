@@ -108,6 +108,9 @@ const NOT_FOUND_ANSWERED: readonly RouteKey[] = [
   "POST /oauth/grants/revoke",
   // Plan 14b Task 7: the clear with agents.taint false (agent-taint-clear.test.ts).
   "POST /oauth/grants/clear-taint",
+  // Plan 14c Task 6: the approve page with agents.approval false (agent-approval-route.test.ts).
+  "GET /oauth/approve",
+  "POST /oauth/approve",
   "POST /oauth/register",
   "POST /operator/impersonate",
   "POST /operator/impersonate/stop",
@@ -253,6 +256,8 @@ const ORIGIN_ANSWERED: readonly RouteKey[] = [
   "POST /oauth/grants/revoke",
   // Plan 14b Task 7: the clear of a taint, by the router sweep.
   "POST /oauth/grants/clear-taint",
+  // Plan 14c Task 6: a post of the approve page with a foreign Origin (agent-approval-route.test.ts).
+  "POST /oauth/approve",
   "POST /oauth/introspect",
   "POST /oauth/register",
   "POST /oauth/revoke",

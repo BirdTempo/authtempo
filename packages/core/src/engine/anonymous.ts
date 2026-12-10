@@ -99,6 +99,8 @@ export const ANONYMOUS_REFUSED: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /tokens",
   "POST /oauth/authorize",
   "POST /oauth/device",
+  // The decision of an agent action (plan 14c ruling P-R12). Its GET reads only.
+  "POST /oauth/approve",
 ]);
 
 /**

@@ -1495,7 +1495,7 @@ These routes exist when the config sets `oauth`. They answer the codes of the OA
 | Field | Value |
 | --- | --- |
 | Needs | Nothing |
-| Input | Query `{ next }`. `next` is `<basePath>/oauth/authorize?…`, or the device page: `<basePath>/oauth/device`, alone or with `?user_code=XXXX-XXXX` |
+| Input | Query `{ next }`. `next` is `<basePath>/oauth/authorize?…`, or the device page: `<basePath>/oauth/device`, alone or with `?user_code=XXXX-XXXX`. While `agents.approval` is on, `next` can also be the approve page `<basePath>/oauth/approve?id=<id>`, with exactly one approval id and no other text |
 | Answer | 200, the sign-in page, which lands back on `next`; another `next` redirects to `/?auth_error=invalid_request` |
 | Errors | [`invalid_request`](/docs/reference/errors/#oauth-invalid_request), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
@@ -1615,6 +1615,24 @@ These routes exist when the config sets `oauth`. They answer the codes of the OA
 | Input | JSON `{ grantId }`. Another key answers `invalid_body` |
 | Answer | `{ ok: true }`. The taint of the one grant goes: `taintedAt` and `taintedBy` are null again, and the grant can write. A grant below it keeps its own taint: clear each grant alone. The event `agents.taint` with `change: "clear"` fires when a taint went. A grant id of another user, a clean grant, an unknown id, and an id of another form answer the same `{ ok: true }` and change nothing. So no answer tells which grants exist. `api.oauth.clearTaint` does the same in process and applies no fresh rule: call `api.session.requireFresh` first |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`unauthorized`](/docs/reference/errors/#unauthorized), [`session_not_fresh`](/docs/reference/errors/#session_not_fresh) |
+
+<h3 id="get-oauth-approve"><code>GET /oauth/approve</code></h3>
+
+| Field | Value |
+| --- | --- |
+| Needs | Nothing; or a session cookie, or a `ts_` bearer token. `agents` is on, and `agents.approval` is not false; else the route answers 404. With no session, the route sends the browser to the sign-in step |
+| Input | Query `{ id }`. `id` is the id of an approval: `aa_` and 26 characters. The route ignores each other key |
+| Answer | 200, the approve page of core. It shows the agent, the client name and id, the purpose, the tool, the summary, and the end time. Its one form has Allow and Deny. The page has no script, and its headers forbid a frame. The GET writes no approval row. 404, the page `gone`, for each id that the person cannot decide. Such an id is unknown, of another form, of another user, decided, past its end, or of a grant that is not live. Each of these gets the same status, page, and headers. With no session: 302 to `/oauth/sign-in`, which lands back on this page, or to `oauth.signInURL` with a held request. After that sign-in, `GET /oauth/authorize?request_id=` sends the person to this page one time. A request with no session counts on `oauth-authorize:ip`, as the authorize step does. No app page replaces this page: an app with its own screen calls `api.oauth.decideApproval` |
+| Errors | [`rate_limited`](/docs/reference/errors/#oauth-rate_limited), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
+
+<h3 id="post-oauth-approve"><code>POST /oauth/approve</code></h3>
+
+| Field | Value |
+| --- | --- |
+| Needs | A session cookie, or a `ts_` bearer token. `agents.approval` is on. `Origin` equals `baseURL`: a post with no `Origin`, and one with `Origin: null`, answer 403 `origin_not_trusted` |
+| Input | Form `{ id, decision }`. Each field comes once. `decision` is `allow` or `deny`. No `id`, another `decision`, a field two times, and a JSON body answer `invalid_request` |
+| Answer | 200, the page of the decision: an allow lets the agent run the exact action one time, and a deny stops it. 404, the page `gone`, for each id that the person cannot decide, as at the GET. The event `agents.approval` fires with `approved` or `denied`. Each post counts on `oauth-authorize:ip` |
+| Errors | [`unauthorized`](/docs/reference/errors/#unauthorized), [`invalid_request`](/docs/reference/errors/#oauth-invalid_request), [`rate_limited`](/docs/reference/errors/#oauth-rate_limited), [`impersonation_session`](/docs/reference/errors/#impersonation_session), [`anonymous_refused`](/docs/reference/errors/#anonymous_refused) |
 
 <h3 id="get-oauth-end-session"><code>GET /oauth/end-session</code></h3>
 

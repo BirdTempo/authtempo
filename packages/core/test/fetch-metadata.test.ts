@@ -84,9 +84,9 @@ describe("the router applies it on every POST route (plan 12b)", () => {
     // (allowCrossSiteForm). oauth-end-session.test.ts holds the yes, which needs the Origin of baseURL.
     // The token endpoint (clientOrigin, plan 11d) reads no cookie, so a post with an Origin
     // skips the rule there; oauth-cors.test.ts holds its cases.
-    // /handoff/continue, /oauth/authorize, and /oauth/device answer the same 403 from their own
-    // handlers, so on those three routes this case cannot tell the router from the handler. The
-    // stub route test below closes that gap: its handler never refuses.
+    // /handoff/continue, /oauth/authorize, /oauth/device, and /oauth/approve (plan 14c) answer the
+    // same 403 from their own handlers, so on those four routes this case cannot tell the router
+    // from the handler. The stub route test below closes that gap: its handler never refuses.
     // The SAML ACS (plan 12d Task 8) takes the IdP's cross-site form; saml-acs.test.ts holds its cases.
     if (
       path === "/social/apple/callback" ||
@@ -105,8 +105,8 @@ describe("the router applies it on every POST route (plan 12b)", () => {
   });
 
   it.each(posts)("passes a post with no Sec-Fetch-Site on %s to its handler", async (path) => {
-    // Three routes have their own stricter check: their Origin must be baseURL.
-    const own = ["/handoff/continue", "/oauth/authorize", "/oauth/device"];
+    // Four routes have their own stricter check: their Origin must be baseURL.
+    const own = ["/handoff/continue", "/oauth/authorize", "/oauth/device", "/oauth/approve"];
     const origin = own.includes(path) ? BASE : TRUSTED;
     const res = await handle(
       request(`${config.basePath}${path}`, null, "application/json", origin),
