@@ -92,9 +92,12 @@ describe("schema version 19 on D1 (plan 14a)", () => {
         q.includes("UPDATE ta_meta SET value = '19' WHERE key = 'schema_version'"),
       ),
     ).toBe(true);
-    // Plan 14b adds seq, tainted_at, and tainted_by after children.
-    expect((await columns(env.DB, "ta_agent_grant")).slice(0, -3)).toEqual(AGENT_GRANT_COLUMNS);
-    expect(await indexes(env.DB, "ta_agent_grant")).toEqual(AGENT_GRANT_INDEXES);
+    // Plan 14b adds seq, tainted_at, and tainted_by after children. Plan 14c adds trip_due_at
+    // and trip_owed after them, and the index on trip_due_at.
+    expect((await columns(env.DB, "ta_agent_grant")).slice(0, -5)).toEqual(AGENT_GRANT_COLUMNS);
+    expect(
+      (await indexes(env.DB, "ta_agent_grant")).filter((i) => !i.includes("trip_due_at")),
+    ).toEqual(AGENT_GRANT_INDEXES);
     expect((await columns(env.DB, "ta_oauth_token")).slice(-1)).toEqual([
       col("grant_id", "TEXT", 0),
     ]);

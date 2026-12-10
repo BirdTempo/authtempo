@@ -155,6 +155,8 @@ async function tree(userId: string, clientId: string, holder?: { id: string; k: 
       seq: 0,
       taintedAt: null,
       taintedBy: null,
+      tripDueAt: null,
+      tripOwed: null,
       createdAt: NOW,
       updatedAt: NOW,
     });

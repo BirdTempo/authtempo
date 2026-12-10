@@ -180,8 +180,12 @@ for (const server of MYSQL_SERVERS) {
   describe(`schema version 21 on MySQL ${server.version} (plan 14b)`, () => {
     it("makes both tables with their unique key and keys, and ta_agent_grant has 26 columns, on a fresh database", async () => {
       db = await freshDatabase(server);
-      expect(await versionOf(db.pool)).toBe("21");
-      const grant = await columnsOf(db.pool, "ta_agent_grant");
+      // The later files move the version on (0010 since plan 14c), so read what 0009 writes.
+      expect(M0009?.statements.at(-1)).toBe(
+        "UPDATE `ta_meta` SET `value` = '21' WHERE `key` = 'schema_version'",
+      );
+      // Plan 14c adds trip_due_at and trip_owed after tainted_by.
+      const grant = (await columnsOf(db.pool, "ta_agent_grant")).slice(0, -2);
       expect(grant).toHaveLength(26);
       expect(grant.slice(-3)).toEqual(GRANT_ADDED);
       expect(await columnsOf(db.pool, "ta_agent_receipt")).toEqual(RECEIPT_COLUMNS);
@@ -241,10 +245,12 @@ for (const server of MYSQL_SERVERS) {
       await d.pool.query(GRANT_OF_VERSION_20);
       await d.pool.query(REFRESH_OF_VERSION_20);
       const before = await rowVersionsOf(d.pool, "ta_agent_grant");
-      expect(await applyMysqlMigrations(d.pool)).toEqual(["0009_schema_v21"]);
-      expect(await versionOf(d.pool)).toBe("21");
-      // The three column adds are one INSTANT step: one row version more. A rebuild sets 0.
-      expect(await rowVersionsOf(d.pool, "ta_agent_grant")).toBe(before + 1);
+      // The runner applies 0009 and the later files (0010 since plan 14c).
+      expect(await applyMysqlMigrations(d.pool)).toEqual(["0009_schema_v21", "0010_schema_v22"]);
+      expect(await versionOf(d.pool)).toBe("22");
+      // The three column adds are one INSTANT step: one row version more. 0010 adds its two
+      // columns in one more INSTANT step, and its key step keeps the count. A rebuild sets 0.
+      expect(await rowVersionsOf(d.pool, "ta_agent_grant")).toBe(before + 2);
       // A new adapter reads the version again.
       const adapter = createMysqlAdapter(d.pool);
       expect(
@@ -276,6 +282,8 @@ for (const server of MYSQL_SERVERS) {
         seq: 0,
         taintedAt: null,
         taintedBy: null,
+        tripDueAt: null,
+        tripOwed: null,
       });
       expect(
         await adapter.findOne("oauthToken", [{ field: "id", op: "eq", value: "r20" }]),

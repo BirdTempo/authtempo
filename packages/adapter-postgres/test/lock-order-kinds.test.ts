@@ -1787,6 +1787,8 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
       seq: 1,
       taintedAt: null,
       taintedBy: null,
+      tripDueAt: null,
+      tripOwed: null,
       createdAt: at,
       updatedAt: at,
     });

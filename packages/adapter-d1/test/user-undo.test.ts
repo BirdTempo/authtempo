@@ -341,6 +341,8 @@ describe("the D1 undo of a user that a child row names (plan 8b)", () => {
         seq: 0,
         taintedAt: null,
         taintedBy: null,
+        tripDueAt: null,
+        tripOwed: null,
         createdAt: t0,
         updatedAt: t0,
       }),
@@ -374,6 +376,24 @@ describe("the D1 undo of a user that a child row names (plan 8b)", () => {
         valueHash: "0".repeat(64),
         shape: "api-token",
         trippedAt: null,
+        createdAt: t0,
+        updatedAt: t0,
+      }),
+    // Plan 14c Task 1: an approval names the user, so it holds the user row too. The row is
+    // `pending` with no notice due, as the ask of a use writes it (no engine exists at Task 1).
+    agentApproval: (db) =>
+      db.create("agentApproval", {
+        id: "aa_c1",
+        grantId: "ag_c1",
+        userId: "u1",
+        clientId: "cl_x",
+        tool: "send_mail",
+        summary: null,
+        detailsHash: "0".repeat(64),
+        state: "pending",
+        expiresAt: new Date(t0.getTime() + 600_000),
+        decidedAt: null,
+        notifyDueAt: null,
         createdAt: t0,
         updatedAt: t0,
       }),
@@ -459,9 +479,10 @@ function logged(db: D1Database, log: { sql: string; params: unknown[] }[]): D1Da
  * Plan 14b Task 2 (ruling C14): schema version 21 adds two user child tables. The undo of a
  * user create gets one NOT EXISTS term for each, and it stays one statement. Each term binds
  * the user id once (`whileNoChildRow` in core's `sql.ts`), so the bound values grow by 2. A D1
- * query takes at most 100 bound values (D1_BOUND_PARAMS).
+ * query takes at most 100 bound values (D1_BOUND_PARAMS). Plan 14c Task 1: schema version 22
+ * adds one more user child table, ta_agent_approval, so the undo gets one more term.
  */
-describe("the D1 undo statement of a user create at schema version 21 (plan 14b)", () => {
+describe("the D1 undo statement of a user create at schema version 22 (plan 14c)", () => {
   const undoOf = async (emailVerified: boolean) => {
     const log: { sql: string; params: unknown[] }[] = [];
     const db = createD1Adapter(logged(env.DB, log));
@@ -476,31 +497,34 @@ describe("the D1 undo statement of a user create at schema version 21 (plan 14b)
     return log.slice(at + 1);
   };
 
-  it("sends one delete with 20 NOT EXISTS terms and 21 bound values for a verified user", async () => {
+  it("sends one delete with 21 NOT EXISTS terms and 22 bound values for a verified user", async () => {
     const undo = await undoOf(true);
     expect(undo).toHaveLength(1);
     const [only] = undo;
     expect(only?.sql.startsWith("DELETE FROM ta_user WHERE id = ?")).toBe(true);
-    // 18 terms at schema version 20, and 2 more at 21.
-    expect(only?.sql.split(" AND NOT EXISTS (").length).toBe(21);
+    // 18 terms at schema version 20, 2 more at 21, and 1 more at 22.
+    expect(only?.sql.split(" AND NOT EXISTS (").length).toBe(22);
     expect(only?.sql).toContain(
       " AND NOT EXISTS (SELECT 1 FROM ta_agent_receipt WHERE user_id = ?)",
     );
     expect(only?.sql).toContain(
       " AND NOT EXISTS (SELECT 1 FROM ta_agent_canary WHERE user_id = ?)",
     );
-    // The id, then the user id once for each term: 19 at schema version 20.
-    expect(only?.params).toHaveLength(21);
-    expect(only?.params).toEqual(Array(21).fill("u1"));
+    expect(only?.sql).toContain(
+      " AND NOT EXISTS (SELECT 1 FROM ta_agent_approval WHERE user_id = ?)",
+    );
+    // The id, then the user id once for each term: 19 at schema version 20, 21 at 21.
+    expect(only?.params).toHaveLength(22);
+    expect(only?.params).toEqual(Array(22).fill("u1"));
     expect(only?.params.length).toBeLessThan(D1_BOUND_PARAMS);
   });
 
-  it("sends one delete with 22 bound values for an unverified user", async () => {
+  it("sends one delete with 23 bound values for an unverified user", async () => {
     const undo = await undoOf(false);
     expect(undo).toHaveLength(1);
-    expect(undo[0]?.sql.split(" AND NOT EXISTS (").length).toBe(21);
-    // The id, emailVerified false, and the 20 terms: 20 at schema version 20.
-    expect(undo[0]?.params).toHaveLength(22);
+    expect(undo[0]?.sql.split(" AND NOT EXISTS (").length).toBe(22);
+    // The id, emailVerified false, and the 21 terms: 20 at schema version 20, 22 at 21.
+    expect(undo[0]?.params).toHaveLength(23);
     expect(undo[0]?.params.length).toBeLessThan(D1_BOUND_PARAMS);
   });
 });

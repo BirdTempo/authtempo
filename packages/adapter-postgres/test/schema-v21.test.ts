@@ -115,8 +115,12 @@ describe("schema version 21 on Postgres (plan 14b)", () => {
     const { a, close } = await freshSchema();
     try {
       for (const m of MIGRATIONS) await a.unsafe(m.sql);
-      expect(await versionOf(a)).toBe("21");
-      const grant = await columnsOf(a, "ta_agent_grant");
+      // The later files move the version on (0022 since plan 14c), so read what 0021 writes.
+      expect(MIGRATIONS.find((m) => m.name === "0021_schema_v21")?.sql).toContain(
+        "UPDATE ta_meta SET value = '21' WHERE key = 'schema_version'",
+      );
+      // Plan 14c adds trip_due_at and trip_owed after tainted_by.
+      const grant = (await columnsOf(a, "ta_agent_grant")).slice(0, -2);
       expect(grant).toHaveLength(26);
       expect(grant.slice(-3)).toEqual(GRANT_ADDED);
       expect(await columnsOf(a, "ta_agent_receipt")).toEqual(RECEIPT_COLUMNS);
@@ -149,8 +153,9 @@ describe("schema version 21 on Postgres (plan 14b)", () => {
       for (const n of sourceNames)
         expect(new TextEncoder().encode(n).length).toBeLessThanOrEqual(63);
       // 0021 adds no index to ta_agent_grant: each read of the new fields reads the row by id.
+      // 0022 adds the index on trip_due_at (plan 14c).
       const grantIndexes = await a.unsafe<{ n: number }[]>(
-        "SELECT COUNT(*)::int AS n FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'ta_agent_grant'",
+        "SELECT COUNT(*)::int AS n FROM pg_indexes WHERE schemaname = current_schema() AND tablename = 'ta_agent_grant' AND indexname <> 'ix_ta_agent_grant__trip_due_at'",
       );
       expect(grantIndexes[0]?.n).toBe(9);
     } finally {
@@ -175,6 +180,8 @@ describe("schema version 21 on Postgres (plan 14b)", () => {
       await a.unsafe(REFRESH_OF_VERSION_20);
       await a.unsafe(MIGRATIONS[i0021]?.sql ?? "");
       expect(await versionOf(a)).toBe("21");
+      // The gate asks for the current version, so the later files go on first (0022 since plan 14c).
+      for (const m of MIGRATIONS.slice(i0021 + 1)) await a.unsafe(m.sql);
       // A new adapter reads the version again.
       const db = createPostgresAdapter(a);
       expect(await db.findOne("agentGrant", [{ field: "id", op: "eq", value: "ag_20" }])).toEqual({
@@ -204,6 +211,8 @@ describe("schema version 21 on Postgres (plan 14b)", () => {
         seq: 0,
         taintedAt: null,
         taintedBy: null,
+        tripDueAt: null,
+        tripOwed: null,
       });
       expect(await db.findOne("oauthToken", [{ field: "id", op: "eq", value: "r20" }])).toEqual({
         id: "r20",

@@ -139,6 +139,8 @@ async function seedTree(id: string) {
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: new Date(expiresAt.getTime() - DAY),
     updatedAt: new Date(expiresAt.getTime() - DAY),
   };
@@ -211,8 +213,11 @@ const MEASURED_GONE: [number, number, number, boolean][] = [
  * Measured 2026-11-29 on the binding: 792 001 bytes and 1000 rows read.
  * Measured again 2026-12-09 at schema version 21 (plan 14b Task 2): 836 001 bytes. Each row
  * has 44 bytes more: seq 0, tainted_at null, and tainted_by null. The rows are clean.
+ * Measured again 2026-12-10 11:21 (UTC+8) at schema version 22 (plan 14c Task 1, base
+ * ddcf0c19d, Apple M5 Max, 18 cores, one-minute load 19.12): 872 001 bytes. Each row has 36
+ * bytes more: trip_due_at null and trip_owed null. No trip is owed.
  */
-const MEASURED_PAGE = [836_001, 1000];
+const MEASURED_PAGE = [872_001, 1000];
 
 /**
  * A live grant row of the user `userId`, whose user row an account delete took. With `long`, the
@@ -245,6 +250,8 @@ async function goneGrant(id: string, userId: string, long = false, tainted = fal
     // An untrusted use of a tool of 128 characters (AGENT_TOOL_MAX) writes the longest mark.
     taintedAt: tainted ? NOW : null,
     taintedBy: tainted ? "t".repeat(128) : null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: NOW,
     updatedAt: NOW,
   });
@@ -384,8 +391,11 @@ const MEASURED_DEFAULT_PAGES: [number, boolean, number, number][] = [
  * to 2048 characters in `clientId`, so this is not the widest page (review M7). Fix round after
  * the review (M8): the rows read come from the statement of the step; measured again 2026-12-09
  * 18:24 (UTC+8), head 70bac441a with the files of the round, Apple M5 Max, 18 cores, load 9.22.
+ * Measured again 2026-12-10 11:21 (UTC+8) at schema version 22 (plan 14c Task 1, base
+ * ddcf0c19d, load 19.12): 1 007 001 bytes, 36 more for each row (trip_due_at and trip_owed
+ * null). The comment of `GONE_USER_PAGE` still names 971 001: plan 14c Task 12 moves it.
  */
-const MEASURED_TAINTED_PAGE = [971_001, 1000];
+const MEASURED_TAINTED_PAGE = [1_007_001, 1000];
 
 /**
  * The JSON bytes and the rows read of a page of 1000 of the widest receipts, by the read of the
@@ -547,6 +557,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
         seq: 0,
         taintedAt: null,
         taintedBy: null,
+        tripDueAt: null,
+        tripOwed: null,
         createdAt: NOW,
         updatedAt: NOW,
       });
@@ -1013,6 +1025,8 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
           seq: 0,
           taintedAt: null,
           taintedBy: null,
+          tripDueAt: null,
+          tripOwed: null,
           createdAt: NOW,
           updatedAt: NOW,
         });

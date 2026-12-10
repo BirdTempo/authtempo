@@ -102,9 +102,16 @@ const REFRESH_OF_VERSION_20 =
 
 describe("schema version 21 on D1 (plan 14b)", () => {
   it("makes both tables with their unique key and indexes, and ta_agent_grant has 26 columns, on a fresh database", async () => {
-    // test/setup.ts applies every shipped file to env.DB.
-    expect(await version(env.DB)).toBe("21");
-    const grant = await columns(env.DB, "ta_agent_grant");
+    // test/setup.ts applies every shipped file to env.DB. The 0021 file writes version 21
+    // (plan 14c moves the version on to 22).
+    const m0021 = env.TEST_MIGRATIONS.find((m) => m.name.startsWith("0021_"));
+    expect(
+      m0021?.queries.some((q) =>
+        q.includes("UPDATE ta_meta SET value = '21' WHERE key = 'schema_version'"),
+      ),
+    ).toBe(true);
+    // Plan 14c adds trip_due_at and trip_owed after tainted_by.
+    const grant = (await columns(env.DB, "ta_agent_grant")).slice(0, -2);
     expect(grant).toHaveLength(26);
     expect(grant.slice(-3)).toEqual(GRANT_ADDED);
     expect(await columns(env.DB, "ta_agent_receipt")).toEqual(RECEIPT_COLUMNS);
@@ -112,7 +119,10 @@ describe("schema version 21 on D1 (plan 14b)", () => {
     expect(await indexes(env.DB, "ta_agent_receipt")).toEqual(RECEIPT_INDEXES);
     expect(await indexes(env.DB, "ta_agent_canary")).toEqual(CANARY_INDEXES);
     // 0021 adds no index to ta_agent_grant: each read of the new fields reads the row by id.
-    expect((await indexes(env.DB, "ta_agent_grant")).length).toBe(8);
+    // 0022 adds the index on trip_due_at (plan 14c).
+    expect(
+      (await indexes(env.DB, "ta_agent_grant")).filter((i) => !i.includes("trip_due_at")).length,
+    ).toBe(8);
     // Postgres keeps 63 bytes of a name, and MySQL 64.
     for (const name of [...RECEIPT_INDEXES, ...CANARY_INDEXES].map((i) => i.split(" ")[0] ?? ""))
       expect(new TextEncoder().encode(name).length).toBeLessThanOrEqual(63);
@@ -136,6 +146,8 @@ describe("schema version 21 on D1 (plan 14b)", () => {
     ]);
     await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS.slice(0, i0021 + 1));
     expect(await version(env.STAGED)).toBe("21");
+    // The gate asks for the current version, so the later files go on first (0022 since plan 14c).
+    await applyD1Migrations(env.STAGED, env.TEST_MIGRATIONS);
     const db = createD1Adapter(env.STAGED);
     expect(await db.findOne("agentGrant", [{ field: "id", op: "eq", value: "ag_20" }])).toEqual({
       id: "ag_20",
@@ -164,6 +176,8 @@ describe("schema version 21 on D1 (plan 14b)", () => {
       seq: 0,
       taintedAt: null,
       taintedBy: null,
+      tripDueAt: null,
+      tripOwed: null,
     });
     expect(await db.findOne("oauthToken", [{ field: "id", op: "eq", value: "r20" }])).toEqual({
       id: "r20",

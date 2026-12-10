@@ -74,8 +74,9 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
       expect(MIGRATIONS.find((m) => m.name === "0019_schema_v19")?.sql).toContain(
         "UPDATE ta_meta SET value = '19' WHERE key = 'schema_version'",
       );
-      // Plan 14b adds seq, tainted_at, and tainted_by after children.
-      expect((await columnsOf(a, "ta_agent_grant")).slice(0, -3)).toEqual(AGENT_GRANT_COLUMNS);
+      // Plan 14b adds seq, tainted_at, and tainted_by after children. Plan 14c adds trip_due_at
+      // and trip_owed after them, and the index on trip_due_at.
+      expect((await columnsOf(a, "ta_agent_grant")).slice(0, -5)).toEqual(AGENT_GRANT_COLUMNS);
       expect((await columnsOf(a, "ta_oauth_token")).slice(-1)).toEqual([
         col("grant_id", "text", true),
       ]);
@@ -95,7 +96,7 @@ describe("schema version 19 on Postgres (plan 14a)", () => {
         "ux_ta_oauth_consent__client_id__user_id",
       ]);
       const indexes = await a.unsafe<{ indexname: string; indexdef: string }[]>(
-        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND (tablename = 'ta_agent_grant' OR indexname = 'ix_ta_oauth_token__grant_id') ORDER BY indexname",
+        "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = current_schema() AND (tablename = 'ta_agent_grant' OR indexname = 'ix_ta_oauth_token__grant_id') AND indexname <> 'ix_ta_agent_grant__trip_due_at' ORDER BY indexname",
       );
       expect(
         indexes.map(
