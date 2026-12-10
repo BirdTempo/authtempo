@@ -516,7 +516,10 @@ describe("resendTrip (plan 14c Task 8, rulings A20 and A21, plan rulings P-R8 an
     expect(await read(w, g.id)).toMatchObject({ taintedBy: "mail" });
     w.clock.advance(RESEND_MS);
     const t1 = w.clock.now();
+    w.probe.log.length = 0;
     expect(await resendTrip(w.config, await read(w, g.id))).toBe("sent");
+    // Each run of "read-only" is two updates: 2 more than the steps of a resend with "end".
+    expect(w.probe.steps()).toEqual(["lease", "act", "act", "mark", "act", "act", "seq", "clear"]);
     for (const id of [g.id, c.id])
       expect({ id, row: await read(w, id) }).toMatchObject({
         id,
