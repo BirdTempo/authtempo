@@ -85,6 +85,7 @@ A caller with `agent` not null holds a token of an agent grant. The rules above 
 - `canary: true` makes a decoy: a tool that no real code serves. An agent that calls it trips the grant, and gets the answer of a tool that is not listed. Only `true` is a value; leave the key out for a real tool. The answer of a decoy takes one use check longer than the answer of a name that is not listed. With `onTrip: "report"`, an agent can tell them apart by time.
 - The guard sends the `params.arguments` of the call as `details` when they can bind. Their canonical JSON (RFC 8785) then has at most 8192 UTF-8 bytes, and they hold no integer outside the safe range of a double. Other arguments go with no `details`, and the use goes on: its receipt then has no `detailsHash`. A call with no `arguments` sends `{}` as `details`, for each tool: "no arguments" is an exact action that an approval can bind to.
 - `JSON.parse` reads 9007199254740992 and 9007199254740993 as one number, so two such bodies would share one approval. Send an integer above 2^53 as a string.
+- An approval needs the core of this release. Core 0.6.0 ignores `approval` and allows each call, so the guard answers 403 `approval_unsupported` for each tool with `approval: "always"`.
 - Taint, receipts, and canary need core 0.6. Core 0.5.0 reads `token`, `tool`, `effect`, and `units` only and ignores each other field: it marks no grant, writes no receipt, and trips no grant. The guard still never runs a tool with `canary: true` for an agent token with such a core. The guard sends `units` 0 for a decoy, so a decoy call spends no unit there either. There it still counts one use on the `per_minute` of the grant, because that cap counts uses, not units.
 - A wrong name or entry of `tools` throws at construction, with the name of the entry in the message. So does `tools` with a `Verifier` that has no `agentUse`, or with core's `auth` while `agents` is off.
 - A token of no grant reads no body and asks no use check. So for such a token the guard runs the handler of a decoy name. Make the handler of a decoy do nothing.
@@ -102,6 +103,8 @@ A wait of the use check means that the user must approve the call on the approve
 | Each other request: no revision, another revision, or no URL capability. Also a `_meta` revision that differs from the header, or no `id` of a string or a whole number | 403 `{"error":"agent_denied","reason":"approval_required","approval_id","approval_url","interval","expires_in"}` |
 
 - `url` is the approve page of core. The guard reads a wait only when its `approval_url` has the origin of the issuer: the issuer of a `Verifier`, or `auth.baseURL` of core. Another origin, user info, or a URL that does not parse reads as 403 `invalid_token`. `message` holds only the tool name and the summary that the resource server computed for this call.
+- So a `Verifier` whose issuer origin differs from the `baseURL` of core, such as behind a proxy, gets no wait. Each wait then reads as 403 `invalid_token`.
+- The MCP client of the agent opens the URL for the person, and then sends the same call again. [Protect your MCP server](/docs/guides/mcp-server/#approvals) tells the steps of the client.
 - The guard sends no `requestState` and reads none. Core finds the approval by the grant, the tool, and the arguments, so a retry needs no id.
 - A client can send the approval id of the wait in `params._meta["com.authtempo/approval-id"]`. The guard sends it to core when it is a string of 1 to 64 characters.
 - After the user decides, the client sends the same call again. A retry of revision 2026-07-28 with `params.inputResponses["authtempo-approval"].action` `"decline"` or `"cancel"` gets 403 `{"error":"agent_denied","reason":"approval_required"}`, with no use check. With `"accept"`, the guard asks the use check again.
@@ -149,6 +152,7 @@ The guard has no log of its own, so a 503 of a summary tells the app no cause. L
 
 - A `Verifier` of `createVerifier`, for a server that is not the auth app. The wrapper uses it when the source has `verifyRequest`. A failure of `network` or `unexpected` gives 503. With `tools`, the wrapper asks `verifier.agentUse` at each tool call of an agent token.
 - The `auth` of core, for an MCP route in the same Worker or process as the auth app. The wrapper calls `auth.caller` and maps its `subject` to `userId`. A throw of `caller` gives 503. With `tools`, the wrapper asks `auth.api.agents.use` at each tool call of an agent token.
+- A wait of a core source needs `baseURL` (`McpCoreSource.baseURL`). The `auth` of `createAuth` has it. A source with no `baseURL` reads each wait as 403 `invalid_token`.
 
 `userId` is the token's subject at both sources: the user id for a public client, the pairwise subject for a pairwise client. So a server that moves from one source to the other keeps its data keys.
 
@@ -173,3 +177,4 @@ DPoP and token introspection come through the `Verifier`, with no new option. Wi
 ## Next
 
 - [Protect your MCP server](/docs/guides/mcp-server/)
+- [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action)

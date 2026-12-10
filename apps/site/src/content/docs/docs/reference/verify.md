@@ -116,6 +116,8 @@ An `oauth` caller has `agent`: `{ grantId, purpose }` for a token of an agent gr
 - The deny reasons are `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, `canary`, `approval_denied`, and `approval_expired`.
 - The answer is `{ ok: true, value }` with `{ decision: "allow", approval_id? }`, `{ decision: "deny", reason }`, or `{ decision: "wait", approval_id, approval_url, interval, expires_in }`, or a failure. A wait means that the user must approve the call at `approval_url`. Ask again after `interval` seconds. The approval ends in `expires_in` seconds.
 - A wait needs each of its four keys. `approval_id` has 1 to 64 characters. `approval_url` is an absolute URL of the origin of `issuer`, with no user info. `interval` and `expires_in` are whole numbers from 1. A wait with a key missing or of a wrong type reads as deny `invalid_token`.
+- So give `issuer` the origin of the `baseURL` of core. Behind a proxy with another origin, each wait reads as deny `invalid_token`.
+- [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action) tells when core answers a wait, and what the agent does next.
 - A decision or a reason that the package does not know reads as deny `invalid_token`. An extra key of a known answer is ignored.
 - A 200 body that is not JSON, or longer than `USE_ANSWER_MAX_BYTES`, reads as deny `invalid_token`.
 - A status other than 200 gives `unexpected` with that status. A call with no answer gives `network`. Treat each failure as a deny.
