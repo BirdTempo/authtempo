@@ -442,15 +442,33 @@ The notice of a passkey change:
 The in-process calls and the support path:
 
 - `auth.api.passkeyRegistrationOptions`, `auth.api.verifyPasskeyRegistration`, and `auth.api.deletePasskey` apply no fresh rule and no passkey proof.
-- `auth.api.deletePasskey({ user, id })` is the support path. Use it for a person who lost each authenticator. Use it also for a person whose account holds a passkey that they did not add.
-- Check the person by your own means first. The delete still keeps the last way in: it answers `last_credential` when the passkey is the last way in.
-- After the delete of each passkey, the person adds a new passkey with the fresh rule alone.
+- These calls are the support path. Use them for a person who lost each authenticator, or whose account holds a passkey that they did not add.
 - No operator tool removes a passkey in this release.
-- In mode `"passkey"`, the verify route refuses a registration that `auth.api.passkeyRegistrationOptions` started, while the account has a passkey. End such a registration with `auth.api.verifyPasskeyRegistration`.
+
+The support path works in each state of the account. Do these steps in this order:
+
+1. Check the person by your own means. The calls apply no proof, so your check is the only control.
+2. Let the person sign in by a way in that is left. The registration calls take the session of the person.
+3. Read the passkeys with `auth.api.listPasskeys({ user })`. Each item has `id`, `name`, and `createdAt`, so the person can name the lost one.
+4. Call `auth.api.passkeyRegistrationOptions({ session })`, and run the options in the browser of the person.
+5. Pass the answer to `auth.api.verifyPasskeyRegistration({ session, response })`. The person now has a new passkey, and the notice `passkey_added` goes.
+6. Delete each lost or unknown passkey with `auth.api.deletePasskey({ user, id })`. The new passkey keeps a way in, so the delete succeeds.
+7. Tell the person that the new passkey confirms no allow for `passkeyAgeMinutes`. That is the age rule.
+
+- Do not end the registration of step 4 at `POST /passkey/register/verify`. The route refuses it with `passkey_proof_required`, because the account still holds the lost passkey.
+- A delete before step 5 can fail. It answers `last_credential` when the passkey is the last way in, such as for a user of a passkey sign-up.
+- It answers 409 `second_factor_last_method` when the passkey method of the second factor is on and no other passkey is left. Then do steps 4 and 5 first.
+- Or turn the second factor off with `auth.api.totp.disable({ userId })`. It turns each method off and deletes the authenticator secret, the backup codes, and the trusted devices. The person must then set up the second factor again.
+- A person with no way in that is left and no live session cannot sign in, as in 0.7.0. The support path cannot help that person.
 
 :::caution
 Warning: do not call these three functions for a browser request with only a session check. Such an endpoint goes around the passkey proof. A holder of the cookie can then add a passkey of its own, and after `passkeyAgeMinutes` that passkey confirms allows.
 :::
+
+No in-process call applies the passkey proof in this release. So an app that changes passkeys from its own server code, such as a settings page that the server renders, has two choices:
+
+- Send the person through the routes. The client calls `passkey.register` and `passkeys.delete` use `POST /passkey/register/options` and `POST /passkeys/delete`, which apply the proof.
+- Or apply a check of its own that is as strong. Such a check needs one assertion by a passkey of the account, with user verification, of one use, for this change.
 
 ### The bounds of the asks
 
@@ -965,9 +983,11 @@ The two passkey rules do not apply in mode `"fresh"`. So a holder of the cookie 
 
 With `"passkey"`, an account with no passkey stays open to a holder of the cookie. Inside `session.freshMinutes`, it can add the first passkey of the account. After `passkeyAgeMinutes`, that passkey confirms allows. The person learns of it by the notice `passkey_added`, on the account page, or by the text of the approve page. So keep the notices on, show the passkeys of the account, and set a shorter `session.freshMinutes`.
 
-With the passkey proof, a person who lost each authenticator cannot add or delete a passkey alone. A person whose only passkey came from an agent cannot delete it alone either. Both need the support path, `auth.api.deletePasskey`, after your own check of the person ([the two passkey rules](#the-two-passkey-rules)).
+With the passkey proof, a person who lost each authenticator cannot add or delete a passkey alone. A person whose only passkey came from an agent cannot delete it alone either. Both need the support path: your check of the person, the in-process registration of a new passkey, and then the delete ([the two passkey rules](#the-two-passkey-rules)).
 
 The passkey prompt of the browser shows the site and the account, not the approval. An agent that can run script in the page of core, or change it, can show the person the challenge of another approval. The next passkey prompt of the person then allows that other approval. In the same way, a registration that the person starts with a proof gets a challenge that works as a bearer value for 5 minutes. An agent that can read that answer can register its own passkey over it with the cookie. The notice `passkey_added` and the passkeys of the account show such a passkey.
+
+Such an agent can also put a challenge of `POST /reauth/passkey/options` behind any passkey prompt of the person, such as the Allow prompt. It then uses that one touch as the passkey proof and adds a passkey of its own. After `passkeyAgeMinutes`, that passkey confirms allows. Some things still hold. The touch is real, and each assertion has one use. The age rule gives the person that time, and the notice `passkey_added` goes. So keep the notices on, show the passkeys of the account, and do not give an agent a browser with the session of the person.
 
 With `"passkey"`, an authenticator in the same browser profile with no user verification gate can allow. The user-verified flag is a claim of the authenticator. A person with no passkey that can confirm an allow cannot allow, and the page needs scripts for an allow.
 

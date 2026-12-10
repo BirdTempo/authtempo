@@ -638,11 +638,33 @@ confirm each allow of an agent action.
 
 `api.passkeyRegistrationOptions`, `api.verifyPasskeyRegistration`, and
 `api.deletePasskey` apply no fresh rule and no passkey proof.
-`api.deletePasskey({ user, id })` is the support path for a person who lost
-each authenticator, or whose account holds a passkey that they did not add.
-Check the person by your own means first. Warning: do not call these
-functions for a browser request with only a session check. Such an endpoint
-goes around the passkey proof. The notice `passkey_added` goes through the
+They are the support path for a person who lost each authenticator, or
+whose account holds a passkey that they did not add. Do the steps in this
+order:
+
+1. Check the person by your own means. The calls apply no proof.
+2. Let the person sign in by a way in that is left.
+3. Read the passkey ids with `api.listPasskeys({ user })`.
+4. Register a new passkey with `api.passkeyRegistrationOptions({ session })`
+   and `api.verifyPasskeyRegistration({ session, response })`. The route
+   `POST /passkey/register/verify` refuses this registration with
+   `passkey_proof_required`.
+5. Delete each lost passkey with `api.deletePasskey({ user, id })`. The new
+   passkey keeps a way in, so the delete succeeds.
+6. The age rule holds the new passkey from an allow for
+   `passkeyAgeMinutes`.
+
+A delete before step 4 can fail. It answers `last_credential` when the
+passkey is the last way in. It answers 409 `second_factor_last_method` when
+the passkey method of the second factor is on and no other passkey is left.
+Then register first, or call `api.totp.disable({ userId })`. That call turns
+each method of the second factor off, so the person sets it up again.
+
+Warning: do not call these functions for a browser request with only a
+session check. Such an endpoint goes around the passkey proof. No in-process
+call applies the proof, so an app that changes passkeys from its own server
+code sends the person through the routes, or applies a check that is as
+strong. The notice `passkey_added` goes through the
 mail port `mail` while `account.notices` is on and the user has an address,
 so keep the notices on. [The two passkey rules](https://authtempo.com/docs/guides/agent-grants/#the-two-passkey-rules)
 gives each rule and its limits.

@@ -427,7 +427,7 @@ A failure answers JSON `{ "error": "<code>" }` with the status of the code. Only
 <h3 id="second_factor_last_method"><code>second_factor_last_method</code> 409</h3>
 
 - **Meaning:** The passkey is the last passkey of the user, and the passkey is a second-factor method.
-- **Do:** Turn the passkey method off first, or register another passkey.
+- **Do:** Turn the passkey method off first, or register another passkey. With `agents.approval.presence: "passkey"`, a registration needs a proof by a passkey of the account. A person who lost each passkey then needs [the support path](/docs/guides/agent-grants/#the-two-passkey-rules).
 
 | Routes |
 | --- |
