@@ -90,10 +90,19 @@ describe("GET /health and GET /ready (plan 12h Task 8)", () => {
     expect(res.status).toBe(503);
     const text = await res.text();
     expect(JSON.parse(text)).toEqual({ error: "not_ready", reason: "storage" });
-    const headers = [...res.headers].map(([k, v]) => `${k}: ${v}`).join("\n");
-    for (const part of ["db.internal", "5432", "TypeError"]) {
-      expect(text).not.toContain(part);
-      expect(headers).not.toContain(part);
+    // The trace header holds 32 random lowercase hex digits. A marker of only
+    // hex digits, such as "5432", is in about 1 trace id in 2,300, so it fails
+    // with no leak. Each marker holds a character that no hex value holds.
+    expect(res.headers.get("x-authtempo-trace")).toMatch(/^[0-9a-f]{32}$/);
+    const markers = ["db.internal", ":5432", "TypeError"];
+    for (const part of markers) expect(part).toMatch(/[^0-9a-f]/);
+    // Each name and each value alone, so no join of two adds a ":".
+    const parts = [text, ...[...res.headers].flat()];
+    for (const part of markers) for (const p of parts) expect(p).not.toContain(part);
+    // The bare port too, in each place but the trace value, whose form the test pins above.
+    for (const [name, value] of res.headers) {
+      expect(name).not.toContain("5432");
+      if (name !== "x-authtempo-trace") expect(value, name).not.toContain("5432");
     }
   });
 

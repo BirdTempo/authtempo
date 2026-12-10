@@ -13,7 +13,7 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { envFileText, MAX_SLOT, portOf, SERVICES } from "../../../scripts/test-ports.mjs";
 import { checkPortsFree, setsUp } from "../../../scripts/test-servers.mjs";
 import { type SlotTable, tablePath } from "../../../scripts/test-slots.mjs";
@@ -45,6 +45,21 @@ const SCRIPT = `${REPO}scripts/test-servers.mjs`;
  * The real docker read below holds this copy.
  */
 const SETS_FORMAT = '{{.Label "authtempo.worktree"}}\t{{.Label "com.docker.compose.project"}}';
+/**
+ * The time limit of the test that calls real docker. It makes 5 docker calls
+ * and a read of the sets. It took 0.3 s at a machine load of 5 (2026-12-10),
+ * and it timed out at the default of 5 s at a load of 18 to 21. The name
+ * and the value are those of core (packages/core/test/helpers.ts).
+ */
+const LONG_TEST_MS = 20_000;
+/**
+ * The limit of one docker call of that test, the read of the sets too.
+ * Vitest checks LONG_TEST_MS only after a sync call returns, so it cannot stop
+ * a hung call: this limit does, with a line that names the call. The test
+ * makes 6 sync calls, so the worst run ends after 6 x 8 s = 48 s. LONG_TEST_MS
+ * fails a run whose calls each end but are slow in sum.
+ */
+const DOCKER_CALL_MS = 8_000;
 const temp = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-servers-")));
 afterAll(() => rmSync(temp, { recursive: true, force: true }));
 
@@ -56,6 +71,8 @@ writeFileSync(
     "#!/bin/sh",
     'if [ -d "$HOME/.cache/authtempo/test-slots.json.lock" ]; then s=held; else s=free; fi',
     'echo "$s $*" >> "$FAKE_DOCKER_LOG"',
+    // A docker that hangs: the sleep takes the place of the shell, so a kill ends it.
+    'if [ -n "$FAKE_DOCKER_SLEEP" ]; then exec sleep "$FAKE_DOCKER_SLEEP"; fi',
     'if [ "$1" = compose ] && [ -n "$FAKE_DOCKER_GATE" ]; then',
     '  case " $* " in',
     '    *" $FAKE_DOCKER_GATE_ON "*)',
@@ -420,13 +437,37 @@ describe("the test-servers command", () => {
     expect(run.docker).not.toMatch(/^\w+ compose /m);
   });
 
+  it("ends a read of the sets that docker does not answer in its time, and names the call", () => {
+    // setsUp runs in this process, so the fake goes on the PATH of this process for the call.
+    const home = newHome();
+    vi.stubEnv("PATH", `${BIN}:${process.env.PATH ?? ""}`);
+    vi.stubEnv("FAKE_DOCKER_LOG", join(home, "docker.log"));
+    // Longer than the limit below, and short, so a read with no limit ends too.
+    vi.stubEnv("FAKE_DOCKER_SLEEP", "3");
+    try {
+      // Only a fired limit throws this text: a read with no limit ends with exit 0 after the sleep.
+      expect(() => setsUp(500)).toThrow(
+        "docker ps failed, so no slot is taken: docker ps -a --filter label=authtempo.worktree did not end in 500 ms",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   // The fake docker answers only SETS_FORMAT. This test holds that format
   // against real docker. It makes two containers and starts none of them.
-  it("lists the sets under their worktree labels in a real docker read", (ctx) => {
+  it("lists the sets under their worktree labels in a real docker read", {
+    timeout: LONG_TEST_MS,
+  }, (ctx) => {
     const daemon = spawnSync("docker", ["version", "--format", "{{.Server.Version}}"], {
       encoding: "utf8",
-      timeout: 30_000,
+      timeout: DOCKER_CALL_MS,
     });
+    // A daemon that does not answer in time fails here. No docker (ENOENT), or a
+    // daemon that answers with an error, skips.
+    expect((daemon.error as NodeJS.ErrnoException | undefined)?.code, "docker version").not.toBe(
+      "ETIMEDOUT",
+    );
     ctx.skip(
       daemon.status !== 0,
       `docker does not answer on this machine: ${(daemon.stderr ?? "").trim() || daemon.error?.message}`,
@@ -436,8 +477,11 @@ describe("the test-servers command", () => {
       /image: (ghcr\.io\/tursodatabase\/libsql-server\S+)/.exec(
         readFileSync(`${REPO}docker-compose.yml`, "utf8"),
       )?.[1] ?? "no libSQL image in docker-compose.yml";
+    const inspect = spawnSync("docker", ["image", "inspect", image], { timeout: DOCKER_CALL_MS });
+    // A hung inspect fails here: it must not look like a missing image.
+    expect(inspect.error?.message, "docker image inspect").toBeUndefined();
     ctx.skip(
-      spawnSync("docker", ["image", "inspect", image]).status !== 0,
+      inspect.status !== 0,
       `the image ${image} is not on this machine, and this test pulls no image`,
     );
     // No take gives a slot above MAX_SLOT, and no owner check reads one.
@@ -462,14 +506,16 @@ describe("the test-servers command", () => {
             `com.docker.compose.project=authtempo-s${s.slot}`,
             image,
           ],
-          { encoding: "utf8" },
+          { encoding: "utf8", timeout: DOCKER_CALL_MS },
         );
-        expect(create.status, create.stderr).toBe(0);
+        expect(create.status, create.error?.message ?? create.stderr).toBe(0);
       });
-      const mine = setsUp().filter((s) => s.worktree.startsWith(join(temp, "real-read-")));
+      const mine = setsUp(DOCKER_CALL_MS).filter((s) =>
+        s.worktree.startsWith(join(temp, "real-read-")),
+      );
       expect(mine.sort((a, b) => a.slot - b.slot)).toEqual(sets);
     } finally {
-      spawnSync("docker", ["rm", "-f", ...names]);
+      spawnSync("docker", ["rm", "-f", ...names], { timeout: DOCKER_CALL_MS });
     }
   });
 

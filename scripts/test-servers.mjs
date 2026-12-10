@@ -49,6 +49,13 @@ const READY_MS = 120_000;
 const ALL = SERVICES.map((s) => s.name);
 /** The label that names the worktree of each container of a set (docker-compose.slots.yml). */
 const WORKTREE_LABEL = "authtempo.worktree";
+/**
+ * The limit of the read of the sets (setsUp). The take runs it under the lock
+ * of the slot table, so a hung docker would hold every test run of the machine
+ * with no end. The read took 0.3 s at a load of 5 (2026-12-10). 15 s leaves
+ * room for a loaded machine and still ends a hang with a line that names it.
+ */
+export const SETS_READ_MS = 15_000;
 
 /** An error that exits 2: a refusal or a wrong call, not a failure. */
 class Refusal extends Error {}
@@ -175,10 +182,12 @@ function checkOwner(slot, worktree) {
  * `-a` also lists a stopped set, because checkOwner refuses a stopped set of
  * another worktree too. A failed read throws: a take with no read could give
  * a slot that another worktree uses. A site test runs this read against real
- * docker (apps/site/test/test-servers.test.ts).
+ * docker (apps/site/test/test-servers.test.ts). A read that does not end in
+ * `timeoutMs` fails as a failed read does, and names the call.
+ * @param {number} [timeoutMs] the limit of the read; a test passes a shorter one
  * @returns {import("./test-slots.mjs").SetUp[]}
  */
-export function setsUp() {
+export function setsUp(timeoutMs = SETS_READ_MS) {
   const ps = spawnSync(
     "docker",
     [
@@ -189,12 +198,16 @@ export function setsUp() {
       "--format",
       `{{.Label "${WORKTREE_LABEL}"}}\t{{.Label "com.docker.compose.project"}}`,
     ],
-    { encoding: "utf8" },
+    { encoding: "utf8", timeout: timeoutMs },
   );
-  if (ps.status !== 0)
-    throw new Error(
-      `docker ps failed, so no slot is taken: ${(ps.stderr ?? "").trim() || `exit ${ps.status}`}`,
-    );
+  if (ps.status !== 0) {
+    const timedOut =
+      /** @type {NodeJS.ErrnoException | undefined} */ (ps.error)?.code === "ETIMEDOUT";
+    const cause = timedOut
+      ? `docker ps -a --filter label=${WORKTREE_LABEL} did not end in ${timeoutMs} ms`
+      : (ps.stderr ?? "").trim() || `exit ${ps.status}`;
+    throw new Error(`docker ps failed, so no slot is taken: ${cause}`);
+  }
   return setsOf(ps.stdout ?? "");
 }
 
