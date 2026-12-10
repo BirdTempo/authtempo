@@ -1134,6 +1134,10 @@ export const AGENT_TRIP_SIGNALS_MAX = 5;
  * 7.33 (MEASURED_RESEND): a lost receipt try and a failed insert with its
  * undo. The resend sends 14 storage statements, the limiter (a D1 query with the owned limiter),
  * and the mail of the notice: 16. Keep.
+ * 2026-12-10, base 907bdc9f8 with the change of this commit: a `"read-only"` resend sends 2 more
+ * (each run of its action is two updates), 18 at 2 tries. `RESEND_RECEIPT_TRIES` goes to 1, so
+ * the worst resend with a failed insert is 13 for `"end"` and 15 for `"read-only"` (derived in
+ * agent-trip.ts and measured in MEASURED_RESEND). Keep 16.
  */
 export const AGENT_TRIP_RESEND_CALLS = 16;
 
@@ -1141,6 +1145,9 @@ export const AGENT_TRIP_RESEND_CALLS = 16;
  * The calls that the step needs to start: the read and one resend (`AGENT_TRIP_RESEND_CALLS`).
  * Measured by plan 14c Task 12 (the conditions of `AGENT_TRIP_RESEND_CALLS`): the step of the
  * worst resend sends the read and 15 statements, and the mail: 17. Keep.
+ * 2026-12-10, base 907bdc9f8 with the change of this commit (`RESEND_RECEIPT_TRIES` 1): the step
+ * of the worst resend sends the read and 13 statements for `"end"`, 15 for `"read-only"`, and the
+ * mail: at most 17. Keep.
  */
 export const AGENT_TRIP_SIGNAL_CALLS = 17;
 

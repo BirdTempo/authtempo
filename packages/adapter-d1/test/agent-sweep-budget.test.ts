@@ -314,13 +314,22 @@ async function goneGrant(id: string, userId: string, long = false, tainted = fal
  * who stands. A lost receipt try (3) and the undo of a failed insert (1) need a rival.
  * The rows are written by hand, as the other seeds of this file: the product reaches this state,
  * and core test/agent-trip-signal-sweep.test.ts (`owed`) reaches it through `tripGrant` with a
- * store double that throws at the action.
+ * store double that throws at the action. `action` "read-only" (ruling A53 (2)): the trip applied
+ * "read-only" to a tree that an untrusted read tainted, so each run of the resend action is two
+ * updates (core test "the calls of the worst resend" reaches it through `tripGrant`).
  */
-async function owedTrip(i: number) {
+async function owedTrip(i: number, action: "end" | "read-only" = "end") {
   await seedUser("uz");
   const store = createD1Adapter(env.DB);
   const id = `ag_t${i}`;
   const trip = new Date(NOW.getTime() - 300_000 - i);
+  // Ruling A53 (2): with "read-only" an untrusted read of each grant tainted the tree before the
+  // trip (the one update of each use writes the tool name), so the action changes rows.
+  const read = new Date(trip.getTime() - DAY / 4);
+  const taint =
+    action === "read-only"
+      ? { taintedAt: read, taintedBy: "fetch" }
+      : { taintedAt: null, taintedBy: null };
   const base = {
     userId: "uz",
     clientId: "cl_C",
@@ -338,12 +347,11 @@ async function owedTrip(i: number) {
     unitsLeft: null,
     perMinute: null,
     seq: 0,
-    taintedAt: null,
-    taintedBy: null,
+    ...taint,
     tripDueAt: null,
     tripOwed: null,
     createdAt: new Date(trip.getTime() - DAY / 2),
-    updatedAt: new Date(trip.getTime() - DAY / 2),
+    updatedAt: taint.taintedAt ?? new Date(trip.getTime() - DAY / 2),
   };
   await store.create("agentGrant", {
     ...base,
@@ -384,7 +392,7 @@ async function owedTrip(i: number) {
       tripDueAt: new Date(trip.getTime() + 300_000),
       tripOwed: {
         at: trip.toISOString(),
-        action: "end",
+        action,
         via: "credential",
         reader: "caller",
         shape: "api-token",
@@ -622,6 +630,36 @@ const MEASURED_FIRST_PAGES_TRIPS = {
 };
 
 /**
+ * Ruling A53 (2), lane FH of the final fix wave: the scene of MEASURED_FIRST_PAGES_TRIPS with
+ * owed "read-only" trips of trees that an untrusted read tainted, and the one receipt insert of
+ * the first resend refused. Derived: the steps before send 18, the gone users 8, the walk 7 (33).
+ * The trip step starts at its last start (33 + 17 <= 50) and sends the read and a resend of 13:
+ * the lease, two updates of the action, the mark, two of the second run, `actorsOf`, the try (3),
+ * the undo, the user read, and the clear (47). The meter adds 2 for the limiter and the `fetch`
+ * (49). The next row, the old grants (5), and the old receipts (2) do not fit. So 47 queries and 1
+ * mail; with the owned D1 limiter 49 subrequests, at or under 50. Measured 2026-12-10 16:16
+ * (UTC+8) on Miniflare, base 907bdc9f8 with the change of this commit, Apple M5 Max, 18 cores,
+ * one-minute load 3.78; the first run had the pin empty and failed, and gave the derived counts.
+ */
+const MEASURED_FIRST_PAGES_READ_ONLY = {
+  steps: [14, 8, 7, 0, 0],
+  counts: {
+    agentTripSignals: 1,
+    agentTripSignalsLeft: true,
+    goneUserGrants: 1000,
+    goneUserGrantsLeft: true,
+    goneUserReceipts: 999,
+    goneUserReceiptsLeft: false,
+    agentGrants: 0,
+    agentGrantsLeft: true,
+    agentReceipts: 0,
+    agentReceiptsLeft: true,
+  },
+  queries: 47,
+  mails: 1,
+};
+
+/**
  * Ruling A51: the walk reads the pages of its floor, and past the floor a page only while one
  * resend still fits. 10 users who stand, each with 1000 receipts (a page with no gone user sends
  * 2), and a full page of owed trip signals of `uz`. For `agents.canary` on and off: the queries,
@@ -673,30 +711,49 @@ const AGENT_TRIP_RESEND_CALLS_PIN = 16;
  * the clear. With the mail `fetch` the resend is 16 calls: `AGENT_TRIP_RESEND_CALLS` 16 holds, as
  * the review of Task 9 counted (14 storage statements, the limiter, and the `fetch`), and
  * `AGENT_TRIP_SIGNAL_CALLS` 17 is the read and the resend.
+ *
+ * Ruling A53 (2), lane FH of the final fix wave (measured 2026-12-10 16:15 (UTC+8) on Miniflare,
+ * base 907bdc9f8 with the change of this commit, Apple M5 Max, 18 cores, one-minute load 3.33;
+ * the derived counts below held at the first run): `RESEND_RECEIPT_TRIES` 2 to 1, so the scene has
+ * no lost try (`RESEND_TRIES` - 1 rivals): the one
+ * insert fails. "end": 16 statements to 13, the resend 16 calls to 13. "read-only" on a tree that
+ * an untrusted read tainted: each run of the action is two updates, 15 statements, the resend 15
+ * calls. With 2 tries it sent 18. `AGENT_TRIP_RESEND_CALLS` 16 and `AGENT_TRIP_SIGNAL_CALLS` 17
+ * hold.
  */
+const RESEND_HEAD = ["SELECT ta_agent_grant", "UPDATE ta_agent_grant"];
+const RESEND_TAIL = [
+  "SELECT ta_agent_grant",
+  "(batch)",
+  "(batch)",
+  "INSERT ta_agent_receipt",
+  "UPDATE ta_agent_grant",
+  "INSERT ta_limit",
+  "SELECT ta_user",
+  "UPDATE ta_agent_grant",
+];
+const ACT = "UPDATE ta_agent_grant";
+const MARK = "UPDATE ta_agent_canary";
 const MEASURED_RESEND = {
-  statements: 16,
-  mails: 1,
-  list: [
-    "SELECT ta_agent_grant",
-    "UPDATE ta_agent_grant",
-    "UPDATE ta_agent_grant",
-    "UPDATE ta_agent_canary",
-    "UPDATE ta_agent_grant",
-    "SELECT ta_agent_grant",
-    "(batch)",
-    "(batch)",
-    "SELECT ta_agent_grant",
-    "(batch)",
-    "(batch)",
-    "INSERT ta_agent_receipt",
-    "UPDATE ta_agent_grant",
-    "INSERT ta_limit",
-    "SELECT ta_user",
-    "UPDATE ta_agent_grant",
-  ],
-  signals: [1, false],
+  end: {
+    statements: 13,
+    mails: 1,
+    list: [...RESEND_HEAD, ACT, MARK, ACT, ...RESEND_TAIL],
+    signals: [1, false],
+  },
+  "read-only": {
+    statements: 15,
+    mails: 1,
+    list: [...RESEND_HEAD, ACT, ACT, MARK, ACT, ACT, ...RESEND_TAIL],
+    signals: [1, false],
+  },
 };
+
+/**
+ * The value of `RESEND_RECEIPT_TRIES` (core engine/agent-trip.ts), which core does not export
+ * from its package. Ruling A53 (2): 2 to 1.
+ */
+const RESEND_TRIES = 1;
 
 /**
  * The query plan of the read of the owed trip signals on the binding (plan 14c Task 9, read
@@ -1523,6 +1580,37 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(await grantOf("ag_t3_c")).toMatchObject({ endedAt: null });
   });
 
+  it("ruling A53 (2): the scene of ruling A48 with owed read-only trips of trees that a use tainted, and the one receipt insert refused: the trip step starts at its last start and the sweep stays inside 50", async () => {
+    await seedUser("uz");
+    const gone = (i: number) => `ug${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    for (let i = 0; i < 1000; i++) await goneGrant(`ag_g${String(i).padStart(4, "0")}`, gone(i));
+    const goneReceiptUser = (i: number) => `ur${String(i).padStart(4, "0")}`.padEnd(64, "x");
+    // 999 receipts of gone users and the one receipt of `uz` below: one full page, as in the
+    // scene of ruling A48, so the walk sends the same 7.
+    await createD1Adapter(env.DB).createMany(
+      "agentReceipt",
+      Array.from({ length: 999 }, (_, i) => receiptRow(`ar_r${i}`, goneReceiptUser(i), NOW)),
+    );
+    for (let i = 0; i < 5; i++) await owedTrip(i, "read-only");
+    // The oldest owed row goes first. The fault of agent-receipt-undo.test.ts left a receipt
+    // with the number that its row gives (a restore of `ta_agent_grant` alone), so the one
+    // insert of the resend fails and D1 undoes the update of `seq`: the worst resend. A hook
+    // would make the counter of the meter async, so the receipt is there before the sweep.
+    await createD1Adapter(env.DB).createMany("agentReceipt", [
+      receiptRow("ar_restored", "uz", NOW, 1, "ag_t4_c"),
+    ]);
+    mails.sent = 0;
+    const s = await sweep(true);
+    const out = { ...worstOf(s), mails: mails.sent };
+    console.log(`MEASURED firstPagesReadOnly ${JSON.stringify(out)}`);
+    expect(await grantOf("ag_t4_c")).toMatchObject({ taintedBy: "canary", tripDueAt: null });
+    expect(await grantOf("ag_t3_c")).toMatchObject({ taintedBy: "fetch" });
+    // D1 queries and the mail `fetch`. With the owned D1 limiter the limiter of the trip mail is
+    // one more query; the meter counts it (2 for the limiter and the `fetch`).
+    expect(s.queries + out.mails + 1).toBeLessThanOrEqual(50);
+    expect(out).toEqual(MEASURED_FIRST_PAGES_READ_ONLY);
+  });
+
   it("plan 14c Task 9: a full page of owed trip signals alone, at the default budget and at 1000", async () => {
     for (let i = 0; i < 5; i++) await owedTrip(i);
     const runs: [number, number, number, boolean][] = [];
@@ -1537,15 +1625,18 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       expect(await grantOf(`ag_t${i}_c`)).toMatchObject({ endReason: "canary", tripDueAt: null });
   });
 
-  it("plan 14c Task 12: the worst resend in a sweep, with a lost receipt try and the undo of a failed insert, fits AGENT_TRIP_RESEND_CALLS", async () => {
-    await owedTrip(0);
+  it.each([
+    "end",
+    "read-only",
+  ] as const)("plan 14c Task 12, ruling A53 (2): the worst resend in a sweep (%s), each receipt try lost but the last, and the undo of a failed insert, fits AGENT_TRIP_RESEND_CALLS", async (action) => {
+    await owedTrip(0, action);
     const gid = "ag_t0_c";
-    let rival = false;
+    let rivals = RESEND_TRIES - 1;
     const hooks: Hooks = {
-      // A rival deny receipt of another call takes the number first: the first try loses.
+      // A rival deny receipt of another call takes the number first: each try but the last loses.
       beforeUpdate: async (model, data) => {
-        if (model !== "agentGrant" || !("seq" in data) || rival) return;
-        rival = true;
+        if (model !== "agentGrant" || !("seq" in data) || rivals <= 0) return;
+        rivals--;
         const row = await grantOf(gid);
         await createD1Adapter(env.DB).update(
           "agentGrant",
@@ -1554,11 +1645,12 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
             seq: row.seq + 1,
           },
         );
+        const id = `ar_rival${row.seq + 1}`;
         await createD1Adapter(env.DB).createMany("agentReceipt", [
-          { ...receiptRow("ar_rival1", "uz", NOW, row.seq + 1, gid), decision: "deny" as const },
+          { ...receiptRow(id, "uz", NOW, row.seq + 1, gid), decision: "deny" as const },
         ]);
       },
-      // The second try: D1 refuses the insert by the unique key [grantId, seq], after the update
+      // The last try: D1 refuses the insert by the unique key [grantId, seq], after the update
       // of `seq` ran, so the adapter undoes it. The fault of agent-receipt-undo.test.ts: a
       // restore of `ta_agent_grant` alone leaves a receipt with the number that the row gives.
       beforeCreate: async (model, data) => {
@@ -1578,15 +1670,22 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       list: verbs,
       signals: [s.swept.agentTripSignals, s.swept.agentTripSignalsLeft],
     };
-    console.log(`MEASURED resend ${JSON.stringify(out)}`);
-    expect(await grantOf(gid)).toMatchObject({ endReason: "canary", tripDueAt: null });
+    console.log(`MEASURED resend ${action} ${JSON.stringify(out)}`);
+    expect(await grantOf(gid)).toMatchObject(
+      action === "end"
+        ? { endReason: "canary", tripDueAt: null }
+        : { endedAt: null, taintedBy: "canary", taintedAt: NOW, tripDueAt: null },
+    );
     const receipts = await createD1Adapter(env.DB).findMany("agentReceipt", [
       { field: "grantId", op: "eq", value: gid },
     ]);
-    expect(receipts.map((r) => r.id).sort()).toEqual(["ar_restored", "ar_rival1"]);
+    expect(receipts.map((r) => r.id).sort()).toEqual([
+      "ar_restored",
+      ...Array.from({ length: RESEND_TRIES - 1 }, (_, i) => `ar_rival${i + 1}`),
+    ]);
     // The read and one resend: the storage statements and the limiter (owned D1), and the mail.
     expect(out.statements - 1 + out.mails).toBeLessThanOrEqual(AGENT_TRIP_RESEND_CALLS_PIN);
-    expect(out).toEqual(MEASURED_RESEND);
+    expect(out).toEqual(MEASURED_RESEND[action]);
   });
 
   it("plan 14c Task 9: the read of the owed trip signals uses the index on trip_due_at; a null never matches", async () => {

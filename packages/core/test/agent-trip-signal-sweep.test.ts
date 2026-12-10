@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { AgentsConfig, AuthConfig, ResolvedConfig } from "../src/config.js";
+import { spendUnits } from "../src/engine/agent-budget.js";
 import { endGrants } from "../src/engine/agent-grants.js";
-import { type Trip, tripGrant } from "../src/engine/agent-trip.js";
+import { insertReceipt } from "../src/engine/agent-receipts.js";
+import { RESEND_RECEIPT_TRIES, type Trip, tripGrant } from "../src/engine/agent-trip.js";
 import { ANONYMOUS_PAGE_CALLS } from "../src/engine/anonymous.js";
 import {
   AGENT_RECEIPT_SWEEP_CALLS,
@@ -39,6 +41,7 @@ import type { FindManyOptions, Where } from "../src/storage/port.js";
 import {
   type Around,
   grantRow,
+  RIVAL_DENY,
   receiptWorld,
   seedChild,
   seedRoot,
@@ -106,6 +109,11 @@ function sweepWorld(opts: { agents?: AgentsConfig; anonymous?: boolean } = {}) {
     jumps: 0,
     resendPad: 0,
     padded: 0,
+    // Ruling A53 (2): `rivals` receipt tries lose to a rival number first; with `insertFails`
+    // each insert of a receipt then throws, and `failedInserts` counts them.
+    rivals: 0,
+    insertFails: false,
+    failedInserts: 0,
   };
   const marks: { name: StepMark; at: number }[] = [];
   const reads: {
@@ -139,7 +147,26 @@ function sweepWorld(opts: { agents?: AgentsConfig; anonymous?: boolean } = {}) {
           state.padded += state.resendPad;
         }
         if (state.clearThrows && isClear(model, data)) throw new StoreFaultError();
+        if (state.rivals > 0 && model === "agentGrant" && Object.keys(data).join() === "seq") {
+          // A rival deny of another call takes the number first, so this try loses.
+          state.rivals--;
+          const id = (where.find((x) => x.field === "id")?.value ?? "") as string;
+          const row = (await s.findOne("agentGrant", [
+            { field: "id", op: "eq", value: id },
+          ])) as AgentGrantRow;
+          await s.update("agentGrant", [{ field: "id", op: "eq", value: id }], {
+            seq: row.seq + 1,
+          });
+          await insertReceipt(s, row, row.seq + 1, ["rival"], RIVAL_DENY, row.updatedAt);
+        }
         return s.update(model, where, data);
+      },
+      async create<M extends ModelName>(model: M, data: Models[M]): Promise<Models[M]> {
+        if (state.insertFails && model === "agentReceipt") {
+          state.failedInserts++;
+          throw new StoreFaultError();
+        }
+        return s.create(model, data);
       },
       async findMany<M extends ModelName>(
         model: M,
@@ -675,6 +702,65 @@ describe("the sweep step of the owed trip signals (plan 14c Task 9, rulings A14,
       5, 16, 17,
     ]);
   });
+});
+
+/**
+ * The calls of the port calls `calls` by the count rule of D1 (adapter-d1
+ * agent-receipts-budget.test.ts): an update in a transaction sends 2 (the undo read and the
+ * update, one batch), the transaction itself sends none, and each other call 1. D1 undoes each
+ * failed insert by 1 update of `seq`, which the memory store does with no call: `undos` adds them.
+ */
+const d1Calls = (calls: string[], undos: number) =>
+  calls.reduce((n, c) => n + (c === "transaction" ? 0 : c.startsWith("tx.update") ? 2 : 1), 0) +
+  undos;
+
+// Ruling A53 (2): the worst resend of each action fits the calls that the sweep keeps for one
+// resend. The worst: a credential trip of a child (so `actorsOf` reads the root) whose receipt
+// tries each lose but the last, and the last insert fails (its undo is one more call).
+describe("the calls of the worst resend (ruling A53 (2))", () => {
+  for (const [action, worst] of [
+    ["end", 13],
+    ["read-only", 15],
+  ] as const)
+    it(`${action}: a child of a tree that a use tainted, each receipt try but the last lost, and the last insert failed: the resend sends ${worst} calls at the count rule of D1, at or under AGENT_TRIP_RESEND_CALLS`, async () => {
+      const w = sweepWorld({ agents: { canary: { onTrip: action } } });
+      await seedUser(w);
+      const g = await seedRoot(w);
+      const c = await seedChild(w, g);
+      // An untrusted read of each grant: the one update of its use writes the tool name.
+      for (const id of [g.id, c.id]) {
+        const step = { receipt: null, taint: "fetch", clean: false };
+        expect(await spendUnits(w.config, await read(w, id), 0, step)).toBe("spent");
+      }
+      const k = await canaryOf(w, c);
+      const t0 = w.clock.now();
+      w.state.acts = 1;
+      await expect(tripGrant(w.config, await read(w, c.id), viaCaller(k))).rejects.toThrow(
+        StoreFaultError,
+      );
+      moveTo(w, due(t0));
+      w.state.rivals = RESEND_RECEIPT_TRIES - 1;
+      w.state.insertFails = true;
+      w.calls.length = 0;
+      // The meter reads the counter of the D1 rule, and adds the limiter and the notice `fetch`.
+      const counted = new Proxy(w.storage, {
+        get(target, key, receiver) {
+          if (key === "statementsSent") return () => d1Calls(w.calls, w.state.failedInserts);
+          return Reflect.get(target, key, receiver);
+        },
+      });
+      const meter = meterOf(counted, 0);
+      expect(
+        await sweepTripSignals(w.config, counted, w.clock.now(), meter, SWEEP_CALL_BUDGET),
+      ).toEqual({ sent: 1, full: false });
+      expect(w.state.failedInserts).toBe(1);
+      expect(await read(w, c.id)).toMatchObject({ tripDueAt: null, tripOwed: null });
+      expect(w.mail).toHaveLength(1);
+      // The step sends the read and the resend.
+      const resend = meter.used - 1;
+      expect({ action, resend }).toEqual({ action, resend: worst });
+      expect(resend).toBeLessThanOrEqual(AGENT_TRIP_RESEND_CALLS);
+    });
 });
 
 /**

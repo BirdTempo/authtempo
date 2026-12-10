@@ -725,7 +725,9 @@ describe("resendTrip (plan 14c Task 8, rulings A20 and A21, plan rulings P-R8 an
   });
 
   it("resend receipt tries (A20): each of RESEND_RECEIPT_TRIES number tries loses; the resend still signals and clears", async () => {
-    expect(RESEND_RECEIPT_TRIES).toBe(2);
+    // Ruling A53 (2): 2 to 1, so that the worst resend of a "read-only" trip fits the 16 calls
+    // that the sweep keeps for one resend.
+    expect(RESEND_RECEIPT_TRIES).toBe(1);
     expect(RESEND_RECEIPT_TRIES).toBeLessThan(TRIP_RECEIPT_TRIES);
     const tries = { n: 0, on: false };
     // While `on`, a rival deny of another call takes each number before the try of the resend.
@@ -756,7 +758,9 @@ describe("resendTrip (plan 14c Task 8, rulings A20 and A21, plan rulings P-R8 an
     tries.on = true;
     expect(await resendTrip(w.config, await read(w, g.id))).toBe("sent");
     expect(tries.n).toBe(RESEND_RECEIPT_TRIES);
-    expect((await receiptsOf(w, g.id)).map((r) => r.actors)).toEqual([["rival"], ["rival"]]);
+    expect((await receiptsOf(w, g.id)).map((r) => r.actors)).toEqual(
+      Array.from({ length: RESEND_RECEIPT_TRIES }, () => ["rival"]),
+    );
     expect(await w.events("agents.receipt_failed")).toMatchObject([
       { rowId: g.id, errorName: "ReceiptBusyError" },
     ]);

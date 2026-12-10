@@ -152,8 +152,22 @@ export const TRIP_RECEIPT_TRIES = 8;
  * the worst resend, a lost try and a failed insert, sends 14 storage statements, the limiter,
  * and the notice `fetch`: 16, as derived, and `AGENT_TRIP_RESEND_CALLS` holds it. Each more try
  * adds 3 calls to each resend of a sweep for a rival that only a deny receipt can be.
+ *
+ * 2026-12-10, base 907bdc9f8 with the change of this commit: 2 to 1. A resend of a `"read-only"`
+ * trip runs its action two times, and each run is now two updates (it marks a grant that an
+ * untrusted read tainted too). At 2 tries its worst resend sent 18 calls, past the 16 that the
+ * sweep keeps for one resend. The worst resend with 1 try, derived from `resendTrip`, a
+ * credential trip of a child grant whose one receipt insert fails: the lease 1, the action
+ * (`"end"` 1, `"read-only"` 2), the mark 1, the second run (1 or 2), `actorsOf` 1, the receipt
+ * try at 3 (the update of `seq` in a transaction, 2 on D1, and the insert), the undo of the
+ * failed insert 1, the limiter `agents-trip:user` 1, the user read 1, the notice `fetch` 1, and
+ * the clear 1. That is 13 for `"end"` and 15 for `"read-only"`, at or under
+ * `AGENT_TRIP_RESEND_CALLS` (16). A lost try (3) costs less than a failed insert (4). Core
+ * test agent-trip-signal-sweep.test.ts counts both at the D1 rule; adapter-d1
+ * agent-sweep-budget.test.ts measures them (MEASURED_RESEND). A resend whose one try loses to a
+ * rival writes no receipt, and `agents.receipt_failed` counts it.
  */
-export const RESEND_RECEIPT_TRIES = 2;
+export const RESEND_RECEIPT_TRIES = 1;
 
 /**
  * The wait bound of the hook and of each step of the notice in a resend (ruling A34 (1)). The
