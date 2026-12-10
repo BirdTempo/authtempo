@@ -284,7 +284,7 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 
 ## The operator secret entry
 
-`@authtempo/core/operator-secret` holds the one rule of the operator secret, the limits of the operator routes, and the text rules of the operator tools. Core and the CLI read each of them.
+`@authtempo/core/operator-secret` holds the one rule of the operator secret, the limits of the operator routes, and the text rules of the operator tools. It also holds the names of the outbound host list. Core and the CLI read each of them.
 
 | Export | What it is |
 | --- | --- |
@@ -301,6 +301,14 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | `PROOF_METHODS` | The methods of an identity check before an operator turns a second factor off: `document`, `in_person`, `video`, `knowledge`, and `other`. |
 | `PROOF_MAX_AGE_MS` | The oldest identity check that the disable accepts: 7 days, in milliseconds (ASVS 5.0.0 6.4.4). |
 | `REFERENCE_MAX` | The longest reference of an identity check: 200 UTF-16 code units. |
+| `OUTBOUND_KINDS` | The kinds of an outbound host that `GET /operator/outbound` lists: `social`, `sso`, `client_jwks`, and `client_logout`. |
+| `OutboundKind` | The type of one kind of `OUTBOUND_KINDS`. |
+| `OutboundHost` | One entry of the outbound host list: `kind`, `host`, `port`, and `source`. It holds no path, no query, and no secret. |
+| `OUTBOUND_HOST_MAX_CHARS` | The longest host of an entry: 253 characters, the longest DNS name (RFC 1035). |
+| `OUTBOUND_SOURCE_MAX_CHARS` | The longest source of an entry: 128 characters. |
+| `OUTBOUND_CURSOR_MAX_CHARS` | The longest cursor of the outbound host list: 128 characters. |
+| `OUTBOUND_HOSTS_MAX` | The most entries of one page of the outbound host list: 128. A full page stays under the body cap of the CLI. |
+| `OUTBOUND_HOSTS_TOTAL_MAX` | The most entries that the CLI reads over each page: 1024, in 8 calls. |
 
 ## The secrets entry
 

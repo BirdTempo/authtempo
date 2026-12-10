@@ -103,7 +103,8 @@ describe("the demo lists and the routes of core", () => {
       // Plan 14b Task 7 adds POST /oauth/grants/clear-taint of agents: 136.
       // Plan 14c Task 6 adds GET and POST /oauth/approve of agents: 138.
       // Plan 14d Task 0 adds POST /oauth/approve/passkey/options of agents: 139.
-      expect(checked).toBe(139);
+      // Plan q1 Task 0 adds GET /operator/outbound of operator: 140.
+      expect(checked).toBe(140);
     },
     LONG_TEST_MS,
   );

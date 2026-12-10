@@ -40,6 +40,8 @@ import {
   REQUEST_BODY_MAX,
   readBodyText,
 } from "../src/http/body-cap.js";
+import { ROUTE_CONTRACT } from "../src/http/contract/index.js";
+import type { RouteContract } from "../src/http/contract/types.js";
 import { readJson, readOptionalJson } from "../src/http/json.js";
 import type { RouteKey } from "../src/http/route-list.js";
 import { createRouter } from "../src/http/router.js";
@@ -240,11 +242,13 @@ describe("the request body cap (rulings 43 and 46 of the 12j lane)", () => {
     const all = largestBodies();
     const rows = all.filter((r) => !UNMOUNTED_ROUTES.has(r.key));
     // Plan 14d Task 0 adds the body of the passkey options of the approve step, and Task 2
-    // mounts its route. So each route that waits for its mount has a body, and no other is out.
-    expect(all.filter((r) => UNMOUNTED_ROUTES.has(r.key)).map((r) => r.key)).toEqual([
-      ...UNMOUNTED_ROUTES,
-    ]);
-    expect(rows).toHaveLength(all.length - UNMOUNTED_ROUTES.size);
+    // mounts its route. So each route that waits for its mount and takes a body is out, and no
+    // other is out. Plan q1 Task 0 lists GET /operator/outbound before its mount. It takes no
+    // body, so it has no row here: the rule reads the waiting routes with a body only.
+    const contracts: Record<string, RouteContract> = ROUTE_CONTRACT;
+    const waiting = [...UNMOUNTED_ROUTES].filter((key) => contracts[key]?.body !== undefined);
+    expect(all.filter((r) => UNMOUNTED_ROUTES.has(r.key)).map((r) => r.key)).toEqual(waiting);
+    expect(rows).toHaveLength(all.length - waiting.length);
     expect(
       rows
         .filter((r) => derivedCap(r.bytes) > BODY_CAP_FLOOR && r.key.includes("/setup/"))

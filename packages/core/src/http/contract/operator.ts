@@ -2,6 +2,13 @@ import { z } from "zod";
 import { OPERATOR_ACTIONS, REASON_MAX } from "../../engine/operator/audit.js";
 import { PROOF_METHODS, REFERENCE_MAX } from "../../engine/operator/second-factor.js";
 import { END_ALL_LIMIT } from "../../engine/operator/sessions.js";
+import {
+  OUTBOUND_CURSOR_MAX_CHARS,
+  OUTBOUND_HOST_MAX_CHARS,
+  OUTBOUND_HOSTS_MAX,
+  OUTBOUND_KINDS,
+  OUTBOUND_SOURCE_MAX_CHARS,
+} from "../../operator-secret.js";
 import { AUDIT_ACTOR_KINDS } from "../../schema.js";
 import type { RouteKey } from "../route-list.js";
 import { DomainJson } from "./sso.js";
@@ -76,6 +83,29 @@ export const auditQuery = z.strictObject({
   organizationId: operatorId.optional(),
   after: operatorId.optional(),
   limit: pageLimit.optional(),
+});
+
+/**
+ * The query of the outbound host list (plan q1, contract ruling H8): the
+ * `nextCursor` of the last page, or no key for the first page. The object
+ * is strict, so another key answers `invalid_body`.
+ */
+export const outboundQuery = z.strictObject({
+  cursor: z.string().min(1).max(OUTBOUND_CURSOR_MAX_CHARS).optional(),
+});
+
+/** The cursor of the next page, or null on the last page. */
+const outboundCursor = z.string().min(1).max(OUTBOUND_CURSOR_MAX_CHARS).nullable();
+
+/**
+ * One outbound host (plan q1). Strict, so an entry can hold no URL, path, or
+ * secret (contract ruling H2).
+ */
+const OutboundHostJson = z.strictObject({
+  kind: z.enum(OUTBOUND_KINDS),
+  host: z.string().min(1).max(OUTBOUND_HOST_MAX_CHARS),
+  port: z.number().int().min(1).max(65535),
+  source: z.string().min(1).max(OUTBOUND_SOURCE_MAX_CHARS),
 });
 
 /**
@@ -249,6 +279,18 @@ export const OPERATOR_CONTRACT = {
         core: z.string(),
         schemaVersion: z.number().int(),
         configKeys: z.array(z.string()),
+      }),
+    },
+  },
+  // Plan q1: one page of the hosts that the config and the rows name. The route sends no request
+  // to a host (H1). A page holds at most OUTBOUND_HOSTS_MAX entries (H8).
+  "GET /operator/outbound": {
+    query: { schema: outboundQuery, parsedBy: "zod" },
+    answer: {
+      kind: "json",
+      schema: z.strictObject({
+        hosts: z.array(OutboundHostJson).max(OUTBOUND_HOSTS_MAX),
+        nextCursor: outboundCursor,
       }),
     },
   },

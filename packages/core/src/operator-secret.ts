@@ -8,8 +8,9 @@ import { hasRefusedChar } from "./primitives/text.js";
  * main entry: it is for the CLI, not for an app. The entry also exports the
  * limits of the operator routes, which the CLI prints. It exports the text
  * rules of the operator tools too, which the CLI checks before a request (plan 12f
- * ruling 40). It imports `primitives/text.ts` only, so the CLI loads no
- * engine module.
+ * ruling 40). It exports the names of the outbound host list too, which
+ * `authtempo check --outbound` reads (plan q1). It imports
+ * `primitives/text.ts` only, so the CLI loads no engine module.
  */
 export const OPERATOR_SECRET = /^[\x21-\x7e]{32,512}$/;
 
@@ -110,3 +111,66 @@ export const PROOF_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
  * hold no personal document.
  */
 export const REFERENCE_MAX = 200;
+
+/**
+ * The kinds of an outbound host that `GET /operator/outbound` lists (plan
+ * q1). Each kind has a config value or a row that names its host: a social
+ * provider, an SSO OIDC connection, and the `jwks_uri` and the back-channel
+ * logout URI of an OAuth client. Core holds a function or a port for the
+ * breach check, the captcha, and OTLP, and no host, so those kinds are out
+ * (contract ruling H11). The operator gives their hosts with `--outbound-host`.
+ */
+export const OUTBOUND_KINDS = ["social", "sso", "client_jwks", "client_logout"] as const;
+export type OutboundKind = (typeof OUTBOUND_KINDS)[number];
+
+/**
+ * One host of the list. `source` names the config value or the row, for
+ * example `client.<id>.jwksUri`. The entry holds no path, no query, and no
+ * secret (contract ruling H2).
+ */
+export interface OutboundHost {
+  kind: OutboundKind;
+  host: string;
+  port: number;
+  source: string;
+}
+
+/** The longest host: the longest DNS name in text form, 253 characters (RFC 1035 section 2.3.4). */
+export const OUTBOUND_HOST_MAX_CHARS = 253;
+
+/**
+ * The longest source. A source is `<group>.<name or id>.<field>`. The longest
+ * group and field are `client.` and `.backchannelLogoutUri`, 28 characters.
+ * A row id has at most 64 characters (core makes 26; the compat package keeps
+ * longer ids), so a source has at most 92 characters. 128 leaves a margin.
+ */
+export const OUTBOUND_SOURCE_MAX_CHARS = 128;
+
+/**
+ * The longest cursor of the list (contract ruling H8). The route makes the
+ * cursor, and the CLI sends it back as it is. A cursor names a kind and a
+ * row id of at most 64 characters, so 128 leaves a margin and keeps the
+ * query of each call short.
+ */
+export const OUTBOUND_CURSOR_MAX_CHARS = 128;
+
+/**
+ * The most entries of one page of `GET /operator/outbound` (contract ruling
+ * H8). An entry has at most 440 bytes of JSON: kind 13, host 253, port 5,
+ * source 128, and 41 bytes of keys and quotes. A host and a source hold no
+ * character that JSON escapes. So a page of 128 entries with a cursor of 128
+ * characters has at most 56,603 bytes, under `BODY_CAP_BYTES` (65,536) of
+ * the CLI. A larger page would make the CLI stop on a deployment that is
+ * correct.
+ */
+export const OUTBOUND_HOSTS_MAX = 128;
+
+/**
+ * The most entries that the CLI reads in all, over each page (contract ruling
+ * H8). That is 8 pages, so a check uses at most 8 of the 120 calls per IP per
+ * hour of `OPERATOR_SECRETS_PER_IP`. At the 10-second time limit of the CLI,
+ * 1024 handshakes in series end in at most 171 minutes. A deployment with more
+ * hosts gets the skip `outbound_truncated`, which fails `--strict`: a strict
+ * run must not pass with hosts that it did not read.
+ */
+export const OUTBOUND_HOSTS_TOTAL_MAX = 1024;

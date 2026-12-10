@@ -116,7 +116,8 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
     // Plan 14c Task 6 adds GET and POST /oauth/approve.
     // Plan 14d Task 0 adds POST /oauth/approve/passkey/options (ruling P14: in each config).
-    expect(keys.length).toBe(230);
+    // Plan q1 Task 0 adds GET /operator/outbound.
+    expect(keys.length).toBe(231);
     const firstSeen = [...new Set(ROUTES.map((r) => r.path.replace(/:([A-Za-z]+)/g, "{$1}")))];
     expect(Object.keys(doc.paths)).toEqual(firstSeen);
   });
@@ -561,7 +562,8 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 14b Task 7 adds the answer and the body of POST /oauth/grants/clear-taint.
     // Plan 14c Task 6 adds the query and the form of the approve page; its answers are pages.
     // Plan 14d Task 0 adds the answer and the body of POST /oauth/approve/passkey/options.
-    expect([answers, bodies, queries]).toEqual([176, 132, 43]);
+    // Plan q1 Task 0 adds GET /operator/outbound: its answer and its query (cursor, H8).
+    expect([answers, bodies, queries]).toEqual([177, 132, 44]);
   });
 
   it("lists the not_found of the related origins document, which it answers on another host (final fix wave item 29)", () => {

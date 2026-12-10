@@ -1914,6 +1914,16 @@ export const ROUTES = Object.freeze([
     codes: ["rate_limited", "unauthorized", "impersonation_session"],
     oauthCodes: [],
   },
+  // Plan q1: the outbound hosts of the deployment, in pages. A cursor or a
+  // key that the query schema refuses answers invalid_body (contract ruling H8).
+  {
+    method: "GET",
+    path: "/operator/outbound",
+    feature: "operator",
+    auth: ["operator"],
+    codes: ["rate_limited", "unauthorized", "invalid_body", "impersonation_session"],
+    oauthCodes: [],
+  },
   {
     method: "POST",
     path: "/operator/impersonate",
