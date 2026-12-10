@@ -1,5 +1,14 @@
 # @authtempo/legacy-hashes
 
+## 0.7.0
+
+### Patch Changes
+
+- Updated dependencies [cca15ef]
+- Updated dependencies [cca15ef]
+- Updated dependencies [cca15ef]
+  - @authtempo/core@0.7.0
+
 ## 0.6.0
 
 ### Patch Changes
