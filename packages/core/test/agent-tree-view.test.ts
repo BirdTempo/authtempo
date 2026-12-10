@@ -4,13 +4,28 @@ import { spendUnits } from "../src/engine/agent-budget.js";
 import { agentGrantId, childPath } from "../src/engine/agent-grants.js";
 import { appendReceipt } from "../src/engine/agent-receipts.js";
 import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
-import type { AgentGrantNode, OAuthGrantSummary } from "../src/engine/oauth-grants.js";
+import {
+  type AgentGrantNode,
+  listGrants,
+  type OAuthGrantSummary,
+} from "../src/engine/oauth-grants.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
 import { createRouter } from "../src/http/router.js";
 import { coreRoutes } from "../src/http/routes/index.js";
+import { detailsHashOf } from "../src/primitives/canonical-json.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
-import { AGENT_TREE_LIST_MAX, type AgentGrantRow, type ModelName, schema } from "../src/schema.js";
+import { newId } from "../src/primitives/ids.js";
+import {
+  AGENT_APPROVAL_PREFIX,
+  AGENT_APPROVALS_VIEW_MAX,
+  AGENT_TREE_LIST_MAX,
+  type AgentApprovalRow,
+  type AgentGrantRow,
+  type ModelName,
+  schema,
+} from "../src/schema.js";
 import { listChunks } from "../src/storage/batch.js";
+import type { StorageAdapter } from "../src/storage/port.js";
 import {
   type Client,
   callsOf,
@@ -72,8 +87,18 @@ const NODE_KEYS = [
   "taintedAt",
   "taintedBy",
   "receipts",
+  "approvals",
   "children",
 ];
+
+/** The wire form of a pending approval of a node (plan 14c Task 7): each date is a string. */
+interface ApprovalJson {
+  id: string;
+  tool: string;
+  summary: string | null;
+  createdAt: string;
+  expiresAt: string;
+}
 
 /** The wire form of a node: each date is a string. */
 interface NodeJson {
@@ -89,6 +114,7 @@ interface NodeJson {
   taintedAt: string | null;
   taintedBy: string | null;
   receipts: number;
+  approvals: ApprovalJson[];
   children: NodeJson[];
   [key: string]: unknown;
 }
@@ -96,6 +122,7 @@ interface GrantJson {
   clientId: string;
   agents: NodeJson[];
   agentsTruncated: boolean;
+  approvalsTruncated: boolean;
   [key: string]: unknown;
 }
 
@@ -262,6 +289,8 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
       taintedAt: null,
       taintedBy: null,
       receipts: 0,
+      // Plan 14c Task 7: no pending approval.
+      approvals: [],
       children: [expect.objectContaining({ id: ids.A1, parentId: ids.A })],
     });
     expect(nodes.find((n) => n.id === ids.R)?.budget).toEqual({
@@ -491,6 +520,7 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
       [c.id, [], false],
     ]);
     expect(calls.filter((x) => x.endsWith(":agentGrant"))).toEqual([]);
+    expect(calls.filter((x) => x.endsWith(":agentApproval"))).toEqual([]);
   });
 
   it("T11-R1: the storage calls are the same for 1, 5, and 45 consents; a user with no grant pays 1 more than with agents off; 0 consents read no grant", async () => {
@@ -506,6 +536,7 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
     // [route on, route off, engine on, engine off] for each step.
     const counts: Record<string, number[]> = {};
     const grantReads: Record<string, number> = {};
+    const approvalReads: Record<string, number> = {};
     const count = async (label: string) => {
       const cookie = { cookie: u.cookie };
       const routeOn = await callsOf(h, () => h.auth.handle(get("/auth/oauth/grants", cookie)));
@@ -517,6 +548,7 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
       expect(routeOn.value.status, label).toBe(200);
       counts[label] = [routeOn, routeOff, on, offCalls].map((x) => x.calls.length);
       grantReads[label] = on.calls.filter((x) => x.endsWith(":agentGrant")).length;
+      approvalReads[label] = on.calls.filter((x) => x.endsWith(":agentApproval")).length;
     };
     await count("0");
     const first = await made(h, {
@@ -546,14 +578,17 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
     expect((await h.storage.findMany("oauthConsent", [])).length).toBe(45);
     // The route reads the session first: 3 calls. The engine: the consents, the live refresh
     // rows, the one grant read, and the names (1 chunk to 50 ids). Measured 2026-11-28.
+    // Plan 14c Task 7: "45 with grants" was [7, 6, 4, 3] at a6f34f019. While `agents.approval`
+    // is on and the tree read found a row, 1 more: the pending approvals of the user.
     expect(counts).toEqual({
       "0": [4, 4, 1, 1],
       "1": [7, 6, 4, 3],
       "5": [7, 6, 4, 3],
       "45": [7, 6, 4, 3],
-      "45 with grants": [7, 6, 4, 3],
+      "45 with grants": [8, 6, 5, 3],
     });
     expect(grantReads).toEqual({ "0": 0, "1": 1, "5": 1, "45": 1, "45 with grants": 1 });
+    expect(approvalReads).toEqual({ "0": 0, "1": 0, "5": 0, "45": 0, "45 with grants": 1 });
   });
 
   it("T11-R1: one cap of 200 nodes for the whole answer: 201 rows over two consents give 200 nodes and agentsTruncated true on both", async () => {
@@ -809,6 +844,297 @@ describe("the tree view of GET /oauth/grants (plan 14a Task 11)", () => {
     expect(zero.slice(3).every((n) => n.parentId === root6)).toBe(true);
     const tops = zero.map((n) => n.id);
     expect(tops).toEqual([...tops].sort().reverse());
+  });
+});
+
+/**
+ * A pending approval of `grant`, with the fields that the ask of the use check writes (plan 14c,
+ * state table row "none to pending", and the conformance row of schema version 22): the id of
+ * `newId`, the user and the holder of the grant, the hash of `details`, `expiresAt` the time
+ * plus `ttlMinutes`, and `notifyDueAt` null, because the world has no notify port (P-R3). The
+ * use check of Task 4 writes no row yet, so the test writes it. Then the clock moves 1 ms.
+ */
+async function asked(
+  h: World,
+  grant: AgentGrantRow,
+  tool = "save",
+  summary: string | null = "s",
+): Promise<AgentApprovalRow> {
+  const now = h.clock.now();
+  const ttl = h.config.agents?.approval?.ttlMinutes;
+  const detailsHash = await detailsHashOf({ note: newId(now) });
+  if (ttl === undefined || detailsHash === null) throw new Error("no approval config");
+  const row: AgentApprovalRow = {
+    id: `${AGENT_APPROVAL_PREFIX}${newId(now)}`,
+    grantId: grant.id,
+    userId: grant.userId,
+    clientId: grant.clientId,
+    tool,
+    summary,
+    detailsHash,
+    state: "pending",
+    expiresAt: new Date(now.getTime() + ttl * 60_000),
+    decidedAt: null,
+    notifyDueAt: null,
+    createdAt: now,
+    updatedAt: now,
+  };
+  await h.storage.create("agentApproval", row);
+  h.clock.advance(1);
+  return row;
+}
+
+/**
+ * The decide of the user (contract section 3.1): one update where `state` is `pending`, the
+ * user is the approver, and `expiresAt` is after now. Task 5 writes `decideApproval`; this is
+ * its update, so the row has a state that the product reaches.
+ */
+async function decided(h: World, row: AgentApprovalRow, state: "approved" | "denied") {
+  const now = h.clock.now();
+  const where = [
+    { field: "id" as const, op: "eq" as const, value: row.id },
+    { field: "state" as const, op: "eq" as const, value: "pending" },
+    { field: "userId" as const, op: "eq" as const, value: row.userId },
+    { field: "expiresAt" as const, op: "gt" as const, value: now },
+  ];
+  expect(
+    await h.storage.update("agentApproval", where, { state, decidedAt: now, updatedAt: now }),
+  ).toBe(1);
+}
+
+/** The consume before the spend (contract section 3.1, ruling A8): `approved` to `used`. */
+async function consumed(h: World, row: AgentApprovalRow) {
+  const now = h.clock.now();
+  const where = [
+    { field: "id" as const, op: "eq" as const, value: row.id },
+    { field: "state" as const, op: "eq" as const, value: "approved" },
+    { field: "expiresAt" as const, op: "gt" as const, value: now },
+  ];
+  expect(await h.storage.update("agentApproval", where, { state: "used", updatedAt: now })).toBe(1);
+}
+
+/** The wire form of a pending approval. */
+const approvalJson = (r: AgentApprovalRow): ApprovalJson => ({
+  id: r.id,
+  tool: r.tool,
+  summary: r.summary,
+  createdAt: r.createdAt.toISOString(),
+  expiresAt: r.expiresAt.toISOString(),
+});
+
+/** The approvals of each node of the view of `cookie`, by node id. */
+async function approvalsOf(h: Handle, cookie: string): Promise<Record<string, ApprovalJson[]>> {
+  const { grants } = await viewOf(h, cookie);
+  const out: Record<string, ApprovalJson[]> = {};
+  for (const g of grants) for (const n of allNodes(g.agents)) out[n.id] = n.approvals;
+  return out;
+}
+
+describe("the pending approvals of the tree view (plan 14c Task 7, rulings A12 and A22)", () => {
+  // User U holds G (root R) and H (root S) under the consent of C. V holds W.
+  it("pending: R pending on G (tool save, summary s): node G has approvals [{ id, tool, summary, createdAt, expiresAt }] as ISO text; approvalsTruncated false", async () => {
+    const { h, u, ids } = await treeWorld();
+    const r = await asked(h, await grantOf(h, ids.R), "save", "s");
+    const { status, grants } = await viewOf(h, u.cookie);
+    expect(status).toBe(200);
+    expect(grants.map((g) => g.approvalsTruncated)).toEqual([false]);
+    const nodes = allNodes(grants[0]?.agents ?? []);
+    expect(nodes.find((n) => n.id === ids.R)?.approvals).toEqual([
+      {
+        id: r.id,
+        tool: "save",
+        summary: "s",
+        createdAt: r.createdAt.toISOString(),
+        expiresAt: r.expiresAt.toISOString(),
+      },
+    ]);
+    for (const n of nodes) expect(Object.keys(n)).toEqual(NODE_KEYS);
+    expect(nodes.filter((n) => n.approvals.length > 0).map((n) => n.id)).toEqual([ids.R]);
+    // In process each date is a Date (ruling C16), and no key holds the hash or the user.
+    const listed = await h.auth.api.oauth?.grants({ userId: u.user.id });
+    const grant = listed?.ok ? listed.value[0] : undefined;
+    expect(grant?.approvalsTruncated).toBe(false);
+    expect(grant?.agents.find((n) => n.id === ids.R)?.approvals).toEqual([
+      { id: r.id, tool: "save", summary: "s", createdAt: r.createdAt, expiresAt: r.expiresAt },
+    ]);
+    expect(JSON.stringify(grants)).not.toContain(r.detailsHash);
+  });
+
+  it("not pending: rows approved, denied, used, and pending past expiresAt on G show approvals []", async () => {
+    const { h, u, ids } = await treeWorld();
+    const g = await grantOf(h, ids.R);
+    const approved = await asked(h, g, "save");
+    const denied = await asked(h, g, "send");
+    const used = await asked(h, g, "move");
+    await decided(h, approved, "approved");
+    await decided(h, denied, "denied");
+    await decided(h, used, "approved");
+    await consumed(h, used);
+    const states = async () =>
+      (await h.storage.findMany("agentApproval", [])).map((r) => r.state).sort();
+    expect(await states()).toEqual(["approved", "denied", "used"]);
+    expect((await approvalsOf(h, u.cookie))[ids.R]).toEqual([]);
+    // A pending row at its expiresAt exactly is past its end (ruling A9): the view drops it.
+    const late = await asked(h, g, "late");
+    expect((await approvalsOf(h, u.cookie))[ids.R]).toEqual([approvalJson(late)]);
+    h.clock.advance(late.expiresAt.getTime() - h.clock.now().getTime());
+    expect(h.clock.now().getTime()).toBe(late.expiresAt.getTime());
+    expect(await states()).toEqual(["approved", "denied", "pending", "used"]);
+    expect((await approvalsOf(h, u.cookie))[ids.R]).toEqual([]);
+  });
+
+  it("order: two pending rows on G show newest first", async () => {
+    const { h, u, ids } = await treeWorld();
+    const g = await grantOf(h, ids.R);
+    // The older ask had no summary: the route answers it as null.
+    const older = await asked(h, g, "save", null);
+    const newer = await asked(h, g, "send");
+    expect(newer.createdAt.getTime()).toBeGreaterThan(older.createdAt.getTime());
+    expect((await approvalsOf(h, u.cookie))[ids.R]).toEqual([
+      approvalJson(newer),
+      approvalJson(older),
+    ]);
+  });
+
+  it("cross user: a pending row on W of V never shows to U; a row of V on the grant id of G (a forged write) never shows either", async () => {
+    const { h, c, u, ids } = await treeWorld();
+    const v = await signedIn(h, "bob@example.com");
+    const vt = await userTokenOf(h, c, v.cookie);
+    const w = gidOf((await give(h, c, vt.access_token)).access_token);
+    const ofV = await asked(h, await grantOf(h, w));
+    // The model of an attacker's write: no writer of core makes a row whose user is not the
+    // user of its grant. The read of the view has `userId` eq, so the row stays out.
+    const forged: AgentApprovalRow = {
+      ...ofV,
+      id: `${AGENT_APPROVAL_PREFIX}${newId(h.clock.now())}`,
+      grantId: ids.R,
+    };
+    await h.storage.create("agentApproval", forged);
+    const ofU = await approvalsOf(h, u.cookie);
+    expect(Object.values(ofU).flat()).toEqual([]);
+    const { grants } = await viewOf(h, u.cookie);
+    for (const id of [ofV.id, forged.id, v.user.id])
+      expect(JSON.stringify(grants)).not.toContain(id);
+    // V sees its own row on W, and not the forged row: its view has no node G.
+    expect(await approvalsOf(h, v.cookie)).toEqual({ [w]: [approvalJson(ofV)] });
+  });
+
+  it("truncated: 101 pending rows on G and H give 100 rows in the nodes, the newest, and approvalsTruncated true on each grant", async () => {
+    const { h, c, u, ids } = await treeWorld();
+    // A second consent, D, with no grant: the flag is on each grant of the answer.
+    const d = await made(h, {
+      name: "Files app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+    });
+    await userTokenOf(h, d, u.cookie);
+    const [g, gh] = [await grantOf(h, ids.R), await grantOf(h, ids.S)];
+    const rows: AgentApprovalRow[] = [];
+    for (let i = 0; i < AGENT_APPROVALS_VIEW_MAX; i++)
+      rows.push(await asked(h, i % 2 === 0 ? g : gh, `tool${i}`));
+    const view = async () => {
+      const { grants } = await viewOf(h, u.cookie);
+      const nodes = grants.flatMap((x) => allNodes(x.agents));
+      return {
+        flags: grants.map((x) => [x.clientId, x.approvalsTruncated]),
+        byNode: {
+          [ids.R]: nodes.find((n) => n.id === ids.R)?.approvals.map((a) => a.id),
+          [ids.S]: nodes.find((n) => n.id === ids.S)?.approvals.map((a) => a.id),
+        },
+        count: nodes.reduce((n, x) => n + x.approvals.length, 0),
+      };
+    };
+    const newestOf = (of: string, list: readonly AgentApprovalRow[]) =>
+      list
+        .filter((r) => r.grantId === of)
+        .map((r) => r.id)
+        .reverse();
+    const full = await view();
+    expect(full.count).toBe(AGENT_APPROVALS_VIEW_MAX);
+    expect(full.flags).toEqual([
+      [d.id, false],
+      [c.id, false],
+    ]);
+    // The 101st row: the oldest row goes, and the flag is true on each grant.
+    rows.push(await asked(h, gh, "tool100"));
+    expect(await h.storage.findMany("agentApproval", [])).toHaveLength(
+      AGENT_APPROVALS_VIEW_MAX + 1,
+    );
+    const cut = await view();
+    expect(cut.count).toBe(AGENT_APPROVALS_VIEW_MAX);
+    expect(cut.flags).toEqual([
+      [d.id, true],
+      [c.id, true],
+    ]);
+    const shown = rows.slice(1);
+    expect(cut.byNode).toEqual({
+      [ids.R]: newestOf(ids.R, shown),
+      [ids.S]: newestOf(ids.S, shown),
+    });
+    expect(cut.byNode[ids.R]).not.toContain(rows[0]?.id);
+  });
+
+  it("off: with approval false a pending row shows approvals [] and approvalsTruncated false, with 0 reads of agentApproval", async () => {
+    const { h, u, ids } = await treeWorld();
+    const r = await asked(h, await grantOf(h, ids.R));
+    expect((await approvalsOf(h, u.cookie))[ids.R]).toEqual([approvalJson(r)]);
+    const off = oauthHandle({
+      oauth: OAUTH,
+      agents: { approval: false },
+      storage: h.config.storage,
+      clock: h.clock,
+    });
+    const { value, calls } = await callsOf(h, async () =>
+      off.auth.api.oauth?.grants({ userId: u.user.id }),
+    );
+    const grants = value?.ok ? value.value : [];
+    expect(grants.map((g) => g.approvalsTruncated)).toEqual([false]);
+    const nodes = grants.flatMap((g) => allNodes(g.agents));
+    expect(nodes.map((n) => n.id).sort()).toEqual(Object.values(ids).sort());
+    for (const n of nodes) expect(n.approvals).toEqual([]);
+    expect(calls.filter((x) => x.endsWith(":agentGrant"))).toEqual(["findMany:agentGrant"]);
+    expect(calls.filter((x) => x.endsWith(":agentApproval"))).toEqual([]);
+  });
+
+  it("calls: with approval on, U with grants pays the calls of a6f34f019 plus 1, one read of agentApproval with userId, expiresAt, and state", async () => {
+    const { h, u, ids } = await treeWorld();
+    await asked(h, await grantOf(h, ids.R));
+    const { calls } = await callsOf(h, async () => h.auth.api.oauth?.grants({ userId: u.user.id }));
+    // At a6f34f019: the consents, the live refresh rows, the grant read, and the names.
+    expect(calls).toEqual([
+      "findMany:oauthConsent",
+      "findMany:oauthToken",
+      "findMany:agentGrant",
+      "findMany:agentApproval",
+      "findMany:oauthClient",
+    ]);
+    // The where and the options of the approval read, as the engine sends them (ruling A22).
+    const where: unknown[] = [];
+    const base = h.config.storage;
+    const seen: StorageAdapter = new Proxy(base, {
+      get(target, key, receiver) {
+        if (key !== "findMany") return Reflect.get(target, key, receiver);
+        return (model: ModelName, w: unknown, o: unknown) => {
+          if (model === "agentApproval") where.push({ w, o });
+          return (base.findMany as (m: ModelName, w: unknown, o: unknown) => unknown)(model, w, o);
+        };
+      },
+    });
+    expect((await listGrants({ ...h.config, storage: seen }, { userId: u.user.id })).ok).toBe(true);
+    expect(where).toEqual([
+      {
+        w: [
+          { field: "userId", op: "eq", value: u.user.id },
+          { field: "expiresAt", op: "gt", value: h.clock.now() },
+          { field: "state", op: "eq", value: "pending" },
+        ],
+        o: {
+          sort: { field: "id", dir: "desc", notNull: true },
+          limit: AGENT_APPROVALS_VIEW_MAX + 1,
+        },
+      },
+    ]);
   });
 });
 

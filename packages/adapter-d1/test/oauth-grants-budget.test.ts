@@ -30,14 +30,17 @@ const NOW = new Date("2026-11-28T00:00:00.000Z");
  * it in each request. "45+6": 6 holders with no consent make 51 ids, so the names read takes 2
  * chunks of 50: 1 more query, with agents on only. Each 50 more holder ids add 1 more.
  * The same count with agents on at an old core: 51 at 45 consents, query 51 refused (500).
+ * Plan 14c Task 7: while `agents.approval` is on and the tree read found a row, 1 more query,
+ * the pending approvals of the user. So "45+" moved from 7 to 8 and "45+6" from 8 to 9. A row
+ * with no grant row ("0" to "45") reads no approval.
  */
 const MEASURED: [string, number, number][] = [
   ["0", 4, 5],
   ["1", 7, 6],
   ["5", 7, 6],
   ["45", 7, 6],
-  ["45+", 7, 6],
-  ["45+6", 8, 6],
+  ["45+", 8, 6],
+  ["45+6", 9, 6],
 ];
 
 /** A view of `db` that counts each statement, and each statement of a batch. Query `BUDGET + 1` throws. */

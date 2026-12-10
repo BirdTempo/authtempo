@@ -86,6 +86,7 @@ describe("oauth grants (plan 9g final fix wave)", () => {
           refreshTokens: 1,
           agents: [],
           agentsTruncated: false,
+          approvalsTruncated: false,
         },
       ],
     });
@@ -129,6 +130,9 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       seq: 0,
       taintedAt: null,
       taintedBy: null,
+      // Schema version 22 (plan 14c): no trip signal is owed.
+      tripDueAt: null,
+      tripOwed: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -136,6 +140,7 @@ describe("oauth grants (plan 9g final fix wave)", () => {
     if (!listed.ok) throw new Error(listed.code);
     const [grant] = listed.value;
     expect(grant?.agentsTruncated).toBe(false);
+    expect(grant?.approvalsTruncated).toBe(false);
     const node = grant?.agents[0];
     // The type of each date of a node is a string, as the wire holds it.
     const dates: [string, string, string | null] | undefined = node && [
@@ -162,6 +167,8 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       taintedAt: null,
       taintedBy: null,
       receipts: 0,
+      // Plan 14c Task 7: no pending approval.
+      approvals: [],
       children: [],
     });
     expect(await browser.oauth.revoke({ grantId: id })).toEqual({ ok: true, value: { ok: true } });
@@ -342,6 +349,8 @@ describe("the receipts and the taint of an agent grant (plan 14b Task 11)", () =
       seq: 0,
       taintedAt,
       taintedBy: "web.fetch",
+      tripDueAt: null,
+      tripOwed: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -369,5 +378,81 @@ describe("the receipts and the taint of an agent grant (plan 14b Task 11)", () =
       taintedAt: null,
       taintedBy: null,
     });
+  });
+});
+
+describe("the pending approvals of an agent grant (plan 14c Task 7)", () => {
+  it("shows a pending approval of a node with its dates as text, and approvalsTruncated", async () => {
+    const { server, browser, clientId, now, userId } = await grantedBrowser();
+    const id = `ag_${"0".repeat(10)}${"C".repeat(16)}`;
+    await server.storage.create("agentGrant", {
+      id,
+      rootId: id,
+      parentId: null,
+      path: `${id}/`,
+      depth: 1,
+      userId,
+      clientId,
+      rootClientId: clientId,
+      agentName: "sender",
+      purpose: "send mail",
+      scopes: ["openid"],
+      resource: RESOURCE,
+      expiresAt: new Date(now.getTime() + 3_600_000),
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: 0,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
+      tripDueAt: null,
+      tripOwed: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // The row of an ask of the use check, with the default of 10 minutes and no notify port.
+    const expiresAt = new Date(now.getTime() + 600_000);
+    const approvalId = `aa_${"0".repeat(10)}${"D".repeat(16)}`;
+    await server.storage.create("agentApproval", {
+      id: approvalId,
+      grantId: id,
+      userId,
+      clientId,
+      tool: "send_mail",
+      summary: "Send the weekly report",
+      detailsHash: "d".repeat(64),
+      state: "pending",
+      expiresAt,
+      decidedAt: null,
+      notifyDueAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const listed = await browser.oauth.grants();
+    if (!listed.ok) throw new Error(listed.code);
+    const [grant] = listed.value;
+    const truncated: boolean | undefined = grant?.approvalsTruncated;
+    expect(truncated).toBe(false);
+    const approval = grant?.agents[0]?.approvals[0];
+    // The type of each date of an approval is a string, as the wire holds it.
+    const dates: [string, string] | undefined = approval && [
+      approval.createdAt,
+      approval.expiresAt,
+    ];
+    expect(dates).toEqual([now.toISOString(), expiresAt.toISOString()]);
+    expect(grant?.agents[0]?.approvals).toEqual([
+      {
+        id: approvalId,
+        tool: "send_mail",
+        summary: "Send the weekly report",
+        createdAt: now.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+      },
+    ]);
   });
 });

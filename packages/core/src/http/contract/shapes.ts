@@ -133,6 +133,16 @@ export const AgentGrantNodeJson = z.strictObject({
   taintedAt: z.iso.datetime().nullable(),
   taintedBy: z.string().nullable(),
   receipts: z.number().int().min(0),
+  // Plan 14c Task 7: the pending approvals of the grant, newest first (`AgentApprovalNode`).
+  approvals: z.array(
+    z.strictObject({
+      id: z.string(),
+      tool: z.string(),
+      summary: z.string().nullable(),
+      createdAt: z.iso.datetime(),
+      expiresAt: z.iso.datetime(),
+    }),
+  ),
   get children() {
     return z.array(AgentGrantNodeJson);
   },

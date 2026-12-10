@@ -1,4 +1,5 @@
 import type {
+  AgentApprovalNode,
   AgentGrantNode,
   AgentReceiptJson,
   ApiTokenSummary,
@@ -180,13 +181,22 @@ export type OrganizationTokenSummaryJSON = Omit<
  */
 export type AgentGrantNodeJSON = Omit<
   AgentGrantNode,
-  "createdAt" | "expiresAt" | "endedAt" | "taintedAt" | "children"
+  "createdAt" | "expiresAt" | "endedAt" | "taintedAt" | "approvals" | "children"
 > & {
   createdAt: string;
   expiresAt: string;
   endedAt: string | null;
   /** The text form of the date, as `endedAt` (ruling C16). */
   taintedAt: string | null;
+  /**
+   * The pending approvals of the grant that are not past `expiresAt`, newest
+   * first (plan 14c Task 7), with each date as an ISO string. The user
+   * decides one on the approve page of core. The client has no call for it.
+   */
+  approvals: (Omit<AgentApprovalNode, "createdAt" | "expiresAt"> & {
+    createdAt: string;
+    expiresAt: string;
+  })[];
   children: AgentGrantNodeJSON[];
 };
 

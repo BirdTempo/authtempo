@@ -168,7 +168,11 @@ export {
   DEVICE_VERIFY_PER_SESSION,
   type DeviceAuthorizationAnswer,
 } from "./engine/oauth-device.js";
-export type { AgentGrantNode, OAuthGrantSummary } from "./engine/oauth-grants.js";
+export type {
+  AgentApprovalNode,
+  AgentGrantNode,
+  OAuthGrantSummary,
+} from "./engine/oauth-grants.js";
 export type { OAuthResult } from "./engine/oauth-result.js";
 export type { OAuthAccess, TokenAnswer } from "./engine/oauth-token.js";
 export type { FirstSignIn, OperatorCreateUser } from "./engine/operator/accounts.js";
