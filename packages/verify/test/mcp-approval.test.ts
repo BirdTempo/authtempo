@@ -289,6 +289,31 @@ const error2025 = (id: unknown, message = MESSAGE) => ({
   },
 });
 
+/**
+ * The wait for a 2026-07-28 request with no URL elicitation (ruling A46): the
+ * `MissingRequiredClientCapabilityError` of the 2026-07-28 schema, read
+ * 2026-12-10, with the approval fields beside `requiredCapabilities`.
+ */
+const missing2026 = (id: unknown) => ({
+  status: 400,
+  headers: JSON_HEADERS,
+  body: {
+    jsonrpc: "2.0",
+    id,
+    error: {
+      code: -32021,
+      message: "Server requires the elicitation capability with URL mode for this request",
+      data: {
+        requiredCapabilities: { elicitation: { url: {} } },
+        approval_id: ID,
+        approval_url: URL_OF_ID,
+        interval: 5,
+        expires_in: 600,
+      },
+    },
+  },
+});
+
 const PLAIN_WAIT = {
   status: 403,
   headers: JSON_HEADERS,
@@ -429,20 +454,60 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s 
     }
   });
 
-  it("wait, other: no revision, 2025-06-18, 2025-03-26, and 2026-07-28 with no URL capability give the 403 form", async () => {
+  it("wait, 2026-07-28 with no URL capability (final review 4, M1, ruling A46): HTTP 400 and the error -32021 with the id of the request and the approval fields in data; the handler does not run", async () => {
+    const w = await world();
+    const capabilities: unknown[] = [
+      // The capability absent: no clientCapabilities, no elicitation.
+      undefined,
+      {},
+      // `elicitation: {}` is form mode only (the 2026-07-28 elicitation page).
+      { elicitation: {} },
+      { elicitation: { form: {} } },
+      // `elicitation.url` of a wrong type, and an elicitation of a wrong type.
+      { elicitation: { url: "yes" } },
+      { elicitation: { url: [] } },
+      { elicitation: { url: null } },
+      { elicitation: { url: true } },
+      { elicitation: [] },
+      [],
+    ];
+    for (const id of [7, "r-7"])
+      for (const capability of capabilities) {
+        const meta: Record<string, unknown> = { [META_KEYS.version]: "2026-07-28" };
+        if (capability !== undefined) meta[META_KEYS.capabilities] = capability;
+        const g = route(w, [WAIT], { urlElicitation2025: true });
+        const res = await g.route(
+          call(w.agent.token, "send", { id, args: A, meta, headers: H_2026 }),
+        );
+        expect({ id, capability, facts: await factsOf(res) }).toEqual({
+          id,
+          capability,
+          facts: missing2026(id),
+        });
+        expect(g.r.seen).toEqual([]);
+        expect(g.forms).toHaveLength(1);
+      }
+  });
+
+  it("wait, other: no revision, 2025-06-18, 2025-03-26, 2025-11-25 with the option off, and a header that differs from the _meta revision give the 403 form", async () => {
     const w = await world();
     const others: CallInput[] = [
       {},
       { headers: { "mcp-protocol-version": "2025-06-18" } },
       { headers: { "mcp-protocol-version": "2025-03-26" } },
-      // 2026-07-28 with no capability of URL elicitation (ruling A30 (2)).
-      { headers: H_2026, meta: { [META_KEYS.version]: "2026-07-28" } },
-      { headers: H_2026, meta: { ...META_2026, [META_KEYS.capabilities]: {} } },
-      { headers: H_2026, meta: { ...META_2026, [META_KEYS.capabilities]: { elicitation: {} } } },
+      // A 2026-07-28 header with no _meta revision, and a _meta revision with no URL capability
+      // under another header: the header and the _meta revision do not agree (ruling A46).
+      { headers: H_2026 },
+      { headers: H_2026, meta: { [META_KEYS.capabilities]: { elicitation: {} } } },
       {
-        headers: H_2026,
+        headers: H_2025,
         meta: { ...META_2026, [META_KEYS.capabilities]: { elicitation: { form: {} } } },
       },
+      {
+        headers: { "mcp-protocol-version": "2026-07-28, 2026-07-28" },
+        meta: { ...META_2026, [META_KEYS.capabilities]: {} },
+      },
+      { meta: { [META_KEYS.version]: "2026-07-28" } },
       // 2025-11-25 with the option off (the default).
       { headers: H_2025 },
       { headers: H_2025, meta: META_2026 },
@@ -750,13 +815,11 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s 
 
   it("_meta of a wrong type falls to the 403 form, or is ignored, and never throws", async () => {
     const w = await world();
+    // A revision of a wrong type, or a _meta of a wrong type, gives no _meta revision that
+    // agrees with the header: the 403 form. A capability of a wrong type under an agreed
+    // 2026-07-28 revision gets the error -32021 (ruling A46; the test of -32021 above).
     const plain: unknown[] = [
       { ...META_2026, [META_KEYS.version]: 20260728 },
-      { ...META_2026, [META_KEYS.capabilities]: [] },
-      { ...META_2026, [META_KEYS.capabilities]: { elicitation: [] } },
-      { ...META_2026, [META_KEYS.capabilities]: { elicitation: { url: "yes" } } },
-      { ...META_2026, [META_KEYS.capabilities]: { elicitation: { url: [] } } },
-      { ...META_2026, [META_KEYS.capabilities]: { elicitation: { url: null } } },
       [META_2026],
       "2026-07-28",
       null,

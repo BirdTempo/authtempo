@@ -225,11 +225,12 @@ async function pageText(w: World, url: string) {
   return res.text();
 }
 
-/** The URL of a wait in each of the three forms of the guard. */
+/** The URL of a wait in each of the four forms of the guard. */
 function waitUrl(facts: { status: number; body: Loose | null }): string {
   const b = facts.body ?? {};
   if (facts.status === 403) return String(b.approval_url);
   if (b.result) return String(b.result.inputRequests[INPUT_KEY].params.url);
+  if (b.error.code === -32021) return String(b.error.data.approval_url);
   return String(b.error.data.elicitations[0].url);
 }
 
@@ -291,18 +292,60 @@ describe.each(SOURCES)("guard end to end with the real core, source %s (ruling A
     expect(g.ran).toHaveLength(1);
   });
 
-  it("each other request (no revision, and 2026-07-28 with no elicitation.url): the 403 form; allow on the page; the retry runs the handler one time; the next waits again", async () => {
+  it("revision 2026-07-28 with no elicitation.url (ruling A46): HTTP 400 and the error -32021 with the approval fields; allow on the page; the same call, and the call with the _meta id, each run the handler one time", async () => {
+    const w = await world();
+    const { source, seen } = sourceOf(name, w);
+    const g = guarded(source);
+    const formOnly: Call = {
+      args: { to: "b@example.com" },
+      meta: { [META_VERSION]: "2026-07-28", [META_CAPABILITIES]: { elicitation: { form: {} } } },
+      headers: { "mcp-protocol-version": "2026-07-28" },
+    };
+    for (const withId of [false, true]) {
+      const before = g.ran.length;
+      const first = await factsOf(await g.route(call(w, "send", { ...formOnly, id: 4 })));
+      const wait = seen.at(-1)?.value as Loose;
+      expect(first).toEqual({
+        status: 400,
+        body: {
+          jsonrpc: "2.0",
+          id: 4,
+          error: {
+            code: -32021,
+            message: "Server requires the elicitation capability with URL mode for this request",
+            data: {
+              requiredCapabilities: { elicitation: { url: {} } },
+              approval_id: wait.approval_id,
+              approval_url: wait.approval_url,
+              interval: 5,
+              expires_in: 600,
+            },
+          },
+        },
+      });
+      expect(g.ran).toHaveLength(before);
+      await decide(w, waitUrl(first));
+      // The retry of such a client goes to core, which finds the approval by the action.
+      const meta = withId
+        ? { ...formOnly.meta, [META_APPROVAL_ID]: String(first.body?.error.data.approval_id) }
+        : formOnly.meta;
+      const retry = await g.route(
+        call(w, "send", { ...formOnly, ...(meta ? { meta } : {}), id: 5 }),
+      );
+      expect(retry.status).toBe(200);
+      expect(g.ran).toHaveLength(before + 1);
+      expect(seen.at(-1)?.value).toEqual({
+        decision: "allow",
+        approval_id: first.body?.error.data.approval_id,
+      });
+    }
+  });
+
+  it("each other request (no revision): the 403 form; allow on the page; the retry runs the handler one time; the next waits again", async () => {
     const w = await world();
     const { source } = sourceOf(name, w);
     const g = guarded(source);
-    const forms: Call[] = [
-      { args: { to: "a@example.com" } },
-      {
-        args: { to: "b@example.com" },
-        meta: { [META_VERSION]: "2026-07-28", [META_CAPABILITIES]: { elicitation: { form: {} } } },
-        headers: { "mcp-protocol-version": "2026-07-28" },
-      },
-    ];
+    const forms: Call[] = [{ args: { to: "a@example.com" } }];
     for (const c of forms) {
       const before = g.ran.length;
       const first = await factsOf(await g.route(call(w, "send", c)));

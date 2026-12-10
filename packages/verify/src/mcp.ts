@@ -650,28 +650,120 @@ function agentDenied(
 
 type Wait = UseAnswer & { decision: "wait" };
 
+/** The forms of the answer to a wait. */
+type WaitForm = "input_required" | "-32021" | "-32042" | "403";
+
 /**
  * The form of the answer to a wait (contract section 9, ruling A30):
  * - `input_required`: the header `MCP-Protocol-Version` and the `_meta`
  *   revision are both `2026-07-28`, and the client supports URL mode.
+ * - `-32021`: the header and the `_meta` revision are both `2026-07-28`,
+ *   and the client does not declare URL mode. The guard must not send a
+ *   URL elicitation to it, and the specification gives this error for a
+ *   capability that the client did not declare (the comment below).
  * - `-32042`: the header is `2025-11-25` and the app set
  *   `urlElicitation2025`.
  * - `403`: each other request. Also a request with no usable `id`, and a
  *   `_meta` revision that differs from the header: an MCP server refuses
  *   such a request (400, `-32020`), so a JSON-RPC answer has no reader.
  */
-function waitFormOf(
-  request: Request,
-  message: Message,
-  urlElicitation2025: boolean,
-): "input_required" | "-32042" | "403" {
+function waitFormOf(request: Request, message: Message, urlElicitation2025: boolean): WaitForm {
   if (message.id === null) return "403";
   const header = request.headers.get("mcp-protocol-version");
   if (message.revision !== undefined && message.revision !== header) return "403";
-  if (header === "2026-07-28" && message.revision === "2026-07-28" && message.urlElicitation)
-    return "input_required";
+  if (header === "2026-07-28" && message.revision === "2026-07-28")
+    return message.urlElicitation ? "input_required" : "-32021";
   if (header === "2025-11-25" && urlElicitation2025) return "-32042";
   return "403";
+}
+
+/*
+ * The error of a missing client capability. MCP specification 2026-07-28,
+ * read 2026-12-10 (the `.md` pages of modelcontextprotocol.io):
+ * - "Base Protocol" (`/specification/2026-07-28/basic`), "Per-request
+ *   protocol fields": "If processing a request requires a capability the
+ *   client did not include in io.modelcontextprotocol/clientCapabilities,
+ *   the server MUST return a MissingRequiredClientCapabilityError (-32021)
+ *   whose data.requiredCapabilities lists the missing capabilities. On
+ *   HTTP, the response status MUST be 400 Bad Request."
+ * - "Base Protocol", "Error Codes": `-32020` HeaderMismatch, `-32021`
+ *   MissingRequiredClientCapability, `-32022` UnsupportedProtocolVersion.
+ *   "Error responses MAY include a data member with additional information
+ *   of any type." The schema gives `data: { requiredCapabilities:
+ *   ClientCapabilities }` and no rule against other keys, and the `data` of
+ *   the base `Error` is "defined by the sender". So the four approval
+ *   fields stand beside `requiredCapabilities`: a client that shows the
+ *   error can still give the person the URL.
+ * - "Client Features", "Elicitation" (`/specification/2026-07-28/client/
+ *   elicitation`), "Capabilities": URL mode needs `elicitation.url`; an
+ *   empty `elicitation` object is form mode only; "Servers MUST NOT send
+ *   elicitation requests with modes that are not supported by the client".
+ * - The schema example of the error has the message "Server requires the
+ *   elicitation capability for this request". The message below names the
+ *   mode too.
+ */
+
+/** The `requiredCapabilities` of the error `-32021` of a wait: URL elicitation. */
+const URL_ELICITATION = { elicitation: { url: {} } };
+
+/**
+ * The answer to a wait in the form of `waitFormOf`. The JSON-RPC forms have
+ * the `id` of the request, with its type: `input_required` and `-32042`
+ * with status 200, and `-32021` with status 400. The URL elicitation sends
+ * the user to `approval_url`, the page of core that checks the user's
+ * session (MCP 2026-07-28, "Elicitation", "Phishing").
+ */
+function waitAnswer(
+  form: WaitForm,
+  id: string | number | null,
+  wait: Wait,
+  message: string,
+): Response {
+  const fields = {
+    approval_id: wait.approval_id,
+    approval_url: wait.approval_url,
+    interval: wait.interval,
+    expires_in: wait.expires_in,
+  };
+  if (form === "403" || id === null) return agentDenied("approval_required", fields);
+  const url = wait.approval_url;
+  const body =
+    form === "input_required"
+      ? {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            resultType: "input_required",
+            inputRequests: {
+              [INPUT_KEY]: { method: "elicitation/create", params: { mode: "url", url, message } },
+            },
+          },
+        }
+      : form === "-32021"
+        ? {
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32021,
+              message: "Server requires the elicitation capability with URL mode for this request",
+              data: { requiredCapabilities: URL_ELICITATION, ...fields },
+            },
+          }
+        : {
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32042,
+              message: "This request requires more information.",
+              data: {
+                elicitations: [{ mode: "url", elicitationId: wait.approval_id, url, message }],
+              },
+            },
+          };
+  return new Response(JSON.stringify(body), {
+    status: form === "-32021" ? 400 : 200,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
 }
 
 /**
@@ -724,55 +816,6 @@ function summaryOf(rule: ToolRule, args: unknown): string | undefined | null {
 }
 
 /**
- * The answer to a wait in the form of `waitFormOf`. The two JSON-RPC forms
- * have status 200 and the `id` of the request, with its type. The URL
- * elicitation sends the user to `approval_url`, the page of core that
- * checks the user's session (MCP 2026-07-28, "Elicitation", "Phishing").
- */
-function waitAnswer(
-  form: "input_required" | "-32042" | "403",
-  id: string | number | null,
-  wait: Wait,
-  message: string,
-): Response {
-  if (form === "403" || id === null)
-    return agentDenied("approval_required", {
-      approval_id: wait.approval_id,
-      approval_url: wait.approval_url,
-      interval: wait.interval,
-      expires_in: wait.expires_in,
-    });
-  const url = wait.approval_url;
-  const body =
-    form === "input_required"
-      ? {
-          jsonrpc: "2.0",
-          id,
-          result: {
-            resultType: "input_required",
-            inputRequests: {
-              [INPUT_KEY]: { method: "elicitation/create", params: { mode: "url", url, message } },
-            },
-          },
-        }
-      : {
-          jsonrpc: "2.0",
-          id,
-          error: {
-            code: -32042,
-            message: "This request requires more information.",
-            data: {
-              elicitations: [{ mode: "url", elicitationId: wait.approval_id, url, message }],
-            },
-          },
-        };
-  return new Response(JSON.stringify(body), {
-    status: 200,
-    headers: { "content-type": "application/json", "cache-control": "no-store" },
-  });
-}
-
-/**
  * Wraps the handler of an MCP route. The handler runs only for an OAuth access token
  * of `options.resource` that holds every entry of `options.scopes`.
  * A wrong option throws here, not at each request.
@@ -799,8 +842,9 @@ function waitAnswer(
  *    `approval: "always"` and arguments above 8192 canonical bytes: 403
  *    `approval_unbound`, with no use check. An allow with no `approval_id`
  *    for such a tool: 403 `approval_unsupported` (core 0.6.0). A wait: the
- *    form of the client's MCP revision (`waitFormOf`). The handler never
- *    runs on a wait.
+ *    form of the client's MCP revision (`waitFormOf`); a 2026-07-28 request
+ *    with no URL elicitation gets 400 and the JSON-RPC error `-32021`. The
+ *    handler never runs on a wait.
  * 9. Ruling A37 (2). A `summary` function runs one time for each call that
  *    goes to the use check, after the rules above. A throw or a wrong
  *    result: 503, with no use check. For a decoy the use check still runs,
