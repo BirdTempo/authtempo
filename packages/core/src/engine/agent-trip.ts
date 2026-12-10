@@ -650,6 +650,9 @@ async function signalTrip(
   const hook = config.hooks.agents.tripped;
   // `runAfter` catches a throw of the hook and emits `hook.after_failed`. So the bound goes on the
   // hook itself: past it `runAfter` gets `TripStepTimeoutError`, and a late throw stays caught.
+  // In a resend (`opts.bound` set) the sweep runs the hook. The calls of the app's hook are not on
+  // the meter of the sweep (`AGENT_TRIP_RESEND_CALLS` counts core's calls only). So a hook with
+  // `fetch` calls can take a sweep on Workers Free past its 50 subrequests.
   type TripHook = NonNullable<typeof hook>;
   const tripped =
     hook === undefined || opts.bound === undefined

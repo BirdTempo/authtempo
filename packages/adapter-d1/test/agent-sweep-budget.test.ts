@@ -286,6 +286,9 @@ async function goneGrant(id: string, userId: string, long = false, tainted = fal
  * `AGENT_TRIP_RESEND_CALLS` that a seed can reach with no rival: a credential trip of a child
  * grant with "end" (`actorsOf` reads the root), a receipt at its first try, and a notice to a user
  * who stands. A lost receipt try (3) and the undo of a failed insert (1) need a rival.
+ * The rows are written by hand, as the other seeds of this file: the product reaches this state,
+ * and core test/agent-trip-signal-sweep.test.ts (`owed`) reaches it through `tripGrant` with a
+ * store double that throws at the action.
  */
 async function owedTrip(i: number) {
   await seedUser("uz");

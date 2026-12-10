@@ -1414,8 +1414,12 @@ export async function sweepExpired(
   // `agents.canary` is not null; else the owed rows stay until their grant rows go (ruling A21).
   // It keeps the share of the anonymous step, and it starts only while the read and one resend
   // fit and leave `GONE_USER_CALLS`: the step of the gone users keeps the promise of an account
-  // erasure, so this step never takes its calls. Each later row also leaves the most calls of
-  // the first page of each later agent step. A skip or a stop counts as rows left.
+  // erasure, so this step never takes its calls. The first resend reserves the calls of that step
+  // only (ruling A39). So a sweep with a due row can skip the gone receipts, the old grants, or
+  // the old receipts one time: one owed signal takes one sweep from them, and its lease then
+  // moves the row out of the due set for `AGENT_TRIP_RESEND_SECONDS`. Each later row also leaves
+  // the most calls of the first page of each later agent step. A skip or a stop counts as rows
+  // left.
   const tripsOn = config.agents !== null && config.agents.canary !== null;
   const tripRoom = budget - anonymousShare - GONE_USER_CALLS;
   const tripsFit = tripsOn && meter.used + AGENT_TRIP_SIGNAL_CALLS <= tripRoom;
