@@ -247,15 +247,19 @@ function askState(input: Extract<ApprovalPageInput, { step: "ask" }>, appName: s
   }
   if (mode === "passkey") {
     // Rule A (contract a3d 11.1): the user has passkeys, and each is too young to confirm an
-    // allow. The page gives the time at which the first one can. After the end of the approval
-    // no allow counts, so the page says when the approval ends first.
+    // allow. The page gives the time at which the first one can, and what the person does next:
+    // load the page again after that time, or, when the approval ends first, wait for a new ask
+    // (after the end no allow counts). The page has no script and does not load itself again.
+    // The text does not call the passkey "yours": an agent with the cookie can add a passkey
+    // (ruling P26 (1)), so the page tells a person who did not add one to deny and get help.
+    // `appName` is escaped.
     if (!hasPasskey && passkeyReadyAt !== null) {
-      const ends =
+      const next =
         passkeyReadyAt.getTime() >= input.expiresAt.getTime()
-          ? " This approval ends before then."
-          : "";
+          ? "This approval ends before then, so the agent must ask again later."
+          : "Load this page again after that time.";
       return denyOnly(
-        `A new passkey cannot confirm an allow yet. Your passkey can confirm an allow after ${escapeHtml(passkeyReadyAt.toUTCString())}.${ends}`,
+        `A new passkey cannot confirm an allow yet. A passkey of your account can confirm an allow after ${escapeHtml(passkeyReadyAt.toUTCString())}. ${next} If you did not add a passkey to your account, deny this action and contact the support of ${appName}.`,
       );
     }
     if (!hasPasskey)

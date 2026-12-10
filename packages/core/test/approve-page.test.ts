@@ -594,17 +594,37 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
       expect(html, label).not.toContain("N0");
       expect(
         html.split(
-          "<p>A new passkey cannot confirm an allow yet. Your passkey can confirm an allow after Fri, 11 Dec 2026 10:00:00 GMT. This approval ends before then. You can deny now.</p>",
+          "<p>A new passkey cannot confirm an allow yet. A passkey of your account can confirm an allow after Fri, 11 Dec 2026 10:00:00 GMT. This approval ends before then, so the agent must ask again later. If you did not add a passkey to your account, deny this action and contact the support of Example. You can deny now.</p>",
         ),
         label,
       ).toHaveLength(2);
+      expect(html, label).not.toContain("Load this page again after that time.");
+      expect(html, label).not.toContain("Your passkey");
       expect(html, label).not.toContain("Add a passkey in");
       expect(html, label).toContain(DENY);
       expectFrames(html, `young ${label}`);
     }
   });
 
-  it("page young, the edge of the end: a ready time before the end has no end sentence; a ready time equal to the end has it", () => {
+  it("page young before the end (fix round M1, M5): ready at 2026-12-10T10:05:00Z, the approval ends at 2026-12-10T10:10:00Z: the paragraph tells the person to load the page again after that time, and warns of a passkey that the person did not add", () => {
+    const html = defaultApprovalPage({
+      ...NO_PASSKEY,
+      expiresAt: new Date("2026-12-10T10:10:00.000Z"),
+      presence: { ...NO_PASSKEY.presence, passkeyReadyAt: new Date("2026-12-10T10:05:00.000Z") },
+    });
+    expect(
+      html.split(
+        "<p>A new passkey cannot confirm an allow yet. A passkey of your account can confirm an allow after Thu, 10 Dec 2026 10:05:00 GMT. Load this page again after that time. If you did not add a passkey to your account, deny this action and contact the support of Example. You can deny now.</p>",
+      ),
+    ).toHaveLength(2);
+    expect(html).not.toContain("This approval ends before then");
+    expect(html).not.toContain("Your passkey");
+    expect(html).not.toContain('value="allow"');
+    expect(html.toLowerCase()).not.toContain("<script");
+    expect(html).toContain(DENY);
+  });
+
+  it("page young, the edge of the end: a ready time 1 s before the end tells the person to load the page again; a ready time equal to the end says that the approval ends first", () => {
     const end = new Date("2026-12-10T10:10:00.000Z");
     for (const [readyAt, ends] of [
       [new Date("2026-12-10T10:09:59.000Z"), false],
@@ -615,11 +635,27 @@ describe("defaultApprovalPage, the presence states of the step ask (plan 14d Tas
         expiresAt: end,
         presence: { ...NO_PASSKEY.presence, passkeyReadyAt: readyAt },
       });
-      const sentence = `Your passkey can confirm an allow after ${readyAt.toUTCString()}.`;
+      const sentence = `A passkey of your account can confirm an allow after ${readyAt.toUTCString()}.`;
       const label = readyAt.toISOString();
       expect(html.split(sentence), label).toHaveLength(2);
-      expect(html.includes("This approval ends before then."), label).toBe(ends);
+      expect(
+        html.includes("This approval ends before then, so the agent must ask again later."),
+        label,
+      ).toBe(ends);
+      expect(html.includes("Load this page again after that time."), label).toBe(!ends);
     }
+  });
+
+  it("page young escape (fix round M5): the app name in the warning is escaped", () => {
+    const html = defaultApprovalPage({
+      ...NO_PASSKEY,
+      appName: HOSTILE,
+      presence: { ...NO_PASSKEY.presence, passkeyReadyAt: new Date("2026-01-01T00:05:00.000Z") },
+    });
+    expect(html).not.toContain("<img");
+    expect(html).toContain(
+      `If you did not add a passkey to your account, deny this action and contact the support of ${ESCAPED}.`,
+    );
   });
 
   it("no nonce: a passkey and no nonce give no script and no allow (ruling D-R6: the route gives no nonce)", () => {

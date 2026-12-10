@@ -486,7 +486,7 @@ describe("rule A on the GET of the approve page (extension of plan 14d, Task 10)
     expect(out.value.text).not.toContain(PASSKEY_BUTTON);
     expect(out.value.text.toLowerCase()).not.toContain("<script");
     expect(out.value.text).toContain(
-      `<p>A new passkey cannot confirm an allow yet. Your passkey can confirm an allow after ${readyAt.toUTCString()}. This approval ends before then. You can deny now.</p>`,
+      `<p>A new passkey cannot confirm an allow yet. A passkey of your account can confirm an allow after ${readyAt.toUTCString()}. This approval ends before then, so the agent must ask again later. If you did not add a passkey to your account, deny this action and contact the support of ${w.h.config.appName}. You can deny now.</p>`,
     );
     expect(out.calls).toEqual(GET_CALLS);
   });
