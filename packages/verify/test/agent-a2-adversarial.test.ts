@@ -200,29 +200,78 @@ describe.each(["core", "verifier"] as const)(
       ]);
     });
 
-    it("fetch then save: the untrusted read runs and taints the grant; the write answers 403 grant_tainted and the handler does not run", async () => {
+    // Plan 14c, ruling A19: `agents.approval` is on by default, so a write with arguments on a
+    // tainted grant waits for the user's approval where release a2 denied it. With approval off
+    // (ruling A5), and for a tool with `approval: "never"`, the deny of release a2 stands.
+    it("fetch then save (approval on, the default, ruling A19): the untrusted read taints the grant; the write answers the wait in the 403 form with approval_required; the handler does not run", async () => {
       const w = await world();
       const g = guard(name, w);
       expect(
         (await g.route(post(w.agent.token, callBody("fetch", { url: "https://a.test" })))).status,
       ).toBe(200);
       expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ taintedBy: "fetch" });
-      expect(await factsOf(await g.route(post(w.agent.token, callBody("save", { n: 1 }))))).toEqual(
-        {
-          ...UNKNOWN_TOOL,
-          body: '{"error":"agent_denied","reason":"grant_tainted"}',
-        },
-      );
+      const facts = await factsOf(await g.route(post(w.agent.token, callBody("save", { n: 1 }))));
+      const [approval] = await w.server.storage.findMany("agentApproval", [
+        { field: "grantId", op: "eq", value: w.agent.grantId },
+      ]);
+      if (!approval) throw new Error("the write asked for no approval");
+      // A request of no MCP revision gets the 403 form of a wait (contract section 9).
+      expect(facts).toEqual({
+        ...UNKNOWN_TOOL,
+        body: JSON.stringify({
+          error: "agent_denied",
+          reason: "approval_required",
+          approval_id: approval.id,
+          approval_url: `${ISSUER}/oauth/approve?id=${approval.id}`,
+          interval: 5,
+          expires_in: 600,
+        }),
+      });
+      expect([approval.tool, approval.state]).toEqual(["save", "pending"]);
       expect(g.seen).toHaveLength(1);
       expect(await receiptsOf(w.server, w.agent.grantId)).toEqual([
-        expect.objectContaining({
-          seq: 1,
-          tool: "save",
-          decision: "deny",
-          reason: "grant_tainted",
-        }),
+        expect.objectContaining({ seq: 1, tool: "save", decision: "wait", reason: null }),
       ]);
     });
+
+    it.each([
+      ["agents.approval false (ruling A5)", { approval: false } as const, TOOLS],
+      [
+        'a tool with approval "never"',
+        {},
+        { ...TOOLS, save: { effect: "write", approval: "never" } },
+      ],
+    ] as const)(
+      "fetch then save with %s: the write answers 403 grant_tainted; the handler does not run; no approval row",
+      async (_case, agents, tools) => {
+        const w = await world(agents);
+        const r = recorder();
+        const route = requireMcpAuth(sourceOf(name, w.server, w.rs), r.handler, {
+          resource: MCP,
+          tools: tools as Record<string, McpTool>,
+        });
+        expect(
+          (await route(post(w.agent.token, callBody("fetch", { url: "https://a.test" })))).status,
+        ).toBe(200);
+        expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ taintedBy: "fetch" });
+        expect(await factsOf(await route(post(w.agent.token, callBody("save", { n: 1 }))))).toEqual(
+          {
+            ...UNKNOWN_TOOL,
+            body: '{"error":"agent_denied","reason":"grant_tainted"}',
+          },
+        );
+        expect(r.seen).toHaveLength(1);
+        expect(await w.server.storage.findMany("agentApproval", [])).toEqual([]);
+        expect(await receiptsOf(w.server, w.agent.grantId)).toEqual([
+          expect.objectContaining({
+            seq: 1,
+            tool: "save",
+            decision: "deny",
+            reason: "grant_tainted",
+          }),
+        ]);
+      },
+    );
 
     it.each(["end", "read-only", "report"] as const)(
       "export with onTrip %s: the bytes of an unknown tool; the handler never runs; the action holds; a trip receipt",
