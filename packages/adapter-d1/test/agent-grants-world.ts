@@ -183,6 +183,11 @@ export interface Options {
    * 12). The `fetch` counts on the subrequest limit with the D1 queries.
    */
   mailFetch?: boolean;
+  /**
+   * The `passkey` block of core (plan 14d Task 5): the decide path of `agents.approval.presence`
+   * `"passkey"` needs it. Absent: the passkey feature is off, as before.
+   */
+  passkey?: { rpID: string; rpName: string; origins: string[] };
 }
 
 /** The URL of the mail API of `mailFetch`. */
@@ -237,6 +242,7 @@ export function engineOn(db: D1Database, opts: Options = {}, hooks: Hooks = {}) 
       fetch: fetchStub,
     },
     ...(opts.rotateEvery !== undefined ? { jwtMint: { rotateEvery: opts.rotateEvery } } : {}),
+    ...(opts.passkey !== undefined ? { passkey: opts.passkey } : {}),
     ...(opts.maxDepth !== undefined || opts.agents !== undefined
       ? {
           agents: {

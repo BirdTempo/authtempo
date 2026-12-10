@@ -1,0 +1,652 @@
+import { describe, expect, it } from "vitest";
+import type { ApprovalPresence } from "../src/config.js";
+import { approvePagePath } from "../src/engine/oauth-authorize.js";
+import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
+import { passkeyRegistrationOptions, verifyPasskeyRegistration } from "../src/engine/passkeys.js";
+import { defaultApprovalPage } from "../src/http/approve-page.js";
+import { RequestOptionsJson } from "../src/http/contract/shapes.js";
+import { noScriptPagePolicy } from "../src/http/csp.js";
+import { TRACE_HEADER } from "../src/observe/trace.js";
+import { fromBase64Url, sha256Hex } from "../src/primitives/crypto.js";
+import { newId } from "../src/primitives/ids.js";
+import { AGENT_APPROVAL_PREFIX, type AgentApprovalRow, type UserRow } from "../src/schema.js";
+import {
+  type SoftAuthenticationResponse,
+  SoftAuthenticator,
+} from "../src/testing/soft-authenticator.js";
+import {
+  answerOf,
+  gidOf,
+  IP,
+  made,
+  receiptsOf,
+  resourceServer,
+  usePost,
+  userToken,
+  type World,
+  world,
+} from "./agent-use-world.js";
+import { APP_ORIGIN, BASE_URL, recordCredential, sessionFor } from "./helpers.js";
+import { REDIRECT, signedIn, tokenPost } from "./oauth-helpers.js";
+
+/**
+ * Plan 14d Task 5: the adversarial proofs of the proof of presence, from the outside. Each row
+ * goes through `auth.handle`: the use route of the resource server I, the approve page and its
+ * POST with the session cookie of the person, the options route, the sign-in and the
+ * re-authentication routes of core, and `auth.api.oauth.decideApproval`. Each approval row
+ * comes from a real ask at the use route. Each passkey comes from a registration of a
+ * `SoftAuthenticator` through the engine. The page script is fixed text (Task 3), so a row
+ * does what the script does by hand: it POSTs the options route with the cookie and the Origin,
+ * signs with the `SoftAuthenticator`, and POSTs the form fields `id`, `passkey` (the JSON text
+ * of the assertion), and `decision=allow`.
+ *
+ * The RP origins hold `baseURL` (the page of core) and the trusted app origin (the decide
+ * screen of an app, ruling P12).
+ */
+
+const FULL = ["authorization_code", "refresh_token", EXCHANGE_GRANT];
+const APPROVE = `${BASE_URL}/auth/oauth/approve`;
+const OPTIONS = `${APPROVE}/passkey/options`;
+const RP = { rpID: "example.com", rpName: "Example", origins: [BASE_URL, APP_ORIGIN] };
+const MINUTE_MS = 60_000;
+const HOSTILE = "</script><script>alert(1)</script>";
+const OVERRIDE = String.fromCodePoint(0x202e);
+
+type Answer = { status: number; body: Record<string, unknown> };
+
+/**
+ * The world of a row: C delegates with the client name `clientName`, I is the resource server,
+ * U holds the root grant G with the agent name `agentName`, and `presence` is the mode.
+ */
+async function dWorld(
+  presence: ApprovalPresence,
+  names: { clientName?: string; agentName?: string } = {},
+) {
+  // The agent token lives 15 minutes, so a use after a stale window of 6 minutes still resolves.
+  const h = world({ passkey: RP, agents: { accessTtlMinutes: 15, approval: { presence } } });
+  const c = await made(h, {
+    name: names.clientName ?? "Mail app",
+    authMethod: "client_secret_basic",
+    redirectUris: [REDIRECT],
+    grantTypes: FULL,
+  });
+  const rs = await resourceServer(h);
+  const s = await signedIn(h);
+  const u = await userToken(h, c, s.cookie);
+  const delegated = await h.auth.handle(
+    delegation(c.auth, u.access_token, names.agentName ?? "sorter"),
+  );
+  if (delegated.status !== 200) throw new Error(`the delegation answered ${delegated.status}`);
+  const t = (await delegated.json()) as { access_token: string };
+  recordCredential(t.access_token);
+  return { h, c, rs, s, t, gid: gidOf(t.access_token) };
+}
+type W = Awaited<ReturnType<typeof dWorld>>;
+
+/** The token request of one delegation by the client of `auth` from `subject`. */
+const delegation = (auth: string, subject: string, agentName: string) =>
+  tokenPost(
+    {
+      grant_type: EXCHANGE_GRANT,
+      subject_token: subject,
+      subject_token_type: ACCESS_TOKEN_URN,
+      scope: "read",
+      purpose: "sort mail",
+      agent_name: agentName,
+    },
+    { authorization: auth },
+  );
+
+/** The form of a call of the tool "send" that asks for an approval, with the arguments `args`. */
+const sendForm = (args: unknown, extra: Record<string, string> = {}) => ({
+  tool: "send",
+  effect: "write",
+  approval: "always",
+  summary: "send a mail",
+  details: JSON.stringify(args),
+  ...extra,
+});
+
+/** One use of the agent token of `w` at the use route, by I. */
+async function use(w: W, form: Record<string, string>): Promise<Answer> {
+  const r = await answerOf(
+    await w.h.auth.handle(
+      usePost({ token: w.t.access_token, ...form }, { authorization: w.rs.auth }),
+    ),
+  );
+  return { status: r.status, body: r.body };
+}
+
+/** The wait of an answer: its id and its url. Fails for each other answer. */
+function waitOf(a: Answer) {
+  expect([a.status, a.body.decision]).toEqual([200, "wait"]);
+  return { id: String(a.body.approval_id), url: String(a.body.approval_url) };
+}
+
+/** A pending approval of `w` by a real ask of the call with the arguments `args`. */
+async function asked(w: W, args: unknown = { to: "a@example.com" }) {
+  const r = waitOf(await use(w, sendForm(args)));
+  return { ...r, args };
+}
+
+async function rowOf(h: World, id: string): Promise<AgentApprovalRow> {
+  const row = await h.storage.findOne("agentApproval", [{ field: "id", op: "eq", value: id }]);
+  if (!row) throw new Error(`no approval ${id}`);
+  return row;
+}
+
+/** A passkey of `user`, by a registration through the engine. */
+async function registered(h: World, user: UserRow): Promise<SoftAuthenticator> {
+  const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE_URL });
+  const options = await passkeyRegistrationOptions(h.config, {
+    session: await sessionFor(h.config, user),
+  });
+  if (!options.ok) throw new Error(options.code);
+  const r = await verifyPasskeyRegistration(h.config, {
+    session: await sessionFor(h.config, user),
+    response: await soft.register(options.value.challenge, new TextEncoder().encode(user.id)),
+  });
+  if (!r.ok) throw new Error(r.code);
+  return soft;
+}
+
+/** The challenge rows of kind `approval`. */
+async function approvalChallenges(h: World) {
+  const rows = await h.storage.findMany("verification", [
+    { field: "purpose", op: "eq", value: "passkey-challenge" },
+  ]);
+  return rows.filter((row) => (row.data as { kind?: unknown } | null)?.kind === "approval");
+}
+
+/** The challenge row of the assertion `a`. */
+async function challengeOf(h: World, a: SoftAuthenticationResponse) {
+  const { challenge } = JSON.parse(
+    new TextDecoder().decode(fromBase64Url(a.response.clientDataJSON)),
+  ) as { challenge: string };
+  const rows = await h.storage.findMany("verification", [
+    { field: "valueHash", op: "eq", value: await sha256Hex(challenge) },
+  ]);
+  if (rows.length !== 1) throw new Error(`${rows.length} challenge rows`);
+  return rows[0] as (typeof rows)[number];
+}
+
+const pageGet = (url: string, headers: Record<string, string> = {}) =>
+  new Request(url, { headers: { "cf-connecting-ip": IP, ...headers } });
+
+/** A post of the page's form: form encoded, Origin `baseURL`, the fields in their order. */
+const pagePost = (fields: [string, string][], headers: Record<string, string> = {}) =>
+  new Request(APPROVE, {
+    method: "POST",
+    headers: {
+      "content-type": "application/x-www-form-urlencoded",
+      origin: BASE_URL,
+      "cf-connecting-ip": IP,
+      ...headers,
+    },
+    body: new URLSearchParams(fields).toString(),
+  });
+
+/** The fields that the page script posts for an allow: the hidden fields, then `decision`. */
+const allowFields = (id: string, passkey: string): [string, string][] => [
+  ["id", id],
+  ["passkey", passkey],
+  ["decision", "allow"],
+];
+
+/** A POST of the options route with JSON `{ id }`, the Origin `origin`, and the cookie. */
+const optionsPost = (id: string, cookie: string, origin: string = BASE_URL) =>
+  new Request(OPTIONS, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin,
+      "cf-connecting-ip": IP,
+      cookie,
+    },
+    body: JSON.stringify({ id }),
+  });
+
+/** The status, the text, and each header but the trace id of an answer. */
+async function pageOf(res: Response) {
+  const headers = Object.fromEntries(res.headers);
+  delete headers[TRACE_HEADER];
+  return { status: res.status, text: await res.text(), headers };
+}
+
+/**
+ * The assertion of `soft` for the approval `id`, as the page script makes it: the options
+ * route with the cookie and the Origin, then the ceremony at that origin.
+ */
+async function signed(
+  h: World,
+  soft: SoftAuthenticator,
+  cookie: string,
+  id: string,
+  origin: string = BASE_URL,
+): Promise<SoftAuthenticationResponse> {
+  const res = await h.auth.handle(optionsPost(id, cookie, origin));
+  expect(res.status).toBe(200);
+  const options = RequestOptionsJson.parse(await res.json());
+  return soft.authenticate(options.challenge, { origin });
+}
+
+/** The page bytes of the step `prove` of `id`, and of the step `done`. */
+const proveText = (h: World, id: string, mode: "fresh" | "passkey") =>
+  defaultApprovalPage({
+    step: "prove",
+    appName: h.config.appName,
+    mode,
+    retry: approvePagePath(h.config, id),
+  });
+const doneText = (h: World, row: AgentApprovalRow, decision: "allow" | "deny") =>
+  defaultApprovalPage({
+    step: "done",
+    appName: h.config.appName,
+    decision,
+    expiresAt: row.expiresAt,
+  });
+const goneText = (h: World) => defaultApprovalPage({ step: "gone", appName: h.config.appName });
+
+/** Each `<script` tag of a page, with its nonce and its text. */
+const scriptsOf = (text: string) =>
+  [...text.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].map((m) => ({
+    nonce: /nonce="([^"]*)"/.exec(m[1] ?? "")?.[1] ?? null,
+    text: m[2] ?? "",
+  }));
+
+/** Each nonce of the policy header. */
+const policyNonces = (policy: string | undefined) =>
+  [...(policy ?? "").matchAll(/'nonce-([^']*)'/g)].map((m) => m[1]);
+
+/** The in-process decide of `w`. */
+function decideOf(w: W) {
+  const decide = w.h.auth.api.oauth?.decideApproval;
+  if (!decide) throw new Error("decideApproval is off");
+  return decide;
+}
+
+/** The receipts of G as `[decision, approvalId]`. */
+async function receiptLines(w: W) {
+  return (await receiptsOf(w.h, w.gid)).map((r) => [r.decision, r.approvalId]);
+}
+
+describe("the flows of a proof of presence (plan 14d Task 5)", () => {
+  it("page flow: mode passkey; a use waits; the page has one nonce; the options with the cookie and Origin baseURL; the assertion in the field passkey; the allow: 200 done; the use then allows with the approval id", async () => {
+    const w = await dWorld("passkey");
+    const soft = await registered(w.h, w.s.user);
+    const r = await asked(w);
+    const page = await pageOf(await w.h.auth.handle(pageGet(r.url, { cookie: w.s.cookie })));
+    expect(page.status).toBe(200);
+    const nonces = policyNonces(page.headers["content-security-policy"]);
+    expect(nonces).toHaveLength(1);
+    expect(scriptsOf(page.text).map((x) => x.nonce)).toEqual(nonces);
+    const id = /<input type="hidden" name="id" value="([^"]+)">/.exec(page.text)?.[1];
+    expect(id).toBe(r.id);
+    const passkey = await signed(w.h, soft, w.s.cookie, r.id);
+    const done = await pageOf(
+      await w.h.auth.handle(
+        pagePost(allowFields(r.id, JSON.stringify(passkey)), { cookie: w.s.cookie }),
+      ),
+    );
+    const row = await rowOf(w.h, r.id);
+    expect([done.status, done.text]).toEqual([200, doneText(w.h, row, "allow")]);
+    expect(row.state).toBe("approved");
+    expect(await use(w, sendForm(r.args, { approval_id: r.id }))).toEqual({
+      status: 200,
+      body: { decision: "allow", approval_id: r.id },
+    });
+  });
+
+  it("client flow (ruling P12): the options from the trusted app origin, the ceremony at that origin, then auth.api.oauth.decideApproval with proof { passkey }: approved", async () => {
+    // Core does not depend on @authtempo/client, so the row sends what `oauth.approvalPasskey`
+    // sends: one POST of the options route with `{ id }` from the app origin.
+    const w = await dWorld("passkey");
+    const soft = await registered(w.h, w.s.user);
+    const r = await asked(w);
+    const res = await w.h.auth.handle(optionsPost(r.id, w.s.cookie, APP_ORIGIN));
+    expect(res.status).toBe(200);
+    expect(res.headers.get("access-control-allow-origin")).toBe(APP_ORIGIN);
+    const options = RequestOptionsJson.parse(await res.json());
+    const passkey = await soft.authenticate(options.challenge, { origin: APP_ORIGIN });
+    expect(
+      await decideOf(w)({
+        userId: w.s.user.id,
+        approvalId: r.id,
+        decision: "allow",
+        proof: { passkey },
+      }),
+    ).toEqual({ ok: true, value: { state: "approved" } });
+    expect((await challengeOf(w.h, passkey)).consumedAt).toEqual(w.h.clock.now());
+    expect((await use(w, sendForm(r.args, { approval_id: r.id }))).body).toEqual({
+      decision: "allow",
+      approval_id: r.id,
+    });
+  });
+
+  it("A for B, page (RF1): the assertion over the options of A, posted as the allow of B: 403 prove; A and B pending; the challenge of A spent; the use of B still waits", async () => {
+    const w = await dWorld("passkey");
+    const soft = await registered(w.h, w.s.user);
+    const a = await asked(w, { to: "a@example.com" });
+    const b = await asked(w, { to: "b@example.com" });
+    const passkey = await signed(w.h, soft, w.s.cookie, a.id);
+    const out = await pageOf(
+      await w.h.auth.handle(
+        pagePost(allowFields(b.id, JSON.stringify(passkey)), { cookie: w.s.cookie }),
+      ),
+    );
+    expect([out.status, out.text]).toEqual([403, proveText(w.h, b.id, "passkey")]);
+    expect((await rowOf(w.h, a.id)).state).toBe("pending");
+    expect((await rowOf(w.h, b.id)).state).toBe("pending");
+    expect((await challengeOf(w.h, passkey)).consumedAt).not.toBeNull();
+    expect(waitOf(await use(w, sendForm(b.args, { approval_id: b.id }))).id).toBe(b.id);
+  });
+
+  it("foreign post: a good field from Origin https://evil.example: 403 origin_not_trusted; the challenge not spent; R pending; the same field from baseURL then allows", async () => {
+    const w = await dWorld("passkey");
+    const soft = await registered(w.h, w.s.user);
+    const r = await asked(w);
+    const field = JSON.stringify(await signed(w.h, soft, w.s.cookie, r.id));
+    const foreign = await w.h.auth.handle(
+      pagePost(allowFields(r.id, field), { cookie: w.s.cookie, origin: "https://evil.example" }),
+    );
+    expect([foreign.status, await foreign.json()]).toEqual([403, { error: "origin_not_trusted" }]);
+    const [challenge] = await approvalChallenges(w.h);
+    expect(challenge?.consumedAt).toBeNull();
+    expect((await rowOf(w.h, r.id)).state).toBe("pending");
+    const own = await w.h.auth.handle(pagePost(allowFields(r.id, field), { cookie: w.s.cookie }));
+    expect(own.status).toBe(200);
+    expect((await rowOf(w.h, r.id)).state).toBe("approved");
+  });
+
+  it("replay: one good field posted two times: 200 done; then 404 gone; R approved one time", async () => {
+    const w = await dWorld("passkey");
+    const soft = await registered(w.h, w.s.user);
+    const r = await asked(w);
+    const field = JSON.stringify(await signed(w.h, soft, w.s.cookie, r.id));
+    const first = await pageOf(
+      await w.h.auth.handle(pagePost(allowFields(r.id, field), { cookie: w.s.cookie })),
+    );
+    const row = await rowOf(w.h, r.id);
+    expect([first.status, first.text]).toEqual([200, doneText(w.h, row, "allow")]);
+    const second = await pageOf(
+      await w.h.auth.handle(pagePost(allowFields(r.id, field), { cookie: w.s.cookie })),
+    );
+    expect([second.status, second.text]).toEqual([404, goneText(w.h)]);
+    expect(await rowOf(w.h, r.id)).toEqual(row);
+  });
+});
+
+describe("an agent in the browser of the person (plan 14d Task 5, the controller's rows)", () => {
+  it("row 1: mode passkey; the agent POSTs decision=allow with the cookie and no field, the field empty, and the field {}: 403 prove each; R pending; the open challenge of the person is not spent, and it then allows", async () => {
+    const w = await dWorld("passkey");
+    const soft = await registered(w.h, w.s.user);
+    const r = await asked(w);
+    const before = await rowOf(w.h, r.id);
+    // The person asked for the options; the challenge of R is open while the agent posts.
+    const passkey = await signed(w.h, soft, w.s.cookie, r.id);
+    const challenges = await approvalChallenges(w.h);
+    expect(challenges).toHaveLength(1);
+    for (const fields of [
+      [
+        ["id", r.id],
+        ["decision", "allow"],
+      ],
+      allowFields(r.id, ""),
+      allowFields(r.id, "{}"),
+    ] as [string, string][][]) {
+      const out = await pageOf(await w.h.auth.handle(pagePost(fields, { cookie: w.s.cookie })));
+      expect([out.status, out.text], JSON.stringify(fields)).toEqual([
+        403,
+        proveText(w.h, r.id, "passkey"),
+      ]);
+      expect(out.headers["content-security-policy"]).toBe(noScriptPagePolicy(w.h.config));
+      expect(await rowOf(w.h, r.id)).toEqual(before);
+      expect(await approvalChallenges(w.h)).toEqual(challenges);
+    }
+    const own = await w.h.auth.handle(
+      pagePost(allowFields(r.id, JSON.stringify(passkey)), { cookie: w.s.cookie }),
+    );
+    expect(own.status).toBe(200);
+  });
+
+  it("row 2: mode passkey; an assertion of a sign-in ceremony a moment ago (POST /passkey/authenticate/options, then sign) as the proof: 403 prove; R pending", async () => {
+    const w = await dWorld("passkey");
+    const soft = await registered(w.h, w.s.user);
+    const r = await asked(w);
+    const before = await rowOf(w.h, r.id);
+    const res = await w.h.auth.handle(
+      new Request(`${BASE_URL}/auth/passkey/authenticate/options`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: BASE_URL, "cf-connecting-ip": IP },
+        body: "{}",
+      }),
+    );
+    expect(res.status).toBe(200);
+    const options = RequestOptionsJson.parse(await res.json());
+    const passkey = await soft.authenticate(options.challenge);
+    const out = await pageOf(
+      await w.h.auth.handle(
+        pagePost(allowFields(r.id, JSON.stringify(passkey)), { cookie: w.s.cookie }),
+      ),
+    );
+    expect([out.status, out.text]).toEqual([403, proveText(w.h, r.id, "passkey")]);
+    expect(await rowOf(w.h, r.id)).toEqual(before);
+  });
+
+  it("row 3: mode passkey; two POSTs of one good field at the same time: exactly one 200 done, the other a refusal; R approved one time; the use then allows one time", async () => {
+    const w = await dWorld("passkey");
+    const soft = await registered(w.h, w.s.user);
+    const r = await asked(w);
+    const field = JSON.stringify(await signed(w.h, soft, w.s.cookie, r.id));
+    const from = (await w.h.events()).length;
+    const both = await Promise.all(
+      [0, 1].map(async () =>
+        pageOf(await w.h.auth.handle(pagePost(allowFields(r.id, field), { cookie: w.s.cookie }))),
+      ),
+    );
+    const row = await rowOf(w.h, r.id);
+    expect(row.state).toBe("approved");
+    const done = both.filter((x) => x.status === 200);
+    const refused = both.filter((x) => x.status !== 200);
+    expect(done.map((x) => x.text)).toEqual([doneText(w.h, row, "allow")]);
+    expect(refused).toHaveLength(1);
+    // The loser meets the spent challenge (prove) or the decided row (gone).
+    expect([
+      [403, proveText(w.h, r.id, "passkey")],
+      [404, goneText(w.h)],
+    ]).toContainEqual([refused[0]?.status, refused[0]?.text]);
+    const changes = (await w.h.events())
+      .slice(from)
+      .filter((e) => e.name === "agents.approval")
+      .map((e) => (e as { change?: unknown }).change);
+    expect(changes).toEqual(["approved"]);
+    expect(await use(w, sendForm(r.args, { approval_id: r.id }))).toEqual({
+      status: 200,
+      body: { decision: "allow", approval_id: r.id },
+    });
+    expect(await use(w, sendForm(r.args, { approval_id: r.id }))).toEqual({
+      status: 200,
+      body: { decision: "deny", reason: "approval_expired" },
+    });
+    expect((await receiptLines(w)).filter(([d]) => d === "allow")).toEqual([["allow", r.id]]);
+  });
+
+  it("row 4: mode passkey; V with a passkey POSTs the options for the approval of U, then for an unknown id: equal status, body bytes, and headers; no challenge row for V", async () => {
+    const w = await dWorld("passkey");
+    await registered(w.h, w.s.user);
+    const v = await signedIn(w.h, "bob@example.com");
+    await registered(w.h, v.user);
+    const r = await asked(w);
+    const unknown = AGENT_APPROVAL_PREFIX + newId(w.h.clock.now());
+    const cross = await pageOf(await w.h.auth.handle(optionsPost(r.id, v.cookie)));
+    const none = await pageOf(await w.h.auth.handle(optionsPost(unknown, v.cookie)));
+    expect(cross.status).toBe(404);
+    expect(JSON.parse(cross.text)).toEqual({ error: "not_found" });
+    expect(cross).toEqual(none);
+    const rows = await approvalChallenges(w.h);
+    expect(rows.filter((x) => x.identifier === v.user.id)).toEqual([]);
+    expect(rows).toEqual([]);
+    expect((await rowOf(w.h, r.id)).state).toBe("pending");
+  });
+
+  it("row 5: mode fresh; a session that signed in 6 minutes ago POSTs allow: 403 prove, R pending; then POST /reauth with a passkey, and the same allow: 200 done, R approved", async () => {
+    const w = await dWorld("fresh");
+    const soft = await registered(w.h, w.s.user);
+    const r = await asked(w);
+    w.h.clock.advance(6 * MINUTE_MS);
+    const before = await rowOf(w.h, r.id);
+    const allow: [string, string][] = [
+      ["id", r.id],
+      ["decision", "allow"],
+    ];
+    const stale = await pageOf(await w.h.auth.handle(pagePost(allow, { cookie: w.s.cookie })));
+    expect([stale.status, stale.text]).toEqual([403, proveText(w.h, r.id, "fresh")]);
+    expect(await rowOf(w.h, r.id)).toEqual(before);
+    const json = (path: string, body: unknown) =>
+      new Request(`${BASE_URL}/auth${path}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          origin: BASE_URL,
+          "cf-connecting-ip": IP,
+          cookie: w.s.cookie,
+        },
+        body: JSON.stringify(body),
+      });
+    const opened = await w.h.auth.handle(json("/reauth/passkey/options", {}));
+    expect(opened.status).toBe(200);
+    const options = RequestOptionsJson.parse(await opened.json());
+    const proved = await w.h.auth.handle(
+      json("/reauth", { passkey: await soft.authenticate(options.challenge) }),
+    );
+    expect(proved.status).toBe(200);
+    const done = await pageOf(await w.h.auth.handle(pagePost(allow, { cookie: w.s.cookie })));
+    const row = await rowOf(w.h, r.id);
+    expect([done.status, done.text]).toEqual([200, doneText(w.h, row, "allow")]);
+    expect(row.state).toBe("approved");
+  });
+
+  it("row 6: mode fresh; the same stale session POSTs deny: 200 done; R denied", async () => {
+    const w = await dWorld("fresh");
+    const r = await asked(w);
+    w.h.clock.advance(6 * MINUTE_MS);
+    const out = await pageOf(
+      await w.h.auth.handle(
+        pagePost(
+          [
+            ["id", r.id],
+            ["decision", "deny"],
+          ],
+          { cookie: w.s.cookie },
+        ),
+      ),
+    );
+    const row = await rowOf(w.h, r.id);
+    expect([out.status, out.text]).toEqual([200, doneText(w.h, row, "deny")]);
+    expect(row.state).toBe("denied");
+  });
+
+  it("row 7: each mode; after a refused allow the use of that call still answers wait with the same approval id; no receipt of an allow", async () => {
+    // Mode none has no proof, so its refused allow is one from a foreign Origin. Mode fresh: a
+    // stale session. Mode passkey: no field.
+    for (const mode of ["none", "fresh", "passkey"] as const) {
+      const w = await dWorld(mode);
+      await registered(w.h, w.s.user);
+      const r = await asked(w);
+      if (mode === "fresh") w.h.clock.advance(6 * MINUTE_MS);
+      const headers =
+        mode === "none"
+          ? { cookie: w.s.cookie, origin: "https://evil.example" }
+          : { cookie: w.s.cookie };
+      const out = await w.h.auth.handle(
+        pagePost(
+          [
+            ["id", r.id],
+            ["decision", "allow"],
+          ],
+          headers,
+        ),
+      );
+      expect(out.status, mode).toBe(403);
+      expect((await rowOf(w.h, r.id)).state, mode).toBe("pending");
+      const again = await use(w, sendForm(r.args, { approval_id: r.id }));
+      expect(waitOf(again), mode).toEqual({ id: r.id, url: r.url });
+      expect(
+        (await receiptLines(w)).filter(([d]) => d === "allow"),
+        mode,
+      ).toEqual([]);
+    }
+  });
+
+  it("row 8: auth.api.oauth.decideApproval: mode passkey with proof { session } and mode fresh with proof { passkey: {} } are refused with the codes of the state table; a proof with a second key, or built with Object.create({ session }): invalid_body; R pending", async () => {
+    for (const [mode, refusal] of [
+      ["passkey", { ok: false, code: "approval_presence_required", status: 403 }],
+      ["fresh", { ok: false, code: "session_not_fresh", status: 403 }],
+    ] as const) {
+      const w = await dWorld(mode);
+      const soft = await registered(w.h, w.s.user);
+      const r = await asked(w);
+      const before = await rowOf(w.h, r.id);
+      const decide = decideOf(w) as unknown as (input: unknown) => Promise<unknown>;
+      const base = { userId: w.s.user.id, approvalId: r.id, decision: "allow" };
+      // The session is fresh, so a read of a hidden or second key would allow.
+      const session = w.s.session;
+      expect(session.freshAt).toEqual(w.h.clock.now());
+      const wrongForm = mode === "passkey" ? { session } : { passkey: {} };
+      expect(await decide({ ...base, proof: wrongForm }), mode).toEqual(refusal);
+      const assertion = mode === "passkey" ? await signed(w.h, soft, w.s.cookie, r.id) : null;
+      const good = assertion === null ? { session } : { passkey: assertion };
+      const invalid = { ok: false, code: "invalid_body", status: 400 };
+      for (const proof of [
+        { ...good, other: 1 },
+        { session, passkey: assertion ?? {} },
+        Object.create(good) as object,
+        Object.create({ session }) as object,
+      ])
+        expect(await decide({ ...base, proof }), mode).toEqual(invalid);
+      expect(await rowOf(w.h, r.id), mode).toEqual(before);
+      // The good proof still allows: no refusal above spent it.
+      expect(await decide({ ...base, proof: good }), mode).toEqual({
+        ok: true,
+        value: { state: "approved" },
+      });
+    }
+  });
+
+  it("row 9: the page of the passkey state with a hostile client name and agent name: one <script tag; its nonce is the one nonce of the policy; the script text equals that of a page with plain names", async () => {
+    // The delegation refuses an agent name with U+202E (a format character), so that name
+    // cannot reach a page; the client name carries it.
+    {
+      const w = await dWorld("passkey");
+      const u = await userToken(w.h, w.c, w.s.cookie);
+      const refused = await w.h.auth.handle(
+        delegation(w.c.auth, u.access_token, `sorter${OVERRIDE}`),
+      );
+      expect(refused.status).toBe(400);
+      expect(await refused.json()).toMatchObject({ error: "invalid_request" });
+    }
+    const scriptOf = async (names: { clientName?: string; agentName?: string }) => {
+      const w = await dWorld("passkey", names);
+      await registered(w.h, w.s.user);
+      const r = await asked(w);
+      const page = await pageOf(await w.h.auth.handle(pageGet(r.url, { cookie: w.s.cookie })));
+      expect(page.status).toBe(200);
+      expect(page.text.match(/<script/gi)).toHaveLength(1);
+      const scripts = scriptsOf(page.text);
+      expect(scripts).toHaveLength(1);
+      const nonces = policyNonces(page.headers["content-security-policy"]);
+      expect(nonces).toHaveLength(1);
+      expect(scripts[0]?.nonce).toBe(nonces[0]);
+      return { page, script: scripts[0]?.text };
+    };
+    const hostile = await scriptOf({
+      clientName: `${HOSTILE}${OVERRIDE}ppa`,
+      agentName: HOSTILE,
+    });
+    const plain = await scriptOf({});
+    expect(hostile.script).toBe(plain.script);
+    expect(hostile.script).not.toContain("alert");
+    expect(hostile.page.text).not.toContain(OVERRIDE);
+    expect(hostile.page.text).toContain("&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;");
+  });
+});

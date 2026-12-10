@@ -1,7 +1,9 @@
 import { env } from "cloudflare:test";
 import { TABLES } from "@authtempo/core/sql";
+import { SoftAuthenticator } from "@authtempo/core/testing";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
+  BASE,
   type Client,
   type Count,
   clientOf,
@@ -11,8 +13,10 @@ import {
   type Engine,
   engineOn,
   FULL,
+  formPost,
   gidOf,
   grantOf,
+  IP,
   ISSUER,
   invocation,
   listOf,
@@ -110,7 +114,8 @@ async function worstWorld(opts: Options) {
     grantTypes: FULL,
     subjectType: "pairwise",
   });
-  const u = await userToken(setup, c, await signIn(setup));
+  const cookie = await signIn(setup);
+  const u = await userToken(setup, c, cookie);
   const tree = await chain({ setup, c, u }, 5, (d) => ({
     budget: JSON.stringify({ units: 10_000 - d, per_minute: 1000 }),
   }));
@@ -128,7 +133,7 @@ async function worstWorld(opts: Options) {
     const r = await setup.api.oauth?.decideApproval?.({ userId, approvalId, decision });
     expect(r?.ok).toBe(true);
   };
-  return { setup, rs, token, gid, ask, decide, opts: all };
+  return { setup, rs, token, gid, cookie, userId, ask, decide, opts: all };
 }
 
 /** The approval rows of grant `gid`, read with no count. */
@@ -621,5 +626,234 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
     console.log(`MEASURED mostRows ${JSON.stringify({ most: most.rows, rows: rows.length })}`);
     expect([most.rows, rows.length]).toEqual([11, 11]);
     expect(rows.every((r) => r.expiresAt.getTime() <= end.getTime() + 1000)).toBe(true);
+  });
+});
+
+/** The RP of the passkey proof: the page of core runs at `baseURL`. */
+const RP = { rpID: "api.example.com", rpName: "Example", origins: [BASE] };
+const MINUTE_MS = 60_000;
+
+/** A base64url text with its last byte changed: a bad signature. */
+function lastByteFlipped(text: string): string {
+  const b64 = text.replaceAll("-", "+").replaceAll("_", "/");
+  const bytes = Uint8Array.from(atob(b64 + "=".repeat((4 - (b64.length % 4)) % 4)), (c) =>
+    c.charCodeAt(0),
+  );
+  bytes[bytes.length - 1] = (bytes[bytes.length - 1] ?? 0) ^ 0xff;
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
+/**
+ * The worst world of this file in the mode `presence`, with the cookie of U and, in mode
+ * `"passkey"`, one passkey of U from the registration of core with a `SoftAuthenticator`.
+ */
+async function presenceWorld(presence: "none" | "fresh" | "passkey") {
+  const w = await worstWorld({ passkey: RP, agents: { approval: { presence } } });
+  const soft = await SoftAuthenticator.create({ rpID: RP.rpID, origin: BASE });
+  if (presence === "passkey") {
+    const session = await w.setup.api.getSession(w.cookie.split("=")[1] ?? "");
+    if (!session) throw new Error("no session");
+    const options = await w.setup.api.passkeyRegistrationOptions({ session });
+    if (!options.ok) throw new Error(options.code);
+    const stored = await w.setup.api.verifyPasskeyRegistration({
+      session,
+      response: await soft.register(
+        options.value.challenge,
+        new TextEncoder().encode(session.user.id),
+      ),
+    });
+    if (!stored.ok) throw new Error(stored.code);
+  }
+  return { ...w, soft };
+}
+type PresenceWorld = Awaited<ReturnType<typeof presenceWorld>>;
+
+/** The GET of the approve page of `id` with the cookie of U. */
+const pageGet = (w: PresenceWorld, id: string) =>
+  new Request(`${ISSUER}/oauth/approve?id=${encodeURIComponent(id)}`, {
+    headers: { cookie: w.cookie, "cf-connecting-ip": IP },
+  });
+
+/** The POST of the approve form with the cookie of U and Origin `baseURL`. */
+const pagePost = (w: PresenceWorld, fields: Record<string, string>) =>
+  formPost("/oauth/approve", fields, { cookie: w.cookie, origin: BASE });
+
+/** The POST of the options route for `id`, as the page script sends it. */
+const optionsPost = (w: PresenceWorld, id: string) =>
+  new Request(`${ISSUER}/oauth/approve/passkey/options`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      origin: BASE,
+      "cf-connecting-ip": IP,
+      cookie: w.cookie,
+    },
+    body: JSON.stringify({ id }),
+  });
+
+/** The assertion of U for the approval `id`, from the options route of the setup engine (not counted). */
+async function assertionFor(w: PresenceWorld, id: string) {
+  const res = await w.setup.handle(optionsPost(w, id));
+  expect(res.status).toBe(200);
+  const options = (await res.json()) as { challenge: string };
+  return w.soft.authenticate(options.challenge);
+}
+
+/**
+ * The session read of the request (`resolveSession`): the schema check of the cold adapter, the
+ * session, its user, and the read of the session cap. A sliding refresh of the session adds
+ * one update; no call below is at the refresh point.
+ */
+const SESSION_HEAD = [
+  "SELECT ta_meta",
+  "SELECT ta_session",
+  "SELECT ta_user",
+  "SELECT ta_verification",
+];
+/** `approvalView`: the approval, its grant, and the client. */
+const VIEW = ["SELECT ta_agent_approval", "SELECT ta_agent_grant", "SELECT ta_oauth_client"];
+/** The POST: the count of the approve page (`approveLimited`), then `decidable`. */
+const DECIDE = ["INSERT ta_limit", "SELECT ta_agent_approval", "SELECT ta_agent_grant"];
+/** `proveApprovalPasskey`: the limiter `passkey-verify:ip`, the spend, and the passkey read. */
+const PROOF = [
+  "INSERT ta_limit",
+  "SELECT ta_verification",
+  "UPDATE ta_verification",
+  "SELECT ta_passkey",
+];
+
+/**
+ * The pins of the decide path of plan 14d (review focus 7, the D1 limit of 14c: each at or under
+ * 49). Each is one invocation: a new engine and a cold adapter, the D1 limiter on the same
+ * binding, each statement of a batch counted, and each `fetch` of the engine. The world is the
+ * worst world of this file (the grant at depth 5); the decide path reads one grant row at any
+ * depth. The first run had each pin at 0 and failed; the counts below are that run's: 2026-12-10
+ * 22:36 (UTC+8) on Miniflare, base 07853d667 with the change of this commit, Apple M5 Max, 18
+ * cores, one-minute load 7.79 at the start of the run (a count of statements does not depend on
+ * the load). No call sends a `fetch`, so each count is the D1 statements.
+ */
+const MEASURED_DECIDE = {
+  // The page of 0.7.0: the session, the approval, the grant, and the client.
+  getNone: { subrequests: 7, list: [...SESSION_HEAD, ...VIEW] },
+  // Mode fresh reads no row more: the window comes from the session row.
+  getFresh: { subrequests: 7, list: [...SESSION_HEAD, ...VIEW] },
+  // Mode passkey: one read of the passkeys of U (`hasApprovalPasskey`).
+  getPasskey: { subrequests: 8, list: [...SESSION_HEAD, ...VIEW, "SELECT ta_passkey"] },
+  // The count of the approve page, `decidable`, and the update.
+  allowNone: { subrequests: 8, list: [...SESSION_HEAD, ...DECIDE, "UPDATE ta_agent_approval"] },
+  allowFresh: { subrequests: 8, list: [...SESSION_HEAD, ...DECIDE, "UPDATE ta_agent_approval"] },
+  // The 7 calls of Task 1 (with the limiter `passkey-verify:ip` of ruling P11).
+  allowPasskey: {
+    subrequests: 13,
+    list: [...SESSION_HEAD, ...DECIDE, ...PROOF, "UPDATE ta_passkey", "UPDATE ta_agent_approval"],
+  },
+  // A deny reads no proof (ruling P2).
+  denyPasskey: { subrequests: 8, list: [...SESSION_HEAD, ...DECIDE, "UPDATE ta_agent_approval"] },
+  // The count of the approve page, `approvalView`, the limiter `passkey-options:ip`, the
+  // passkeys of U, and the challenge row.
+  options: {
+    subrequests: 11,
+    list: [
+      ...SESSION_HEAD,
+      "INSERT ta_limit",
+      ...VIEW,
+      "INSERT ta_limit",
+      "SELECT ta_passkey",
+      "INSERT ta_verification",
+    ],
+  },
+  // A bad signature: the limiter, the spend, and the passkey read run; no update follows.
+  allowPasskeyFailed: { subrequests: 11, list: [...SESSION_HEAD, ...DECIDE, ...PROOF] },
+  // The window refuses after `decidable`, with no read more.
+  allowFreshStale: { subrequests: 7, list: [...SESSION_HEAD, ...DECIDE] },
+};
+
+describe("the decide path of an approval with a proof of presence on D1 (plan 14d Task 5)", () => {
+  it("the GET of the page and the POST allow in each mode, the deny and the options of mode passkey, a failed passkey proof, and a stale session of mode fresh: the subrequests of one invocation, each at or under 49", async () => {
+    const out: Record<
+      string,
+      { queries: number; fetches: number; subrequests: number; list: string[] }
+    > = {};
+    /** One counted request on a cold engine of the options of `w`: its answer and its row. */
+    const counted = async (w: PresenceWorld, name: string, req: Request) => {
+      const r = await invocation((auth) => auth.handle(req), w.opts);
+      out[name] = {
+        queries: r.count.queries,
+        fetches: r.count.fetches.length,
+        subrequests: subrequests(r.count),
+        list: listOf(r.count),
+      };
+      return { status: r.value.status, text: await r.value.text() };
+    };
+    const stateOf = async (id: string) =>
+      (await raw().findOne("agentApproval", [{ field: "id", op: "eq", value: id }]))?.state;
+    // Mode none.
+    {
+      const w = await presenceWorld("none");
+      const id = await w.ask(0);
+      expect((await counted(w, "getNone", pageGet(w, id))).status).toBe(200);
+      expect((await counted(w, "allowNone", pagePost(w, { id, decision: "allow" }))).status).toBe(
+        200,
+      );
+      expect(await stateOf(id)).toBe("approved");
+    }
+    // Mode fresh: the sign-in of U is fresh at START; 6 minutes later it is stale.
+    {
+      const w = await presenceWorld("fresh");
+      const [a, b] = [await w.ask(0), await w.ask(1)];
+      const page = await counted(w, "getFresh", pageGet(w, a));
+      expect(page.status).toBe(200);
+      expect(page.text).toContain('value="allow"');
+      expect(
+        (await counted(w, "allowFresh", pagePost(w, { id: a, decision: "allow" }))).status,
+      ).toBe(200);
+      expect(await stateOf(a)).toBe("approved");
+      clock.set(new Date(START.getTime() + 6 * MINUTE_MS));
+      expect(
+        (await counted(w, "allowFreshStale", pagePost(w, { id: b, decision: "allow" }))).status,
+      ).toBe(403);
+      expect(await stateOf(b)).toBe("pending");
+    }
+    // Mode passkey.
+    {
+      const w = await presenceWorld("passkey");
+      const [a, b, c] = [await w.ask(0), await w.ask(1), await w.ask(2)];
+      const page = await counted(w, "getPasskey", pageGet(w, a));
+      expect(page.status).toBe(200);
+      expect(page.text).toContain("<script nonce=");
+      const options = await counted(w, "options", optionsPost(w, a));
+      expect(options.status).toBe(200);
+      const passkey = await w.soft.authenticate(
+        (JSON.parse(options.text) as { challenge: string }).challenge,
+      );
+      const allow = { id: a, passkey: JSON.stringify(passkey), decision: "allow" };
+      expect((await counted(w, "allowPasskey", pagePost(w, allow))).status).toBe(200);
+      expect(await stateOf(a)).toBe("approved");
+      const deny = { id: b, passkey: "", decision: "deny" };
+      expect((await counted(w, "denyPasskey", pagePost(w, deny))).status).toBe(200);
+      expect(await stateOf(b)).toBe("denied");
+      // The worst failure: the limiter, the spend, and the passkey read run; the signature fails.
+      const good = await assertionFor(w, c);
+      const bad = {
+        ...good,
+        response: { ...good.response, signature: lastByteFlipped(good.response.signature) },
+      };
+      const failed = { id: c, passkey: JSON.stringify(bad), decision: "allow" };
+      expect((await counted(w, "allowPasskeyFailed", pagePost(w, failed))).status).toBe(403);
+      expect(await stateOf(c)).toBe("pending");
+    }
+    for (const [name, v] of Object.entries(out))
+      console.log(`MEASURED decide ${name} ${JSON.stringify(v)}`);
+    for (const [name, v] of Object.entries(out))
+      expect(v.subrequests, name).toBeLessThanOrEqual(49);
+    expect(Object.values(out).every((v) => v.fetches === 0)).toBe(true);
+    expect(
+      Object.fromEntries(
+        Object.entries(out).map(([k, v]) => [k, { subrequests: v.subrequests, list: v.list }]),
+      ),
+    ).toEqual(MEASURED_DECIDE);
   });
 });
