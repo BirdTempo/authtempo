@@ -1,4 +1,4 @@
-import type { ResolvedConfig } from "../config.js";
+import type { ApprovalPresence, ResolvedConfig } from "../config.js";
 import { fail, ok, type Result } from "../result.js";
 import {
   AGENT_APPROVAL_PREFIX,
@@ -7,6 +7,7 @@ import {
   type SessionRow,
 } from "../schema.js";
 import { grantLive } from "./agent-grants.js";
+import { proveApprovalPasskey } from "./passkeys.js";
 
 /**
  * The approval of one agent action (plan 14c, spec 6.8). A use that needs an
@@ -125,6 +126,60 @@ function idsOf(input: unknown): input is { userId: string; approvalId: string } 
 }
 
 /**
+ * True when `proof` is absent, or is an object with exactly one key, `session` or `passkey`
+ * (plan 14d ruling D-R1). A `session` must be an object with a string `userId`. A `passkey`
+ * can hold any value: `proveApprovalPasskey` checks it. An object with both keys, with
+ * neither, or with one more key is a fault of the caller, in each mode and for each decision.
+ */
+function proofForm(proof: unknown): boolean {
+  if (proof === undefined) return true;
+  if (typeof proof !== "object" || proof === null || Array.isArray(proof)) return false;
+  const keys = Object.keys(proof);
+  if (keys.length !== 1) return false;
+  if (keys[0] === "passkey") return true;
+  if (keys[0] !== "session") return false;
+  const session = (proof as { session?: unknown }).session as { userId?: unknown } | null;
+  return typeof session === "object" && session !== null && typeof session.userId === "string";
+}
+
+/**
+ * The check of the proof of presence of an allow, by `agents.approval.presence` (plan 14d
+ * contract section 3, step 3). Null when the allow can count.
+ *
+ * - `"none"`: no check. A given proof is ignored.
+ * - `"fresh"`: the `session` form, of the user of the decide, with `freshAt` less than
+ *   `presenceMinutes` minutes before now. Else `session_not_fresh`.
+ * - `"passkey"`: the `passkey` form, else `approval_presence_required`. Then
+ *   `proveApprovalPasskey`. Each of its failures, also `rate_limited`, is
+ *   `approval_presence_failed`.
+ */
+async function presenceRefusal(
+  config: ResolvedConfig,
+  mode: ApprovalPresence,
+  input: DecideApprovalInput,
+): Promise<Result<never> | null> {
+  const proof = input.proof;
+  if (mode === "fresh") {
+    const session = proof !== undefined && "session" in proof ? proof.session : null;
+    const freshAt = session?.userId === input.userId ? session.freshAt : null;
+    const minutes = config.agents?.approval?.presenceMinutes ?? 0;
+    const age = freshAt instanceof Date ? config.clock.now().getTime() - freshAt.getTime() : NaN;
+    return age < minutes * 60_000 ? null : fail("session_not_fresh");
+  }
+  if (mode === "passkey") {
+    if (proof === undefined || !("passkey" in proof)) return fail("approval_presence_required");
+    const proved = await proveApprovalPasskey(config, {
+      userId: input.userId,
+      approvalId: input.approvalId,
+      response: proof.passkey,
+      ip: input.ip ?? null,
+    });
+    return proved.ok ? null : fail("approval_presence_failed");
+  }
+  return null;
+}
+
+/**
  * The approval `approvalId` and its grant, while the user `userId` can decide it; else null.
  * An id of another form reads nothing: no row can hold it. Else one read by id. An unknown
  * row, a row of another user, a row that is not `pending`, and a row at or past `expiresAt`
@@ -162,12 +217,17 @@ async function decidable(
  * `decidedApproval`, which holds the one update; the approve page calls it for the end time.
  *
  * A user id or an approval id that is not a string, or a decision other than `"allow"` and
- * `"deny"`, is a fault of the caller: `invalid_body`, with no read. Each case of `decidable`
- * answers `not_found`. Else one update to the state, with `decidedAt` and `updatedAt` now,
+ * `"deny"`, or a `proof` of another form (plan 14d ruling D-R1), is a fault of the caller:
+ * `invalid_body`, with no read. Each case of `decidable` answers `not_found`. Then, for an
+ * allow only, the proof of presence of `agents.approval.presence` (plan 14d contract section
+ * 3, `presenceRefusal`): a refusal leaves the row `pending`. A deny needs no proof. A refused
+ * passkey proof has spent its challenge row when the row was found. Else one update to the
+ * state, with `decidedAt` and `updatedAt` now,
  * where `id`, `userId`, `state` `pending`, and `expiresAt` after now. So of two decides at
  * one time only one changes the row, and a decide that reaches the update at `expiresAt`
- * changes nothing. Zero rows answers `not_found`. A changed row emits `agents.approval` with
- * `approved` or `denied`.
+ * changes nothing. Zero rows answers `not_found`; a proof spent before it stays spent (ruling
+ * P5). A changed row emits `agents.approval` with `approved` or `denied` and the mode as
+ * `presence`.
  *
  * No transaction joins the read of the grant and the update (rulings C45 and A27). So an end
  * of the grant between them can leave an `approved` row on an ended grant. No use consumes
@@ -193,10 +253,21 @@ export async function decidedApproval(
   config: ResolvedConfig,
   input: DecideApprovalInput,
 ): Promise<Result<{ state: "approved" | "denied"; expiresAt: Date }>> {
-  if (!idsOf(input) || (input.decision !== "allow" && input.decision !== "deny"))
+  if (
+    !idsOf(input) ||
+    (input.decision !== "allow" && input.decision !== "deny") ||
+    !proofForm(input.proof)
+  )
     return fail("invalid_body");
   const found = await decidable(config, input);
   if (found === null) return fail("not_found");
+  // After `decidable` (ruling P5): no answer for an id that the user cannot decide depends on
+  // the proof, and no challenge is spent for it. A deny needs no proof (ruling P2).
+  const presence = config.agents?.approval?.presence ?? "none";
+  if (input.decision === "allow") {
+    const refused = await presenceRefusal(config, presence, input);
+    if (refused !== null) return refused;
+  }
   const state = input.decision === "allow" ? "approved" : "denied";
   // A new read of the clock: the time of the write, so a decide held past the end changes nothing.
   const now = config.clock.now();
@@ -211,7 +282,7 @@ export async function decidedApproval(
     { state, decidedAt: now, updatedAt: now },
   );
   if (n === 0) return fail("not_found");
-  config.observe.emit({ name: "agents.approval", change: state });
+  config.observe.emit({ name: "agents.approval", change: state, presence });
   return ok({ state, expiresAt: found.approval.expiresAt });
 }
 

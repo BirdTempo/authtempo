@@ -205,13 +205,18 @@ function challengeFromResponse(response: unknown): string | null {
   }
 }
 
-/** Consumes the row for this challenge, identifier, and kind. The same conditional update as the magic link. */
+/**
+ * Consumes the row for this challenge, identifier, and kind. The same conditional update as the
+ * magic link. With `bind`, the string at `data[bind.key]` must equal `bind.value` (plan 14d
+ * ruling D-R3): `challengeId` binds a second factor to one `tf_` challenge, and `approvalId`
+ * binds an approval proof to one approval.
+ */
 async function consumeChallenge(
   config: ResolvedConfig,
   challenge: string,
   identifier: string,
   kind: Kind,
-  bind?: string,
+  bind?: { key: "challengeId" | "approvalId"; value: string },
 ): Promise<Result<VerificationRow>> {
   const now = config.clock.now();
   const row = await config.storage.findOne("verification", [
@@ -236,11 +241,13 @@ async function consumeChallenge(
   // user or one ceremony cannot be retried for another. The identifier alone
   // separates the two ceremonies (a user id against "sign-in"); the kind
   // clause is a second guard that no test can isolate.
-  const data = row.data as { kind?: unknown; challengeId?: unknown } | null;
+  const data = row.data as Record<string, unknown> | null;
   if (row.identifier !== identifier || data?.kind !== kind) return fail("invalid_token");
   // A second-factor ceremony is bound to one `tf_` challenge (plan 12c, ASVS
-  // 5.0 6.6.2): an assertion for one sign-in does not pass at another.
-  if (bind !== undefined && data?.challengeId !== bind) return fail("invalid_token");
+  // 5.0 6.6.2): an assertion for one sign-in does not pass at another. An
+  // approval proof is bound to one approval (plan 14d): an assertion for
+  // approval A does not allow approval B.
+  if (bind !== undefined && data?.[bind.key] !== bind.value) return fail("invalid_token");
   return ok(row);
 }
 
@@ -874,6 +881,116 @@ export async function provePasskeyOf(
 }
 
 /**
+ * WebAuthn request options for the proof of presence of one allow of the approval
+ * `approvalId` (plan 14d contract section 4): a challenge row for the user id of kind
+ * `approval`, with `data.approvalId`, and the user's passkeys in `allowCredentials`, as
+ * `reauthPasskeyChallenge`. The per-IP limit of the sign-in options applies. A user with no
+ * passkey gets `approval_presence_unavailable`, and no row is written. The caller checks that
+ * the user can decide the approval (`approvalView`).
+ */
+export async function approvalPasskeyChallenge(
+  config: ResolvedConfig,
+  input: { user: UserRow; approvalId: string; ip: string | null },
+): Promise<Result<PublicKeyCredentialRequestOptionsJSON>> {
+  if (!config.passkey) return fail("not_found");
+  if (!(await limit(config, "passkey-options:ip", ipKey(input.ip), OPTIONS_LIMIT)))
+    return fail("rate_limited");
+  const keys = await config.storage.findMany("passkey", [
+    { field: "userId", op: "eq", value: input.user.id },
+  ]);
+  if (keys.length === 0) return fail("approval_presence_unavailable");
+  const { bytes } = await issueChallenge(config, input.user.id, "approval", {
+    approvalId: input.approvalId,
+  });
+  return ok(
+    await config.webauthn.authenticationOptions({
+      rpID: config.passkey.rpID,
+      challenge: bytes,
+      allowCredentials: keys.map((p) => ({
+        id: p.credentialId,
+        transports: p.transports ? p.transports.split(",") : null,
+      })),
+    }),
+  );
+}
+
+/** The User Present (UP) bit of the flags byte. */
+const FLAG_UP = 0x01;
+/** The User Verified (UV) bit of the flags byte. */
+const FLAG_UV = 0x04;
+/** The index of the flags byte: after the 32 bytes of `rpIdHash`. */
+const FLAGS_AT = 32;
+/** The shortest authenticator data: `rpIdHash` 32, flags 1, `signCount` 4. */
+const AUTH_DATA_MIN_BYTES = 37;
+
+/**
+ * True when the authenticator data of the assertion `response` has the UP bit and the UV bit
+ * set (plan 14d ruling P3). Core reads the bits itself, so a replaced seam that skips its own
+ * user verification check does not open the allow. The seam checks the signature over the
+ * same bytes.
+ *
+ * The layout: W3C Web Authentication Level 3 (W3C Recommendation, 25 August 2026), section 6.1
+ * "Authenticator Data", read 2026-12-10 13:39 UTC: `rpIdHash` is bytes 0 to 31, the flags are
+ * byte 32 (bit 0 is the least significant bit), bit 0 is User Present (UP), bit 2 is User
+ * Verified (UV), and the data has 37 bytes or more.
+ *
+ * A value that is not a string, is not base64url, or has fewer than 37 bytes is false.
+ */
+function userPresentAndVerified(response: unknown): boolean {
+  const inner = (response as { response?: unknown } | null)?.response;
+  const data = (inner as { authenticatorData?: unknown } | null | undefined)?.authenticatorData;
+  if (typeof data !== "string") return false;
+  let bytes: Uint8Array;
+  try {
+    bytes = fromBase64Url(data);
+  } catch {
+    return false;
+  }
+  if (bytes.length < AUTH_DATA_MIN_BYTES) return false;
+  const flags = bytes[FLAGS_AT] ?? 0;
+  return (flags & FLAG_UP) !== 0 && (flags & FLAG_UV) !== 0;
+}
+
+/**
+ * The proof of presence of one allow of the approval `approvalId` (plan 14d contract section
+ * 4): an assertion over the options of `approvalPasskeyChallenge` for this user and this
+ * approval, by a passkey of this user. The order (rulings D-R2 and P16):
+ *
+ * 1. With `ip` a string, the per-IP limit of the passkey verify (ruling P11). A refused count
+ *    spends no challenge. An in-process caller that gives no `ip` is not counted.
+ * 2. The spend of the challenge row, bound to the user, the kind `approval`, and
+ *    `data.approvalId` (ruling D-R3). The row is spent whatever comes next, so one challenge
+ *    proves at most one allow, and a challenge of another ceremony or of another approval
+ *    fails.
+ * 3. The UP and UV bits (ruling P3). A refused flag moves no counter.
+ * 4. `checkAssertion`: the seam (signature, challenge, origin, RP id) and the counter
+ *    compare-and-set.
+ */
+export async function proveApprovalPasskey(
+  config: ResolvedConfig,
+  input: { userId: string; approvalId: string; response: unknown; ip?: string | null },
+): Promise<Result<true>> {
+  if (!config.passkey) return fail("not_found");
+  // First: no read, store, or log sees a PRF output or a large blob (plan 12i).
+  const response = withoutSecretOutputs(input.response);
+  if (
+    typeof input.ip === "string" &&
+    !(await limit(config, "passkey-verify:ip", ipKey(input.ip), VERIFY_LIMIT))
+  )
+    return fail("rate_limited");
+  const challenge = challengeFromResponse(response);
+  if (!challenge) return fail("invalid_token");
+  const consumed = await consumeChallenge(config, challenge, input.userId, "approval", {
+    key: "approvalId",
+    value: input.approvalId,
+  });
+  if (!consumed.ok) return consumed;
+  if (!userPresentAndVerified(response)) return fail("passkey_failed");
+  const checked = await checkAssertion(config, response, challenge, input.userId);
+  return checked.ok ? ok(true) : fail("passkey_failed");
+}
+
+/**
  * WebAuthn request options for the second factor of one challenge (plan
  * 12c): the user's passkeys in `allowCredentials`, user verification
  * required, and a challenge row bound to the `tf_` challenge's row id.
@@ -913,13 +1030,10 @@ export async function checkSecondFactorPasskey(
   const response = withoutSecretOutputs(input.response);
   const challenge = challengeFromResponse(response);
   if (!challenge) return false;
-  const consumed = await consumeChallenge(
-    config,
-    challenge,
-    input.userId,
-    "second-factor",
-    input.challengeId,
-  );
+  const consumed = await consumeChallenge(config, challenge, input.userId, "second-factor", {
+    key: "challengeId",
+    value: input.challengeId,
+  });
   if (!consumed.ok) return false;
   return (await checkAssertion(config, response, challenge, input.userId)).ok;
 }
