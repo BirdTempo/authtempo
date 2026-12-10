@@ -4,6 +4,7 @@ import { approvePagePath } from "../src/engine/oauth-authorize.js";
 import { ACCESS_TOKEN_URN, EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import { passkeyRegistrationOptions, verifyPasskeyRegistration } from "../src/engine/passkeys.js";
 import { defaultApprovalPage } from "../src/http/approve-page.js";
+import { framed } from "../src/http/confirm-page.js";
 import { RequestOptionsJson } from "../src/http/contract/shapes.js";
 import { noScriptPagePolicy } from "../src/http/csp.js";
 import { TRACE_HEADER } from "../src/observe/trace.js";
@@ -51,6 +52,8 @@ const RP = { rpID: "example.com", rpName: "Example", origins: [BASE_URL, APP_ORI
 const MINUTE_MS = 60_000;
 const HOSTILE = "</script><script>alert(1)</script>";
 const OVERRIDE = String.fromCodePoint(0x202e);
+/** `HOSTILE` as the page escapes it. */
+const ESCAPED = "&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;";
 
 type Answer = { status: number; body: Record<string, unknown> };
 
@@ -449,12 +452,12 @@ describe("an agent in the browser of the person (plan 14d Task 5, the controller
     const done = both.filter((x) => x.status === 200);
     const refused = both.filter((x) => x.status !== 200);
     expect(done.map((x) => x.text)).toEqual([doneText(w.h, row, "allow")]);
-    expect(refused).toHaveLength(1);
-    // The loser meets the spent challenge (prove) or the decided row (gone).
-    expect([
+    // On the memory store both POSTs pass `decidable` before either one writes. The conditional
+    // update of the challenge stops the second, so the loser is the page step `prove`. Two POSTs
+    // one after the other give a loser of 404 `gone`, so this check fails with no race.
+    expect(refused.map((x) => [x.status, x.text])).toEqual([
       [403, proveText(w.h, r.id, "passkey")],
-      [404, goneText(w.h)],
-    ]).toContainEqual([refused[0]?.status, refused[0]?.text]);
+    ]);
     const changes = (await w.h.events())
       .slice(from)
       .filter((e) => e.name === "agents.approval")
@@ -546,9 +549,9 @@ describe("an agent in the browser of the person (plan 14d Task 5, the controller
     expect(row.state).toBe("denied");
   });
 
-  it("row 7: each mode; after a refused allow the use of that call still answers wait with the same approval id; no receipt of an allow", async () => {
-    // Mode none has no proof, so its refused allow is one from a foreign Origin. Mode fresh: a
-    // stale session. Mode passkey: no field.
+  it("row 7: modes fresh and passkey refuse an allow by the presence rule (the page step prove), and mode none is a control that the Origin rule of the router refuses; after each refused allow the use still answers wait with the same approval id; no receipt of an allow", async () => {
+    // Mode none has no proof, so its refused allow is one from a foreign Origin: the router
+    // refuses it, not the presence rule. Mode fresh: a stale session. Mode passkey: no field.
     for (const mode of ["none", "fresh", "passkey"] as const) {
       const w = await dWorld(mode);
       await registered(w.h, w.s.user);
@@ -567,7 +570,11 @@ describe("an agent in the browser of the person (plan 14d Task 5, the controller
           headers,
         ),
       );
-      expect(out.status, mode).toBe(403);
+      const text = await out.text();
+      expect([out.status, mode === "none" ? JSON.parse(text) : text], mode).toEqual([
+        403,
+        mode === "none" ? { error: "origin_not_trusted" } : proveText(w.h, r.id, mode),
+      ]);
       expect((await rowOf(w.h, r.id)).state, mode).toBe("pending");
       const again = await use(w, sendForm(r.args, { approval_id: r.id }));
       expect(waitOf(again), mode).toEqual({ id: r.id, url: r.url });
@@ -613,7 +620,7 @@ describe("an agent in the browser of the person (plan 14d Task 5, the controller
     }
   });
 
-  it("row 9: the page of the passkey state with a hostile client name and agent name: one <script tag; its nonce is the one nonce of the policy; the script text equals that of a page with plain names", async () => {
+  it("row 9: the page of the passkey state with a hostile client name and agent name: each name escaped in its frame; the escaped text two times; one <script tag; its nonce is the one nonce of the policy; the script text equals that of a page with plain names", async () => {
     // The delegation refuses an agent name with U+202E (a format character), so that name
     // cannot reach a page; the client name carries it.
     {
@@ -647,6 +654,10 @@ describe("an agent in the browser of the person (plan 14d Task 5, the controller
     expect(hostile.script).toBe(plain.script);
     expect(hostile.script).not.toContain("alert");
     expect(hostile.page.text).not.toContain(OVERRIDE);
-    expect(hostile.page.text).toContain("&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;");
+    // Each name stands escaped in its own frame, as `approve-page.test.ts` reads a frame. The
+    // page removes U+202E from the client name.
+    expect(hostile.page.text).toContain(framed("The agent calls itself:", HOSTILE));
+    expect(hostile.page.text).toContain(framed("The client gives its own name:", `${HOSTILE}ppa`));
+    expect(hostile.page.text.split(ESCAPED)).toHaveLength(3);
   });
 });

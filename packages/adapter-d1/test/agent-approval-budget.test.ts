@@ -704,8 +704,11 @@ async function assertionFor(w: PresenceWorld, id: string) {
 
 /**
  * The session read of the request (`resolveSession`): the schema check of the cold adapter, the
- * session, its user, and the read of the session cap. A sliding refresh of the session adds
- * one update; no call below is at the refresh point.
+ * session, its user, and the read of the pending-end rows of the user (`revokedFor`). That read
+ * runs because the session began at the time of the last write of the user (the test clock
+ * stands still, so the magic link writes both at one time); a session that began after that
+ * write skips it. So the counts are the worst case of this read. A sliding
+ * refresh of the session adds one update; no call below is at the refresh point.
  */
 const SESSION_HEAD = [
   "SELECT ta_meta",
@@ -731,9 +734,11 @@ const PROOF = [
  * binding, each statement of a batch counted, and each `fetch` of the engine. The world is the
  * worst world of this file (the grant at depth 5); the decide path reads one grant row at any
  * depth. The first run had each pin at 0 and failed; the counts below are that run's: 2026-12-10
- * 22:36 (UTC+8) on Miniflare, base 07853d667 with the change of this commit, Apple M5 Max, 18
- * cores, one-minute load 7.79 at the start of the run (a count of statements does not depend on
- * the load). No call sends a `fetch`, so each count is the D1 statements.
+ * 22:36 (UTC+8) on Miniflare, base 07853d667 with the change of the first commit of Task 5,
+ * Apple M5 Max, 18 cores, one-minute load 7.79 at the start of the run (a count of statements
+ * does not depend on the load). That commit now stands on the base 9256853c4. The review ran the
+ * file again on 2026-12-10 22:50 (UTC+8), base 9256853c4, with a new core build, load 3.78 to
+ * 4.35: the same ten counts. No call sends a `fetch`, so each count is the D1 statements.
  */
 const MEASURED_DECIDE = {
   // The page of 0.7.0: the session, the approval, the grant, and the client.
