@@ -1,6 +1,7 @@
-import type { KeyAgreement } from "../../src/checks.js";
+import type { DatabaseKeyAgreement, KeyAgreement } from "../../src/checks.js";
 import type { Io, RunResult } from "../../src/io.js";
 import type { ProbeTarget } from "../../src/key-agreement.js";
+import type { DatabaseProbeTarget } from "../../src/starttls.js";
 import { HYBRID } from "./deployment.js";
 
 export interface FakeIo extends Io {
@@ -10,8 +11,8 @@ export interface FakeIo extends Io {
   /** Each path that readFile read, in order. */
   readonly reads: string[];
   readonly requests: { url: string; method: string; headers: Headers }[];
-  /** Each target of a TLS probe, in order. */
-  readonly probes: ProbeTarget[];
+  /** Each target of a TLS probe, in order. A database target has its `protocol`. */
+  readonly probes: (ProbeTarget | DatabaseProbeTarget)[];
 }
 
 /**
@@ -37,6 +38,8 @@ export function fakeIo(
      * the hybrid group with TLS 1.3.
      */
     keyAgreement?: (target: ProbeTarget) => Promise<KeyAgreement>;
+    /** The answer of the database probe (plan q1). The default is HYBRID too. */
+    databaseKeyAgreement?: (target: DatabaseProbeTarget) => Promise<DatabaseKeyAgreement>;
     run?: (command: string, args: readonly string[], cwd: string) => Promise<RunResult>;
     /** The random bytes of `randomBytes`. The default fills each byte from a counter, so a test can predict it. */
     random?: (n: number) => Uint8Array;
@@ -46,7 +49,7 @@ export function fakeIo(
   const stderr: string[] = [];
   const reads: string[] = [];
   const requests: FakeIo["requests"] = [];
-  const probes: ProbeTarget[] = [];
+  const probes: (ProbeTarget | DatabaseProbeTarget)[] = [];
   const files = new Map(Object.entries(o.files ?? {}));
   return {
     stdout,
@@ -107,6 +110,11 @@ export function fakeIo(
     async keyAgreement(target) {
       probes.push(target);
       if (o.keyAgreement) return o.keyAgreement(target);
+      return HYBRID;
+    },
+    async databaseKeyAgreement(target) {
+      probes.push(target);
+      if (o.databaseKeyAgreement) return o.databaseKeyAgreement(target);
       return HYBRID;
     },
     async run(command, args, options) {

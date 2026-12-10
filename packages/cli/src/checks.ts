@@ -67,6 +67,17 @@ export type KeyAgreement =
   | { kind: "negotiated"; protocol: string | null; group: string | null }
   | { kind: "no_ml_kem" };
 
+/**
+ * The answer of one probe of a database host (src/starttls.ts, plan q1).
+ * `starttls_refused` means that no TLS handshake ran: `refused` is a Postgres
+ * `N` or a MySQL greeting with no `CLIENT_SSL`; `cleartext_after_answer` is a
+ * server that sent more bytes after its answer, which a buffer-stuffing attack
+ * does (CVE-2021-23222).
+ */
+export type DatabaseKeyAgreement =
+  | KeyAgreement
+  | { kind: "starttls_refused"; reason: "refused" | "cleartext_after_answer" };
+
 /** The codes of each check: a failure, a warning, or a skip reason. The check page has one anchor for each. */
 export const CHECK_CODES = {
   https: { fail: ["base_not_https"], warn: [], skip: [] },

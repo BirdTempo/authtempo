@@ -14,8 +14,9 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { createInterface } from "node:readline/promises";
-import type { KeyAgreement } from "./checks.js";
+import type { DatabaseKeyAgreement, KeyAgreement } from "./checks.js";
 import { type ProbeTarget, probeKeyAgreement } from "./key-agreement.js";
+import { type DatabaseProbeTarget, probeDatabaseKeyAgreement } from "./starttls.js";
 
 /** The answer of a child process. */
 export interface RunResult {
@@ -62,6 +63,11 @@ export interface Io {
   fetch(url: string, init: RequestInit): Promise<Response>;
   /** One TLS handshake with a host, for the `key_agreement` check of `authtempo check`. */
   keyAgreement(target: ProbeTarget): Promise<KeyAgreement>;
+  /**
+   * One preamble and one TLS handshake with a Postgres or a MySQL host, for
+   * the outbound check of `authtempo check` (plan q1). It sends no credential.
+   */
+  databaseKeyAgreement(target: DatabaseProbeTarget): Promise<DatabaseKeyAgreement>;
   run(
     command: string,
     args: readonly string[],
@@ -151,6 +157,7 @@ export function nodeIo(): Io {
     runtime: { node: process.version, platform: process.platform, arch: process.arch },
     fetch: (url, init) => fetch(url, init),
     keyAgreement: (target) => probeKeyAgreement(target),
+    databaseKeyAgreement: (target) => probeDatabaseKeyAgreement(target),
     run: (command, args, options) =>
       new Promise((done, fail) => {
         // stdin is closed: a child that asks a question reads the end of input.
