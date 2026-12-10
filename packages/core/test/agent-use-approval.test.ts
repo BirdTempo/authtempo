@@ -729,17 +729,33 @@ describe("the rule approval: the approved use and the consume, continued (plan 1
     }
   });
 
-  it("named wins (A23): the use with the id of the approved row allows; that row used; the denied row stays denied", async () => {
+  // Ruling A43 changed this case: under A23 the named approved row won over the denied row and
+  // allowed. A denied live row of the action now wins first, also over the row that the caller
+  // names.
+  it("deny wins over the named row (A43): the use with the id of the approved row denies approval_denied; the approved row stays approved", async () => {
     const w = await approvalWorld();
     const { older, newer } = await raced(w);
     await decide(w, newer, "deny");
     await decide(w, older, "allow");
-    expect(await use(w, save({ approvalId: older }))).toStrictEqual({
-      decision: "allow",
-      approval_id: older,
-    });
-    expect((await rowOf(w, older)).state).toBe("used");
+    expect(await use(w, save({ approvalId: older }))).toStrictEqual(deny("approval_denied"));
+    expect((await rowOf(w, older)).state).toBe("approved");
     expect((await rowOf(w, newer)).state).toBe("denied");
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      decision: "deny",
+      reason: "approval_denied",
+      approvalId: newer,
+    });
+  });
+
+  it("deny wins over a named pending row (A43): two pending rows; the user denies the older; the agent names the newer: deny approval_denied, no wait, no notice", async () => {
+    const w = await approvalWorld();
+    const { older, newer } = await raced(w);
+    await decide(w, older, "deny");
+    const sent = w.p.calls.length;
+    expect(await use(w, save({ approvalId: newer }))).toStrictEqual(deny("approval_denied"));
+    expect(await use(w, save())).toStrictEqual(deny("approval_denied"));
+    expect((await rowOf(w, newer)).state).toBe("pending");
+    expect(w.p.calls).toHaveLength(sent);
   });
 
   it("consume race (Review Focus 1): two uses held between the read and the update; one allow, one deny approval_expired; the row used; one receipt of each", async () => {

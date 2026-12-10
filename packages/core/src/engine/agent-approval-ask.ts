@@ -88,10 +88,12 @@ function age(a: AgentApprovalRow, b: AgentApprovalRow): number {
  * `ttlMinutes` bound the rows, and the same read gives the count of A11 (1). A row past its end
  * stays `pending` (ruling A9), so a term on the state would still scan each old row.
  *
- * From the rows of the action with a state other than `used`, the live row is the first of: the
- * row that `approvalId` names; a `denied` row; the oldest `approved` row; the newest `pending`
+ * From the rows of the action with a state other than `used`, the live row is the first of: a
+ * `denied` row; the row that `approvalId` names; the oldest `approved` row; the newest `pending`
  * row. Two asks in a race can make two rows, and a client of MCP revision 2025-11-25 retries
- * with no id. A deny of one row wins over an approval of another, except for the named row.
+ * with no id. A deny of one row wins over each other row of the action, also the named row: else
+ * an agent that raced two asks names the second row after the user denied the first, and the
+ * user gets the same action again.
  *
  * One `findOne` by the primary key only when `approvalId` is set and names no row of the read.
  * A named row of another grant or of another action is ignored, as if no id came. `stale`: the
@@ -135,8 +137,8 @@ export async function liveApproval(
   const approved = mine.filter((r) => r.state === "approved").sort(age);
   const waiting = mine.filter((r) => r.state === "pending").sort(age);
   const live =
-    (stale === null ? named : null) ??
     mine.find((r) => r.state === "denied") ??
+    (stale === null ? named : null) ??
     approved[0] ??
     waiting.at(-1) ??
     null;
