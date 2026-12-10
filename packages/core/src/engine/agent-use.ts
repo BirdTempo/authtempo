@@ -20,7 +20,12 @@ import {
   type UseSource,
 } from "../schema.js";
 import { APPROVAL_ID_RE, approvalUrl } from "./agent-approval.js";
-import { askApproval, consumeApproval, liveApproval } from "./agent-approval-ask.js";
+import {
+  ASK_ENDED_QUERIES,
+  askApproval,
+  consumeApproval,
+  liveApproval,
+} from "./agent-approval-ask.js";
 import { renoticeApproval } from "./agent-approval-notice.js";
 import {
   RECEIPT_TRIES,
@@ -280,7 +285,10 @@ function stepOf(
  * and `budget`, which use it; a `pending` live row answers `wait` with its
  * id, and its notice goes again by the lease (ruling A13); no live row asks
  * for a new one (`askApproval`), or denies `rate_limited` past a bound of
- * ruling A11. A `wait` sets `run.wait` and returns null.
+ * ruling A11. A `wait` sets `run.wait` and returns null. A use whose units
+ * are above the units left of the row as read denies `budget_exhausted`
+ * first (ruling A38). An ask whose grant ended after the rule `live` denies
+ * `grant_ended` (ruling A36).
  */
 async function approvalRule(
   config: ResolvedConfig,
@@ -289,6 +297,9 @@ async function approvalRule(
   run: UseRun,
 ): Promise<UseDenyReason | null> {
   if (!needsApproval(config, row, use) || use.detailsHash === null) return null;
+  // Ruling A38: a use that the budget refuses by the row as read never asks the user and never
+  // uses an approval, with no query. A budget never grows, so such an approval could never run.
+  if (row.unitsLeft !== null && row.unitsLeft < use.units) return "budget_exhausted";
   const action = { grantId: row.id, tool: use.tool, detailsHash: use.detailsHash };
   const found = await liveApproval(config, action, use.approvalId);
   run.used = found.queries;
@@ -316,6 +327,12 @@ async function approvalRule(
     pending: found.pending,
   });
   if (asked === "bounded") return "rate_limited";
+  if (asked === "ended") {
+    // Ruling A36: the grant ended in a race with the ask. The deny receipt gets the rest of the
+    // budget after the queries of the ask.
+    run.used += ASK_ENDED_QUERIES;
+    return "grant_ended";
+  }
   run.approvalId = asked.id;
   run.wait = asked;
   return null;

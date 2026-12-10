@@ -259,13 +259,15 @@ describe("the rule approval: the ask and the poll (plan 14c Task 4)", () => {
     expect(await named(w, "agents.use")).toMatchObject([{ decision: "wait" }]);
     expect(w.p.calls.map((n) => n.approvalId)).toEqual([id]);
     // P-R3 with ruling A32: the live read, the two limiters, the insert with notifyDueAt due,
-    // the receipt, then the notice: the user read and the clear after the port resolved.
+    // the read of the grant after the insert (ruling A36), the receipt, then the notice: the user
+    // read and the clear after the port resolved.
     expect(r.calls).toEqual([
       "findOne:agentGrant",
       "findMany:agentApproval",
       "limit:agents-approval:grant",
       "limit:agents-approval:user",
       "create:agentApproval",
+      "findOne:agentGrant",
       "transaction",
       "update:agentGrant",
       "create:agentReceipt",
@@ -349,6 +351,56 @@ describe("the rule approval: the ask and the poll (plan 14c Task 4)", () => {
     expect(await named(w, "agents.receipt_failed")).toMatchObject([
       { rowId: w.gid, errorName: "TypeError" },
     ]);
+  });
+
+  /**
+   * Runs `act` before the first read of the grant after the insert of an approval row: the
+   * read of ruling A36. It holds no other call.
+   */
+  function afterInsert(w: ApprovalWorld, act: () => Promise<unknown>) {
+    let inserted = false;
+    w.h.meter.before = async (call) => {
+      if (call === "create:agentApproval") inserted = true;
+      if (call !== "findOne:agentGrant" || !inserted) return;
+      w.h.meter.before = undefined;
+      await act();
+    };
+  }
+
+  it("A36: the grant ends between the insert and the read; deny grant_ended; the row is gone; no receipt wait, no asked, no call of P", async () => {
+    const w = await approvalWorld();
+    afterInsert(w, () => ended(w.h, w.gid));
+    const r = await callsOf(w.h, () => use(w, save()));
+    expect(r.value).toStrictEqual(deny("grant_ended"));
+    expect(r.calls).toContain("delete:agentApproval");
+    expect(await rowsOf(w)).toEqual([]);
+    expect((await receiptsOf(w.h, w.gid)).map((x) => [x.decision, x.reason])).toEqual([
+      ["deny", "grant_ended"],
+    ]);
+    expect(w.p.calls).toEqual([]);
+    expect(await named(w, "agents.approval")).toEqual([]);
+    expect(await named(w, "agents.use")).toMatchObject([
+      { decision: "deny", reason: "grant_ended" },
+    ]);
+  });
+
+  it("A36: the grant row is deleted between the insert and the read; deny grant_ended; the row is gone", async () => {
+    const w = await approvalWorld();
+    afterInsert(w, () =>
+      w.h.storage.delete("agentGrant", [{ field: "id", op: "eq", value: w.gid }]),
+    );
+    expect(await use(w, save())).toStrictEqual(deny("grant_ended"));
+    expect(await rowsOf(w)).toEqual([]);
+    expect(w.p.calls).toEqual([]);
+  });
+
+  it("A36: a throw of the read after the insert rejects the use, and the ask deletes its row first", async () => {
+    const w = await approvalWorld();
+    afterInsert(w, () => Promise.reject(new TypeError("store down")));
+    await expect(use(w, save())).rejects.toThrow("store down");
+    expect(await rowsOf(w)).toEqual([]);
+    expect(await receiptsOf(w.h, w.gid)).toEqual([]);
+    expect(w.p.calls).toEqual([]);
   });
 
   it("states WAIT_RECEIPT_TRIES as 9", () => {
@@ -639,13 +691,20 @@ describe("the rule approval: the approved use and the consume (plan 14c Task 4)"
     expect((await rowOf(w, id)).state).toBe("used");
   });
 
-  it("spend after (A7): approved; a grant with unitsLeft 0; deny budget_exhausted; the row used", async () => {
+  it("spend after (A7): approved; a rival use takes the last unit between the consume and the spend; deny budget_exhausted; the row used", async () => {
     const w = await approvalWorld({ budget: { units: 1 } });
     const id = idOf(await use(w, save()));
     await decide(w, id, "allow");
-    expect(await use(w, { tool: "search", effect: "read" })).toStrictEqual({ decision: "allow" });
-    expect((await grantOf(w.h, w.gid)).unitsLeft).toBe(0);
+    // The rival is a read of another call of the agent: it spends the last unit after the consume.
+    w.h.meter.before = async (call) => {
+      if (call !== "update:agentApproval") return;
+      w.h.meter.before = undefined;
+      expect(await use(w, { tool: "search", effect: "read" })).toStrictEqual({
+        decision: "allow",
+      });
+    };
     expect(await use(w, save())).toStrictEqual(deny("budget_exhausted"));
+    expect((await grantOf(w.h, w.gid)).unitsLeft).toBe(0);
     expect((await rowOf(w, id)).state).toBe("used");
     expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
       decision: "deny",
@@ -654,13 +713,51 @@ describe("the rule approval: the approved use and the consume (plan 14c Task 4)"
     });
   });
 
-  it("units above the budget after an approval: deny budget_exhausted; the row used", async () => {
+  it("A38: an ask with units above the units left denies budget_exhausted; no approval row; no limiter call of the approval families", async () => {
     const w = await approvalWorld({ budget: { units: 5 } });
-    const id = idOf(await use(w, save({ units: 6 })));
-    await decide(w, id, "allow");
-    expect(await use(w, save({ units: 6 }))).toStrictEqual(deny("budget_exhausted"));
-    expect((await rowOf(w, id)).state).toBe("used");
+    w.h.meter.limits = true;
+    const r = await callsOf(w.h, () => use(w, save({ units: 6 })));
+    w.h.meter.limits = false;
+    expect(r.value).toStrictEqual(deny("budget_exhausted"));
+    expect(r.calls.filter((c) => c.includes("agentApproval") || c.includes("approval"))).toEqual(
+      [],
+    );
+    expect(await rowsOf(w)).toEqual([]);
+    expect(w.p.calls).toEqual([]);
+    expect(await receiptsOf(w.h, w.gid)).toMatchObject([
+      { decision: "deny", reason: "budget_exhausted", units: 0, approvalId: null },
+    ]);
     expect((await grantOf(w.h, w.gid)).unitsLeft).toBe(5);
+  });
+
+  it("A38: units equal to the units left ask; then another use takes a unit, and the retry denies budget_exhausted with the row still approved", async () => {
+    const w = await approvalWorld({ budget: { units: 2 } });
+    const id = idOf(await use(w, save({ units: 2 })));
+    await decide(w, id, "allow");
+    expect(await use(w, { tool: "search", effect: "read" })).toStrictEqual({ decision: "allow" });
+    expect(await use(w, save({ units: 2 }))).toStrictEqual(deny("budget_exhausted"));
+    expect((await rowOf(w, id)).state).toBe("approved");
+    expect(await named(w, "agents.approval")).toMatchObject([
+      { change: "asked" },
+      { change: "approved" },
+    ]);
+  });
+
+  it("M1: the clock reaches expiresAt between the approval read and the consume; deny approval_expired; the row stays approved", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    await decide(w, id, "allow");
+    const end = (await rowOf(w, id)).expiresAt;
+    // A store double: the read of the live rows answers, then the clock reaches the end.
+    const read = w.h.storage.findMany.bind(w.h.storage);
+    vi.spyOn(w.h.storage, "findMany").mockImplementation(async (...args) => {
+      const rows = await read(...(args as Parameters<typeof read>));
+      if (args[0] === "agentApproval") w.h.clock.advance(end.getTime() - w.h.clock.now().getTime());
+      return rows;
+    });
+    expect(await use(w, save())).toStrictEqual(deny("approval_expired"));
+    expect(w.h.clock.now()).toEqual(end);
+    expect((await rowOf(w, id)).state).toBe("approved");
   });
 
   it("hand-off 1: the grant ends after the live read and before the consume; the consume wins, the spend denies grant_ended, and the row stays used", async () => {

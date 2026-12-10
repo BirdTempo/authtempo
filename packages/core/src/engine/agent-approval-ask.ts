@@ -32,9 +32,10 @@ import { appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
  * calls (the 11 of the comment of `BUDGET_TRIES` less the limiter of the rule `rate`, which runs
  * after this rule), +1 schema check of a cold adapter, +1 `jwks_uri` fetch: 12. The rule reads 2
  * (the live rows, and the row of an `approvalId` that the first read does not hold). The ask
- * sends the limiters `agents-approval:grant` and `agents-approval:user`, the insert, and
- * `actorsOf`: 4. The notice sends the user read, the port (a `fetch` of the app counts), and the
- * clear: 3. So 12 + 2 + 4 + 3 + 3k <= 49 gives k = 9: 48 subrequests. The cap of the use
+ * sends the limiters `agents-approval:grant` and `agents-approval:user`, the insert, the read of
+ * the grant after the insert (ruling A36), and `actorsOf`: 5. The notice sends the user read, the
+ * port (a `fetch` of the app counts), and the clear: 3. So 12 + 2 + 5 + 3 + 3k <= 49 gives
+ * k = 9: 49 subrequests, at the bound. The cap of the use
  * (`floor((USE_TRY_QUERIES - used - 3) / 3)`) also gives 9 with 2 reads.
  */
 export const WAIT_RECEIPT_TRIES = 9;
@@ -134,6 +135,8 @@ export async function liveApproval(
  * 3. `noticeAllowed`: the limiter `agents-approval:user` of ruling A11 (3), only with a port;
  * 4. the insert: `pending`, the end at now plus `ttlMinutes`, and `notifyDueAt` now plus
  *    `AGENT_APPROVAL_RENOTIFY_SECONDS`, or null when `noticeAllowed` refused;
+ * 4a. the read of the grant by its id (ruling A36, `grantStands`). A gone or ended grant: the
+ *    ask deletes its own row and answers `"ended"`, with no event, no receipt, and no notice;
  * 5. the event `agents.approval` `asked`;
  * 6. the receipt `wait` while `agents.receipts` is on, under each record mode, by
  *    `appendOrReport`: a receipt that cannot be written leaves the wait (ruling C33). Its tries:
@@ -144,13 +147,15 @@ export async function liveApproval(
  *
  * `"bounded"`: past A11 (1) or (2). Then no row and no receipt; the use denies `rate_limited`.
  * Past A11 (3) the row exists, and no notice goes: the tree view shows it (ruling A12).
+ * `"ended"`: step 4a found the grant gone or ended; the use denies `grant_ended`. That path sends
+ * at most `ASK_ENDED_QUERIES` queries in the ask, and the caller counts them in its budget.
  */
 export async function askApproval(
   config: ResolvedConfig,
   row: AgentGrantRow,
   action: ApprovalAction,
   wait: { summary: string | null; draft: ReceiptDraft; used: number; pending: number },
-): Promise<AgentApprovalRow | "bounded"> {
+): Promise<AgentApprovalRow | "bounded" | "ended"> {
   const approval = config.agents?.approval;
   if (!approval) throw new Error("askApproval needs agents.approval");
   if (wait.pending >= AGENT_APPROVALS_PENDING_MAX) return "bounded";
@@ -178,6 +183,7 @@ export async function askApproval(
     "agentApproval",
     notice === "refused" ? { ...draft, notifyDueAt: null } : draft,
   );
+  if (!(await grantStands(config, asked))) return "ended";
   config.observe.emit({ name: "agents.approval", change: "asked" });
   if (config.agents?.receipts) {
     const tries = Math.min(WAIT_RECEIPT_TRIES, Math.floor((USE_TRY_QUERIES - wait.used - 3) / 3));
@@ -185,6 +191,41 @@ export async function askApproval(
   }
   if (notice === "allowed") await sendApprovalNotice(config, asked, row);
   return asked;
+}
+
+/**
+ * The most queries of an ask that answers `"ended"` (ruling A36): the limiters
+ * `agents-approval:grant` and `agents-approval:user`, the insert, the read of the grant, and the
+ * delete of the own row. The deny receipt of `grant_ended` that follows takes its tries from the
+ * rest of the budget of the use: with them 10 + 2 + 5 + 1 + 1 + 3 x 9 = 46 port calls, 48
+ * subrequests on D1. Without them the receipt took 10 tries: 51 subrequests.
+ */
+export const ASK_ENDED_QUERIES = 5;
+
+/**
+ * Ruling A36: true when the grant of `asked`, the row that the ask just inserted, is still there
+ * and not ended. A client delete or an end of the grant can run between the read of the rule
+ * `live` and the insert. Each delete path ends the grant before it deletes its approval rows, so
+ * this read after the insert sees the end. Then the ask deletes its own row by id: else no step
+ * removes a row of a gone grant while the user lives. A throw of the read also deletes the row
+ * first (a throw of that delete is lost), and then the first throw goes to the caller: the
+ * grant can be gone, and no later use reads that row.
+ */
+async function grantStands(config: ResolvedConfig, asked: AgentApprovalRow): Promise<boolean> {
+  const drop = () =>
+    config.storage.delete("agentApproval", [{ field: "id", op: "eq", value: asked.id }]);
+  let grant: AgentGrantRow | null;
+  try {
+    grant = await config.storage.findOne("agentGrant", [
+      { field: "id", op: "eq", value: asked.grantId },
+    ]);
+  } catch (e) {
+    await drop().catch(() => 0);
+    throw e;
+  }
+  if (grant !== null && grant.endedAt === null) return true;
+  await drop();
+  return false;
 }
 
 /**
