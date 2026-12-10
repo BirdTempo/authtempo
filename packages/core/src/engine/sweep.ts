@@ -1491,11 +1491,11 @@ export async function sweepExpired(
         }),
       )
     : 0;
-  // The owed trip signals (plan 14c, ruling A14). It runs while `agents` is on and
-  // `agents.canary` is not null; else the owed rows stay until their grant rows go (ruling A21).
-  // It starts while the read and one resend fit (`AGENT_TRIP_SIGNAL_CALLS`). Each later row
-  // leaves the most calls of the old grants and the old receipts. A row that a lease took leaves
-  // the due set for `AGENT_TRIP_RESEND_SECONDS`.
+  // The owed trip signals. The step runs while `agents` is on and `agents.canary` is not null;
+  // else the owed rows stay until their grant rows go. It starts while the read and one resend
+  // fit (`AGENT_TRIP_SIGNAL_CALLS`), in the calls that the erase steps left. Each later row leaves
+  // the most calls of the old grants and the old receipts. A row that a lease took leaves the due
+  // set for `AGENT_TRIP_RESEND_SECONDS`.
   const tripsOn = config.agents !== null && config.agents.canary !== null;
   const tripsFit = tripsOn && meter.used + AGENT_TRIP_SIGNAL_CALLS <= budget - anonymousShare;
   let agentTripSignalsLeft = tripsOn;
