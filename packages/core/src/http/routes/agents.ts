@@ -4,6 +4,7 @@ import {
   type ApprovalProof,
   approvalView,
   decidedApproval,
+  presenceFreshUntil,
 } from "../../engine/agent-approval.js";
 import { listReceipts } from "../../engine/agent-receipt-list.js";
 import {
@@ -17,7 +18,7 @@ import { approveLimited, approvePagePath, approveSignIn } from "../../engine/oau
 import { authenticateClient } from "../../engine/oauth-client-auth.js";
 import { clearTaint } from "../../engine/oauth-grants.js";
 import { oauthFail } from "../../engine/oauth-result.js";
-import { approvalPasskeyChallenge } from "../../engine/passkeys.js";
+import { approvalPasskeyChallenge, hasApprovalPasskey } from "../../engine/passkeys.js";
 import { renewedSessionCookie, sessionFromRequest } from "../../engine/sessions.js";
 import { ERRORS, OAUTH_ERRORS } from "../../errors.js";
 import { ipKey } from "../../limiter/ip-key.js";
@@ -143,11 +144,10 @@ const PROOF_REFUSALS: ReadonlySet<string> = new Set([
  * The presence part of the step `ask` (plan 14d rulings D-R5 and D-R6, contract a3d section 6).
  *
  * - `"none"`: ready, with no read.
- * - `"fresh"`: `until` is `freshAt` plus `presenceMinutes`; ready while now is before it. This
- *   is the window of `decidedApproval`, which refuses an allow at `until` and after it. The
- *   engine keeps the rule; the page only shows it. No read.
- * - `"passkey"`: one read of a passkey of the user. `approvalPasskeyChallenge` offers every
- *   passkey of the user and refuses only a user with none, so the page shows the Allow button
+ * - `"fresh"`: `until` is `presenceFreshUntil`, the rule of `decidedApproval` (one source);
+ *   ready when it is not null. No read.
+ * - `"passkey"`: `hasApprovalPasskey`, one read over the passkeys that
+ *   `approvalPasskeyChallenge` offers (ruling P17 (4)), so the page shows the Allow button
  *   exactly when the options route can answer. Only this state gets a nonce.
  */
 async function presenceOf(
@@ -157,22 +157,13 @@ async function presenceOf(
   presence: Extract<ApprovalPageInput, { step: "ask" }>["presence"];
   nonce: string | null;
 }> {
-  const approval = config.agents?.approval;
-  const mode = approval?.presence ?? "none";
+  const mode = config.agents?.approval?.presence ?? "none";
   if (mode === "fresh") {
-    const minutes = approval?.presenceMinutes ?? 0;
-    const until =
-      session.freshAt instanceof Date
-        ? new Date(session.freshAt.getTime() + minutes * 60_000)
-        : null;
-    const ready = until !== null && config.clock.now().getTime() < until.getTime();
-    return { presence: { mode, ready, hasPasskey: false, until }, nonce: null };
+    const until = presenceFreshUntil(config, session.freshAt, config.clock.now());
+    return { presence: { mode, ready: until !== null, hasPasskey: false, until }, nonce: null };
   }
   if (mode === "passkey") {
-    const key = await config.storage.findOne("passkey", [
-      { field: "userId", op: "eq", value: session.userId },
-    ]);
-    const hasPasskey = key !== null;
+    const hasPasskey = await hasApprovalPasskey(config, session.userId);
     return {
       presence: { mode, ready: hasPasskey, hasPasskey, until: null },
       nonce: hasPasskey ? randomBase64Url(16) : null,

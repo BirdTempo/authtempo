@@ -178,14 +178,35 @@ function parsedProof(proof: unknown): ParsedProof | null {
 }
 
 /**
+ * The end of the fresh window of a session for an allow in mode `"fresh"` (plan 14d contract
+ * section 3, ruling P17), or null when the session is not fresh now. The one rule of the window:
+ * `decidedApproval` refuses an allow when it is null, and the approve page shows the Allow
+ * button and this end only when it is not null.
+ *
+ * Fresh: `freshAt` is a Date, less than `presenceMinutes` minutes before `now`, and at most
+ * `AGENT_APPROVAL_FRESH_SKEW_SECONDS` after `now` (the clock of another server of the app can
+ * stand ahead). The end is `freshAt` plus `presenceMinutes`.
+ */
+export function presenceFreshUntil(
+  config: ResolvedConfig,
+  freshAt: Date | null,
+  now: Date,
+): Date | null {
+  if (!(freshAt instanceof Date)) return null;
+  const windowMs = (config.agents?.approval?.presenceMinutes ?? 0) * 60_000;
+  const age = now.getTime() - freshAt.getTime();
+  const fresh = age >= -AGENT_APPROVAL_FRESH_SKEW_SECONDS * 1000 && age < windowMs;
+  return fresh ? new Date(freshAt.getTime() + windowMs) : null;
+}
+
+/**
  * The check of the proof of presence of an allow, by `agents.approval.presence` (plan 14d
  * contract section 3, step 3). Null when the allow can count. It reads only `proof`, the value
  * of `parsedProof`.
  *
  * - `"none"`: no check. A given proof is ignored.
- * - `"fresh"`: the `session` form, of the user of the decide, with `freshAt` less than
- *   `presenceMinutes` minutes before now, and at most `AGENT_APPROVAL_FRESH_SKEW_SECONDS` after
- *   now (ruling P17). Else `session_not_fresh`.
+ * - `"fresh"`: the `session` form, of the user of the decide, with a `freshAt` that
+ *   `presenceFreshUntil` calls fresh (ruling P17). Else `session_not_fresh`.
  * - `"passkey"`: the `passkey` form, else `approval_presence_required`. Then
  *   `proveApprovalPasskey`. Each of its failures, also `rate_limited`, is
  *   `approval_presence_failed`.
@@ -203,10 +224,12 @@ async function presenceRefusal(
     case "fresh": {
       const freshAt =
         proof.kind === "session" && proof.userId === input.userId ? proof.freshAt : null;
-      const minutes = config.agents?.approval?.presenceMinutes ?? 0;
-      const age = freshAt instanceof Date ? config.clock.now().getTime() - freshAt.getTime() : NaN;
-      const fresh = age >= -AGENT_APPROVAL_FRESH_SKEW_SECONDS * 1000 && age < minutes * 60_000;
-      return fresh ? null : fail("session_not_fresh");
+      const until = presenceFreshUntil(
+        config,
+        freshAt instanceof Date ? freshAt : null,
+        config.clock.now(),
+      );
+      return until !== null ? null : fail("session_not_fresh");
     }
     case "passkey": {
       if (proof.kind !== "passkey") return fail("approval_presence_required");
