@@ -41,7 +41,7 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
       "Mail app",
       "cl_mail",
       "sort mail",
-      "<code>save</code>",
+      "<code><bdi>save</bdi></code>",
       "Save the draft",
       "Thu, 01 Jan 2026 00:10:00 GMT",
       "Signed in as ada@example.com.",
@@ -60,7 +60,42 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
     const html = defaultApprovalPage({ ...ASK, email: null, summary: null });
     expect(html).toContain("Signed in.");
     expect(html).not.toContain("Signed in as");
-    expect(html).toContain("The agent gave no summary.");
+    expect(html).toContain("The app gave no summary of this call.");
+    expect(html).not.toContain("What the app says this call does:");
+  });
+
+  it("bdi: each of the six values that a client or an agent chose stands in its own <bdi> element, after a fixed label that says who chose it (ruling A37 (3))", () => {
+    const html = defaultApprovalPage(ASK);
+    for (const value of ["Mail app", "cl_mail", "sorter", "sort mail", "save", "Save the draft"])
+      expect(html, value).toContain(`<bdi>${value}</bdi>`);
+    expect(html.match(/<bdi>/g)).toHaveLength(6);
+    expect(html).toContain("The client gives its own name.");
+    expect(html).toContain("The agent calls itself <strong><bdi>sorter</bdi></strong>.");
+    expect(html).toContain("The agent states its purpose: <bdi>sort mail</bdi>");
+    expect(html).toContain("What the app says this call does: <bdi>Save the draft</bdi>");
+    // The purpose is in its own paragraph, never on the line of the summary.
+    expect(html).not.toMatch(/Save the draft<\/bdi>[^<]*<bdi>sort mail/);
+  });
+
+  it("bidi: a client name with U+202E or U+2028 loses the character on the page and stays inside <bdi> (ruling A37 (3))", () => {
+    for (const mark of ["‮", " "]) {
+      const html = defaultApprovalPage({ ...ASK, clientName: `${mark}elif_daer loot${mark}` });
+      expect(html.includes("‮"), JSON.stringify(mark)).toBe(false);
+      expect(html.includes(" "), JSON.stringify(mark)).toBe(false);
+      expect(html).toContain("<bdi>elif_daer loot</bdi>");
+    }
+  });
+
+  it("arguments: the page says what it shows and what it does not show, and never claims an exact action (ruling A37 (1))", () => {
+    const html = defaultApprovalPage(ASK);
+    for (const sentence of [
+      "This page shows the tool and a summary of the call that the app gave.",
+      "This page does not show the arguments of the call.",
+      "An allow is for one call with the arguments that the agent sent.",
+      "Another call needs a new approval.",
+    ])
+      expect(html, sentence).toContain(sentence);
+    expect(html.toLowerCase()).not.toContain("exact action");
   });
 
   it("escape: each value that an agent or a client chose is escaped: markup, quotes, and a javascript: text stay text", () => {
@@ -98,8 +133,11 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
     const deny = defaultApprovalPage({ step: "done", appName: "Example", decision: "deny" });
     expect(allow).toContain("You allowed the action. The agent can run it one time.");
     expect(deny).toContain("You denied the action. The agent cannot run it.");
+    for (const html of [allow, deny])
+      expect(html).toContain("You can close this page and go back to the agent.");
     expect(allow).not.toContain("<form");
     expect(deny).not.toContain("<form");
+    expect(allow).not.toContain("<bdi>");
   });
 
   it("gone: one page with no form, which names no reason", () => {

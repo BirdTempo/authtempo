@@ -1,3 +1,4 @@
+import { removeRefusedChars } from "../primitives/text.js";
 import { escapeHtml, signedInAs } from "./confirm-page.js";
 
 /**
@@ -58,12 +59,24 @@ ${body}
 }
 
 /**
- * The approve page of core (plan 14c Task 6, ruling A17): the one surface of
- * a decision in this release, with no app replacement. No script: the form
- * posts back to core. Each value that an agent or a client chose (the agent
- * name, the purpose, the client name and id, the tool, and the summary) is
- * text, escaped, and never an attribute, so a `javascript:` text is no link.
- * The route sets the headers.
+ * One value that a client or an agent chose, as page text: escaped, in its own
+ * `<bdi>` element. The element isolates the direction of the value (UAX #9),
+ * so an override in the value cannot turn the fixed text around it (ruling A37 (3)).
+ */
+function chosen(value: string): string {
+  return `<bdi>${escapeHtml(value)}</bdi>`;
+}
+
+/**
+ * The approve page of core (plan 14c Task 6, rulings A17 and A37): the one
+ * surface of a decision in this release, with no app replacement. No script:
+ * the form posts back to core. Each value that an agent or a client chose (the
+ * agent name, the purpose, the client name and id, the tool, and the summary)
+ * is text, escaped, in its own `<bdi>`, after a fixed label that says who
+ * chose it. No value is an attribute, so a `javascript:` text is no link. The
+ * client name also loses each refused character (`removeRefusedChars`): the
+ * registration does not refuse a bidi control or a line separator. The page
+ * shows no argument of the call, and says so. The route sets the headers.
  */
 export function defaultApprovalPage(input: ApprovalPageInput): string {
   const appName = escapeHtml(input.appName);
@@ -76,25 +89,32 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
   if (input.step === "done")
     return page(
       input.decision === "allow" ? "Action allowed" : "Action denied",
-      input.decision === "allow"
-        ? "<h1>You allowed the action. The agent can run it one time.</h1>"
-        : "<h1>You denied the action. The agent cannot run it.</h1>",
+      `${
+        input.decision === "allow"
+          ? "<h1>You allowed the action. The agent can run it one time.</h1>"
+          : "<h1>You denied the action. The agent cannot run it.</h1>"
+      }
+<p>You can close this page and go back to the agent.</p>`,
     );
   const summary =
     input.summary === null
-      ? "<p>The agent gave no summary.</p>"
-      : `<p>What it does: ${escapeHtml(input.summary)}</p>`;
+      ? "<p>The app gave no summary of this call.</p>"
+      : `<p>What the app says this call does: ${chosen(input.summary)}</p>`;
   const fields = Object.entries(input.fields)
     .map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`)
     .join("\n");
+  // Ruling A37 (1): core keeps only the hash of the arguments, so the page says what it does not show.
   return page(
     `Allow an agent action on your ${appName} account?`,
     `<h1>Allow an agent action on your ${appName} account?</h1>
-<p>The agent <strong>${escapeHtml(input.agentName)}</strong> of <strong>${escapeHtml(input.clientName)}</strong> asks to run the tool <code>${escapeHtml(input.tool)}</code>.</p>
+<p>An agent asks to run one call of the tool <code>${chosen(input.tool)}</code>.</p>
 ${summary}
-<p>The purpose of the agent: ${escapeHtml(input.purpose)}</p>
-<p class="small">An allow lets the agent run this exact action one time. Decide before ${escapeHtml(input.expiresAt.toUTCString())}.</p>
-<p class="small">${signedInAs(input.email)} The client gives its own name. Client id: <code>${escapeHtml(input.clientId)}</code>.</p>
+<p>This page shows the tool and a summary of the call that the app gave. This page does not show the arguments of the call. An allow is for one call with the arguments that the agent sent. Another call needs a new approval.</p>
+<p>The agent calls itself <strong>${chosen(input.agentName)}</strong>.</p>
+<p>The agent states its purpose: ${chosen(input.purpose)}</p>
+<p>The client of the agent is <strong>${chosen(removeRefusedChars(input.clientName))}</strong>. The client gives its own name. Client id: <code>${chosen(input.clientId)}</code>.</p>
+<p class="small">Decide before ${escapeHtml(input.expiresAt.toUTCString())}.</p>
+<p class="small">${signedInAs(input.email)}</p>
 <form method="post" action="${escapeHtml(input.action)}">
 ${fields}
 <button type="submit" name="decision" value="allow">Allow one time</button>

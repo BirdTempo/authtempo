@@ -1,14 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { AuthConfig } from "../src/config.js";
+import type { AuthConfig, MailMessage } from "../src/config.js";
 import { approvalUrl } from "../src/engine/agent-approval.js";
 import { ANONYMOUS_REFUSED } from "../src/engine/anonymous.js";
 import { approvePagePath } from "../src/engine/oauth-authorize.js";
+import { addMember } from "../src/engine/organizations.js";
 import { type ApprovalPageInput, defaultApprovalPage } from "../src/http/approve-page.js";
 import { noScriptPagePolicy } from "../src/http/csp.js";
 import { IMPERSONATION_REFUSED } from "../src/http/impersonation-rules.js";
 import { ROUTES } from "../src/http/route-list.js";
-import { createRouter } from "../src/http/router.js";
-import { coreRoutes } from "../src/http/routes/index.js";
 import { TRACE_HEADER } from "../src/observe/trace.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
@@ -20,10 +19,11 @@ import {
   schema,
 } from "../src/schema.js";
 import { callsOf, grantOf, grantWorld, IP, type World } from "./agent-use-world.js";
-import { APP_ORIGIN, BASE_URL, post } from "./helpers.js";
+import { APP_ORIGIN, BASE_URL, type makeAuth, post, seedPlatform } from "./helpers.js";
 import { RESOURCE, signedIn } from "./oauth-helpers.js";
-import { OPERATOR_SECRETS, operatorFixture } from "./operator-helpers.js";
-import { verifiedSession } from "./totp-helpers.js";
+import { OPERATOR_EMAIL, OPERATOR_SECRETS } from "./operator-helpers.js";
+import { FAST, signUpAndVerify } from "./password-helpers.js";
+import { enrolled, PASSWORD } from "./totp-helpers.js";
 
 /**
  * The approve page of core and its two routes (plan 14c Task 6, contract
@@ -602,30 +602,57 @@ describe("the account rules of the approve page (plan 14c Task 6, ruling P-R12)"
     expect(await rowOf(h, r.id)).toEqual(r);
   });
 
-  it("impersonation: an impersonation session of U gets 403 impersonation_session at the GET and the POST, and nothing is written", async () => {
-    const f = await operatorFixture({
-      config: {
-        oauth: { resources: [RESOURCE], registration: { cimd: false, dynamic: true } },
-        operator: {
-          secrets: [
-            {
-              name: "support",
-              secretHash: await sha256Hex(OPERATOR_SECRETS.support),
-              scopes: ["users", "sessions", "audit"],
-            },
-          ],
-          users: true,
-          impersonation: {},
-        },
+  it("impersonation: an impersonation session of U gets 403 impersonation_session at the GET and the POST of U's pending R; R stays pending and nothing is written", async () => {
+    // The world of the route tests, with the operator tools of the platform, so that a
+    // platform operator starts an impersonation of U through the route.
+    const sent: MailMessage[] = [];
+    const { h, s, r } = await approveWorld({
+      mail: { send: async (m) => void sent.push(m) },
+      password: { hash: FAST, uniformSignUp: false },
+      organizations: {
+        platformRole: "operator",
+        platformOrganization: "platform-co",
+        ranks: { viewer: 1, member: 2, admin: 3, owner: 4, operator: 5 },
+      },
+      operator: {
+        secrets: [
+          {
+            name: "support",
+            secretHash: await sha256Hex(OPERATOR_SECRETS.support),
+            scopes: ["users", "sessions", "audit"],
+          },
+        ],
+        users: true,
+        impersonation: {},
       },
     });
-    const target = await verifiedSession(f.auth, "ada@example.com");
-    const handle = createRouter(f.auth.config, coreRoutes(f.auth.config));
-    const started = await handle(
+    // The helpers of the operator fixture take the engine view of `makeAuth`; this is the same view.
+    const auth = {
+      config: h.config,
+      storage: h.storage,
+      clock: h.clock,
+      mail: sent,
+      seedUser: (email: string) => signedIn(h, email).then((x) => x.user),
+    } as unknown as ReturnType<typeof makeAuth>;
+    const { root, platformOrg } = await seedPlatform(auth);
+    await signUpAndVerify(auth, OPERATOR_EMAIL, PASSWORD);
+    const operatorUser = await h.storage.findOne("user", [
+      { field: "email", op: "eq", value: OPERATOR_EMAIL },
+    ]);
+    if (!operatorUser) throw new Error("no operator user");
+    const added = await addMember(h.config, {
+      user: root,
+      organizationId: platformOrg.id,
+      userId: operatorUser.id,
+      role: "operator",
+    });
+    if (!added.ok) throw new Error(added.code);
+    const operator = (await enrolled(auth, OPERATOR_EMAIL)).session;
+    const started = await h.auth.handle(
       post(
         "/auth/operator/impersonate",
-        { userId: target.user.id, reason: "Ticket 9: a support call" },
-        { cookie: `__Host-tempo_session=${f.operator.token}` },
+        { userId: s.user.id, reason: "Ticket 9: a support call" },
+        { cookie: `__Host-tempo_session=${operator.token}` },
       ),
     );
     expect(started.status).toBe(200);
@@ -634,15 +661,18 @@ describe("the account rules of the approve page (plan 14c Task 6, ruling P-R12)"
     const dump = async () => {
       const out: Record<string, unknown[]> = {};
       for (const model of Object.keys(schema) as ModelName[])
-        out[model] = await f.auth.storage.findMany(model, []);
+        out[model] = await h.storage.findMany(model, []);
       return out;
     };
     const before = await dump();
     const refused = { status: 403, body: { error: "impersonation_session" } };
-    expect(await jsonOf(await handle(pageGet(UNKNOWN, { cookie })))).toEqual(refused);
+    expect(await jsonOf(await h.auth.handle(pageGet(r.id, { cookie })))).toEqual(refused);
+    expect(await rowOf(h, r.id)).toEqual(r);
     expect(
-      await jsonOf(await handle(pagePost({ id: UNKNOWN, decision: "allow" }, { cookie }))),
+      await jsonOf(await h.auth.handle(pagePost({ id: r.id, decision: "allow" }, { cookie }))),
     ).toEqual(refused);
+    expect(await rowOf(h, r.id)).toEqual(r);
+    expect(r.state).toBe("pending");
     expect(await dump()).toEqual(before);
   });
 
