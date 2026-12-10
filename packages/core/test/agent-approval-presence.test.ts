@@ -25,7 +25,7 @@ import {
   SoftAuthenticator,
 } from "../src/testing/soft-authenticator.js";
 import { callsOf, grantOf, grantWorld, type World } from "./agent-use-world.js";
-import { APP_ORIGIN, sessionFor } from "./helpers.js";
+import { APP_ORIGIN, BASE_URL, sessionFor } from "./helpers.js";
 import { signedIn } from "./oauth-helpers.js";
 
 /**
@@ -39,7 +39,9 @@ import { signedIn } from "./oauth-helpers.js";
 
 const MINUTE_MS = 60_000;
 const WINDOW_MS = 5 * MINUTE_MS;
-const RP = { rpID: "example.com", rpName: "Example", origins: [APP_ORIGIN] };
+// Ruling P21: mode "passkey" needs the origin of baseURL in `origins`. The assertions of this
+// file come from the trusted app origin, which stays allowed beside it.
+const RP = { rpID: "example.com", rpName: "Example", origins: [BASE_URL, APP_ORIGIN] };
 const IP = "203.0.113.7";
 
 const NOT_FOUND = { ok: false, code: "not_found", status: 404 };

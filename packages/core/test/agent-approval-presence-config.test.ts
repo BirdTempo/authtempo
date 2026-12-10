@@ -240,3 +240,48 @@ describe("the codes, the event, and the route row (plan 14d Task 0)", () => {
     expect(approveBody.safeParse({ id: ID, decision: "deny" }).success).toBe(true);
   });
 });
+
+describe("the origin of baseURL in passkey.origins (ruling P21)", () => {
+  const AUTH = "https://auth.example.com";
+  const APP = "https://app.example.com";
+  /** A passkey feature on the tree of example.com with the origins `origins`. */
+  const passkeyOf = (origins: string[]) => ({ rpID: "example.com", rpName: "Example", origins });
+  /** The resolved approval of one presence mode, one baseURL, and one list of passkey origins. */
+  const startOf = (presence: string, baseURL: string | string[], origins: string[]) =>
+    approvalOf({ presence }, { baseURL, trustedOrigins: [AUTH, APP], passkey: passkeyOf(origins) });
+  const missing = (origin: string) =>
+    `agents.approval.presence "passkey" needs the origin of baseURL in passkey.origins: ${origin}`;
+
+  it("missing: presence passkey with only a trusted app origin in passkey.origins throws and names the origin of baseURL", () => {
+    const make = () => startOf("passkey", AUTH, [APP]);
+    expect(make).toThrow(ConfigError);
+    expect(make).toThrow(missing(AUTH));
+  });
+
+  it("present: the origin of baseURL in passkey.origins, beside a trusted app origin, starts", () => {
+    expect(startOf("passkey", AUTH, [AUTH, APP])?.presence).toBe("passkey");
+  });
+
+  it.each(["fresh", "none"])(
+    "other modes: presence %s with no baseURL origin in passkey.origins starts",
+    (presence) => {
+      expect(startOf(presence, AUTH, [APP])?.presence).toBe(presence);
+    },
+  );
+
+  it("list: two baseURL entries and one of them in passkey.origins: the error names the missing one", () => {
+    const make = () => startOf("passkey", [AUTH, APP], [AUTH]);
+    expect(make).toThrow(ConfigError);
+    expect(make).toThrow(missing(APP));
+    expect(startOf("passkey", [AUTH, APP], [AUTH, APP])?.presence).toBe("passkey");
+  });
+
+  it("origin: a baseURL text in another case is compared by its origin; a baseURL with a path never starts", () => {
+    // The URL parser lowers the host, so the origin of this text is AUTH.
+    expect(startOf("passkey", "https://AUTH.example.com", [AUTH])?.presence).toBe("passkey");
+    // The baseURL check refuses a path before any passkey check, so no path reaches a compare.
+    expect(() => startOf("passkey", `${AUTH}/base`, [AUTH])).toThrow(
+      "baseURL must be an origin with no path and no trailing slash",
+    );
+  });
+});

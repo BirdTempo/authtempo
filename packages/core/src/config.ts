@@ -2450,6 +2450,22 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
   // no user can hold a passkey, and no allow could count. `resolveApproval` has no passkey input.
   if (agents?.approval?.presence === "passkey" && passkey === null)
     throw new ConfigError('agents.approval.presence "passkey" needs passkey');
+  // Ruling P21: the approval URL of each wait answer points to the page of core on a `baseURL`
+  // entry, and the passkey prompt of that page runs on that origin. The assertion is checked
+  // against `passkey.origins` (engine/passkeys.ts, `expectedOrigin: rp.origins`). Without the
+  // origin the options route answers 200, the prompt runs, and each allow fails with
+  // `approval_presence_failed`. A trusted app origin can stay out: only the page of core needs it.
+  if (agents?.approval?.presence === "passkey" && passkey !== null) {
+    // `passkey.origins` holds exact origins (the check above), so the origin of each entry
+    // compares as a string, as `pickBase` compares the origin of a request.
+    const lacking = baseURLs
+      .map((b) => new URL(b).origin)
+      .find((o) => !passkey.origins.includes(o));
+    if (lacking !== undefined)
+      throw new ConfigError(
+        `agents.approval.presence "passkey" needs the origin of baseURL in passkey.origins: ${lacking}`,
+      );
+  }
   return {
     basePath,
     baseURL,
