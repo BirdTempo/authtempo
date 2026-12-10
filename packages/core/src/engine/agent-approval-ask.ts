@@ -33,14 +33,15 @@ import { appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
  * after this rule), +1 schema check of a cold adapter, +1 `jwks_uri` fetch: 12. The rule reads 2
  * (the live rows, and the row of an `approvalId` that the first read does not hold). The ask
  * sends the limiters `agents-approval:grant` and `agents-approval:user`, the insert, the read of
- * the grant after the insert (ruling A36), and `actorsOf`: 5. The notice sends the user read, the
- * port (a `fetch` of the app counts), and the clear: 3. So 12 + 2 + 5 + 3 + 3k <= 49 gives
- * k = 9: 49 subrequests, at the bound. The cap of the use
- * (`floor((USE_TRY_QUERIES - used - 3) / 3)`) also gives 9 with 2 reads.
+ * the grant after the insert (ruling A36), the delete of the dead rows of the grant (ruling A40),
+ * and `actorsOf`: 6. The notice sends the user read, the port (a `fetch` of the app counts), and
+ * the clear: 3. With 1 read: 12 + 1 + 6 + 3 + 3k <= 49 gives k = 9, 49 subrequests. With 2 reads
+ * the cap of the use (`floor((USE_TRY_QUERIES - used - WAIT_FIXED_QUERIES) / 3)`) gives 8: 47.
  *
  * Keep: measured on D1 (Miniflare) by Task 4 (2026-12-10 12:38 UTC+8, head ef341d3c1, load 19.71)
- * at 49 subrequests, as derived, and again by Task 12 (head da4973c0a, the pin of
- * agent-receipts-budget.test.ts, MEASURED_APPROVAL.wait, holds).
+ * at 49 subrequests, as derived, and again by Task 12 (head da4973c0a). Task 12b (ruling A40)
+ * adds the delete, and the cap of the use takes it: the pins of agent-receipts-budget.test.ts,
+ * MEASURED_APPROVAL.wait and waitOneRead, hold the counts.
  */
 export const WAIT_RECEIPT_TRIES = 9;
 
@@ -141,11 +142,12 @@ export async function liveApproval(
  *    `AGENT_APPROVAL_RENOTIFY_SECONDS`, or null when `noticeAllowed` refused;
  * 4a. the read of the grant by its id (ruling A36, `grantStands`). A gone or ended grant: the
  *    ask deletes its own row and answers `"ended"`, with no event, no receipt, and no notice;
+ * 4b. the delete of the dead rows of the grant (ruling A40, `deleteDead`), only after 4a found
+ *    the grant standing;
  * 5. the event `agents.approval` `asked`;
  * 6. the receipt `wait` while `agents.receipts` is on, under each record mode, by
  *    `appendOrReport`: a receipt that cannot be written leaves the wait (ruling C33). Its tries:
- *    `min(WAIT_RECEIPT_TRIES, floor((USE_TRY_QUERIES - wait.used - 3) / 3))`; the 3 are the
- *    user read, the port `fetch`, and the clear of the notice;
+ *    `min(WAIT_RECEIPT_TRIES, floor((USE_TRY_QUERIES - wait.used - WAIT_FIXED_QUERIES) / 3))`;
  * 7. the notice, when `noticeAllowed` allowed it. It never rejects, and its wait has the bound
  *    of ruling A31.
  *
@@ -188,13 +190,48 @@ export async function askApproval(
     notice === "refused" ? { ...draft, notifyDueAt: null } : draft,
   );
   if (!(await grantStands(config, asked))) return "ended";
+  await deleteDead(config, row.id);
   config.observe.emit({ name: "agents.approval", change: "asked" });
   if (config.agents?.receipts) {
-    const tries = Math.min(WAIT_RECEIPT_TRIES, Math.floor((USE_TRY_QUERIES - wait.used - 3) / 3));
+    const tries = Math.min(
+      WAIT_RECEIPT_TRIES,
+      Math.floor((USE_TRY_QUERIES - wait.used - WAIT_FIXED_QUERIES) / 3),
+    );
     await appendOrReport(config, row, { ...wait.draft, approvalId: asked.id }, { tries });
   }
   if (notice === "allowed") await sendApprovalNotice(config, asked, row);
   return asked;
+}
+
+/**
+ * The queries of a new ask that the floor rule of the receipt `wait` takes out of
+ * `USE_TRY_QUERIES` beside the reads of the rule (`wait.used`): the user read, the port `fetch`,
+ * and the clear of the notice (3); the read of the grant (ruling A36) and the delete of the dead
+ * rows (ruling A40) (2); and 1 because the ask sends 3 (two limiters and the insert) where the
+ * derivation of `USE_TRY_QUERIES` counts 2 (the rate limiter and the deny limiter). So the
+ * receipt has 49 - 12 (the head of a wait) - 1 (`actorsOf`) - 3 - used - 2 - 3 = 28 - used =
+ * 34 - used - 6 queries. With 1 read: 9 tries and 49 subrequests; with 2 reads: 8 tries and 47.
+ */
+const WAIT_FIXED_QUERIES = 6;
+
+/**
+ * Ruling A40: deletes each approval row of the grant `grantId` whose `expiresAt` is at or before
+ * now, in one statement with no transaction, by the index `[grantId, expiresAt]`. The row that
+ * the ask just inserted ends in the future, so it stays. So one grant holds only the rows of
+ * about the last `ttlMinutes` at the ask cap, and each delete of the approvals of a page of
+ * grants stays small. A throw does not change the answer: the next ask deletes the rows. No
+ * event of core fits this fault (`agents.approval_notify_failed` names the notice, and
+ * `agents.receipt_failed` a receipt), so it emits none.
+ */
+async function deleteDead(config: ResolvedConfig, grantId: string): Promise<void> {
+  try {
+    await config.storage.delete("agentApproval", [
+      { field: "grantId", op: "eq", value: grantId },
+      { field: "expiresAt", op: "lte", value: config.clock.now() },
+    ]);
+  } catch {
+    // The dead rows stay until the next ask; the answer of this ask does not change.
+  }
 }
 
 /**

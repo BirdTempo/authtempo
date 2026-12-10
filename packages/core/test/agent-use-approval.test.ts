@@ -22,9 +22,10 @@ import {
   grantOf,
   grantWorld,
   receiptsOf,
+  userToken,
   type World,
 } from "./agent-use-world.js";
-import { RESOURCE } from "./oauth-helpers.js";
+import { RESOURCE, signedIn } from "./oauth-helpers.js";
 
 /**
  * The rule `approval` and the consume before the spend (plan 14c Task 4,
@@ -268,6 +269,8 @@ describe("the rule approval: the ask and the poll (plan 14c Task 4)", () => {
       "limit:agents-approval:user",
       "create:agentApproval",
       "findOne:agentGrant",
+      // Ruling A40: the delete of the dead rows of the grant.
+      "delete:agentApproval",
       "transaction",
       "update:agentGrant",
       "create:agentReceipt",
@@ -372,7 +375,8 @@ describe("the rule approval: the ask and the poll (plan 14c Task 4)", () => {
     afterInsert(w, () => ended(w.h, w.gid));
     const r = await callsOf(w.h, () => use(w, save()));
     expect(r.value).toStrictEqual(deny("grant_ended"));
-    expect(r.calls).toContain("delete:agentApproval");
+    // The delete of the own row only: no delete of dead rows on this path (ruling A40).
+    expect(r.calls.filter((c) => c === "delete:agentApproval")).toEqual(["delete:agentApproval"]);
     expect(await rowsOf(w)).toEqual([]);
     expect((await receiptsOf(w.h, w.gid)).map((x) => [x.decision, x.reason])).toEqual([
       ["deny", "grant_ended"],
@@ -489,7 +493,8 @@ describe("the rule approval: the approved use and the consume (plan 14c Task 4)"
     w.h.clock.advance(590_000);
     const next = idOf(await use(w, save()));
     expect(next).not.toBe(id);
-    expect((await rowOf(w, id)).state).toBe("denied");
+    // Ruling A40: the new ask deleted the denied row, which ended at t0 + 600 s.
+    expect((await rowsOf(w)).map((r) => [r.id, r.state])).toEqual([[next, "pending"]]);
   });
 
   it("changed args: an approval for D does not allow { path: b.txt }: wait with a new id; the first row stays approved", async () => {
@@ -1040,10 +1045,11 @@ describe("the bounds of the asks (plan 14c Task 4, ruling A11)", () => {
     expect(w.p.calls).toHaveLength(10);
   });
 
-  it("one read (A22): 40 rows of the action past expiresAt; an ask sends 1 read of agentApproval, by grantId and expiresAt after now only, and waits with a new id", async () => {
+  it("one read (A22): after 40 asks of the action, each past expiresAt, an ask sends 1 read of agentApproval, by grantId and expiresAt after now only, and waits with a new id", async () => {
     // ttlMinutes 1: each row ends 60 s after its ask, so 40 asks fit in the life of G. Each ask
     // runs on its own memory limiter, as 40 isolates of a deployment with the default limiter
-    // do: the count of A11 (2) is for each isolate.
+    // do: the count of A11 (2) is for each isolate. Ruling A40: each ask deletes the dead rows
+    // of the asks before it, so one dead row stays, the row of the last ask.
     const w = await approvalWorld({ ttl: 1 });
     const isolate = () => ({ ...w.h.config, limiter: createMemoryLimiter(w.h.clock) });
     for (let i = 0; i < 40; i++) {
@@ -1051,7 +1057,7 @@ describe("the bounds of the asks (plan 14c Task 4, ruling A11)", () => {
       w.h.clock.advance(MINUTE_MS);
     }
     const rows = await rowsOf(w);
-    expect(rows).toHaveLength(40);
+    expect(rows).toHaveLength(1);
     expect(rows.every((r) => r.expiresAt.getTime() <= w.h.clock.now().getTime())).toBe(true);
     const findMany = vi.spyOn(w.h.storage, "findMany");
     const r = await callsOf(w.h, () => useGrant(isolate(), w.gid, save()));
@@ -1067,5 +1073,157 @@ describe("the bounds of the asks (plan 14c Task 4, ruling A11)", () => {
         ],
       ],
     ]);
+  });
+});
+
+describe("the delete of the dead rows at each new ask (plan 14c Task 12b, ruling A40)", () => {
+  /** The `delete:agentApproval` calls of a call list. */
+  const deletes = (calls: string[]) => calls.filter((c) => c === "delete:agentApproval");
+  /** The ids and states of the rows of the grant `gid`, sorted by id. */
+  const states = async (w: ApprovalWorld, gid = w.gid) =>
+    (await rowsOf(w, gid)).map((r) => [r.id, r.state]).sort();
+
+  it("dead rows go: 3 rows past expiresAt (pending, denied, approved and never used); a new ask of another action deletes them; the new row is pending", async () => {
+    const w = await approvalWorld();
+    idOf(await use(w, save({ tool: "a" })));
+    const b = idOf(await use(w, save({ tool: "b" })));
+    await decide(w, b, "deny");
+    const c = idOf(await use(w, save({ tool: "c" })));
+    await decide(w, c, "allow");
+    w.h.clock.advance(601_000);
+    const r = await callsOf(w.h, () => use(w, save({ tool: "d" })));
+    const id = idOf(r.value);
+    expect(r.value).toStrictEqual(waitOf(w, id, 600));
+    expect(deletes(r.calls)).toEqual(["delete:agentApproval"]);
+    expect(await states(w)).toEqual([[id, "pending"]]);
+  });
+
+  it("live rows stay: a pending row and an approved row of other actions stay, and the count of A11 (1) still sees the pending one", async () => {
+    const w = await approvalWorld();
+    const a = idOf(await use(w, save({ tool: "a" })));
+    const b = idOf(await use(w, save({ tool: "b" })));
+    await decide(w, b, "allow");
+    w.h.clock.advance(60_000);
+    const c = idOf(await use(w, save({ tool: "c" })));
+    expect(await states(w)).toEqual(
+      [
+        [a, "pending"],
+        [b, "approved"],
+        [c, "pending"],
+      ].sort(),
+    );
+    idOf(await use(w, save({ tool: "d" })));
+    // Pending: a, c, d. The 3 of the bound: a, the row that stayed, counts.
+    expect(await use(w, save({ tool: "e" }))).toStrictEqual(deny("rate_limited"));
+  });
+
+  it("at the end exactly: a row whose expiresAt equals now is deleted", async () => {
+    const w = await approvalWorld();
+    const a = idOf(await use(w, save({ tool: "a" })));
+    w.h.clock.advance(600_000);
+    expect((await rowOf(w, a)).expiresAt).toEqual(w.h.clock.now());
+    const b = idOf(await use(w, save({ tool: "b" })));
+    expect(await states(w)).toEqual([[b, "pending"]]);
+  });
+
+  it("other grants: a dead row of another grant of the same user, and of a grant of another user, stay", async () => {
+    const w = await approvalWorld();
+    const mine = gidOf((await delegated(w.h, w.c, w.u.access_token)).access_token);
+    const bob = await signedIn(w.h, "bob@example.com");
+    const bobToken = await userToken(w.h, w.c, bob.cookie);
+    const his = gidOf((await delegated(w.h, w.c, bobToken.access_token)).access_token);
+    const ofMine = idOf(await use(w, save(), mine));
+    const ofHis = idOf(await use(w, save(), his));
+    w.h.clock.advance(601_000);
+    idOf(await use(w, save()));
+    expect(await states(w, mine)).toEqual([[ofMine, "pending"]]);
+    expect(await states(w, his)).toEqual([[ofHis, "pending"]]);
+  });
+
+  it("no ask, no delete: a poll, a denied action, a use past bound 1, and a use that A38 refuses send no delete", async () => {
+    const w = await approvalWorld({ budget: { units: 5 } });
+    // Pending a, b, c (the cap of A11 (1)), and d denied.
+    const a = idOf(await use(w, save({ tool: "a" })));
+    const d = idOf(await use(w, save({ tool: "d" })));
+    await decide(w, d, "deny");
+    idOf(await use(w, save({ tool: "b" })));
+    idOf(await use(w, save({ tool: "c" })));
+    w.h.clock.advance(1_000);
+    const uses: UseInput[] = [
+      save({ tool: "a" }),
+      save({ tool: "d" }),
+      save({ tool: "e" }),
+      save({ tool: "f", units: 6 }),
+    ];
+    const answers: string[] = [];
+    for (const input of uses) {
+      const r = await callsOf(w.h, () => use(w, input));
+      expect(deletes(r.calls), input.tool).toEqual([]);
+      answers.push(r.value.decision === "deny" ? r.value.reason : r.value.decision);
+    }
+    expect(answers).toEqual(["wait", "approval_denied", "rate_limited", "budget_exhausted"]);
+    expect((await rowOf(w, a)).state).toBe("pending");
+  });
+
+  it("named dead row: the id of a row that an earlier ask removed is ignored; the use asks again with a new id", async () => {
+    const w = await approvalWorld();
+    const gone = idOf(await use(w, save()));
+    w.h.clock.advance(600_000);
+    idOf(await use(w, save({ tool: "other" })));
+    expect(
+      await w.h.storage.findOne("agentApproval", [{ field: "id", op: "eq", value: gone }]),
+    ).toBeNull();
+    const next = idOf(await use(w, save({ approvalId: gone })));
+    expect(next).not.toBe(gone);
+    expect((await rowOf(w, next)).state).toBe("pending");
+  });
+
+  it("named dead row, not yet removed: the id of a row past its end, with no ask since, denies approval_expired", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save()));
+    w.h.clock.advance(600_000);
+    expect(await use(w, save({ approvalId: id }))).toStrictEqual(deny("approval_expired"));
+    expect((await rowOf(w, id)).state).toBe("pending");
+  });
+
+  it("the delete throws: the answer is wait; the new row stays; no reject", async () => {
+    const w = await approvalWorld();
+    const old = idOf(await use(w, save({ tool: "a" })));
+    w.h.clock.advance(601_000);
+    w.h.meter.before = async (call) => {
+      if (call === "delete:agentApproval") throw new TypeError("store down");
+    };
+    const id = idOf(await use(w, save({ tool: "b" })));
+    w.h.meter.before = undefined;
+    expect(await states(w)).toEqual(
+      [
+        [old, "pending"],
+        [id, "pending"],
+      ].sort(),
+    );
+    expect(w.p.calls.map((n) => n.approvalId)).toEqual([old, id]);
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      decision: "wait",
+      approvalId: id,
+    });
+  });
+
+  it("the bound of the rows: 40 asks with new arguments in groups of 3, the clock moved by ttlMinutes plus one minute between groups; the grant never holds more than one group", async () => {
+    // ttlMinutes 1, so 40 asks fit in the life of G. Each group runs on its own memory limiter,
+    // as a later isolate of a deployment with the default limiter does (A11 (2) counts for each
+    // isolate).
+    const w = await approvalWorld({ ttl: 1 });
+    let most = 0;
+    let isolate = { ...w.h.config, limiter: createMemoryLimiter(w.h.clock) };
+    for (let i = 0; i < 40; i++) {
+      if (i > 0 && i % AGENT_APPROVALS_PENDING_MAX === 0) {
+        w.h.clock.advance(2 * MINUTE_MS);
+        isolate = { ...w.h.config, limiter: createMemoryLimiter(w.h.clock) };
+      }
+      idOf(await useGrant(isolate, w.gid, save({ details: { path: `${i}.txt` } })));
+      most = Math.max(most, (await rowsOf(w)).length);
+    }
+    expect(most).toBe(AGENT_APPROVALS_PENDING_MAX);
+    expect((await rowsOf(w)).length).toBeLessThanOrEqual(AGENT_APPROVALS_PENDING_MAX);
   });
 });

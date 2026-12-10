@@ -1082,45 +1082,78 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     ]);
   });
 
-  // The derivation of the worst wait: the rule approval reads 2 (run.used = 2); the ask sends
-  // the limiters agents-approval:grant and agents-approval:user, the insert, the read of the
-  // grant after the insert (ruling A36), actorsOf, and the receipt wait with
-  // min(WAIT_RECEIPT_TRIES, floor((34 - 2 - 3) / 3)) = 9 tries; then the notice: the user read,
-  // the port, and the clear. Port calls: 10 + 2 + 2 + 1 + 1 + 1 + 3 x 9 + 2 = 46. D1 adds the
-  // schema check, the jwks_uri fetch, and the fetch of a port that sends by fetch: 49
-  // subrequests, at the bound.
-  it("the worst wait: a child grant, two approval reads, both limiters, the insert, the read of the grant, a receipt that wins at the 9th try, and the notice: 46 port calls", async () => {
-    const w = await worstWorld({
-      child: true,
-      form: APPROVE_FORM,
-      agents: { approval: { notify: { send: async () => {} } } },
-    });
-    expect(WAIT_RECEIPT_TRIES).toBe(9);
-    onUpdate(w, (n) => (n < WAIT_RECEIPT_TRIES - 1 ? rivalNumber(w) : undefined));
-    const r = await w.ask({ approval_id: AGENT_APPROVAL_PREFIX + newId(w.h.clock.now()) });
-    w.h.meter.before = undefined;
-    expect(r.body.decision).toBe("wait");
-    expect(r.calls).toEqual([
-      ...BEFORE_APPROVAL,
-      "findMany:agentApproval",
-      "findOne:agentApproval",
-      "limit:agents-approval:grant",
-      "limit:agents-approval:user",
-      "create:agentApproval",
-      "findOne:agentGrant",
-      "findMany:agentGrant",
-      ...APPEND_LOST(WAIT_RECEIPT_TRIES - 1),
-      ...WON,
-      "findOne:user",
-      "update:agentApproval",
-    ]);
-    expect(r.calls.length).toBe(46);
-    expect(r.calls.length + 3).toBeLessThanOrEqual(49);
-    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
-      decision: "wait",
-      approvalId: r.body.approval_id,
-    });
-  });
+  // The derivation of the worst wait (ruling A40 adds the delete of the dead rows): the rule
+  // approval reads 1, or 2 with an approval_id that names no row of the read; the ask sends the
+  // limiters agents-approval:grant and agents-approval:user, the insert, the read of the grant
+  // after the insert (ruling A36), the delete of the dead rows, actorsOf, and the receipt wait
+  // with min(WAIT_RECEIPT_TRIES, floor((34 - used - 6) / 3)) tries: 9 with 1 read, 8 with 2.
+  // Then the notice: the user read, the port, and the clear. Port calls: 10 + 1 + 2 + 1 + 1 + 1
+  // + 1 + 3 x 9 + 2 = 46 with 1 read; 10 + 2 + ... + 3 x 8 + 2 = 44 with 2. D1 adds the schema
+  // check, the jwks_uri fetch, and the fetch of a port that sends by fetch: 49 and 47
+  // subrequests, at most 49.
+  it.each([
+    { reads: 1, tries: 9, calls: 46 },
+    { reads: 2, tries: 8, calls: 44 },
+  ])(
+    "the worst wait with $reads approval reads: both limiters, the insert, the read of the grant, the delete of dead rows, a receipt that wins at try $tries, and the notice: $calls port calls",
+    async ({ reads, tries, calls }) => {
+      const w = await worstWorld({
+        child: true,
+        form: APPROVE_FORM,
+        agents: { approval: { notify: { send: async () => {} } } },
+      });
+      expect(WAIT_RECEIPT_TRIES).toBe(9);
+      onUpdate(w, (n) => (n < tries - 1 ? rivalNumber(w) : undefined));
+      const named =
+        reads === 2 ? { approval_id: AGENT_APPROVAL_PREFIX + newId(w.h.clock.now()) } : {};
+      const r = await w.ask(named);
+      w.h.meter.before = undefined;
+      expect(r.body.decision).toBe("wait");
+      expect(r.calls).toEqual([
+        ...BEFORE_APPROVAL,
+        "findMany:agentApproval",
+        ...(reads === 2 ? ["findOne:agentApproval"] : []),
+        "limit:agents-approval:grant",
+        "limit:agents-approval:user",
+        "create:agentApproval",
+        "findOne:agentGrant",
+        "delete:agentApproval",
+        "findMany:agentGrant",
+        ...APPEND_LOST(tries - 1),
+        ...WON,
+        "findOne:user",
+        "update:agentApproval",
+      ]);
+      expect(r.calls.length).toBe(calls);
+      expect(r.calls.length + 3).toBeLessThanOrEqual(49);
+      expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+        decision: "wait",
+        approvalId: r.body.approval_id,
+      });
+    },
+  );
+
+  // The same with each try of the receipt lost: the tries of the floor rule, and no more.
+  it.each([
+    { reads: 1, tries: 9 },
+    { reads: 2, tries: 8 },
+  ])(
+    "a wait with $reads approval reads whose receipt loses each try sends $tries tries",
+    async ({ reads, tries }) => {
+      const w = await worstWorld({
+        child: true,
+        form: APPROVE_FORM,
+        agents: { approval: { notify: { send: async () => {} } } },
+      });
+      onUpdate(w, () => rivalNumber(w));
+      const named =
+        reads === 2 ? { approval_id: AGENT_APPROVAL_PREFIX + newId(w.h.clock.now()) } : {};
+      const r = await w.ask(named);
+      w.h.meter.before = undefined;
+      expect(r.body.decision).toBe("wait");
+      expect(r.calls.filter((c) => c === "update:agentGrant")).toHaveLength(tries);
+    },
+  );
 
   // Ruling A36 and its budget: the grant ends between the insert and the read. The ask counts
   // ASK_ENDED_QUERIES (5: two limiters, the insert, the read, the delete) in run.used, so the
