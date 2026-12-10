@@ -571,11 +571,15 @@ const OLDEST_DEEPEST = [
  * full page: rows can wait.
  *
  * The approvals of the grants go first, by `grantId` (the prefix of the index `[grantId,
- * expiresAt]`, ruling A22), with no transaction (rulings A18 and A27 of plan 14c). On D1 a
- * delete in a transaction reads each row back for the undo, and one grant can hold thousands of
- * approvals. No transaction deletes an approval, so the lock order of ruling P-R10 does not
- * change. When the transaction then fails, the grants stay for the next run, and their
- * approvals are gone. No person could decide them: each grant is past its expiry.
+ * expiresAt]`, ruling A22), with no transaction (rulings A18 and A27 of plan 14c). Each new ask
+ * deletes the dead rows of its grant, so one grant holds about the rows of its last window of
+ * `AGENT_APPROVAL_ASKS`: 11 at `ttlMinutes` 10 with a shared limiter, and (ceil(60 T / 600) + 1)
+ * x 6 - 1 at `ttlMinutes` T (41 at 60). The default limiter counts for each isolate, so each
+ * isolate can add its own window: no fixed bound holds for one statement. On D1 a delete in a
+ * transaction reads each row back for the undo, so its answer grows with those rows. And no
+ * transaction deletes an approval, so the lock order of ruling P-R10 does not change. When the
+ * transaction then fails, the grants stay for the next run, and their approvals are gone. No
+ * person could decide them: each grant is past its expiry.
  */
 export async function sweepAgentGrants(
   storage: StorageAdapter,

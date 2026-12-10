@@ -938,8 +938,12 @@ async function writeUser(
   const receipt = await tx.findMany("agentReceipt", [...ofId], { limit: 1 });
   if (receipt.length > 0) return { kind: "clear", userId: rows.id };
   // Rulings A18 and A29 (2) of plan 14c: the account delete keeps the approvals of the user too.
-  // One grant can hold thousands of them, and no transaction deletes an approval (ruling A27).
-  // So one row ends the record with `clear` as a receipt does, and `clearReceipts` deletes them.
+  // Each new ask deletes the dead rows of its grant, so one grant holds about the rows of its last
+  // window of the ask limiter (11 at `ttlMinutes` 10 with a shared limiter, 41 at 60), and the
+  // default limiter adds one window for each isolate: no fixed bound holds for the user's rows. On
+  // D1 a delete in a transaction sends each row back for the undo, so no transaction deletes an
+  // approval (ruling A27). So one row ends the record with `clear` as a receipt does, and
+  // `clearReceipts` deletes them.
   const approval = await tx.findMany("agentApproval", [...ofId], { limit: 1 });
   if (approval.length > 0) return { kind: "clear", userId: rows.id };
   // The user row first: a password or identity row can carry a foreign key to it (plan 9).

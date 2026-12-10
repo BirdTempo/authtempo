@@ -551,8 +551,9 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
    * call, and a row ends `ttlMinutes` (10) after its ask. One ask at t, 5 asks at t + 599 s (the
    * window is full), then 6 asks at t + 600 s (a new window): the ask at t + 600 s deleted the row
    * of t, which ended then. So 11 rows, 2 x AGENT_APPROVAL_ASKS.max - 1, live at one time, and all
-   * dead from t + 1199 s on. A grant that stops asking keeps these rows until its grant row goes:
-   * agent-sweep-budget.test.ts deletes that many for each grant of a page. The user denies each
+   * dead from t + 1200 s on (the 6 rows of t + 600 s end then). A grant that stops asking keeps
+   * these rows until its grant row goes: agent-sweep-budget.test.ts deletes that many for each
+   * grant of a page. The user denies each
    * row, so AGENT_APPROVALS_PENDING_MAX does not refuse an ask. Task 12b measured 11 and 11 on
    * 2026-12-10 before the landing of this commit. Measured again 2026-12-10 14:11 (UTC+8) on
    * Miniflare, base 455235233 with the change of this commit, Apple M5 Max, 18 cores, one-minute
