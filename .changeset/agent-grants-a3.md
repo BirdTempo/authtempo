@@ -40,7 +40,7 @@ Three bounds limit the asks. A grant has a cap of pending approvals, which a sto
 
 Each new ask deletes the approvals of its grant that are past their end, in one more storage call with no transaction. So with a shared limiter, one grant holds only the approvals of about its last `ttlMinutes`. With the default memory limiter, each process adds its own window. When that delete fails, the ask emits no event, and the next ask deletes the rows.
 
-A use whose `units` are above the units left of the grant denies `budget_exhausted` before each approval answer. It asks the person nothing, and it does not use an approved approval. So a person never approves an action that the budget refuses. When the grant ends during an ask, or before the ask writes its row, the use denies `grant_ended`, and no approval stays that a person or a use can act on.
+A use whose `units` are above the units left of the grant denies `budget_exhausted` before each approval answer. It asks the person nothing, and it does not use an approved approval. So a person never approves an action that the budget refuses. When the grant ends during an ask, or before the ask writes its row, the use denies `grant_ended`. Then no approval stays that a person or a use can act on.
 
 Receipts: a new approval writes a receipt with the decision `wait` and `units` 0, under each `record` mode. An allow that uses an approval writes its receipt under each `record` mode. The receipts of these allows, and of the denies `approval_denied` and `approval_expired`, carry `approvalId`.
 
@@ -68,7 +68,7 @@ The heading names no client: it is `Allow a client to use your ${appName} accoun
 
 An app with its own consent page or device page gets the client name as the client gave it. Show it after a label that says the client gives it, in its own `<bdi>` element, and never in the heading. First remove from it each control character, lone surrogate, line or paragraph separator, and format character but U+200C and U+200D. Wrap a long client id with `overflow-wrap: anywhere`.
 
-With `oauth` on and no `agents` key, a deployment of 0.6.0 gets these changes of the approvals and of the default pages with no config change:
+With `oauth` on and no `agents` key, a deployment of 0.6.0 gets these changes of the approvals and the default pages:
 
 - The routes `GET /oauth/approve` and `POST /oauth/approve`.
 - A write with `details` on a grant that an untrusted read tainted answers `wait`. Each new approval writes one approval row and one receipt, and deletes the approvals of its grant that are past their end.
@@ -77,6 +77,6 @@ With `oauth` on and no `agents` key, a deployment of 0.6.0 gets these changes of
 - The start check of the length of the approval URL.
 - The new text of the default consent page and the default device page.
 
-The owed signal of a canary trip adds more changes with no config change: two more updates of the grant row in each trip that owes its signal, and one more read in each sweep. Its own paragraphs give them, and the numbers of the slower erase.
+The owed signal of a canary trip adds more changes with no config change. Each trip that owes its signal sends two more updates, and each sweep sends one more read. The paragraphs of the owed signal give them, and the numbers of the slower erase.
 
 `agents.approval: false` turns the approvals, the approve page, and `decideApproval` off.
