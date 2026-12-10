@@ -65,7 +65,10 @@ authtempo migrate --target postgres --url-env DATABASE_URL
 - After the new code ran on the migrated database, do not run the older code on it again. The older code does not know the new rows, so its deletes can leave them behind.
 - Version 22 is such a case. Core 0.6.0 accepts a database at version 22, but it knows no approval table. It deletes grant rows and keeps their approval rows.
 - No later step deletes those rows, also after a new upgrade. Each such row keeps a tool name and a summary of an agent call, also of a deleted user.
+- A rollout where 0.6.0 and 0.7 run on one database at the same time has the same effect. Examples are a gradual deployment and an old cron Worker.
 - When core 0.6.0 ran on such a database, upgrade again, then run `DELETE FROM ta_agent_approval WHERE grant_id NOT IN (SELECT id FROM ta_agent_grant)`. It deletes only the approvals whose grant row is gone, and no person can decide those.
+- After such a rollout, run the same delete one time, when each process runs 0.7.
+- On D1 with a sweep of 50 calls and no other work, 0.7 erases one page of receipts fewer in each sweep than 0.6.0. [The bound of the erase](/docs/operations/delete-an-account/#the-bound-of-the-erase) gives the numbers against 0.6.0.
 - `applyPostgresMigrations` is safe on every deploy, also from two replicas at once. Each migration takes an advisory lock and reads the applied names again.
 - `wrangler d1 migrations apply` rolls back a file that fails, so a refused file changes nothing.
 - Version 16 fills `ta_session.proved` in one statement. On D1 an app with more than 100,000 live sessions of verified users applies that fill by hand, in pages, before step 3. [Schema and migrations](/docs/reference/schema/#the-versions) gives the steps, and the [Better Auth guide](/docs/migrate/better-auth/#the-fill-of-0013-on-a-large-database) gives them for the compat tables.

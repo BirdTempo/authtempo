@@ -222,6 +222,8 @@ These are the limits of the taint:
 - Core cannot see what a child gives back to its parent. So a parent that reads the result of a tainted child stays clean.
 - A write of 0 units, or on a grant with no budget, sends no update while `agents.receipts` is false. Its taint check reads the row once.
 - So a taint that commits after that read does not stop that one write.
+- An approved write always sends its update, with the taint as read. So a canary trip that commits after its read stops it.
+- A taint of an untrusted read that commits after that read does not stop an approved write. Its approval covers that taint.
 - An untrusted use of a tainted grant sets no new mark. A clear that commits during that use leaves the grant clean, also after the use.
 - A new root grant starts clean. A client that holds a user token can make a new root after a taint.
 - A canary taint reaches a child that a delegation inserts during the trip. The child gets the mark also when it copied the taint of an untrusted read from its parent.
@@ -333,10 +335,11 @@ An approval binds to the action: the grant, the tool, the SHA-256 of the canonic
 - A use whose units are above the units left of the grant gets `budget_exhausted` first. Core asks the person nothing for an action that cannot run.
 - A fault of `JSON.parse` in V8 can give two argument objects one hash. They differ only in a key of one escaped control character or of one backslash. A tool that reads named fields is not affected. [The verify MCP entry](/docs/reference/verify-mcp/#an-agent-token) gives the exact case.
 
-### Two facts of the design
+### Three facts of the design
 
 - The approve step asks for no fresh session and no proof that a person is present. So an agent that drives the browser of the person can open `approval_url` and press Allow. Do not give such an agent a browser with the session of the person.
 - Each introspection client that sees a resource can ask the use check for the tokens of that resource. Two resource servers of one resource can then ask and use approvals of one grant. Where a deployment has more than one resource server, give each resource to one client in [`oauth.introspection`](/docs/reference/config/#oauth-provider).
+- Only the user of a grant decides its approvals. This holds for each grant of that user, also a grant that a delegation made for another client. No other person, such as an organization owner, can decide.
 
 ### The bounds of the asks
 

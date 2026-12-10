@@ -145,6 +145,8 @@ The MCP client of the agent must do three things:
 1. Open the URL of the elicitation, or `approval_url`, for the person. The guard never opens it.
 2. Wait for the person. Then send the same call again with the same arguments. A call with other arguments is another action, and it waits again.
 3. Call again no more often than once in `AGENT_APPROVAL_INTERVAL_SECONDS` ([Limits](/docs/reference/limits/) gives the value).
+   - Each poll is a use check. Through the use route, it counts on `agents-use:client` and `agents-use:ip`, 600 calls in one minute each.
+   - A fast poll of many agents can fill them. Then core answers 429, and the guard answers 503 to each tool call of that resource server until the minute ends.
 
 - The forms `input_required` and `-32042` carry no `interval` and no `expires_in`. The 403 form and the error `-32021` carry both, and `interval` is that value.
 - A client can send the id of the approval in `params._meta["com.authtempo/approval-id"]`. Without it, core finds the approval by the action.

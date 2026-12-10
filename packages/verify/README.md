@@ -326,8 +326,9 @@ source needs its `agentUse` option.
   `auth`, needs `baseURL`, equal to `auth.baseURL`: with none, each wait
   reads as 403 `invalid_token`.
 - One limit of the bind: a fault of `JSON.parse` in V8 (Node 24.21.0 and
-  26.10.0) can give two argument objects one hash at the use route of core.
-  They differ only in a key of one escaped control character or of one
+  26.10.0) can give two argument objects one hash. The guard parses the body
+  of a call with `JSON.parse`, and core parses `details` so at its use route.
+  The two objects differ only in a key of one escaped control character or of one
   backslash. A tool that reads named fields is not affected.
 
 The site pages "Protect your MCP server" and "The verify MCP entry" give

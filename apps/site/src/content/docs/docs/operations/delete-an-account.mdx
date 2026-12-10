@@ -92,15 +92,17 @@ Each number comes from a constant of core. [Limits](/docs/reference/limits/#the-
 - Let F be the free calls at the start of `goneUserReceipts`, less those 7 while `agents` is on. One sweep then reads at least 1 + (F - 7) / 5 pages, rounded down. That count is the floor of the walk.
 - On D1, a sweep of 50 calls with no other work reads 4 pages: 4000 receipt rows (measured 2026-12-10).
 - With `anonymous` on, the sweep keeps 5 calls for the anonymous users. On D1 with no other work, F is then 18, and the floor is 3 pages: 3000 receipt rows.
+- Each of these floors is one page lower than in 0.6.0, which read 5 pages, or 4 with `anonymous` on. Each page now also deletes the approvals of the deleted users.
 - While `agents.canary` is on, the walk reads past its floor only while one resend of the owed trip signals still fits after the page. That is 17 calls (`AGENT_TRIP_SIGNAL_CALLS`).
 - So on a budget of 50 the walk reads its floor and no page more, also in a sweep with no owed signal. Release 0.6.0 read more pages when they were cheap, so a backlog can now take more sweeps.
 - A larger `callBudget` loses at most those 17 calls of the walk.
 - The step of the owed trip signals runs after both steps, in the calls that they left. It takes no call from them.
 - With R receipt rows in the table and P pages in each sweep, a round of `goneUserReceipts` takes at most R / (1000 × P) + 1 sweeps.
-- An example with 1000000 receipt rows and 4 pages in each sweep: a round takes at most 251 sweeps. That is about 10.5 days with an hourly sweep.
+- An example with 1000000 receipt rows and 4 pages in each sweep: a round takes at most 251 sweeps. That is about 10.5 days with an hourly sweep. In 0.6.0 the same round took at most 201 sweeps.
+- When your app tells its users an erase time from the numbers of 0.6.0, state the new time. Or run the sweep more often, or raise `callBudget`.
 - Two falses of a flag can take up to two rounds. The same example then takes up to 21 days with an hourly sweep.
 - With a sweep every 5 minutes, the same round takes about 21 hours.
-- With `anonymous` on and 3 pages in each sweep, the same round takes at most 334 sweeps. That is about 14 days with an hourly sweep, and up to 28 days for two rounds.
+- With `anonymous` on and 3 pages in each sweep, the same round takes at most 334 sweeps. That is about 14 days with an hourly sweep, and up to 28 days for two rounds. In 0.6.0 it took at most 251 sweeps.
 - With a sweep every 5 minutes and `anonymous` on, the same round takes about 28 hours.
 
 ### The owed trip signals during an erase
