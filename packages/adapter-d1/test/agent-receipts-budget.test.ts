@@ -1049,3 +1049,197 @@ describe("the receipt page on D1 (plan 14b Task 12, ruling C34)", () => {
     expect(out).toEqual(MEASURED.page);
   }, 120_000);
 });
+
+const APPROVAL = "SELECT ta_agent_approval";
+/** The form of a write that asks for the approval of one action (plan 14c Task 4). */
+const APPROVE_FORM = { effect: "write", approval: "always", details: '{"path":"a.txt"}' };
+/** An `approval_id` of the id form that names no row: the rule reads by the id too. */
+const NO_ROW = `aa_${"0".repeat(26)}`;
+
+/**
+ * The worst use route calls with an approval (plan 14c Task 4, rulings C38, P-R5, A36): the
+ * worst world of plan 14b with the D1 limiter, `private_key_jwt` by `jwks_uri`, a pairwise
+ * client, a grant at depth 5 with units and perMinute, and an `approval_id` that names no row.
+ * The notify port of the wait sends by one `fetch` of the app: the test counts its calls, and
+ * each call is one more subrequest of the invocation.
+ *
+ * The first run had each pin at 0 and failed; the counts below are that run's: 2026-12-10
+ * 12:38 (UTC+8) on Miniflare, head ef341d3c1 with this file, Apple M5 Max, 18 cores, one-minute
+ * load 19.71 at the start of the run. Each measured count is the derived one (the comments of
+ * `WAIT_RECEIPT_TRIES` and `ASK_ENDED_QUERIES` of core, and the pins of agent-use-route.test.ts
+ * of core plus the schema check and the `jwks_uri` fetch). So no try count moves.
+ */
+const APPROVAL_HEAD = [...WORST_HEAD, APPROVAL, APPROVAL];
+const CONSUME = "UPDATE ta_agent_approval";
+const MEASURED_APPROVAL = {
+  // A new ask: 2 approval reads, the two limiters, the insert, the read of the grant (A36),
+  // actorsOf, the receipt wait at its 9th try, the user read, the port, and the clear. At the
+  // bound of 49.
+  wait: {
+    queries: 47,
+    fetches: 1,
+    port: 1,
+    subrequests: 49,
+    list: [
+      ...APPROVAL_HEAD,
+      LIMIT,
+      LIMIT,
+      "INSERT ta_agent_approval",
+      GRANT,
+      GRANT,
+      ...LOST(8),
+      ...WON,
+      USER,
+      "UPDATE ta_agent_approval",
+    ],
+  },
+  // The approved write: 2 approval reads, the rate limit, the consume, actorsOf, and the spend
+  // with its receipt at its 10th try (floor((34 - 3) / 3) = 10).
+  approvedWrite: {
+    queries: 46,
+    fetches: 1,
+    port: 0,
+    subrequests: 47,
+    list: [...APPROVAL_HEAD, LIMIT, CONSUME, GRANT, ...LOST(9), ...WON],
+  },
+  // The approved write that denies after the consume: 4 spend tries lost (the last to an end),
+  // then the deny receipt with floor((34 - 3 - 12) / 3) = 6 tries, the last one won.
+  approvedDeny: {
+    queries: 47,
+    fetches: 1,
+    port: 0,
+    subrequests: 48,
+    list: [...APPROVAL_HEAD, LIMIT, CONSUME, GRANT, ...LOST(4), LIMIT, ...LOST(5), ...WON],
+  },
+  // A new ask whose grant ends after the insert (A36): the delete, then the deny receipt of
+  // grant_ended with floor((34 - 2 - 5) / 3) = 9 tries, each lost.
+  askEnded: {
+    queries: 47,
+    fetches: 1,
+    port: 0,
+    subrequests: 48,
+    list: [
+      ...APPROVAL_HEAD,
+      LIMIT,
+      LIMIT,
+      "INSERT ta_agent_approval",
+      GRANT,
+      "DELETE ta_agent_approval",
+      LIMIT,
+      GRANT,
+      ...LOST(9),
+    ],
+  },
+};
+
+describe("the worst use route calls with an approval on D1 (plan 14c Task 4)", () => {
+  it("the worst wait, the worst approved write, the worst deny after a consume, and an ask on an ended grant stay at or under 49 subrequests", async () => {
+    const out: Record<string, unknown> = {};
+    const port = { calls: 0 };
+    const opts: Options = {
+      agents: {
+        approval: {
+          notify: {
+            send: async () => {
+              port.calls += 1;
+            },
+          },
+        },
+      },
+    };
+    const row = (r: { count: Count }, calls: number) => ({
+      queries: r.count.queries,
+      fetches: r.count.fetches.length,
+      port: calls,
+      subrequests: subrequests(r.count) + calls,
+      list: listOf(r.count),
+    });
+    /** One cold call, with the port calls of that call only. */
+    const call = async (w: Worst, fields: Record<string, string>, hooks: Hooks) => {
+      port.calls = 0;
+      const r = await worstCall(w, fields, hooks);
+      return { ...r, calls: port.calls };
+    };
+    /** An approved row of the action, from an ask and the decide of the user. */
+    const approved = async (w: Worst) => {
+      const res = await w.setup.handle(await useForm(w.rs, w.token, APPROVE_FORM));
+      const id = String(((await res.json()) as Record<string, unknown>).approval_id);
+      const userId = (await grantOf(w.gid)).userId;
+      const r = await w.setup.api.oauth?.decideApproval?.({
+        userId,
+        approvalId: id,
+        decision: "allow",
+      });
+      expect(r).toEqual({ ok: true, value: { state: "approved" } });
+      return id;
+    };
+    {
+      const w = await worstWorld(1000, opts);
+      const r = await call(
+        w,
+        { ...APPROVE_FORM, approval_id: NO_ROW },
+        onUpdate((n) => (n < 8 ? rivalNumber(w.gid) : undefined)),
+      );
+      expect(r.body.decision).toBe("wait");
+      expect((await receiptsOf(w.gid)).at(-1)?.decision).toBe("wait");
+      out.wait = row(r, r.calls);
+    }
+    {
+      const w = await worstWorld(1000, opts);
+      const id = await approved(w);
+      const r = await call(
+        w,
+        { ...APPROVE_FORM, approval_id: NO_ROW },
+        onUpdate((n) => (n < 9 ? rivalSpend(w.gid) : undefined)),
+      );
+      expect(r.body).toEqual({ decision: "allow", approval_id: id });
+      out.approvedWrite = row(r, r.calls);
+    }
+    {
+      const w = await worstWorld(1000, opts);
+      const id = await approved(w);
+      const r = await call(
+        w,
+        { ...APPROVE_FORM, approval_id: NO_ROW },
+        onUpdate((n) =>
+          n < 3
+            ? rivalSpend(w.gid)
+            : n === 3
+              ? rivalEnd(w.gid)
+              : n < 9
+                ? rivalNumber(w.gid)
+                : undefined,
+        ),
+      );
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_ended" });
+      expect((await receiptsOf(w.gid)).at(-1)).toMatchObject({
+        reason: "grant_ended",
+        approvalId: id,
+      });
+      out.approvedDeny = row(r, r.calls);
+    }
+    {
+      const w = await worstWorld(1000, opts);
+      const r = await call(
+        w,
+        { ...APPROVE_FORM, approval_id: NO_ROW },
+        {
+          ...onUpdate(() => rivalNumber(w.gid)),
+          afterCreate: async (model) => {
+            if (model === "agentApproval") await rivalEnd(w.gid);
+          },
+        },
+      );
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_ended" });
+      expect(
+        await raw().findMany("agentApproval", [{ field: "grantId", op: "eq", value: w.gid }]),
+      ).toEqual([]);
+      out.askEnded = row(r, r.calls);
+    }
+    for (const [name, v] of Object.entries(out))
+      console.log(`MEASURED approval ${name} ${JSON.stringify(v)}`);
+    for (const v of Object.values(out))
+      expect((v as { subrequests: number }).subrequests).toBeLessThanOrEqual(49);
+    expect(out).toEqual(MEASURED_APPROVAL);
+  });
+});
