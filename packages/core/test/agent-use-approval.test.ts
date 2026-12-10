@@ -1457,6 +1457,104 @@ describe("a taint by a canary trip is not open to an approval (ruling A41)", () 
         approvalId: id,
       });
     });
+
+    describe("a trip on a grant that an untrusted read tainted (ruling A54)", () => {
+      /**
+       * A world with a budget of 10 units and `onTrip` "read-only". Receipts off by default: the
+       * trip receipt moves `seq`, so with receipts on the term on `seq` alone makes the spend lose.
+       */
+      const budgetWorld = (receipts = false) =>
+        approvalWorld({
+          budget: { units: 10 },
+          agents: { canary: { onTrip: "read-only" }, ...(receipts ? {} : { receipts: false }) },
+        });
+
+      /**
+       * G tainted by a real untrusted read, then an approved row of `save()` on G, and the race
+       * of `racedTaint`: a decoy call after the rule `live` read G, `ms` after the read taint.
+       */
+      async function tripAfter(w: ApprovalWorld, ms: number) {
+        await taint(w);
+        const read = await grantOf(w.h, w.gid);
+        const id = await racedTaint(w, async () => {
+          w.h.clock.advance(ms);
+          await toolTrip(w);
+        });
+        return { id, read };
+      }
+
+      for (const [name, ms] of [
+        ["in the same millisecond as the read taint", 0],
+        ["1 s after the read taint", 1_000],
+      ] as const)
+        it(`a canary trip ${name}, receipts off: the spend update changes no row, the use denies grant_tainted, no unit goes, and the approval row is used`, async () => {
+          const w = await budgetWorld();
+          const { id, read } = await tripAfter(w, ms);
+          const units = (await grantOf(w.h, w.gid)).unitsLeft;
+          const r = await callsOf(w.h, () => use(w, save()));
+          expect(r.value).toStrictEqual(deny("grant_tainted"));
+          // One spend try that loses and reads G again.
+          expect(r.calls).toEqual([
+            "findOne:agentGrant",
+            "findMany:agentApproval",
+            "update:agentApproval",
+            "update:agentGrant",
+            "findOne:agentGrant",
+          ]);
+          const after = await grantOf(w.h, w.gid);
+          // At 0 ms the trip writes the same taintedAt as the read: only taintedBy changes.
+          expect([after.taintedAt, after.taintedBy]).toEqual([
+            new Date((read.taintedAt?.getTime() ?? 0) + ms),
+            AGENT_CANARY_MARK,
+          ]);
+          expect(after.unitsLeft).toBe(units);
+          // Ruling A7: the consume ran before the spend, so the row is used.
+          expect((await rowOf(w, id)).state).toBe("used");
+        });
+
+      for (const [receipts, spend] of [
+        [false, ["update:agentGrant"]],
+        [true, ["transaction", "update:agentGrant", "create:agentReceipt"]],
+      ] as const)
+        it(`no trip, receipts ${receipts ? "on" : "off"}: the approved write allows with one spend try, spends one unit, and keeps the taint of the read`, async () => {
+          const w = await budgetWorld(receipts);
+          await taint(w);
+          const id = idOf(await use(w, save()));
+          await decide(w, id, "allow");
+          const before = await grantOf(w.h, w.gid);
+          const r = await callsOf(w.h, () => use(w, save()));
+          expect(r.value).toStrictEqual({ decision: "allow", approval_id: id });
+          expect(r.calls).toEqual([
+            "findOne:agentGrant",
+            "findMany:agentApproval",
+            "update:agentApproval",
+            ...spend,
+          ]);
+          const after = await grantOf(w.h, w.gid);
+          expect([after.taintedAt, after.taintedBy, after.unitsLeft]).toEqual([
+            before.taintedAt,
+            "fetch",
+            (before.unitsLeft ?? 0) - 1,
+          ]);
+        });
+
+      it("taint off: an approved write on a clean grant allows with one spend try, as before", async () => {
+        const w = await approvalWorld({ budget: { units: 10 }, agents: { taint: false } });
+        const id = idOf(await use(w, save()));
+        await decide(w, id, "allow");
+        const r = await callsOf(w.h, () => use(w, save()));
+        expect(r.value).toStrictEqual({ decision: "allow", approval_id: id });
+        expect(r.calls).toEqual([
+          "findOne:agentGrant",
+          "findMany:agentApproval",
+          "update:agentApproval",
+          "transaction",
+          "update:agentGrant",
+          "create:agentReceipt",
+        ]);
+        expect((await grantOf(w.h, w.gid)).unitsLeft).toBe(9);
+      });
+    });
   });
 });
 

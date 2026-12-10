@@ -395,7 +395,8 @@ export interface SpendStep {
   /**
    * A write that holds an approved row while `agents.taint` is on. An approval covers a grant
    * that an untrusted read tainted, but never a grant with the canary mark. So the update has the
-   * term `taintedAt` equal to the value as read: a taint that comes after the read makes the try
+   * terms `taintedAt` and `taintedBy` equal to the values as read: a taint that comes after the
+   * read, also in the same millisecond as an earlier taint, makes the try
    * lose, with no extra query on the path that wins. The read again then answers `"tainted"` for
    * the canary mark, and tries again with the new row for a taint by a use.
    */
@@ -462,7 +463,8 @@ export async function spendOfUse(
  * Else it sends one update. The `where`: `id`; `endedAt` null; `expiresAt`
  * after now; `unitsLeft` as read (a spend); `seq` as read (a receipt);
  * `taintedAt` null (a clean step, or a step that sets the taint, so the
- * first mark stays); else `taintedAt` as read (a step with `noCanary`). The
+ * first mark stays); else `taintedAt` and `taintedBy` as read (a step with
+ * `noCanary`). The
  * write: `unitsLeft - units`; `seq + 1`; `taintedAt`
  * now and `taintedBy` `step.taint` (a clean row only). With a receipt, the
  * update and `insertReceipt` run in one transaction, so a failed insert
@@ -525,8 +527,13 @@ async function spendStep(
     const taintTerm = step.clean || mark;
     if (taintTerm) where.push({ field: "taintedAt", op: "eq", value: null });
     // An approved write: the taint as read, so a canary trip after the read makes the try lose.
+    // Both fields: a trip in the same millisecond as a taint by a use writes the same
+    // `taintedAt`, and only `taintedBy` changes. `eq null` matches a null field.
     const seenTerm = step.noCanary === true && !taintTerm;
-    if (seenTerm) where.push({ field: "taintedAt", op: "eq", value: current.taintedAt });
+    if (seenTerm) {
+      where.push({ field: "taintedAt", op: "eq", value: current.taintedAt });
+      where.push({ field: "taintedBy", op: "eq", value: current.taintedBy });
+    }
     if (mark) {
       data.taintedAt = now;
       data.taintedBy = step.taint;
@@ -565,7 +572,9 @@ async function spendStep(
       (!spend || again.unitsLeft === left) &&
       (receipt === null || again.seq === seen.seq) &&
       (!taintTerm || again.taintedAt === null) &&
-      (!seenTerm || again.taintedAt?.getTime() === seen.taintedAt?.getTime())
+      (!seenTerm ||
+        (again.taintedAt?.getTime() === seen.taintedAt?.getTime() &&
+          again.taintedBy === seen.taintedBy))
     )
       return done("busy");
   }
