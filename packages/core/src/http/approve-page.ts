@@ -95,28 +95,36 @@ ${script}</body>
  * decision `allow`, and sends the form.
  *
  * Review I1 and ruling P2: a Deny must always work. The route refuses a form
- * with two `decision` values. So the script removes the added input and
- * clears `passkey` directly after `form.submit()`: the submit builds its
- * entry list before it returns. It also removes an older added input before
- * it adds one, and on each failure. A page that comes back from the
- * back/forward cache (`pageshow` with `persisted`) gets a clean form and an
- * Allow button that works.
+ * with two `decision` values. So `clean()` clears `passkey` and removes each
+ * `decision` input of the form (the page writes none; only the script adds
+ * one). It runs before the add, directly after `form.submit()` (the submit
+ * builds its entry list before it returns), on each failure, and on a
+ * `pageshow` with `persisted`: a browser can restore the page from the
+ * back/forward cache with the state of its controls.
  *
- * Review M1: two fixed failure lines, written with `textContent`. One for a
- * failed options request (no passkey ran), and one for a ceremony that did
- * not finish. No detail of an answer goes into a line. After a failure the
- * form is as it was, so the person can try again or deny. The Deny button is
- * a submit button and needs no script.
+ * Review M-N3: a Deny wins over a pending confirmation. `form.submit()` fires
+ * no `submit` event, so each `submit` event is a submit of the person: the
+ * Deny button, or the Enter key, whose default button is Deny. The handler
+ * sets `denied`, aborts the ceremony, and cleans the form before the browser
+ * reads it. It does not cancel the deny. The script sends an allow only when
+ * `denied` is false, also when an authenticator ignores the abort.
+ *
+ * Reviews M1 and M-N1: three fixed failure lines, written with `textContent`,
+ * one for each stage: the options request (no passkey ran), the ceremony,
+ * and the send after a good passkey. No detail of an answer goes into a line.
+ * After a failure the form is as it was, so the person can try again or deny.
  */
 const PASSKEY_SCRIPT = `(function () {
   var form = document.querySelector("form");
   var allow = document.getElementById("allow");
   var status = document.getElementById("status");
-  var added = null;
+  var denied = false;
+  var pending = null;
   function say(text) { status.textContent = text; }
   function clean() {
     form.elements.namedItem("passkey").value = "";
-    if (added) { form.removeChild(added); added = null; }
+    var old = form.querySelectorAll('input[name="decision"]');
+    for (var i = 0; i < old.length; i++) form.removeChild(old[i]);
   }
   if (typeof PublicKeyCredential === "undefined" || typeof PublicKeyCredential.parseRequestOptionsFromJSON !== "function" || typeof PublicKeyCredential.prototype.toJSON !== "function") {
     allow.hidden = true;
@@ -131,25 +139,32 @@ const PASSKEY_SCRIPT = `(function () {
   function send(json) {
     clean();
     form.elements.namedItem("passkey").value = json;
-    added = document.createElement("input");
-    added.type = "hidden";
-    added.name = "decision";
-    added.value = "allow";
-    form.appendChild(added);
+    var decision = document.createElement("input");
+    decision.type = "hidden";
+    decision.name = "decision";
+    decision.value = "allow";
+    form.appendChild(decision);
     form.submit();
     clean();
   }
+  form.addEventListener("submit", function () {
+    denied = true;
+    if (pending) pending.abort();
+    clean();
+  });
   window.addEventListener("pageshow", function (event) {
     if (!event.persisted) return;
+    denied = false;
     clean();
     allow.disabled = false;
     say("");
   });
   allow.addEventListener("click", function () {
     allow.disabled = true;
+    denied = false;
     say("");
     var id = form.elements.namedItem("id").value;
-    var started = false;
+    var stage = "start";
     fetch(form.getAttribute("action") + "/passkey/options", {
       method: "POST",
       credentials: "same-origin",
@@ -160,13 +175,22 @@ const PASSKEY_SCRIPT = `(function () {
       return res.json();
     }).then(function (options) {
       var publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(options);
-      started = true;
-      return navigator.credentials.get({ publicKey: publicKey });
+      if (denied) throw new Error("denied");
+      stage = "ceremony";
+      pending = new AbortController();
+      return navigator.credentials.get({ publicKey: publicKey, signal: pending.signal });
     }).then(function (cred) {
+      pending = null;
+      if (denied) return;
       if (!cred) throw new Error("no credential");
+      stage = "send";
       send(JSON.stringify(cred.toJSON()));
     }).catch(function () {
-      fail(started ? "The passkey did not confirm the allow. Try again, or deny." : "The page could not start the confirmation with a passkey. Load this page again, or deny.");
+      pending = null;
+      if (denied) return;
+      if (stage === "start") fail("The page could not start the confirmation with a passkey. Load this page again, or deny.");
+      else if (stage === "ceremony") fail("The passkey did not confirm the allow. Try again, or deny.");
+      else fail("The page could not send the allow. Load this page again, or deny.");
     });
   });
 })();`;
