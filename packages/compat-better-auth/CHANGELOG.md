@@ -1,5 +1,25 @@
 # @authtempo/compat-better-auth
 
+## 0.8.0
+
+### Minor Changes
+
+- 5a93c79: `BETTER_AUTH_CODES` maps the three new approval codes of core: `approval_presence_required` to `APPROVAL_PRESENCE_REQUIRED`, `approval_presence_failed` to `APPROVAL_PRESENCE_FAILED`, and `approval_presence_unavailable` to `APPROVAL_PRESENCE_UNAVAILABLE`. Each keeps the HTTP status of core.
+- 906c25c: `BETTER_AUTH_CODES` maps the two new passkey proof codes of core: `passkey_proof_required` to `PASSKEY_PROOF_REQUIRED`, and `passkey_proof_failed` to `PASSKEY_PROOF_FAILED`. Each keeps the HTTP status of core, 403. `passkey.addPasskey` and `passkey.deletePasskey` of the compat client call the client of authtempo, so they run the passkey proof by themselves.
+
+### Patch Changes
+
+- Updated dependencies [5a93c79]
+- Updated dependencies [906c25c]
+- Updated dependencies [5a93c79]
+- Updated dependencies [906c25c]
+  - @authtempo/client@0.8.0
+  - @authtempo/core@0.8.0
+  - @authtempo/handoff@0.8.0
+  - @authtempo/adapter-d1@0.8.0
+  - @authtempo/adapter-postgres@0.8.0
+  - @authtempo/adapter-sqlite@0.8.0
+
 ## 0.7.0
 
 ### Minor Changes
