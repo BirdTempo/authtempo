@@ -1146,8 +1146,10 @@ export const AGENT_TRIP_RESEND_CALLS = 16;
  * Measured by plan 14c Task 12 (the conditions of `AGENT_TRIP_RESEND_CALLS`): the step of the
  * worst resend sends the read and 15 statements, and the mail: 17. Keep.
  * 2026-12-10, base 907bdc9f8 with the change of this commit (`RESEND_RECEIPT_TRIES` 1): the step
- * of the worst resend sends the read and 13 statements for `"end"`, 15 for `"read-only"`, and the
- * mail: at most 17. Keep.
+ * of the worst resend sends the read, 12 statements for `"end"` or 14 for `"read-only"` (the
+ * limiter is one of them), and the mail: 14 and 16, at or under 17. The resend alone is 13 and 15
+ * calls (`AGENT_TRIP_RESEND_CALLS`); the D1 pin MEASURED_RESEND counts 13 and 15 statements with
+ * the read and without the mail. Keep.
  */
 export const AGENT_TRIP_SIGNAL_CALLS = 17;
 

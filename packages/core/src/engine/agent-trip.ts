@@ -116,16 +116,22 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  *   (`"end"`) and 45 (`"read-only"`), so 7 and 5 calls of a hook or an event sink stay free
  *   before the notice is lost (6 and 4 after a failed insert).
  *
- * Where the end of the worst trip falls (after ruling A14, derived). When the insert succeeds:
- * the insert at 43, the limiter at 44, the user read at 45, the notice `fetch` at 46, and the
- * clear at 47. When the insert fails: its undo at 44, the limiter at 45, the user read at 46, the
- * notice at 47, and the clear at 48. So 4 subrequests of a hook or an event sink stay free before
- * the notice is lost (3 after a failed insert), and 6 before the insert, so that its undo still
- * fits in 50. A clear past the limit leaves the owed fields, and the sweep sends the signal again.
+ * Where the end of the worst trip falls at 8 tries (the measure of 2026-12-10 above; adapter-d1
+ * agent-receipts-budget.test.ts, MEASURED_TRIP_WORST and MEASURED_TRIP_READ_ONLY). With `"end"`
+ * and an insert that succeeds: the insert at 40, the limiter at 41, the user read at 42, the
+ * notice `fetch` at 43, and the clear at 44. When the insert fails: its undo at 41, the limiter at
+ * 42, the user read at 43, the notice at 44, and the clear at 45. With `"read-only"` each comes 2
+ * later. So 6 subrequests of a hook or an event sink stay free before the clear passes 50, and 7
+ * before the notice is lost (5 and 6 after a failed insert). With `"read-only"`: 4 and 5 (3 and
+ * 4). Before the insert 9 stay free (7 with `"read-only"`), so that its undo still fits in 50. A
+ * clear past the limit leaves the owed fields, and the sweep sends the signal again. The values
+ * before 2026-12-10, at 9 tries with the updates of ruling A14 (derived): the insert at 43, the
+ * notice at 46, and the clear at 47; 4 free before the notice was lost (3 after a failed insert).
  *
  * D1's own count is lower: one `db.batch()` counts as one query (Cloudflare "D1 limits" page,
- * read 2026-12-09). By that count the worst trips send 36 subrequests, and 38 with the two
- * updates of ruling A14 (derived). The repository keeps the stricter rule.
+ * read 2026-12-09). By that count the worst trips at 8 tries send 36 subrequests with `"end"`
+ * and 38 with `"read-only"` (the `d1Count` of the pins above). At 9 tries, before 2026-12-10: 36,
+ * and 38 with the two updates of ruling A14 (derived). The repository keeps the stricter rule.
  *
  * With no try left the trip stands with no receipt and emits `agents.receipt_failed` (rulings
  * C27 and C33). The rivals of a trip receipt are few: after an `"end"` no spend takes a number,

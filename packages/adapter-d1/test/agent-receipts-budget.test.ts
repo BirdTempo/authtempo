@@ -1083,9 +1083,10 @@ const MEASURED_TRIP_FAILED = {
  *
  * Ruling A53 (1), lane FH of the final fix wave (MEASURED_ON_D1_FH): at 49 the notice `fetch` is
  * subrequest 48, so a hook or an event sink had 2 calls before the notice was lost (1 after a
- * failed insert), where release 0.6.0 states 4 (3). `TRIP_RECEIPT_TRIES` 9 to 8: each worst trip
- * with "read-only" 49 to 46, the insert 45 to 42, `d1Count` 40 to 38; with a failed insert 50 to
- * 47. The notice `fetch` is then subrequest 45 (46 after a failed insert).
+ * failed insert), where the limits page of release 0.6.0 states 3 (2), with the notice `fetch`
+ * at 47. `TRIP_RECEIPT_TRIES` 9 to 8: each worst trip with "read-only" 49 to 46, the insert 45 to
+ * 42, `d1Count` 40 to 38; with a failed insert 50 to 47. The notice `fetch` is then subrequest 45
+ * (46 after a failed insert).
  */
 const tripReadOnlyList = (head: string[]) => [
   ...head,
