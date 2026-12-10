@@ -92,9 +92,28 @@ export interface McpTool {
   /**
    * A short text for the receipt of the call: 1 to 200 UTF-16 code units
    * with no control or format character, as the use check of core takes it.
-   * An emoji of the astral planes counts 2.
+   * An emoji of the astral planes counts 2. Core shows it on the approve
+   * page as the one description of the call (ruling A37).
+   *
+   * Plan 14c (ruling A37 (2)): a function makes the summary of each call
+   * from its arguments. The guard calls it one time for each `tools/call`
+   * that goes to the use check, with the parsed `params.arguments` (`{}` for
+   * a call with no `arguments`). When the arguments bind, the function gets
+   * its own parse of them, so a change to that value changes no `details`.
+   * The result must keep the text rule above. A throw or a wrong result
+   * answers 503 and the handler does not run. The guard does not cut a long
+   * result: a cut text can hide the part that the person must check.
+   *
+   * The function must be pure and synchronous: the guard calls it again at
+   * each retry, and a result that is a Promise is a wrong result. The
+   * arguments come from the agent, so treat them as untrusted input. Build
+   * the summary only from the fields that the tool acts on, such as the
+   * recipient of a mail or the amount and the payee of a payment. Never
+   * copy a field that the tool ignores: an agent can fill it with a false
+   * description. Keep other personal data out of it: core stores the
+   * summary in the approval row and in the receipt.
    */
-  summary?: string;
+  summary?: string | ((args: unknown) => string);
   /**
    * A decoy tool (spec 6.6, ruling C7): no real tool has this name. For an
    * agent token the guard asks the use check with `units` 0, so core trips
@@ -259,7 +278,7 @@ interface ToolRule {
   effect: "read" | "write";
   units: number;
   source?: "trusted" | "untrusted";
-  summary?: string;
+  summary?: string | ((args: unknown) => string);
   canary?: true;
   approval?: "never" | "always";
 }
@@ -268,9 +287,10 @@ interface ToolRule {
  * The `tools` option as a Map, so a name such as `toString`, `__proto__`,
  * or `constructor` finds only an own entry of the option. Throws for a
  * wrong name or entry: units 0, below 0, or a fraction among them; a
- * `source` that is not `"trusted"` or `"untrusted"`; a `summary` that core
- * refuses; a `canary` that is not `true`; an `approval` that is not
- * `"never"` or `"always"`. Each message names the entry.
+ * `source` that is not `"trusted"` or `"untrusted"`; a `summary` that is
+ * not a function and not a text that core takes; a `canary` that is not
+ * `true`; an `approval` that is not `"never"` or `"always"`. Each message
+ * names the entry.
  */
 function toolsOf(input: unknown): Map<string, ToolRule> {
   if (!isObject(input))
@@ -294,9 +314,10 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
       throw new Error(
         `authtempo verify: the tools entry ${name} needs source "trusted" or "untrusted"`,
       );
-    if (summary !== undefined && !summaryHolds(summary))
+    // A function is checked at each call: its result has the same rule (ruling A37 (2)).
+    if (summary !== undefined && typeof summary !== "function" && !summaryHolds(summary))
       throw new Error(
-        `authtempo verify: the tools entry ${name} needs summary as 1 to ${SUMMARY_MAX} UTF-16 code units with no control or format character, as the use check of core takes it`,
+        `authtempo verify: the tools entry ${name} needs summary as 1 to ${SUMMARY_MAX} UTF-16 code units with no control or format character, as the use check of core takes it, or as a function of the arguments`,
       );
     // Only true: a false would read as "a real tool" to a person and as a key to a typo check.
     if (canary !== undefined && canary !== true)
@@ -325,7 +346,7 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
       // unit, but on 0.5.0 it still counts one use on `perMinute` (ruling R16: uses, not units).
       units: canary === true ? 0 : (units ?? 1),
       ...(source === undefined ? {} : { source }),
-      ...(summary === undefined ? {} : { summary }),
+      ...(summary === undefined ? {} : { summary: summary as NonNullable<ToolRule["summary"]> }),
       ...(canary === undefined ? {} : { canary }),
       ...(approval === undefined ? {} : { approval }),
     });
@@ -643,13 +664,37 @@ function declined(request: Request, message: Message): boolean {
 }
 
 /**
- * The text of a wait for the user: the tool and the summary of its rule.
- * It holds no argument of the call (contract section 9): a client shows
- * it, and an argument can hold a secret or a text that misleads.
+ * The text of a wait for the user: the tool name and the summary of this
+ * call, and no more (ruling A37 (2)). The resource server wrote the
+ * summary, as a text or from the arguments by its function, so the agent
+ * does not write it. The guard copies no other value of the arguments: a
+ * client shows the text, and an argument can hold a secret or a text that
+ * misleads.
  */
-function waitMessage(tool: string, rule: ToolRule): string {
-  const summary = rule.summary === undefined ? "" : `: ${rule.summary}`;
-  return `Approve the call of the tool ${JSON.stringify(tool)}${summary}.`;
+function waitMessage(tool: string, summary: string | undefined): string {
+  const tail = summary === undefined ? "" : `: ${summary}`;
+  return `Approve the call of the tool ${JSON.stringify(tool)}${tail}.`;
+}
+
+/**
+ * The summary of one call (ruling A37 (2)): the text of the rule, the
+ * result of its function for `args`, or undefined when the rule has none.
+ * Null for a throw and for a result that breaks the text rule of
+ * `summaryHolds`: not a string (a Promise too), empty, above `SUMMARY_MAX`,
+ * or with a refused character. A long result is null, never cut: a cut
+ * text can hide the part that the person must check.
+ */
+function summaryOf(rule: ToolRule, args: unknown): string | undefined | null {
+  if (typeof rule.summary !== "function") return rule.summary;
+  let result: unknown;
+  try {
+    result = rule.summary(args);
+  } catch {
+    return null;
+  }
+  // An async function is a wrong result. Its rejection must not be an unhandled one.
+  if (result instanceof Promise) result.catch(() => {});
+  return summaryHolds(result) ? result : null;
 }
 
 /**
@@ -730,6 +775,10 @@ function waitAnswer(
  *    for such a tool: 403 `approval_unsupported` (core 0.6.0). A wait: the
  *    form of the client's MCP revision (`waitFormOf`). The handler never
  *    runs on a wait.
+ * 9. Ruling A37 (2). A `summary` function runs one time for each call that
+ *    goes to the use check, after the rules above. A throw or a wrong
+ *    result: 503, with no use check. For a decoy the use check still runs,
+ *    with no summary.
  * The guard reads the body one time and gives the handler a new request
  * with the same bytes. A token of no grant takes the path of before: no
  * body read and no use check.
@@ -823,19 +872,23 @@ export function requireMcpAuth(
    * checks it with `detailsText`), else undefined: then no `details` go, and the
    * use goes on with no `detailsHash` (P-R4). `approvalId` is the approval
    * id of the retry, or null. The fields of `rule` go as they are, with
-   * `approval` among them (plan 14c).
+   * `approval` among them (plan 14c), but `summary`: `summary` is the
+   * summary of this call (`summaryOf`), or undefined for none.
    */
   const askUse = async (
     request: Request,
     raw: unknown,
     tool: string,
     rule: ToolRule,
+    summary: string | undefined,
     details: unknown,
     approvalId: string | null,
   ): Promise<UseAnswer | "failed"> => {
+    const { summary: _ofRule, ...fields } = rule;
     const input = {
       tool,
-      ...rule,
+      ...fields,
+      ...(summary === undefined ? {} : { summary }),
       ...(details === undefined ? {} : { details }),
       ...(approvalId === null ? {} : { approvalId }),
     };
@@ -889,7 +942,8 @@ export function requireMcpAuth(
     // The one check of "bound or not" (ruling A35): no canonical JSON inside the byte budget,
     // or an integer outside the safe range, cannot bind. The walk stops at the byte budget
     // (ruling C26), so a later walk, in `agentUseCall` or in core, reads at most that many bytes.
-    const fits = detailsText(args) !== null;
+    const text = detailsText(args);
+    const fits = text !== null;
     // A decoy skips the two rules of plan 14c below: the use check must run, so core trips
     // the grant. For the same reason it sends no approval id: core refuses a wrong id before
     // its rules, so an agent could stop the trip with one.
@@ -900,12 +954,22 @@ export function requireMcpAuth(
       // bind (no canonical JSON inside 8192 bytes, or an unsafe integer) cannot get one.
       if (rule.approval === "always" && !fits) return agentDenied("approval_unbound");
     }
+    // Ruling A37 (2): the summary of this call. The function runs only here, so only for a
+    // call that goes to the use check. For bound arguments it gets its own parse of the
+    // details text: a function that changes its input cannot change the details that bind.
+    // Unbound arguments go with no details, so it gets the parse of the body.
+    const summary = summaryOf(rule, text === null ? args : JSON.parse(text));
+    // A throw or a wrong result: 503, as for a use check with no decision, and no handler.
+    // A decoy goes on with no summary, so core still trips the grant, and the answer stays
+    // the 403 of an unknown tool: an agent that shapes the arguments cannot stop the trip.
+    if (summary === null && rule.canary !== true) return new Response(null, { status: 503 });
     const approvalId = rule.canary === true ? null : message.approvalId;
     const answer = await askUse(
       request,
       raw,
       message.name,
       rule,
+      summary ?? undefined,
       fits ? args : undefined,
       approvalId,
     );
@@ -928,7 +992,7 @@ export function requireMcpAuth(
         waitFormOf(request, message, urlElicitation2025),
         message.id,
         answer,
-        waitMessage(message.name, rule),
+        waitMessage(message.name, summary ?? undefined),
       );
     // Core answers `canary` only for a call with `canary: true`. A core that answers it for
     // another tool gets the same 403, so the reason never tells the agent of a trap.

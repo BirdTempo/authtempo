@@ -4,6 +4,7 @@ import { AGENT_DETAILS_MAX_BYTES } from "../../core/src/schema.js";
 import { createVerifier } from "../src/index.js";
 import { type McpSource, type McpTool, requireMcpAuth } from "../src/mcp.js";
 import {
+  accessToken,
   agentToken,
   ISSUER,
   MCP,
@@ -63,7 +64,7 @@ async function world() {
   const s = await signedIn(server);
   const agent = await agentToken(server, s.cookie, { scope: "mcp:tools", budget: { units: 10 } });
   const rs = await useClient(server, "mcp:tools");
-  return { server, agent, rs };
+  return { server, s, agent, rs };
 }
 type World = Awaited<ReturnType<typeof world>>;
 
@@ -329,6 +330,17 @@ describe("the key approval and the option urlElicitation2025 (Task 11)", () => {
       ).toThrow(/ send /);
   });
 
+  it("build (Task 11b): a summary of text or a function builds; 5, an empty text, null, and an object throw with the entry name", () => {
+    expect(typeof build({ send: { effect: "write", summary: "send a mail" } })).toBe("function");
+    expect(typeof build({ send: { effect: "write", summary: () => "send a mail" } })).toBe(
+      "function",
+    );
+    for (const summary of [5, "", null, {}, ["send a mail"]])
+      expect(() => build({ send: { effect: "write", summary } }), JSON.stringify(summary)).toThrow(
+        / send /,
+      );
+  });
+
   it("option: urlElicitation2025 is true or false, default false; another type throws at construction", () => {
     expect(typeof build(TOOLS, { urlElicitation2025: true })).toBe("function");
     expect(typeof build(TOOLS, { urlElicitation2025: false })).toBe("function");
@@ -427,7 +439,7 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s 
     expect(await factsOf(res)).toEqual(PLAIN_WAIT);
   });
 
-  it("message: each wait form names the tool and its summary, and holds no value of the arguments", async () => {
+  it("message: each wait form holds only the tool name and the summary that the resource server computed; a text summary holds no value of the arguments", async () => {
     const w = await world();
     const forms: [CallInput, { urlElicitation2025?: boolean }][] = [
       [{ meta: META_2026, headers: H_2026 }, {}],
@@ -445,10 +457,10 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s 
       JSON.parse(texts[0] ?? "").result.inputRequests["authtempo-approval"].params.message,
       JSON.parse(texts[1] ?? "").error.data.elicitations[0].message,
     ];
-    for (const message of messages) {
-      expect(message).toContain('"send"');
-      expect(message).toContain("send a mail");
-    }
+    // Ruling A37 (2): the message is the tool name and the summary of the call, and no more.
+    expect(messages).toEqual([MESSAGE, MESSAGE]);
+    // The 403 form has no message: its keys are those of contract section 9.
+    expect(Object.keys(JSON.parse(texts[2] ?? ""))).toEqual(Object.keys(PLAIN_WAIT.body));
   });
 
   it("retry meta: the _meta key com.authtempo/approval-id goes as the approval id; requestState is not read", async () => {
@@ -814,6 +826,311 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14c with the %s 
     expect(await factsOf(await g.route(call(w.agent.token, "send", { args: A })))).toEqual(
       PLAIN_WAIT,
     );
+  });
+});
+
+/**
+ * A summary function that records each input that it gets, and answers
+ * `make` of the input. The cast lets a test give a result of a wrong type.
+ */
+function summarizer(make: (args: unknown) => unknown) {
+  const seen: unknown[] = [];
+  const fn = (args: unknown): string => {
+    seen.push(args);
+    return make(args) as string;
+  };
+  return { seen, fn };
+}
+
+/** The summary of a mail tool: the recipient, the value that the person must check. */
+const mailTo = (args: unknown) => `Send a mail to ${String((args as { to?: unknown }).to)}`;
+const BOSS = { to: "boss@a.test" };
+const EVE = { to: "eve@b.test" };
+const ALLOW_ID = { decision: "allow", approval_id: ID };
+/** A `summary` of a `McpTool`: a text or a function. */
+type Summary = NonNullable<McpTool["summary"]>;
+
+describe.each(["core", "verifier"] as const)(
+  "the summary of a tool call (Task 11b, ruling A37 (2)) with the %s source",
+  (name) => {
+    /**
+     * A guard whose three tools share the summary `summary`: `mail` with an
+     * approval, `note` with no approval key, and the decoy `export`.
+     */
+    const route = (
+      w: World,
+      answers: unknown[],
+      summary: Summary,
+      more: { urlElicitation2025?: boolean } = {},
+    ) => {
+      const d = doubleOf(name, w, answers);
+      const r = recorder();
+      const tools: Record<string, McpTool> = {
+        mail: { effect: "write", approval: "always", summary },
+        note: { effect: "write", summary },
+        export: { effect: "read", canary: true, summary },
+      };
+      return {
+        ...d,
+        r,
+        route: requireMcpAuth(d.source, r.handler, { resource: MCP, tools, ...more }),
+      };
+    };
+    const mailForm = (args: unknown, summary: string) => ({
+      tool: "mail",
+      effect: "write",
+      units: "1",
+      summary,
+      details: canonicalJson(args),
+      approval: "always",
+    });
+
+    it("text: a summary of text goes as it is", async () => {
+      const w = await world();
+      const g = route(w, [ALLOW_ID], "send a mail");
+      expect((await g.route(call(w.agent.token, "mail", { args: BOSS }))).status).toBe(200);
+      expect(g.forms).toEqual([mailForm(BOSS, "send a mail")]);
+    });
+
+    it("function: the form holds the summary of the arguments; the function ran 1 time with the parsed arguments", async () => {
+      const w = await world();
+      const s = summarizer(mailTo);
+      const g = route(w, [ALLOW_ID], s.fn);
+      expect((await g.route(call(w.agent.token, "mail", { args: BOSS }))).status).toBe(200);
+      expect(g.forms).toEqual([mailForm(BOSS, "Send a mail to boss@a.test")]);
+      expect(s.seen).toEqual([BOSS]);
+      expect(g.r.seen).toHaveLength(1);
+    });
+
+    it("two calls: other recipients give two different summaries and two different details", async () => {
+      const w = await world();
+      const s = summarizer(mailTo);
+      const g = route(w, [ALLOW_ID, ALLOW_ID], s.fn);
+      for (const args of [BOSS, EVE])
+        expect((await g.route(call(w.agent.token, "mail", { args }))).status).toBe(200);
+      expect(g.forms).toEqual([
+        mailForm(BOSS, "Send a mail to boss@a.test"),
+        mailForm(EVE, "Send a mail to eve@b.test"),
+      ]);
+      expect(s.seen).toEqual([BOSS, EVE]);
+    });
+
+    it("retry: the first call and the retry send the same summary; the guard computes it again", async () => {
+      const w = await world();
+      const s = summarizer(mailTo);
+      const g = route(w, [WAIT, ALLOW_ID], s.fn);
+      expect(await factsOf(await g.route(call(w.agent.token, "mail", { args: BOSS })))).toEqual(
+        PLAIN_WAIT,
+      );
+      const retry = call(w.agent.token, "mail", {
+        id: 2,
+        args: BOSS,
+        meta: { [META_KEYS.approvalId]: ID },
+      });
+      expect((await g.route(retry)).status).toBe(200);
+      const first = mailForm(BOSS, "Send a mail to boss@a.test");
+      expect(g.forms).toEqual([first, { ...first, approval_id: ID }]);
+      expect(s.seen).toEqual([BOSS, BOSS]);
+      expect(g.r.seen).toHaveLength(1);
+    });
+
+    it("wait message: each wait form with a message holds the tool name and the computed summary; the 403 form holds neither", async () => {
+      const w = await world();
+      const message = 'Approve the call of the tool "mail": Send a mail to boss@a.test.';
+      const cases: [CallInput, { urlElicitation2025?: boolean }, unknown][] = [
+        [{ meta: META_2026, headers: H_2026 }, {}, result2026(1, message)],
+        [{ headers: H_2025 }, { urlElicitation2025: true }, error2025(1, message)],
+        [{}, {}, PLAIN_WAIT],
+      ];
+      for (const [input, more, facts] of cases) {
+        const g = route(w, [WAIT], mailTo, more);
+        const res = await g.route(call(w.agent.token, "mail", { args: BOSS, ...input }));
+        expect({ input, facts: await factsOf(res) }).toEqual({ input, facts });
+        expect(g.r.seen).toEqual([]);
+      }
+    });
+
+    it("no arguments (A25): the function gets {}", async () => {
+      const w = await world();
+      const s = summarizer(() => "Send a mail");
+      const g = route(w, [ALLOW_ID], s.fn);
+      expect((await g.route(call(w.agent.token, "mail"))).status).toBe(200);
+      expect(s.seen).toEqual([{}]);
+      expect(g.forms).toEqual([mailForm({}, "Send a mail")]);
+    });
+
+    it("throw: the function throws; 503, 0 calls to core, and the handler does not run", async () => {
+      const w = await world();
+      for (const tool of ["mail", "note"]) {
+        const s = summarizer(() => {
+          throw new Error("no recipient");
+        });
+        const g = route(w, [ALLOW_ID], s.fn);
+        const res = await g.route(call(w.agent.token, tool, { args: BOSS }));
+        expect({ tool, status: res.status, body: await res.text() }).toEqual({
+          tool,
+          status: 503,
+          body: "",
+        });
+        expect(s.seen).toEqual([BOSS]);
+        expect(g.forms).toEqual([]);
+        expect(g.r.seen).toEqual([]);
+      }
+    });
+
+    it("wrong result: an empty text, 201 characters, a number, a Promise, an async function, U+202E, and a newline each give 503 with 0 calls to core", async () => {
+      const w = await world();
+      const results: [string, Summary][] = [
+        ["empty", () => ""],
+        ["201", () => "a".repeat(201)],
+        ["number", (() => 5) as unknown as () => string],
+        ["Promise", (() => Promise.resolve("Send a mail")) as unknown as () => string],
+        ["async", (async () => "Send a mail") as unknown as () => string],
+        // A rejected Promise must not become an unhandled rejection of the process.
+        [
+          "async throw",
+          (async () => {
+            throw new Error("no recipient");
+          }) as unknown as () => string,
+        ],
+        ["U+202E", () => "Send a mail to ‮gro.live@ssob"],
+        ["newline", () => "Send a mail\nto boss@a.test"],
+        ["String object", (() => new String("Send a mail")) as unknown as () => string],
+      ];
+      for (const [label, summary] of results) {
+        const g = route(w, [ALLOW_ID], summary);
+        const res = await g.route(call(w.agent.token, "mail", { args: BOSS }));
+        expect({ label, status: res.status }).toEqual({ label, status: 503 });
+        expect({ label, forms: g.forms }).toEqual({ label, forms: [] });
+        expect(g.r.seen).toEqual([]);
+      }
+    });
+
+    it("at the limit: a result of 200 characters is sent as it is", async () => {
+      const w = await world();
+      const long = `${"a".repeat(199)}z`;
+      const g = route(w, [ALLOW_ID], () => long);
+      expect((await g.route(call(w.agent.token, "mail", { args: BOSS }))).status).toBe(200);
+      expect(g.forms).toEqual([mailForm(BOSS, long)]);
+    });
+
+    it("unbound, always: arguments of 9000 canonical bytes or an unsafe integer answer 403 approval_unbound; the function ran 0 times", async () => {
+      const w = await world();
+      const s = summarizer(mailTo);
+      const g = route(w, [], s.fn);
+      expect(
+        await factsOf(await g.route(call(w.agent.token, "mail", { args: argsOf(9000) }))),
+      ).toEqual(denied("approval_unbound"));
+      expect(
+        await factsOf(
+          await g.route(rawCall(w.agent.token, rawBody("mail", '{"n":9007199254740993}'))),
+        ),
+      ).toEqual(denied("approval_unbound"));
+      expect(s.seen).toEqual([]);
+      expect(g.forms).toEqual([]);
+    });
+
+    it("unbound, other: a tool with no approval key and an unsafe integer sends the summary and no details; the function ran 1 time", async () => {
+      const w = await world();
+      const s = summarizer(mailTo);
+      const g = route(w, [{ decision: "allow" }, { decision: "allow" }], s.fn);
+      const big = '{"to":"boss@a.test","n":9007199254740993}';
+      expect((await g.route(rawCall(w.agent.token, rawBody("note", big)))).status).toBe(200);
+      // Large arguments go on with no details too, and the receipt still gets the summary.
+      const large = { ...argsOf(9000), to: "eve@b.test" };
+      expect((await g.route(call(w.agent.token, "note", { args: large }))).status).toBe(200);
+      expect(g.forms).toEqual([
+        { tool: "note", effect: "write", units: "1", summary: "Send a mail to boss@a.test" },
+        { tool: "note", effect: "write", units: "1", summary: "Send a mail to eve@b.test" },
+      ]);
+      expect(s.seen).toEqual([JSON.parse(big), large]);
+      expect(g.r.seen).toHaveLength(2);
+    });
+
+    it("copy: a function that changes its input does not change the details that bind", async () => {
+      const w = await world();
+      const g = route(w, [ALLOW_ID], (args) => {
+        delete (args as { to?: unknown }).to;
+        return "Send a mail";
+      });
+      expect((await g.route(call(w.agent.token, "mail", { args: BOSS }))).status).toBe(200);
+      expect(g.forms).toEqual([mailForm(BOSS, "Send a mail")]);
+    });
+
+    it("decoy: the function runs; a wrong result still sends the use check, with no summary, and the answer is the 403 of an unknown tool", async () => {
+      const w = await world();
+      const s = summarizer(mailTo);
+      const g = route(w, [{ decision: "deny", reason: "canary" }], s.fn);
+      expect(await factsOf(await g.route(call(w.agent.token, "export", { args: BOSS })))).toEqual(
+        denied("tool_not_listed"),
+      );
+      const decoy = {
+        tool: "export",
+        effect: "read",
+        units: "0",
+        details: canonicalJson(BOSS),
+        canary: "true",
+      };
+      expect(g.forms).toEqual([{ ...decoy, summary: "Send a mail to boss@a.test" }]);
+      // A wrong result must not stop the trip, and must not tell a decoy from a tool of no name.
+      for (const summary of [
+        () => {
+          throw new Error("no recipient");
+        },
+        () => "",
+      ]) {
+        const t = route(w, [{ decision: "deny", reason: "canary" }], summary);
+        expect(await factsOf(await t.route(call(w.agent.token, "export", { args: BOSS })))).toEqual(
+          denied("tool_not_listed"),
+        );
+        expect(t.forms).toEqual([decoy]);
+      }
+    });
+
+    it("no agent: a token of no grant, a declined retry, a tool that is not listed, and another method run the function 0 times", async () => {
+      const w = await world();
+      const s = summarizer(mailTo);
+      const g = route(w, [], s.fn);
+      const plain = await accessToken(w.server, w.s.cookie, "mcp:tools");
+      expect((await g.route(call(plain, "mail", { args: BOSS }))).status).toBe(200);
+      const declined = call(w.agent.token, "mail", {
+        args: BOSS,
+        meta: META_2026,
+        headers: H_2026,
+        params: { inputResponses: { "authtempo-approval": { action: "decline" } } },
+      });
+      expect(await factsOf(await g.route(declined))).toEqual(denied("approval_required"));
+      expect(await factsOf(await g.route(call(w.agent.token, "other", { args: BOSS })))).toEqual(
+        denied("tool_not_listed"),
+      );
+      const list = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" });
+      expect((await g.route(rawCall(w.agent.token, list))).status).toBe(200);
+      expect(s.seen).toEqual([]);
+      expect(g.forms).toEqual([]);
+    });
+  },
+);
+
+describe("the summary of a tool call with core's auth in process (Task 11b)", () => {
+  it("the computed summary goes through api.agents.use to the receipt", async () => {
+    const w = await world();
+    const r = recorder();
+    const route = requireMcpAuth(w.server.auth, r.handler, {
+      resource: MCP,
+      tools: { note: { effect: "write", summary: mailTo } },
+    });
+    for (const args of [BOSS, EVE])
+      expect((await route(call(w.agent.token, "note", { args }))).status).toBe(200);
+    const rows = await w.server.storage.findMany(
+      "agentReceipt",
+      [{ field: "grantId", op: "eq", value: w.agent.grantId }],
+      { sort: { field: "seq", dir: "asc" } },
+    );
+    expect(rows.map((row) => row.summary)).toEqual([
+      "Send a mail to boss@a.test",
+      "Send a mail to eve@b.test",
+    ]);
+    expect(r.seen).toHaveLength(2);
   });
 });
 
