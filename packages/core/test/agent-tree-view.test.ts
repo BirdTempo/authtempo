@@ -10,6 +10,7 @@ import {
   type OAuthGrantSummary,
 } from "../src/engine/oauth-grants.js";
 import type { TokenAnswer } from "../src/engine/oauth-token.js";
+import { ROUTE_CONTRACT } from "../src/http/contract/index.js";
 import { createRouter } from "../src/http/router.js";
 import { coreRoutes } from "../src/http/routes/index.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
@@ -17,6 +18,7 @@ import { sha256Hex } from "../src/primitives/crypto.js";
 import { newId } from "../src/primitives/ids.js";
 import {
   AGENT_APPROVAL_PREFIX,
+  AGENT_APPROVALS_PENDING_MAX,
   AGENT_APPROVALS_VIEW_MAX,
   AGENT_TREE_LIST_MAX,
   type AgentApprovalRow,
@@ -922,6 +924,19 @@ const approvalJson = (r: AgentApprovalRow): ApprovalJson => ({
   expiresAt: r.expiresAt.toISOString(),
 });
 
+/**
+ * The body of `GET /oauth/grants` for `cookie`, parsed by the answer schema of the route contract
+ * (review M3). The OpenAPI document comes from that schema, so a wrong field type fails here.
+ */
+async function contractBody(h: Handle, cookie: string): Promise<unknown> {
+  const res = await h.auth.handle(get("/auth/oauth/grants", { cookie }));
+  const body: unknown = await res.json();
+  const parsed = ROUTE_CONTRACT["GET /oauth/grants"].answer.schema.safeParse(body);
+  expect(parsed.error?.issues ?? []).toEqual([]);
+  expect(parsed.data).toEqual(body);
+  return body;
+}
+
 /** The approvals of each node of the view of `cookie`, by node id. */
 async function approvalsOf(h: Handle, cookie: string): Promise<Record<string, ApprovalJson[]>> {
   const { grants } = await viewOf(h, cookie);
@@ -958,6 +973,8 @@ describe("the pending approvals of the tree view (plan 14c Task 7, rulings A12 a
       { id: r.id, tool: "save", summary: "s", createdAt: r.createdAt, expiresAt: r.expiresAt },
     ]);
     expect(JSON.stringify(grants)).not.toContain(r.detailsHash);
+    // The contract schema of the route takes the real answer with the approval node.
+    expect(await contractBody(h, u.cookie)).toEqual({ grants });
   });
 
   it("not pending: rows approved, denied, used, and pending past expiresAt on G show approvals []", async () => {
@@ -994,6 +1011,8 @@ describe("the pending approvals of the tree view (plan 14c Task 7, rulings A12 a
       approvalJson(newer),
       approvalJson(older),
     ]);
+    // The contract schema takes the summary null too.
+    await contractBody(h, u.cookie);
   });
 
   it("cross user: a pending row on W of V never shows to U; a row of V on the grant id of G (a forged write) never shows either", async () => {
@@ -1019,8 +1038,8 @@ describe("the pending approvals of the tree view (plan 14c Task 7, rulings A12 a
     expect(await approvalsOf(h, v.cookie)).toEqual({ [w]: [approvalJson(ofV)] });
   });
 
-  it("truncated: 101 pending rows on G and H give 100 rows in the nodes, the newest, and approvalsTruncated true on each grant", async () => {
-    const { h, c, u, ids } = await treeWorld();
+  it("truncated: 101 pending rows on G, H, and 32 more grants (at most 3 each) give 100 rows in the nodes, the newest, and approvalsTruncated true on each grant", async () => {
+    const { h, c, u, ut, ids } = await treeWorld();
     // A second consent, D, with no grant: the flag is on each grant of the answer.
     const d = await made(h, {
       name: "Files app",
@@ -1029,19 +1048,27 @@ describe("the pending approvals of the tree view (plan 14c Task 7, rulings A12 a
       grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
     });
     await userTokenOf(h, d, u.cookie);
-    const [g, gh] = [await grantOf(h, ids.R), await grantOf(h, ids.S)];
+    // Ruling A11 (1) keeps at most AGENT_APPROVALS_PENDING_MAX (3) pending rows on one grant,
+    // so 101 rows need 34 grants of U (review M2): the 4 of the tree and 30 more roots.
+    const roots: string[] = [];
+    for (let i = 0; i < 30; i++)
+      roots.push(gidOf((await give(h, c, ut.access_token)).access_token));
+    const grants = [ids.R, ids.A, ids.A1, ids.S, ...roots];
+    expect(grants).toHaveLength(34);
+    // Row i goes to grant i mod 34: rows 0 to 99 give 3 rows to grants 0 to 31 and 2 to the
+    // other 2. Row 100 is the third row of the last grant. Each ask is 1 ms after the last.
     const rows: AgentApprovalRow[] = [];
-    for (let i = 0; i < AGENT_APPROVALS_VIEW_MAX; i++)
-      rows.push(await asked(h, i % 2 === 0 ? g : gh, `tool${i}`));
+    const ask = async (i: number) =>
+      rows.push(await asked(h, await grantOf(h, grants[i % 34] ?? ""), `tool${i}`));
+    for (let i = 0; i < AGENT_APPROVALS_VIEW_MAX; i++) await ask(i);
     const view = async () => {
-      const { grants } = await viewOf(h, u.cookie);
-      const nodes = grants.flatMap((x) => allNodes(x.agents));
+      const { grants: listed } = await viewOf(h, u.cookie);
+      const nodes = listed.flatMap((x) => allNodes(x.agents));
       return {
-        flags: grants.map((x) => [x.clientId, x.approvalsTruncated]),
-        byNode: {
-          [ids.R]: nodes.find((n) => n.id === ids.R)?.approvals.map((a) => a.id),
-          [ids.S]: nodes.find((n) => n.id === ids.S)?.approvals.map((a) => a.id),
-        },
+        flags: listed.map((x) => [x.clientId, x.approvalsTruncated]),
+        byNode: Object.fromEntries(
+          grants.map((id) => [id, nodes.find((n) => n.id === id)?.approvals.map((a) => a.id)]),
+        ),
         count: nodes.reduce((n, x) => n + x.approvals.length, 0),
       };
     };
@@ -1057,10 +1084,12 @@ describe("the pending approvals of the tree view (plan 14c Task 7, rulings A12 a
       [c.id, false],
     ]);
     // The 101st row: the oldest row goes, and the flag is true on each grant.
-    rows.push(await asked(h, gh, "tool100"));
-    expect(await h.storage.findMany("agentApproval", [])).toHaveLength(
-      AGENT_APPROVALS_VIEW_MAX + 1,
-    );
+    await ask(AGENT_APPROVALS_VIEW_MAX);
+    const all = await h.storage.findMany("agentApproval", []);
+    expect(all).toHaveLength(AGENT_APPROVALS_VIEW_MAX + 1);
+    const perGrant = new Map<string, number>();
+    for (const r of all) perGrant.set(r.grantId, (perGrant.get(r.grantId) ?? 0) + 1);
+    expect(Math.max(...perGrant.values())).toBe(AGENT_APPROVALS_PENDING_MAX);
     const cut = await view();
     expect(cut.count).toBe(AGENT_APPROVALS_VIEW_MAX);
     expect(cut.flags).toEqual([
@@ -1068,11 +1097,9 @@ describe("the pending approvals of the tree view (plan 14c Task 7, rulings A12 a
       [c.id, true],
     ]);
     const shown = rows.slice(1);
-    expect(cut.byNode).toEqual({
-      [ids.R]: newestOf(ids.R, shown),
-      [ids.S]: newestOf(ids.S, shown),
-    });
+    expect(cut.byNode).toEqual(Object.fromEntries(grants.map((id) => [id, newestOf(id, shown)])));
     expect(cut.byNode[ids.R]).not.toContain(rows[0]?.id);
+    expect(cut.byNode[ids.R]).toHaveLength(2);
   });
 
   it("off: with approval false a pending row shows approvals [] and approvalsTruncated false, with 0 reads of agentApproval", async () => {

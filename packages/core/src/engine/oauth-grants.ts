@@ -230,8 +230,15 @@ export async function listGrants(
  *
  * At most `AGENT_APPROVALS_VIEW_MAX` plus 1 rows, newest first: the one more
  * row tells that the answer is cut. An id is `aa_` and a ULID, which sorts by
- * time, so `id` desc is newest first. A row of a grant that the view does not
- * show takes a place in the cap, and the answer does not hold it.
+ * time, so `id` desc is newest first.
+ *
+ * The limit (review M1): pending rows of grants that the view does not show
+ * count in the cap of `AGENT_APPROVALS_VIEW_MAX`, so a shown grant can have an
+ * empty list while `approvalsTruncated` is true. Such grants are the ended
+ * grants of a gone consent, and the grants past the cap of 200 nodes. The read
+ * has no `in` term of the shown grant ids: 200 ids pass the 100 bound
+ * parameters of one D1 query. The flag tells the truth, and the state lasts at
+ * most `ttlMinutes`.
  */
 function pendingOf(
   storage: StorageAdapter,
