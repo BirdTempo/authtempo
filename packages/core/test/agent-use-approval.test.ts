@@ -1538,6 +1538,30 @@ describe("a taint by a canary trip is not open to an approval (ruling A41)", () 
           ]);
         });
 
+      it("a clear and a new taint by another tool in the same millisecond, receipts off: only taintedBy changes, so the spend tries again with the new row and allows", async () => {
+        // The busy rule compares taintedBy too: with taintedAt alone the loss reads as no rival
+        // write, and the use answers busy.
+        const w = await budgetWorld();
+        await taint(w);
+        const id = await racedTaint(w, async () => {
+          const cleared = await w.h.auth.api.oauth?.clearTaint?.({
+            userId: w.s.user.id,
+            grantId: w.gid,
+          });
+          expect(cleared).toEqual({ ok: true, value: { ok: true } });
+          expect(
+            await use(w, { tool: "search", effect: "read", source: "untrusted", units: 0 }),
+          ).toStrictEqual({ decision: "allow" });
+        });
+        const read = await grantOf(w.h, w.gid);
+        const r = await callsOf(w.h, () => use(w, save()));
+        expect(r.value).toStrictEqual({ decision: "allow", approval_id: id });
+        expect(spendTries(r.calls)).toHaveLength(2);
+        const after = await grantOf(w.h, w.gid);
+        expect([after.taintedAt, after.taintedBy]).toEqual([read.taintedAt, "search"]);
+        expect(after.unitsLeft).toBe((read.unitsLeft ?? 0) - 1);
+      });
+
       it("taint off: an approved write on a clean grant allows with one spend try, as before", async () => {
         const w = await approvalWorld({ budget: { units: 10 }, agents: { taint: false } });
         const id = idOf(await use(w, save()));
