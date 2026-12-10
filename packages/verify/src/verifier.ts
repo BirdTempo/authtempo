@@ -339,6 +339,20 @@ function agentClaimsOf(p: Claims): { grantId: string; purpose: string } | null |
 }
 
 /**
+ * The origin of the issuer of each verifier of `createVerifier` (ruling A35
+ * (3)). The guard of `mcp.ts` reads a `wait` only when its `approval_url`
+ * has this origin. A map, and no field of `Verifier`, so the public type
+ * does not change. A verifier of another maker has no entry: the guard
+ * then reads no wait.
+ */
+const ISSUER_ORIGINS = new WeakMap<Verifier, string>();
+
+/** The origin of the issuer of `verifier`, or null for a verifier that `createVerifier` did not make. */
+export function issuerOriginOf(verifier: Verifier): string | null {
+  return ISSUER_ORIGINS.get(verifier) ?? null;
+}
+
+/**
  * The resource-server SDK (plan 11d, spec 20).
  * A session JWT and an access token verify offline against the key set.
  * A `tk_` token, a `to_` token, a moved key, and a `ts_` token verify by one
@@ -701,7 +715,7 @@ export function createVerifier(options: VerifierOptions): Verifier {
   const schemeOf = (request: Request): "Bearer" | "DPoP" | null =>
     readDpopToken(request) !== null ? "DPoP" : readBearer(request) !== null ? "Bearer" : null;
 
-  return {
+  const verifier: Verifier = {
     async verifyRequest(request) {
       // The Authorization header only (Task 1 review): a resource server never reads the session
       // cookie. So a browser's cookie on a cross-site request is no credential here.
@@ -762,4 +776,6 @@ export function createVerifier(options: VerifierOptions): Verifier {
             agentUseCall(doFetch, `${issuer}${pathOf("verify.agentUse")}`, agentUseClient, input),
         }),
   };
+  ISSUER_ORIGINS.set(verifier, issuerURL.origin);
+  return verifier;
 }

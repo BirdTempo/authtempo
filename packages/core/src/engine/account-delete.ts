@@ -203,6 +203,12 @@ const SCIM_GROUP_CALLS = 2;
  * sweep no door gives access with them for a gone user: the receipt read
  * needs the user's session, and a trip answers as an unknown value and
  * sends no mail (ruling C24).
+ *
+ * The approvals of the grants are not among them either (ruling A18 of plan
+ * 14c). Their delete would cost 1 statement here too. The sweep removes them
+ * with the canaries, by the same key. Before the sweep no door acts on them
+ * for a gone user: the decide needs the user's session, and a use needs a
+ * live grant, whose refresh row the act deleted.
  */
 const LAST_MODELS = USER_CHILD_MODELS.filter(
   (m) =>
@@ -212,7 +218,8 @@ const LAST_MODELS = USER_CHILD_MODELS.filter(
     m !== "oauthSessionClient" &&
     m !== "agentGrant" &&
     m !== "agentReceipt" &&
-    m !== "agentCanary",
+    m !== "agentCanary" &&
+    m !== "agentApproval",
 );
 
 /**

@@ -100,7 +100,15 @@ unique key on (`grant_id`, `seq`) and keys on (`user_id`, `id`) and
 `created_at`, and `ta_agent_canary`, with a unique key on `value_hash` and
 keys on `grant_id` and `user_id`. Each id and the hash are ascii of 64, so
 the widest key is 128 bytes. No column of the new tables has a default. No
-step changes a row.
+step changes a row. `0010_schema_v22` adds `trip_due_at` and `trip_owed` to
+`ta_agent_grant` in one ALTER with no key, so the step is INSTANT. Both are
+nullable with no default, so a grant of version 21 reads null: it owes no
+signal. The key on `trip_due_at` is the next step, INPLACE with no rebuild.
+It adds the table `ta_agent_approval`, with keys on (`grant_id`,
+`expires_at`) and (`user_id`, `expires_at`) and no unique key: two asks in a
+race can make two rows of one action. Each id is ascii of 64, so the widest
+key is 72 bytes. No column of the new table has a default. No step changes a
+row.
 
 Rule for a column and a key: add them in two statements. A key has no
 INSTANT algorithm, so one ALTER with both runs INPLACE, and InnoDB rebuilds

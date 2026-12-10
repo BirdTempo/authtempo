@@ -81,6 +81,7 @@ describe("GET /oauth/grants/receipts (plan 14b Task 8)", () => {
       summary: null,
       decision: "trip",
       reason: "end",
+      approvalId: null,
     });
     expect(got).toBe("written");
     const res = await read(w, `?grantId=${w.hGrant.id}&after=3`, w.v.cookie);

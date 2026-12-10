@@ -112,6 +112,8 @@ async function rootGrant(storage: StorageAdapter, userId: string, clientId: stri
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: at,
     updatedAt: at,
   });
@@ -307,7 +309,89 @@ describe("a second import of a deleted user before the sweep (ruling I1A-R4)", (
     expect(await oldRows(w, s.userId)).toEqual({ grants: 0, canaries: 0, receipts: 3 });
   });
 
-  it("a common record sends 3 more reads, and a record of a user with no agent row deletes nothing", async () => {
+  it("C46, A29 (2): a reused user id with 2 approvals and no receipt: the first transaction ends with clear, the approvals go with no transaction, and the next plan writes the user", async () => {
+    const w = world();
+    expect((await run(w)).created.user).toBe(1);
+    const userId = await importId("user", "supabase", "u1");
+    const c = await client(w);
+    await consent(w.storage, userId, c.id, w.now());
+    const grantId = await rootGrant(w.storage, userId, c.id, w.now());
+    // 2 pending approvals of two actions of the grant. This world models the database BEFORE an
+    // import: it writes each source row by a storage call, and the grant has no token that could
+    // reach the use check. Each row has the fields and the id form that the ask writes with no
+    // notice port: `aa_` and the 26 characters of `newId`, a null `summary`, a null `notifyDueAt`,
+    // and no receipt.
+    for (let i = 0; i < 2; i++)
+      await w.storage.create("agentApproval", {
+        id: `aa_${newId(new Date(w.now().getTime() + i))}`,
+        grantId,
+        userId,
+        clientId: c.id,
+        tool: "send_mail",
+        summary: null,
+        detailsHash: String(i).repeat(64),
+        state: "pending",
+        expiresAt: new Date(w.now().getTime() + 10 * 60_000),
+        decidedAt: null,
+        notifyDueAt: null,
+        createdAt: w.now(),
+        updatedAt: w.now(),
+      });
+    await deleteAccount(w);
+    const approvalsOf = () =>
+      w.storage.findMany("agentApproval", [{ field: "userId", op: "eq", value: userId }]);
+    expect(await approvalsOf()).toHaveLength(2);
+    expect(await oldRows(w, userId)).toEqual({ grants: 1, canaries: 0, receipts: 0 });
+    // Each call of the run as `<where>:<method> <model>`, and each transaction as one entry.
+    const calls: string[] = [];
+    const record = (s: StorageAdapter, where: string): StorageAdapter =>
+      new Proxy(s, {
+        get(target, key) {
+          const value = Reflect.get(target, key);
+          if (typeof value !== "function") return value;
+          if (key === "transaction")
+            return async (fn: (tx: StorageAdapter) => Promise<unknown>) => {
+              calls.push("transaction");
+              const out = await (value as StorageAdapter["transaction"]).call(target, (tx) =>
+                fn(record(tx, "tx")),
+              );
+              calls.push("commit");
+              return out;
+            };
+          return (...args: unknown[]) => {
+            calls.push(`${where}:${String(key)} ${String(args[0])}`);
+            return (value as (...a: unknown[]) => unknown).apply(target, args);
+          };
+        },
+      });
+    w.move(60_000);
+    const report = await importUsers(record(w.storage, "out"), source(), {
+      formats: ["bcrypt"],
+      now: w.now,
+    });
+    expect(report.created.user).toBe(1);
+    expect(await approvalsOf()).toEqual([]);
+    expect(await oldRows(w, userId)).toEqual({ grants: 0, canaries: 0, receipts: 0 });
+    const ends = calls.flatMap((c, i) => (c === "commit" ? [i] : []));
+    const first = calls.slice(calls.indexOf("transaction"), ends[0]);
+    const between = calls.slice((ends[0] ?? 0) + 1, calls.indexOf("transaction", ends[0]));
+    const second = calls.slice(calls.indexOf("transaction", ends[0]), ends[1]);
+    // The first transaction finds the approval and writes no user row (ruling C46).
+    expect(first).toContain("tx:findMany agentApproval");
+    expect(first).not.toContain("tx:create user");
+    // The approvals go between the two transactions, with no transaction, by userId, after the
+    // user read of `clearReceipts` and before its receipt page.
+    expect(between).toEqual([
+      "out:findOne user",
+      "out:delete agentApproval",
+      "out:findMany agentReceipt",
+    ]);
+    expect(calls.filter((c) => c === "tx:delete agentApproval")).toEqual([]);
+    // The next plan writes the user row.
+    expect(second).toContain("tx:create user");
+  });
+
+  it("a common record sends 4 more reads, and a record of a user with no agent row deletes nothing", async () => {
     const db = createMemoryAdapter();
     const calls: string[] = [];
     const view: StorageAdapter = {
@@ -329,9 +413,17 @@ describe("a second import of a deleted user before the sweep (ruling I1A-R4)", (
         ),
     };
     await importUsers(view, listSource([user("u1")]), { formats: [], now: () => AT });
+    // Plan 14c Task 10 (ruling A29 (2)): the read of the approvals of the id, 4 reads, was 3.
     expect(
-      calls.filter((c) => / (agentGrant|oauthToken|agentCanary|agentReceipt)$/.test(c)),
-    ).toEqual(["findMany agentGrant", "findMany agentCanary", "findMany agentReceipt"]);
+      calls.filter((c) =>
+        / (agentGrant|oauthToken|agentCanary|agentReceipt|agentApproval)$/.test(c),
+      ),
+    ).toEqual([
+      "findMany agentGrant",
+      "findMany agentCanary",
+      "findMany agentReceipt",
+      "findMany agentApproval",
+    ]);
   });
 });
 

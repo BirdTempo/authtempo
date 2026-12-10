@@ -185,38 +185,126 @@ describe.each(["core", "verifier"] as const)(
       ]);
     });
 
-    it("no arguments: save with no arguments runs the handler; the receipt has detailsHash null", async () => {
+    it("no arguments (plan 14c, ruling A25): save with no arguments runs the handler; the receipt has the detailsHash of {}", async () => {
       const w = await world();
       const g = guard(name, w);
       expect((await g.route(post(w.agent.token, callBody("save")))).status).toBe(200);
       expect(g.seen).toHaveLength(1);
       expect(await receiptsOf(w.server, w.agent.grantId)).toEqual([
-        expect.objectContaining({ seq: 1, tool: "save", decision: "allow", detailsHash: null }),
+        expect.objectContaining({
+          seq: 1,
+          tool: "save",
+          decision: "allow",
+          detailsHash: await hashOf({}),
+        }),
       ]);
     });
 
-    it("fetch then save: the untrusted read runs and taints the grant; the write answers 403 grant_tainted and the handler does not run", async () => {
+    // Plan 14c, ruling A19: `agents.approval` is on by default, so a write with arguments on a
+    // tainted grant waits for the user's approval where release a2 denied it. With approval off
+    // (ruling A5), and for a tool with `approval: "never"`, the deny of release a2 stands.
+    it("fetch then save (approval on, the default, ruling A19): the untrusted read taints the grant; the write answers the wait in the 403 form with approval_required; the handler does not run", async () => {
       const w = await world();
       const g = guard(name, w);
       expect(
         (await g.route(post(w.agent.token, callBody("fetch", { url: "https://a.test" })))).status,
       ).toBe(200);
       expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ taintedBy: "fetch" });
-      expect(await factsOf(await g.route(post(w.agent.token, callBody("save", { n: 1 }))))).toEqual(
-        {
-          ...UNKNOWN_TOOL,
-          body: '{"error":"agent_denied","reason":"grant_tainted"}',
-        },
-      );
+      const facts = await factsOf(await g.route(post(w.agent.token, callBody("save", { n: 1 }))));
+      const [approval] = await w.server.storage.findMany("agentApproval", [
+        { field: "grantId", op: "eq", value: w.agent.grantId },
+      ]);
+      if (!approval) throw new Error("the write asked for no approval");
+      // A request of no MCP revision gets the 403 form of a wait (contract section 9).
+      expect(facts).toEqual({
+        ...UNKNOWN_TOOL,
+        body: JSON.stringify({
+          error: "agent_denied",
+          reason: "approval_required",
+          approval_id: approval.id,
+          approval_url: `${ISSUER}/oauth/approve?id=${approval.id}`,
+          interval: 5,
+          expires_in: 600,
+        }),
+      });
+      expect([approval.tool, approval.state]).toEqual(["save", "pending"]);
       expect(g.seen).toHaveLength(1);
       expect(await receiptsOf(w.server, w.agent.grantId)).toEqual([
-        expect.objectContaining({
-          seq: 1,
-          tool: "save",
-          decision: "deny",
-          reason: "grant_tainted",
-        }),
+        expect.objectContaining({ seq: 1, tool: "save", decision: "wait", reason: null }),
       ]);
+    });
+
+    it.each([
+      ["agents.approval false (ruling A5)", { approval: false } as const, TOOLS],
+      [
+        'a tool with approval "never"',
+        {},
+        { ...TOOLS, save: { effect: "write", approval: "never" } },
+      ],
+    ] as const)(
+      "fetch then save with %s: the write answers 403 grant_tainted; the handler does not run; no approval row",
+      async (_case, agents, tools) => {
+        const w = await world(agents);
+        const r = recorder();
+        const route = requireMcpAuth(sourceOf(name, w.server, w.rs), r.handler, {
+          resource: MCP,
+          tools: tools as Record<string, McpTool>,
+        });
+        expect(
+          (await route(post(w.agent.token, callBody("fetch", { url: "https://a.test" })))).status,
+        ).toBe(200);
+        expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ taintedBy: "fetch" });
+        expect(await factsOf(await route(post(w.agent.token, callBody("save", { n: 1 }))))).toEqual(
+          {
+            ...UNKNOWN_TOOL,
+            body: '{"error":"agent_denied","reason":"grant_tainted"}',
+          },
+        );
+        expect(r.seen).toHaveLength(1);
+        expect(await w.server.storage.findMany("agentApproval", [])).toEqual([]);
+        expect(await receiptsOf(w.server, w.agent.grantId)).toEqual([
+          expect.objectContaining({
+            seq: 1,
+            tool: "save",
+            decision: "deny",
+            reason: "grant_tainted",
+          }),
+        ]);
+      },
+    );
+
+    // Final review 6, I1: a changed answer of the guard for the same request. The guard of
+    // release a2 sent no details for a call with no arguments, so core denied grant_tainted. The
+    // guard now sends {} (ruling A25), so the same write waits. `approval: "never"` keeps the deny.
+    it("fetch then save with no arguments (ruling A25): the write waits for an approval; with approval never it denies grant_tainted", async () => {
+      for (const [tools, facts] of [
+        [TOOLS, "wait"],
+        [{ ...TOOLS, save: { effect: "write", approval: "never" } }, "deny"],
+      ] as const) {
+        const w = await world();
+        const r = recorder();
+        const route = requireMcpAuth(sourceOf(name, w.server, w.rs), r.handler, {
+          resource: MCP,
+          tools: tools as Record<string, McpTool>,
+        });
+        expect(
+          (await route(post(w.agent.token, callBody("fetch", { url: "https://a.test" })))).status,
+        ).toBe(200);
+        const body = JSON.parse(
+          (await factsOf(await route(post(w.agent.token, callBody("save"))))).body,
+        );
+        const rows = await w.server.storage.findMany("agentApproval", []);
+        if (facts === "wait") {
+          expect(body).toMatchObject({ error: "agent_denied", reason: "approval_required" });
+          expect(rows.map((row) => [row.tool, row.detailsHash])).toEqual([
+            ["save", await hashOf({})],
+          ]);
+        } else {
+          expect(body).toEqual({ error: "agent_denied", reason: "grant_tainted" });
+          expect(rows).toEqual([]);
+        }
+        expect(r.seen).toHaveLength(1);
+      }
     });
 
     it.each(["end", "read-only", "report"] as const)(
@@ -260,6 +348,32 @@ describe.each(["core", "verifier"] as const)(
         expect(g.seen).toEqual([]);
       },
     );
+
+    // Final review 5, I-1 (ruling A44): a decoy takes no approval key, so arguments that cannot
+    // bind never stop the trap. The guard sends them with no details, and core trips the grant.
+    it("decoy, arguments that cannot bind (ruling A44): 9000 canonical bytes, an unsafe integer, and a lone surrogate each trip the grant; the bytes of an unknown tool; the handler never runs", async () => {
+      const unbound = [JSON.stringify(argsOf(9000)), '{"n":9007199254740993}', '{"s":"\\ud800"}'];
+      for (const args of unbound) {
+        const w = await world({ canary: { onTrip: "end" } });
+        const g = guard(name, w);
+        const body = callBody("export", { a: "@A@" }).replace('{"a":"@A@"}', args);
+        expect({ args, facts: await factsOf(await g.route(post(w.agent.token, body))) }).toEqual({
+          args,
+          facts: UNKNOWN_TOOL,
+        });
+        expect(g.seen).toEqual([]);
+        expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ endReason: "canary" });
+        expect(await receiptsOf(w.server, w.agent.grantId)).toEqual([
+          expect.objectContaining({
+            seq: 1,
+            tool: "export",
+            detailsHash: null,
+            decision: "trip",
+            reason: "end",
+          }),
+        ]);
+      }
+    });
 
     it("decoy escape: the decoy by a name of another case, by an escape form, in a batch, with a near method, with a duplicate name key, with a wrong Mcp-Name, and in a body above the cap: 403 each, and the handler never runs", async () => {
       const w = await world({ canary: { onTrip: "report" } });
@@ -311,6 +425,59 @@ describe.each(["core", "verifier"] as const)(
     });
   },
 );
+
+// Final review 5, I-1, and parked item 44 (ruling A44, the part of core; hand-off of lane FD): a
+// use with canary true passes the input rules of the approval fields, so the rule canary decides
+// it. A direct caller of the use check (not the guard, which never sends approval for a decoy)
+// sends approval "always" with arguments that cannot bind, or with approval off, or a wrong
+// approval id. Each call trips the grant. On the core of 2648a523c each row failed: over HTTP the
+// verifier answered { ok: false, code: "unexpected", status: 400 } (run 2026-12-10).
+describe("a decoy use with approval fields trips at the real core (ruling A44, core part)", () => {
+  const decoy = { tool: "export", effect: "read", units: 0, canary: true } as const;
+  it.each([
+    [
+      "approval always, arguments above the byte cap",
+      {},
+      { approval: "always", details: argsOf(9000) },
+    ],
+    ["approval always, an unsafe integer", {}, { approval: "always", details: { n: 2 ** 53 } }],
+    [
+      "approval always, agents.approval false",
+      { approval: false },
+      { approval: "always", details: { n: 1 } },
+    ],
+    ["a wrong approval id", {}, { approvalId: "not-an-id", details: { n: 1 } }],
+  ] as const)(
+    "%s: over HTTP and in process, deny canary and the grant ends",
+    async (_c, agents, more) => {
+      for (const name of ["verifier", "core"] as const) {
+        const w = await world({ ...agents, canary: { onTrip: "end" } });
+        const answer =
+          name === "verifier"
+            ? await createVerifier({
+                issuer: ISSUER,
+                resources: [MCP],
+                accept: ["oauth"],
+                fetch: w.server.fetch,
+                clock: w.server.clock,
+                agentUse: { clientId: w.rs.id, clientSecret: w.rs.secret },
+              }).agentUse?.({ token: w.agent.token, ...decoy, ...more })
+            : await w.server.auth.api.agents?.use({
+                caller: await w.server.auth.caller(
+                  new Request(MCP, { headers: { authorization: `Bearer ${w.agent.token}` } }),
+                ),
+                ...decoy,
+                ...more,
+              } as never);
+        expect({ name, answer }).toEqual({
+          name,
+          answer: { ok: true, value: { decision: "deny", reason: "canary" } },
+        });
+        expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ endReason: "canary" });
+      }
+    },
+  );
+});
 
 describe("a core that answers canary for a tool with no canary key (plan 14b Task 14)", () => {
   it("the guard answers the bytes of an unknown tool, and the handler does not run", async () => {

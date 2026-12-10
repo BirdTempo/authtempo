@@ -5,15 +5,22 @@ import { appendReceipt, type ReceiptDraft } from "../src/engine/agent-receipts.j
 import {
   GONE_RECEIPT_CALLS,
   GONE_RECEIPT_CURSOR,
+  GONE_RECEIPT_MORE_CALLS,
   GONE_RECEIPT_PAGE,
   GONE_USER_CURSOR,
+  goneReceiptFloor,
   sweepExpired,
   sweepGoneUserReceipts,
 } from "../src/engine/sweep.js";
 import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
 import { EVENTS } from "../src/observe/events.js";
 import { newId } from "../src/primitives/ids.js";
-import { AGENT_RECEIPT_PREFIX, type AgentGrantRow, type AgentReceiptRow } from "../src/schema.js";
+import {
+  AGENT_APPROVAL_PREFIX,
+  AGENT_RECEIPT_PREFIX,
+  type AgentGrantRow,
+  type AgentReceiptRow,
+} from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import { makeAuth } from "./helpers.js";
@@ -57,6 +64,7 @@ const TRIP: ReceiptDraft = {
   summary: null,
   decision: "trip",
   reason: "report",
+  approvalId: null,
 };
 
 async function user(w: W, id: string): Promise<void> {
@@ -109,6 +117,8 @@ function rootRow(w: W, userId: string): AgentGrantRow {
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: at,
     updatedAt: at,
   };
@@ -168,6 +178,39 @@ async function orphanCanary(w: W, userId: string): Promise<void> {
   });
 }
 
+/**
+ * `n` approvals of `userId` whose grant row `grantId` is gone, as the ask of the use check writes
+ * them (plan 14c): pending, with no notice owed. An ask that read its grant live before a client
+ * delete ended it, and that inserts after the approval delete of that client delete
+ * (`deleteTreesOf`, ruling A27), leaves such rows. The approvals of a grant that the step of old
+ * grants removes go with that step. No engine of this lane writes them yet (Task 4 adds the
+ * ask), so the rows go in by hand in that form.
+ */
+async function orphanApprovals(w: W, userId: string, grantId: string, n: number): Promise<void> {
+  const now = w.clock.now();
+  for (let i = 0; i < n; i++)
+    await w.storage.create("agentApproval", {
+      id: `${AGENT_APPROVAL_PREFIX}${newId(new Date(now.getTime() + i))}`,
+      grantId,
+      userId,
+      clientId: "cl_C",
+      tool: "send_mail",
+      summary: null,
+      detailsHash: `${userId} ${i}`.padEnd(64, "0"),
+      state: "pending",
+      expiresAt: new Date(now.getTime() + 10 * 60_000),
+      decidedAt: null,
+      notifyDueAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+}
+
+/** The user ids of the approvals that stay, one entry for each row, sorted. */
+async function approvalUsers(w: W): Promise<string[]> {
+  return (await w.storage.findMany("agentApproval", [])).map((r) => r.userId).sort();
+}
+
 /** The user ids of the canaries that stay, one entry for each row, sorted. */
 async function canaryUsers(w: W): Promise<string[]> {
   return (await w.storage.findMany("agentCanary", [])).map((r) => r.userId).sort();
@@ -192,10 +235,20 @@ const sent = (w: W) => w.storage.statementsSent?.() ?? 0;
  * each for the two idle later steps: 42. The cursor stays at the start: the one user is gone and
  * owns rows past each page. The second sweep: 19, 1, 3 pages of 4, the empty page that ends the
  * round, and 2: 35.
+ * Plan 14c Task 10 (the approval delete, ruling A18): each page with a gone user sends 5, and the
+ * walk leaves 7 for the old grants and the old receipts: 43, so F = 24 free calls, and
+ * 1 + floor((24 - 7) / 5) = 4 pages. Each sweep: 19, the cursor read, 4 pages of 5, and 2: 42.
+ * The second sweep reads the last 4 pages, all full, so the round stays open.
+ * Plan 14c Task 9 (measured 2026-12-10 after the rebase on Task 10): the idle read of the owed
+ * trip signals comes before the walk, so the steps before it send 20, F = 23, and
+ * 1 + floor((23 - 7) / 5) = 4 pages still. Each sweep 42 to 43.
+ * Ruling A48 (lane FC of the final fix wave, 2026-12-10): the step of the owed trip signals comes
+ * after the walk. The walk starts at 19 again and reads 4 pages (it ends at 40). The trip step
+ * then does not start (40 + 17 > 50), so it sends no read. Each sweep 43 to 42.
  */
 const MEASURED_DEFAULT_RUNS: [number, boolean, number][] = [
-  [5000, true, 42],
-  [3000, false, 35],
+  [4000, true, 42],
+  [4000, true, 42],
 ];
 
 /** A view of `store` that records each data call as `method:model`, inside a transaction too. */
@@ -262,6 +315,34 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     expect(await receiptUsers(w)).toEqual([]);
   });
 
+  it("gone, grants first (A18): a deleted user whose grants the step of old grants removed, with 3 approvals and 5 receipts; the receipt step takes the 3 approvals", async () => {
+    const w = world();
+    await receiptsAfterGrants(w, "u_gone");
+    await orphanApprovals(w, "u_gone", agentGrantId(w.clock.now()), 3);
+    // A live user with approvals and receipts keeps them ("live and gone users mixed" too).
+    await user(w, "u_live");
+    await sweptReceipts(w, "u_live", 5);
+    await orphanApprovals(w, "u_live", agentGrantId(w.clock.now()), 3);
+    await w.storage.delete("user", [{ field: "id", op: "eq", value: "u_gone" }]);
+    const wheres: unknown[] = [];
+    const store: StorageAdapter = {
+      ...w.storage,
+      delete: (model, where) => {
+        if (model === "agentApproval") wheres.push(where);
+        return w.storage.delete(model, where);
+      },
+    };
+    expect(await sweepExpired({ ...w.config, storage: store })).toMatchObject({
+      goneUserGrants: 0,
+      goneUserReceipts: 5,
+      goneUserReceiptsLeft: false,
+    });
+    expect(await approvalUsers(w)).toEqual(["u_live", "u_live", "u_live"]);
+    expect(await receiptUsers(w)).toEqual(Array(5).fill("u_live"));
+    // Ruling A22: the prefix userId of the index [userId, expiresAt]; the receipt step only.
+    expect(wheres).toEqual([[{ field: "userId", op: "in", value: ["u_gone"] }]]);
+  });
+
   it("receipts of a live user: the same receipts of a user who exists all stay; goneUserReceipts 0", async () => {
     const w = world();
     await receiptsAfterGrants(w, "u_live");
@@ -272,12 +353,13 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     expect(await receiptUsers(w)).toEqual(Array(5).fill("u_live"));
   });
 
-  it("live and gone users mixed: only the receipts and the canaries of the gone users go; a live user loses nothing", async () => {
+  it("live and gone users mixed: only the receipts, the canaries, and the approvals of the gone users go; a live user loses nothing", async () => {
     const w = world();
     for (const id of ["u_a", "u_c", "u_e"]) await user(w, id);
     for (const id of ["u_a", "u_b", "u_c", "u_d", "u_e"]) {
       await sweptReceipts(w, id, 3);
       await orphanCanary(w, id);
+      await orphanApprovals(w, id, agentGrantId(w.clock.now()), 1);
     }
     expect(await sweepExpired(w.config)).toMatchObject({
       goneUserReceipts: 6,
@@ -286,6 +368,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     expect(new Set(await receiptUsers(w))).toEqual(new Set(["u_a", "u_c", "u_e"]));
     expect(await receiptUsers(w)).toHaveLength(9);
     expect(await canaryUsers(w)).toEqual(["u_a", "u_c", "u_e"]);
+    expect(await approvalUsers(w)).toEqual(["u_a", "u_c", "u_e"]);
   });
 
   it("C40: an orphan canary of a gone user who still has receipts goes with the receipt step", async () => {
@@ -311,10 +394,10 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       const r = await sweepExpired(w.config);
       runs.push([r.goneUserReceipts, r.goneUserReceiptsLeft, (await receiptUsers(w)).length]);
     }
-    // A sweep of 50 calls walks 5 pages here (MEASURED_DEFAULT_RUNS).
+    // A sweep of 50 calls walks 4 pages here (MEASURED_DEFAULT_RUNS; 5 before plan 14c Task 10).
     expect(runs).toEqual([
-      [5 * GONE_RECEIPT_PAGE, true, 2 * GONE_RECEIPT_PAGE + 500],
-      [2 * GONE_RECEIPT_PAGE + 500, false, 0],
+      [4 * GONE_RECEIPT_PAGE, true, 3 * GONE_RECEIPT_PAGE + 500],
+      [3 * GONE_RECEIPT_PAGE + 500, false, 0],
     ]);
   });
 
@@ -438,13 +521,27 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     timeout: 30_000,
   }, async () => {
     const w = world();
-    // 1001 grant rows of gone users fill the page of the grant step. 12 live users with one page
+    // 1001 grant rows of gone users fill the page of the grant step. 11 live users with one page
     // of receipts each: more pages than the receipt step walks in one sweep after a full page
     // of the grant step. A page with no gone user sends 2 statements: the walk reads 7 (the
-    // meter of the memory store, measured in the run of lane FB).
+    // meter of the memory store, measured in the run of lane FB). Plan 14c Task 10: the grant
+    // step sends 8, the walk leaves 7 for the later steps, and one more page needs 5 and the
+    // cursor write: the walk starts at 26 and reads 6 pages, while 26 + 1 + 2 * 6 + 6 > 43.
+    // Plan 14c Task 10: 11 live users, was 12. The second sweep reads 6 pages too, so the 11th
+    // page and the empty page end the round there.
+    // Plan 14c Task 9: the idle read of the owed trip signals comes first, so the walk starts at
+    // 27 and reads 5 pages in each sweep (the cursor "ur_e", was "ur_f"). 9 live users, was 11:
+    // the second sweep reads the last 4 pages and the empty page that ends the round.
+    // Ruling A48 (lane FC of the final fix wave): the trip step comes after the walk, so the walk
+    // starts at 26 again and reads 6 pages (the cursor "ur_f", was "ur_e"). The second sweep reads
+    // the last 3 pages and the empty page that ends the round.
+    // Ruling A51: past its floor the walk leaves one resend. It starts at 26 with 17 free calls,
+    // so its floor is 3 pages, and a fourth page needs 33 + 6 + 17 <= 43: no. So 3 pages (the
+    // cursor "ur_c", was "ur_f"). 5 live users, was 9: the second sweep reads the last 2 pages and
+    // the empty page that ends the round, inside its floor of 3.
     for (let i = 0; i <= GONE_RECEIPT_PAGE; i++)
       await w.storage.create("agentGrant", rootRow(w, `ug${pad(i)}`));
-    const live = Array.from({ length: 12 }, (_, i) => `ur_${String.fromCharCode(97 + i)}`);
+    const live = Array.from({ length: 5 }, (_, i) => `ur_${String.fromCharCode(97 + i)}`);
     for (const id of live) {
       await user(w, id);
       await sweptReceipts(w, id, GONE_RECEIPT_PAGE);
@@ -457,7 +554,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     });
     expect(await cursors(w)).toEqual({
       [GONE_USER_CURSOR]: `ug${pad(GONE_RECEIPT_PAGE - 1)}`,
-      [GONE_RECEIPT_CURSOR]: "ur_g",
+      [GONE_RECEIPT_CURSOR]: "ur_c",
     });
     expect(
       await w.storage.findMany("verification", [
@@ -472,14 +569,16 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
       goneUserReceiptsLeft: false,
     });
     expect(await cursors(w)).toEqual({ [GONE_USER_CURSOR]: "", [GONE_RECEIPT_CURSOR]: "" });
-    expect(await receiptUsers(w)).toHaveLength(12 * GONE_RECEIPT_PAGE);
+    expect(await receiptUsers(w)).toHaveLength(5 * GONE_RECEIPT_PAGE);
   });
 
   it(`the calls: a full page of gone users with no cursor row yet sends ${GONE_RECEIPT_CALLS}, an idle step 2`, async () => {
     const w = world();
     for (let i = 0; i <= GONE_RECEIPT_PAGE; i++) await sweptReceipts(w, `u${pad(i)}`, 1);
-    // Ruling C40: 6, was 5; the step deletes the canaries of the gone users too.
-    expect(GONE_RECEIPT_CALLS).toBe(6);
+    // Ruling C40: 6, was 5; the step deletes the canaries of the gone users too. Plan 14c Task
+    // 10: 7, was 6, and 5 for each later page, was 4; the approval delete (ruling A18).
+    expect(GONE_RECEIPT_CALLS).toBe(7);
+    expect(GONE_RECEIPT_MORE_CALLS).toBe(5);
     expect(await stepCalls(w)).toEqual({
       r: { deleted: GONE_RECEIPT_PAGE, full: true },
       calls: [
@@ -487,6 +586,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
         "findMany:agentReceipt",
         "findMany:user",
         "delete:agentCanary",
+        "delete:agentApproval",
         "delete:agentReceipt",
         "create:verification",
       ],
@@ -501,6 +601,7 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
         "findMany:agentReceipt",
         "findMany:user",
         "delete:agentCanary",
+        "delete:agentApproval",
         "delete:agentReceipt",
         "update:verification",
       ],
@@ -710,12 +811,78 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     expect(await receiptUsers(w)).toEqual(["u_b"]);
   });
 
+  // Ruling A51 (lane FC of the final fix wave): the walk reads its floor pages as before, and past
+  // the floor it takes a further page only while `room` (the calls of one resend) still fits.
+  describe("the floor of the walk and the room of one resend (ruling A51)", () => {
+    /** One run of the step alone with `free` calls and `room`: the page reads and the calls. */
+    async function walk(w: W, free: number, room: number) {
+      const reads = vi.spyOn(w.storage, "findMany");
+      const meter = meterOf(w.storage, 0);
+      const r = await sweepGoneUserReceipts(w.config, w.storage, w.clock.now(), meter, free, room);
+      const pages = reads.mock.calls.filter(
+        ([model, where]) =>
+          model === "agentReceipt" &&
+          (where as { field: string; op: string }[]).some(
+            (x) => x.field === "userId" && x.op === "gt",
+          ),
+      ).length;
+      reads.mockRestore();
+      return { r, pages, used: meter.used };
+    }
+
+    it("goneReceiptFloor: 1 + (F - 7) / 5 pages, rounded down, at least 1, as the delete guide states", () => {
+      // F 23: a sweep of 50 on D1 with no other work and `anonymous` off (4 pages); F 18: the same
+      // with `anonymous` on (3 pages).
+      expect([23, 18, 40, 12, 7, 6, 0].map(goneReceiptFloor)).toEqual([4, 3, 7, 2, 1, 1, 1]);
+    });
+
+    it("the floor holds: a backlog of a deleted user's receipts reads its floor pages with the room of one resend, as with no room", {
+      timeout: 60_000,
+    }, async () => {
+      const runs: number[] = [];
+      for (const room of [0, 17]) {
+        const w = world();
+        await sweptReceipts(w, "u_gone", 10 * GONE_RECEIPT_PAGE);
+        runs.push((await walk(w, 40, room)).pages);
+      }
+      // Each page deletes rows, so it sends 5: 1 + 5 x 7 = 36 <= 40, and an eighth page does not
+      // fit. The floor of 40 free calls is 7 pages.
+      expect(runs).toEqual([goneReceiptFloor(40), goneReceiptFloor(40)]);
+      expect(runs).toEqual([7, 7]);
+    });
+
+    it("past the floor a page is taken only while one resend still fits", {
+      timeout: 60_000,
+    }, async () => {
+      const runs: { pages: number; used: number }[] = [];
+      for (const room of [0, 17]) {
+        const w = world();
+        // 20 live users with one page of receipts each: a page with no gone user sends 2.
+        for (let i = 0; i < 20; i++) {
+          const id = `u_l${pad(i)}`;
+          await user(w, id);
+          await sweptReceipts(w, id, GONE_RECEIPT_PAGE);
+        }
+        const { pages, used } = await walk(w, 40, room);
+        runs.push({ pages, used });
+      }
+      // No room: pages while 1 + 2k + 6 <= 40, so 17, and the cursor write: 36. Room 17: the 7
+      // floor pages (15), then a page while 15 + 6 + 17 <= 40 and 17 + 6 + 17 <= 40: 9 pages,
+      // and the cursor write: 20. 20 + 17 <= 40: one resend still fits.
+      expect(runs).toEqual([
+        { pages: 17, used: 36 },
+        { pages: 9, used: 20 },
+      ]);
+    });
+  });
+
   it("keys: SWEEP_KEYS holds goneUserReceipts and goneUserReceiptsLeft; the sweep event has a count and a flag", () => {
     expect(SWEEP_KEYS.goneUserReceipts).toBe(true);
     expect(SWEEP_KEYS.goneUserReceiptsLeft).toBe(true);
     expect(Object.keys(SWEEP_FLAG_KEYS).sort()).toEqual([
       "agentGrantsLeft",
       "agentReceiptsLeft",
+      "agentTripSignalsLeft",
       "goneUserGrantsLeft",
       "goneUserReceiptsLeft",
     ]);

@@ -1,10 +1,12 @@
 import { CAPTCHA_HEADER } from "../../captcha.js";
 import type { ResolvedConfig } from "../../config.js";
+import { APPROVAL_ID_RE } from "../../engine/agent-approval.js";
 import { canaryOf } from "../../engine/agent-canary.js";
 import { delegate } from "../../engine/agent-delegate.js";
 import { issuerOf } from "../../engine/jwt.js";
 import {
   type AuthorizeStep,
+  approvePagePath,
   authorizeStep,
   decideAuthorize,
   devicePagePath,
@@ -200,6 +202,18 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
     const prefix = `${path}?user_code=`;
     return next.startsWith(prefix) && USER_CODE_RE.test(next.slice(prefix.length));
   };
+  /**
+   * True for the approve page as its sign-in step names it (plan 14c Task 6):
+   * the path with exactly one `id` of the approval id form, and no other text.
+   * The anchored form of `APPROVAL_ID_RE` refuses a second key, a second id, a
+   * fragment, a slash, a backslash, and an encoded character. Only while
+   * `agents.approval` is on: else the page does not exist.
+   */
+  const approveNext = (next: string): boolean => {
+    if (!config.agents?.approval) return false;
+    const prefix = `${approvePagePath(config, null)}?id=`;
+    return next.startsWith(prefix) && APPROVAL_ID_RE.test(next.slice(prefix.length));
+  };
   const stepResponse = (step: AuthorizeStep): Response => {
     if (step.kind === "error") return json({ error: step.error }, OAUTH_ERRORS[step.error]);
     if (step.kind === "redirect" && step.error !== undefined)
@@ -271,7 +285,11 @@ export function oauthRoutes(config: ResolvedConfig): Route[] {
       async handler(ctx) {
         const next = ctx.url.searchParams.get("next") ?? "";
         if (
-          !(next.startsWith(`${ctx.config.basePath}/oauth/authorize?`) || deviceNext(next)) ||
+          !(
+            next.startsWith(`${ctx.config.basePath}/oauth/authorize?`) ||
+            deviceNext(next) ||
+            approveNext(next)
+          ) ||
           safeNext(next) !== next
         )
           return authErrorRedirect(ctx.config, "invalid_request");

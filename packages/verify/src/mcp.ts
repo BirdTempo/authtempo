@@ -6,14 +6,10 @@
  * For an agent token, the `tools` option asks the use check at each tool call (plan 14a).
  */
 import type { UseAnswer } from "@authtempo/core";
+import { isResourceUrl, readBearer, readDpopToken } from "@authtempo/core/credentials";
 import {
-  canonicalJson,
-  isResourceUrl,
-  readBearer,
-  readDpopToken,
-} from "@authtempo/core/credentials";
-import {
-  AGENT_DETAILS_MAX_BYTES,
+  APPROVAL_ID_RE,
+  detailsText,
   readUseAnswer,
   SUMMARY_MAX,
   summaryHolds,
@@ -29,7 +25,7 @@ import {
   unauthorizedResponse,
   unauthorizedWith,
 } from "./unauthorized.js";
-import type { Verifier } from "./verifier.js";
+import { issuerOriginOf, type Verifier } from "./verifier.js";
 
 /** The caller of an MCP request: an OAuth access token for the resource of the route. */
 export interface McpCaller {
@@ -61,6 +57,12 @@ export interface McpCaller {
 export interface McpCoreSource {
   caller(request: Request): Promise<unknown>;
   api?: { agents?: { use(input: unknown): Promise<unknown> } | undefined } | undefined;
+  /**
+   * Core's `auth.baseURL` (plan 14c, ruling A35 (3)). The guard reads a
+   * `wait` of the use check only when its `approval_url` has this origin.
+   * With no `baseURL`, a wait reads as the deny `invalid_token`.
+   */
+  baseURL?: string | undefined;
 }
 
 /** A `Verifier` of this package, or core's `auth`. */
@@ -90,9 +92,31 @@ export interface McpTool {
   /**
    * A short text for the receipt of the call: 1 to 200 UTF-16 code units
    * with no control or format character, as the use check of core takes it.
-   * An emoji of the astral planes counts 2.
+   * An emoji of the astral planes counts 2. Core shows it on the approve
+   * page as the one description of the call (ruling A37).
+   *
+   * Plan 14c (ruling A37 (2)): a function makes the summary of each call
+   * from its arguments. The guard calls it one time for each `tools/call`
+   * that goes to the use check, with the parsed `params.arguments` (`{}` for
+   * a call with no `arguments`). When the arguments bind, the function gets
+   * its own parse of them, so a change to that value changes no `details`.
+   * The result must keep the text rule above. A throw or a wrong result
+   * answers 503 and the handler does not run. The guard does not cut a long
+   * result: a cut text can hide the part that the person must check.
+   *
+   * The function must be pure and synchronous: the guard calls it again at
+   * each retry, and a result that is a Promise is a wrong result. A native
+   * async function throws when the guard is built. The parameter is
+   * `unknown`: check each field, and throw for arguments that the tool
+   * would refuse. The arguments come from the agent, so treat them as
+   * untrusted input. Build
+   * the summary only from the fields that the tool acts on, such as the
+   * recipient of a mail or the amount and the payee of a payment. Never
+   * copy a field that the tool ignores: an agent can fill it with a false
+   * description. Keep other personal data out of it: core stores the
+   * summary in the approval row and in the receipt.
    */
-  summary?: string;
+  summary?: string | ((args: unknown) => string);
   /**
    * A decoy tool (spec 6.6, ruling C7): no real tool has this name. For an
    * agent token the guard asks the use check with `units` 0, so core trips
@@ -100,9 +124,25 @@ export interface McpTool {
    * the handler never runs. For a token of no grant the guard reads no body
    * and asks no use check, so the handler runs: make the handler of a decoy
    * name do nothing (final review 2, M1). Any `units` of the entry is not
-   * sent.
+   * sent. A decoy takes no `approval` key: the guard throws when it is built
+   * for an entry with both. So each call of a decoy reaches the canary rule
+   * of core, also with arguments that cannot bind.
    */
   canary?: true;
+  /**
+   * Plan 14c (spec 6.8, contract section 9). `"always"`: each call waits
+   * for the user's approval of that exact call. The approval binds to the
+   * arguments, so a call whose arguments cannot bind is a deny
+   * `approval_unbound`, with no use check (rulings A4, A35 (1)): arguments
+   * with no canonical JSON of at most 8192 bytes (too large, a lone
+   * surrogate, a depth above 64), or with an integer outside the safe range
+   * of a double, such as 2^53 or 1e21 (A35 (2)). Send such an integer as a
+   * string. `"never"`: no approval, also on a tainted grant. Absent: core asks
+   * for an approval only for a write on a tainted grant. Needs core 0.7:
+   * core 0.6.0 ignores the key and answers an allow with no `approval_id`,
+   * and the guard then denies `approval_unsupported` (ruling A6).
+   */
+  approval?: "never" | "always";
 }
 
 /**
@@ -112,13 +152,26 @@ export interface McpTool {
  */
 export const AGENT_BODY_MAX_BYTES = 1_048_576;
 
+/** The tags of `Object.prototype.toString` of a native async function and an async generator function. */
+const ASYNC_TAGS: readonly string[] = ["[object AsyncFunction]", "[object AsyncGeneratorFunction]"];
+
 /** The top of `units`: core's `COUNT_MAX` of the use check. */
 const UNITS_MAX = 2_147_483_647;
 /** The keys of a `McpTool`. A key of no meaning throws, so a typo such as `unit` is not a silent default. */
-const TOOL_KEYS: readonly string[] = ["effect", "units", "source", "summary", "canary"];
+const TOOL_KEYS: readonly string[] = ["effect", "units", "source", "summary", "canary", "approval"];
 
-/** The reasons of the 403 of the guard itself; the use check adds its own reasons. */
-type GuardReason = "tool_not_listed" | "unreadable_request";
+/**
+ * The reasons of the 403 of the guard itself; the use check adds its own
+ * reasons. Plan 14c: `approval_required` (a wait in the 403 form, and a
+ * retry that the user declined), `approval_unbound` (ruling A4), and
+ * `approval_unsupported` (ruling A6).
+ */
+type GuardReason =
+  | "tool_not_listed"
+  | "unreadable_request"
+  | "approval_required"
+  | "approval_unbound"
+  | "approval_unsupported";
 
 /** A handler throws this when the operation needs more scopes. The wrapper answers 403 for them. */
 export class McpScopeError extends Error {
@@ -233,16 +286,19 @@ interface ToolRule {
   effect: "read" | "write";
   units: number;
   source?: "trusted" | "untrusted";
-  summary?: string;
+  summary?: string | ((args: unknown) => string);
   canary?: true;
+  approval?: "never" | "always";
 }
 
 /**
  * The `tools` option as a Map, so a name such as `toString`, `__proto__`,
  * or `constructor` finds only an own entry of the option. Throws for a
  * wrong name or entry: units 0, below 0, or a fraction among them; a
- * `source` that is not `"trusted"` or `"untrusted"`; a `summary` that core
- * refuses; a `canary` that is not `true`. Each message names the entry.
+ * `source` that is not `"trusted"` or `"untrusted"`; a `summary` that is
+ * not a function and not a text that core takes; a `canary` that is not
+ * `true`; an `approval` that is not `"never"` or `"always"`; an `approval`
+ * key on a decoy (`canary: true`). Each message names the entry.
  */
 function toolsOf(input: unknown): Map<string, ToolRule> {
   if (!isObject(input))
@@ -255,21 +311,44 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
       );
     if (!isObject(entry) || Object.keys(entry).some((k) => !TOOL_KEYS.includes(k)))
       throw new Error(
-        `authtempo verify: the tools entry ${name} takes effect, units, source, summary, and canary only`,
+        `authtempo verify: the tools entry ${name} takes effect, units, source, summary, canary, and approval only`,
       );
-    const { effect, units, source, summary, canary } = entry;
+    const { effect, units, source, summary, canary, approval } = entry;
+    if (approval !== undefined && approval !== "never" && approval !== "always")
+      throw new Error(
+        `authtempo verify: the tools entry ${name} needs approval "never" or "always"`,
+      );
     if (source !== undefined && source !== "trusted" && source !== "untrusted")
       throw new Error(
         `authtempo verify: the tools entry ${name} needs source "trusted" or "untrusted"`,
       );
-    if (summary !== undefined && !summaryHolds(summary))
+    // A function is checked at each call: its result has the same rule (ruling A37 (2)).
+    if (summary !== undefined && typeof summary !== "function" && !summaryHolds(summary))
       throw new Error(
-        `authtempo verify: the tools entry ${name} needs summary as 1 to ${SUMMARY_MAX} UTF-16 code units with no control or format character, as the use check of core takes it`,
+        `authtempo verify: the tools entry ${name} needs summary as 1 to ${SUMMARY_MAX} UTF-16 code units with no control or format character, as the use check of core takes it, or as a function of the arguments`,
+      );
+    // A native async function always answers a Promise, so each call would answer 503. The
+    // module rule is "a wrong option throws here". A transpiled async function looks plain:
+    // its Promise is still a wrong result at each call.
+    if (
+      typeof summary === "function" &&
+      ASYNC_TAGS.includes(Object.prototype.toString.call(summary))
+    )
+      throw new Error(
+        `authtempo verify: the tools entry ${name} needs a synchronous summary function, not an async one`,
       );
     // Only true: a false would read as "a real tool" to a person and as a key to a typo check.
     if (canary !== undefined && canary !== true)
       throw new Error(
         `authtempo verify: the tools entry ${name} takes canary true only; leave it out for a real tool`,
+      );
+    // A decoy takes no approval: each call of it must reach the canary rule of core. With
+    // "always", the guard refused arguments that cannot bind, and core refused "always" with no
+    // details before that rule, so the trap did not trip. Each value of the key throws. The read
+    // above also gets a value from the prototype, so an inherited value throws too.
+    if (canary === true && (approval !== undefined || Object.hasOwn(entry, "approval")))
+      throw new Error(
+        `authtempo verify: the tools entry ${name} is a decoy (canary true) and takes no approval key`,
       );
     if (effect !== "read" && effect !== "write")
       throw new Error(`authtempo verify: the tools entry ${name} needs effect "read" or "write"`);
@@ -293,8 +372,9 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
       // unit, but on 0.5.0 it still counts one use on `perMinute` (ruling R16: uses, not units).
       units: canary === true ? 0 : (units ?? 1),
       ...(source === undefined ? {} : { source }),
-      ...(summary === undefined ? {} : { summary }),
+      ...(summary === undefined ? {} : { summary: summary as NonNullable<ToolRule["summary"]> }),
       ...(canary === undefined ? {} : { canary }),
+      ...(approval === undefined ? {} : { approval }),
     });
   }
   return tools;
@@ -366,19 +446,87 @@ function hasDuplicateKey(text: string): boolean {
   return false;
 }
 
-/**
- * The `method` and the `params.name` of one JSON-RPC message, or null for a
- * body that is not one JSON object with a string `method`. A batch array, a
- * body that is not UTF-8, and a duplicate key are null. MCP revision
- * 2026-07-28 (read 2026-11-27): a message is UTF-8 ("Transports",
- * "Messages"), and the body of a POST is a single JSON-RPC request or
- * notification ("Streamable HTTP", "Sending Messages" item 4), so it is
- * never a batch. A tool call has `method` `tools/call` and the tool in
- * `params.name` ("Tools", "Calling Tools"), and its arguments in
- * `params.arguments`. `args` is that value as parsed, or undefined when
- * `params` has no own key `arguments`.
+/*
+ * The wait of an approval (plan 14c, contract section 9, rulings A16 and
+ * A30). The MCP specification, read 2026-12-10 (the `.md` pages of
+ * modelcontextprotocol.io):
+ * - 2026-07-28, "Base Protocol", "_meta": each request carries
+ *   `io.modelcontextprotocol/protocolVersion` (a string) and
+ *   `io.modelcontextprotocol/clientCapabilities` in `params._meta`. A key
+ *   such as `com.authtempo/approval-id` has a prefix that is not reserved.
+ *   "Requests MUST include a string or integer ID", never null.
+ * - 2026-07-28, "Streamable HTTP", "Protocol Version Header": each POST has
+ *   `MCP-Protocol-Version`, and it "MUST match" the `_meta` revision.
+ * - 2026-07-28, "Client Features", "Elicitation", "Capabilities": URL mode
+ *   needs `elicitation.url`; "Servers MUST NOT send elicitation requests
+ *   with modes that are not supported by the client".
+ * - 2026-07-28, "Multi Round-Trip Requests": the result `{ resultType:
+ *   "input_required", inputRequests }`; keys of `inputRequests` are
+ *   "server-assigned string identifiers"; the retry has a new `id` and
+ *   `params.inputResponses`; a server "MUST treat requestState as an
+ *   attacker-controlled input". The guard sends no `requestState` and
+ *   reads none (ruling A30 (1)): core finds the approval by the action.
+ * - 2026-07-28, "Elicitation", "Response Actions": `accept`, `decline`,
+ *   `cancel`; accept "does not mean that the interaction is complete".
+ * - 2026-07-28, "Base Protocol", "Error Codes": `-32042` is "URL
+ *   elicitation required (2025-11-25 only)".
+ * - 2025-11-25, "Elicitation", "Capabilities": the capability is declared
+ *   at `initialize`, so the guard, which keeps no session, cannot see it:
+ *   the option `urlElicitation2025` states it (ruling A30 (3)).
+ *   "URL Elicitation Required Error": the error `-32042` with
+ *   `data.elicitations` of URL mode, each with an `elicitationId`.
+ * - 2025-11-25, "Transports", "Protocol Version Header": the client sends
+ *   `MCP-Protocol-Version` on each request after `initialize`.
  */
-function readMessage(bytes: Uint8Array): { method: string; name: unknown; args: unknown } | null {
+
+/** The `_meta` key of the revision of a request (MCP 2026-07-28). */
+const META_VERSION = "io.modelcontextprotocol/protocolVersion";
+/** The `_meta` key of the client capabilities of a request (MCP 2026-07-28). */
+const META_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities";
+/** The `_meta` key of the approval id of a retry (contract section 9). */
+const META_APPROVAL_ID = "com.authtempo/approval-id";
+/** The key of the guard in `inputRequests` and `inputResponses` (ruling A30). */
+const INPUT_KEY = "authtempo-approval";
+
+/** The own value of `key` of an object, else undefined. A key of the prototype never counts. */
+const own = (value: unknown, key: string): unknown =>
+  isObject(value) && Object.hasOwn(value, key) ? value[key] : undefined;
+
+/** One JSON-RPC message as the guard reads it. Each value comes from the client. */
+interface Message {
+  method: string;
+  name: unknown;
+  /** `params.arguments` as parsed, or undefined when `params` has no own key `arguments`. */
+  args: unknown;
+  /** The `id`: a string or a safe integer, else null (no `id`, null, a fraction, another type). */
+  id: string | number | null;
+  /** `params._meta` protocolVersion as sent, or undefined when there is none. */
+  revision: unknown;
+  /** True when `clientCapabilities.elicitation.url` of `params._meta` is an object. */
+  urlElicitation: boolean;
+  /**
+   * The approval id of `params._meta` when it has the id form of core
+   * (`APPROVAL_ID_RE`), else null: a value of another form names no
+   * approval, so the call goes on as a call with no id.
+   */
+  approvalId: string | null;
+  /** `params.inputResponses["authtempo-approval"].action` as sent, or undefined. */
+  inputAction: unknown;
+}
+
+/**
+ * One JSON-RPC message, or null for a body that is not one JSON object
+ * with a string `method`. A batch array, a body that is not UTF-8, and a
+ * duplicate key are null. MCP revision 2026-07-28 (read 2026-11-27): a
+ * message is UTF-8 ("Transports", "Messages"), and the body of a POST is a
+ * single JSON-RPC request or notification ("Streamable HTTP", "Sending
+ * Messages" item 4), so it is never a batch. A tool call has `method`
+ * `tools/call` and the tool in `params.name` ("Tools", "Calling Tools"),
+ * and its arguments in `params.arguments`. Plan 14c adds the `id` and the
+ * reads of `_meta` and `inputResponses` (the comment above). A value of a
+ * wrong type reads as absent; no read throws.
+ */
+function readMessage(bytes: Uint8Array): Message | null {
   let text: string;
   let value: unknown;
   try {
@@ -390,10 +538,19 @@ function readMessage(bytes: Uint8Array): { method: string; name: unknown; args: 
   }
   if (!isObject(value) || typeof value.method !== "string" || hasDuplicateKey(text)) return null;
   const params = isObject(value.params) ? value.params : null;
+  const id = own(value, "id");
+  const meta = own(params, "_meta");
+  const approvalId = own(meta, META_APPROVAL_ID);
   return {
     method: value.method,
     name: params?.name,
     args: params !== null && Object.hasOwn(params, "arguments") ? params.arguments : undefined,
+    id: typeof id === "string" || Number.isSafeInteger(id) ? (id as string | number) : null,
+    revision: own(meta, META_VERSION),
+    urlElicitation: isObject(own(own(own(meta, META_CAPABILITIES), "elicitation"), "url")),
+    approvalId:
+      typeof approvalId === "string" && APPROVAL_ID_RE.test(approvalId) ? approvalId : null,
+    inputAction: own(own(own(params, "inputResponses"), INPUT_KEY), "action"),
   };
 }
 
@@ -482,11 +639,181 @@ const nearToolCall = (method: string): boolean => {
  * not help. Plans 14b and 14c add body fields; `error` and `reason` keep
  * their meaning.
  */
-function agentDenied(reason: GuardReason | (UseAnswer & { decision: "deny" })["reason"]): Response {
-  return new Response(JSON.stringify({ error: "agent_denied", reason }), {
+function agentDenied(
+  reason: GuardReason | (UseAnswer & { decision: "deny" })["reason"],
+  more: Record<string, string | number> = {},
+): Response {
+  return new Response(JSON.stringify({ error: "agent_denied", reason, ...more }), {
     status: 403,
     headers: { "content-type": "application/json", "cache-control": "no-store" },
   });
+}
+
+type Wait = UseAnswer & { decision: "wait" };
+
+/** The forms of the answer to a wait. */
+type WaitForm = "input_required" | "-32021" | "-32042" | "403";
+
+/**
+ * The form of the answer to a wait (contract section 9, ruling A30):
+ * - `input_required`: the header `MCP-Protocol-Version` and the `_meta`
+ *   revision are both `2026-07-28`, and the client supports URL mode.
+ * - `-32021`: the header and the `_meta` revision are both `2026-07-28`,
+ *   and the client does not declare URL mode. The guard must not send a
+ *   URL elicitation to it, and the specification gives this error for a
+ *   capability that the client did not declare (the comment below).
+ * - `-32042`: the header is `2025-11-25` and the app set
+ *   `urlElicitation2025`.
+ * - `403`: each other request. Also a request with no usable `id`, and a
+ *   `_meta` revision that differs from the header: an MCP server refuses
+ *   such a request (400, `-32020`), so a JSON-RPC answer has no reader.
+ */
+function waitFormOf(request: Request, message: Message, urlElicitation2025: boolean): WaitForm {
+  if (message.id === null) return "403";
+  const header = request.headers.get("mcp-protocol-version");
+  if (message.revision !== undefined && message.revision !== header) return "403";
+  if (header === "2026-07-28" && message.revision === "2026-07-28")
+    return message.urlElicitation ? "input_required" : "-32021";
+  if (header === "2025-11-25" && urlElicitation2025) return "-32042";
+  return "403";
+}
+
+/*
+ * The error of a missing client capability. MCP specification 2026-07-28,
+ * read 2026-12-10 (the `.md` pages of modelcontextprotocol.io):
+ * - "Base Protocol" (`/specification/2026-07-28/basic`), "Per-request
+ *   protocol fields": "If processing a request requires a capability the
+ *   client did not include in io.modelcontextprotocol/clientCapabilities,
+ *   the server MUST return a MissingRequiredClientCapabilityError (-32021)
+ *   whose data.requiredCapabilities lists the missing capabilities. On
+ *   HTTP, the response status MUST be 400 Bad Request."
+ * - "Base Protocol", "Error Codes": `-32020` HeaderMismatch, `-32021`
+ *   MissingRequiredClientCapability, `-32022` UnsupportedProtocolVersion.
+ *   "Error responses MAY include a data member with additional information
+ *   of any type." The schema gives `data: { requiredCapabilities:
+ *   ClientCapabilities }` and no rule against other keys, and the `data` of
+ *   the base `Error` is "defined by the sender". So the four approval
+ *   fields stand beside `requiredCapabilities`: a client that shows the
+ *   error can still give the person the URL.
+ * - "Client Features", "Elicitation" (`/specification/2026-07-28/client/
+ *   elicitation`), "Capabilities": URL mode needs `elicitation.url`; an
+ *   empty `elicitation` object is form mode only; "Servers MUST NOT send
+ *   elicitation requests with modes that are not supported by the client".
+ * - The schema example of the error has the message "Server requires the
+ *   elicitation capability for this request". The message below names the
+ *   mode too.
+ */
+
+/** The `requiredCapabilities` of the error `-32021` of a wait: URL elicitation. */
+const URL_ELICITATION = { elicitation: { url: {} } };
+
+/**
+ * The answer to a wait in the form of `waitFormOf`. The JSON-RPC forms have
+ * the `id` of the request, with its type: `input_required` and `-32042`
+ * with status 200, and `-32021` with status 400. The URL elicitation sends
+ * the user to `approval_url`, the page of core that checks the user's
+ * session (MCP 2026-07-28, "Elicitation", "Phishing").
+ */
+function waitAnswer(
+  form: WaitForm,
+  id: string | number | null,
+  wait: Wait,
+  message: string,
+): Response {
+  const fields = {
+    approval_id: wait.approval_id,
+    approval_url: wait.approval_url,
+    interval: wait.interval,
+    expires_in: wait.expires_in,
+  };
+  if (form === "403" || id === null) return agentDenied("approval_required", fields);
+  const url = wait.approval_url;
+  const body =
+    form === "input_required"
+      ? {
+          jsonrpc: "2.0",
+          id,
+          result: {
+            resultType: "input_required",
+            inputRequests: {
+              [INPUT_KEY]: { method: "elicitation/create", params: { mode: "url", url, message } },
+            },
+          },
+        }
+      : form === "-32021"
+        ? {
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32021,
+              message: "Server requires the elicitation capability with URL mode for this request",
+              data: { requiredCapabilities: URL_ELICITATION, ...fields },
+            },
+          }
+        : {
+            jsonrpc: "2.0",
+            id,
+            error: {
+              code: -32042,
+              message: "This request requires more information.",
+              data: {
+                elicitations: [{ mode: "url", elicitationId: wait.approval_id, url, message }],
+              },
+            },
+          };
+  return new Response(JSON.stringify(body), {
+    status: form === "-32021" ? 400 : 200,
+    headers: { "content-type": "application/json", "cache-control": "no-store" },
+  });
+}
+
+/**
+ * True for a retry of revision 2026-07-28 where the user declined or
+ * cancelled the URL elicitation of the guard. The guard then asks no use
+ * check: "Servers MUST handle cases where the user declines or cancels".
+ */
+function declined(request: Request, message: Message): boolean {
+  const header = request.headers.get("mcp-protocol-version");
+  return (
+    header === "2026-07-28" &&
+    message.revision === "2026-07-28" &&
+    (message.inputAction === "decline" || message.inputAction === "cancel")
+  );
+}
+
+/**
+ * The text of a wait for the user: the tool name and the summary of this
+ * call, and no more (ruling A37 (2)). The resource server wrote the
+ * summary, as a text or from the arguments by its function, so the agent
+ * does not write it. The guard copies no other value of the arguments: a
+ * client shows the text, and an argument can hold a secret or a text that
+ * misleads.
+ */
+function waitMessage(tool: string, summary: string | undefined): string {
+  const tail = summary === undefined ? "" : `: ${summary}`;
+  return `Approve the call of the tool ${JSON.stringify(tool)}${tail}.`;
+}
+
+/**
+ * The summary of one call (ruling A37 (2)): the text of the rule, the
+ * result of its function for `args`, or undefined when the rule has none.
+ * Null for a throw and for a result that breaks the text rule of
+ * `summaryHolds`: not a string (a Promise too), empty, above `SUMMARY_MAX`,
+ * or with a refused character. A long result is null, never cut: a cut
+ * text can hide the part that the person must check.
+ */
+function summaryOf(rule: ToolRule, args: unknown): string | undefined | null {
+  if (typeof rule.summary !== "function") return rule.summary;
+  let result: unknown;
+  try {
+    result = rule.summary(args);
+  } catch {
+    return null;
+  }
+  // A Promise (a transpiled async function, or a plain function that answers one) is a wrong
+  // result. Its rejection must not be an unhandled one.
+  if (result instanceof Promise) result.catch(() => {});
+  return summaryHolds(result) ? result : null;
 }
 
 /**
@@ -511,6 +838,18 @@ function agentDenied(reason: GuardReason | (UseAnswer & { decision: "deny" })["r
  * 7. A tool with `canary: true` (plan 14b, P-R3): the use check runs, and
  *    then each answer and a failed call give the 403 of rule 5. The handler
  *    never runs.
+ * 8. Plan 14c. A retry of revision 2026-07-28 that declined or cancelled the
+ *    approval: 403 `approval_required`, with no use check. A tool with
+ *    `approval: "always"` and arguments above 8192 canonical bytes: 403
+ *    `approval_unbound`, with no use check. An allow with no `approval_id`
+ *    for such a tool: 403 `approval_unsupported` (core 0.6.0). A wait: the
+ *    form of the client's MCP revision (`waitFormOf`); a 2026-07-28 request
+ *    with no URL elicitation gets 400 and the JSON-RPC error `-32021`. The
+ *    handler never runs on a wait.
+ * 9. Ruling A37 (2). A `summary` function runs one time for each call that
+ *    goes to the use check, after the rules above. A throw or a wrong
+ *    result: 503, with no use check. For a decoy the use check still runs,
+ *    with no summary.
  * The guard reads the body one time and gives the handler a new request
  * with the same bytes. A token of no grant takes the path of before: no
  * body read and no use check.
@@ -532,10 +871,22 @@ export function requireMcpAuth(
      * does not read it. A Verifier source needs the `agentUse` option.
      */
     tools?: Readonly<Record<string, McpTool>>;
+    /**
+     * Plan 14c (ruling A30 (3)). True: each client of MCP revision
+     * 2025-11-25 of this route supports URL elicitation, so a wait answers
+     * the JSON-RPC error `-32042` to a request with that revision. A client
+     * of that revision declares the capability at `initialize`, and the
+     * guard keeps no session, so the app states it here. Default false:
+     * such a request gets the 403 form, which holds the URL too.
+     */
+    urlElicitation2025?: boolean;
   },
 ): (request: Request) => Promise<Response> {
   const { resource } = options;
   checkResource(resource);
+  if (options.urlElicitation2025 !== undefined && typeof options.urlElicitation2025 !== "boolean")
+    throw new Error("authtempo verify: the option urlElicitation2025 takes true or false only");
+  const urlElicitation2025 = options.urlElicitation2025 === true;
   const scopes = options.scopes ? [...options.scopes] : undefined;
   const challengeScopes = options.challengeScopes ? [...options.challengeScopes] : scopes;
   // The challenge rule refuses offline_access, a quote, and an empty list. Check both lists now.
@@ -544,6 +895,15 @@ export function requireMcpAuth(
   const challenge = { resource, scope: challengeScopes };
   // A Verifier writes its own 401 and 403: it knows the scheme of the request and its DPoP algs.
   const verifier = "verifyRequest" in source ? source : null;
+  // Ruling A35 (3): the origin of the issuer, so the guard reads a wait only with an
+  // `approval_url` of it. A Verifier of `createVerifier` knows its issuer; core's `auth` has
+  // `baseURL`. Null (another maker, or no `baseURL`): each wait reads as `invalid_token`.
+  const coreBaseURL = verifier ? undefined : (source as McpCoreSource).baseURL;
+  const issuerOrigin = verifier
+    ? issuerOriginOf(verifier)
+    : typeof coreBaseURL === "string" && URL.canParse(coreBaseURL)
+      ? new URL(coreBaseURL).origin
+      : null;
   const tools = options.tools === undefined ? null : toolsOf(options.tools);
   // Each tool call of an agent token needs a use check, so a source with none throws now.
   if (tools !== null && verifier && typeof verifier.agentUse !== "function")
@@ -579,36 +939,43 @@ export function requireMcpAuth(
    * got no decision. Core takes the caller that `auth.caller` answered, and
    * the use route takes the token only (ruling R12): the proof was checked.
    *
-   * `args` is the `params.arguments` of the call, or undefined for none. It
-   * goes as `details` only when its canonical JSON has at most
-   * `AGENT_DETAILS_MAX_BYTES` bytes (P-R4). Else no `details` go, and the
-   * use goes on with no `detailsHash`. Each call walks `args` one time
-   * (ruling C26): here for core in process, which then gets the value, and
-   * in `agentUseCall` for the use route, which then gets the text.
+   * `details` is the arguments of the call when they can bind (`agentGate`
+   * checks it with `detailsText`), else undefined: then no `details` go, and the
+   * use goes on with no `detailsHash` (P-R4). `approvalId` is the approval
+   * id of the retry, or null. The fields of `rule` go as they are, with
+   * `approval` among them (plan 14c), but `summary`: `summary` is the
+   * summary of this call (`summaryOf`), or undefined for none.
    */
   const askUse = async (
     request: Request,
     raw: unknown,
     tool: string,
     rule: ToolRule,
-    args: unknown,
+    summary: string | undefined,
+    details: unknown,
+    approvalId: string | null,
   ): Promise<UseAnswer | "failed"> => {
+    const { summary: _ofRule, ...fields } = rule;
+    const input = {
+      tool,
+      ...fields,
+      ...(summary === undefined ? {} : { summary }),
+      ...(details === undefined ? {} : { details }),
+      ...(approvalId === null ? {} : { approvalId }),
+    };
     try {
       if (verifier) {
         const token = readDpopToken(request) ?? readBearer(request);
         if (token === null || !verifier.agentUse) return "failed";
-        const details = args === undefined ? {} : { details: args };
-        const r = await verifier.agentUse({ token, tool, ...rule, ...details });
-        return r.ok ? readUseAnswer(r.value) : "failed";
+        const r = await verifier.agentUse({ token, ...input });
+        return r.ok ? readUseAnswer(r.value, issuerOrigin) : "failed";
       }
       const agents = (source as McpCoreSource).api?.agents;
       if (!agents) return "failed";
-      const fits = args !== undefined && canonicalJson(args, AGENT_DETAILS_MAX_BYTES) !== null;
-      const details = fits ? { details: args } : {};
-      const r: unknown = await agents.use({ caller: raw, tool, ...rule, ...details });
+      const r: unknown = await agents.use({ caller: raw, ...input });
       // Core answers a Result. A failed Result (such as invalid_body) is a failed call.
       if (!isObject(r) || r.ok !== true) return "failed";
-      return readUseAnswer(r.value);
+      return readUseAnswer(r.value, issuerOrigin);
     } catch {
       return "failed";
     }
@@ -641,7 +1008,43 @@ export function requireMcpAuth(
     const rule = typeof message.name === "string" ? tools.get(message.name) : undefined;
     if (typeof message.name !== "string" || rule === undefined)
       return agentDenied("tool_not_listed");
-    const answer = await askUse(request, raw, message.name, rule, message.args);
+    // Ruling A25: a call with no arguments is an exact action, the empty object, for each tool.
+    const args = message.args === undefined ? {} : message.args;
+    // The one check of "bound or not" (ruling A35): no canonical JSON inside the byte budget,
+    // or an integer outside the safe range, cannot bind. The walk stops at the byte budget
+    // (ruling C26), so a later walk, in `agentUseCall` or in core, reads at most that many bytes.
+    const text = detailsText(args);
+    const fits = text !== null;
+    // A decoy skips the two rules of plan 14c below: the use check must run, so core trips
+    // the grant. For the same reason it sends no approval id: core refuses a wrong id before
+    // its rules, so an agent could stop the trip with one. A decoy has no `approval` (toolsOf
+    // refuses the key), so it never gets `approval_unbound` and sends no `approval`.
+    if (rule.canary !== true) {
+      // The user declined or cancelled the approval: no use check, and so no new approval.
+      if (declined(request, message)) return agentDenied("approval_required");
+      // Rulings A4 and A35 (1): an approval binds to the arguments. Arguments that cannot
+      // bind (no canonical JSON inside 8192 bytes, or an unsafe integer) cannot get one.
+      if (rule.approval === "always" && !fits) return agentDenied("approval_unbound");
+    }
+    // Ruling A37 (2): the summary of this call. The function runs only here, so only for a
+    // call that goes to the use check. For bound arguments it gets its own parse of the
+    // details text: a function that changes its input cannot change the details that bind.
+    // Unbound arguments go with no details, so it gets the parse of the body.
+    const summary = summaryOf(rule, text === null ? args : JSON.parse(text));
+    // A throw or a wrong result: 503, as for a use check with no decision, and no handler.
+    // A decoy goes on with no summary, so core still trips the grant, and the answer stays
+    // the 403 of an unknown tool: an agent that shapes the arguments cannot stop the trip.
+    if (summary === null && rule.canary !== true) return new Response(null, { status: 503 });
+    const approvalId = rule.canary === true ? null : message.approvalId;
+    const answer = await askUse(
+      request,
+      raw,
+      message.name,
+      rule,
+      summary ?? undefined,
+      fits ? args : undefined,
+      approvalId,
+    );
     // A decoy (P-R3, ruling C7): the use check ran, so core trips the grant. Each answer,
     // an allow of core 0.5.0 and a failed call too, gives the 403 of a tool that is not
     // listed. So the agent cannot tell a decoy from a name of no tool, and the handler
@@ -649,7 +1052,20 @@ export function requireMcpAuth(
     if (rule.canary === true) return agentDenied("tool_not_listed");
     // No decision: 503, as for a source that did not answer. Never the handler.
     if (answer === "failed") return new Response(null, { status: 503 });
-    if (answer.decision === "allow") return same;
+    if (answer.decision === "allow") {
+      // Ruling A6: core 0.6.0 ignores `approval` and allows with no approval. An allow
+      // after an approval carries its id, so an allow with none ran no approval.
+      if (rule.approval === "always" && answer.approval_id === undefined)
+        return agentDenied("approval_unsupported");
+      return same;
+    }
+    if (answer.decision === "wait")
+      return waitAnswer(
+        waitFormOf(request, message, urlElicitation2025),
+        message.id,
+        answer,
+        waitMessage(message.name, summary ?? undefined),
+      );
     // Core answers `canary` only for a call with `canary: true`. A core that answers it for
     // another tool gets the same 403, so the reason never tells the agent of a trap.
     return agentDenied(answer.reason === "canary" ? "tool_not_listed" : answer.reason);

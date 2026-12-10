@@ -418,17 +418,20 @@ async function standsAfterInsert(
     // Ruling C39: a canary trip that ran between the reserve and the insert
     // tainted the parent, and its two runs missed this row. The child takes the
     // canary mark, as the action reaches each grant below it (spec 6.6, item 3).
-    // A taint by a use is not copied: the reserve committed first (ruling P-R9).
-    // One update, and only in this race. The `taintedAt` term keeps a mark that
-    // a later trip or use already put on the child. The `endedAt` term skips a
-    // child that an end of the tree reached after the read of the parent, as
-    // `taintGrants` skips an ended row: the mark goes to a live child only.
-    if (again.taintedBy === AGENT_CANARY_MARK && row.taintedAt === null)
+    // The trip writes its mark also over a taint of a use, so a child that
+    // copied such a taint at the reserve takes the mark too. A taint by a use
+    // that came after the reserve is not copied: the reserve committed first
+    // (ruling P-R9). One update, and only in this race. The term `taintedAt`
+    // equal to the value of the insert keeps a mark that a later trip already
+    // put on the child. The `endedAt` term skips a child that an end of the
+    // tree reached after the read of the parent, as `taintGrants` skips an
+    // ended row: the mark goes to a live child only.
+    if (again.taintedBy === AGENT_CANARY_MARK && row.taintedBy !== AGENT_CANARY_MARK)
       await config.storage.update(
         "agentGrant",
         [
           { field: "id", op: "eq", value: row.id },
-          { field: "taintedAt", op: "eq", value: null },
+          { field: "taintedAt", op: "eq", value: row.taintedAt },
           { field: "endedAt", op: "eq", value: null },
         ],
         { taintedAt: now, taintedBy: AGENT_CANARY_MARK, updatedAt: now },
@@ -754,6 +757,9 @@ async function delegateSteps(
     seq: 0,
     taintedAt: tainted ? now : null,
     taintedBy: tainted ? (matched?.taintedBy ?? null) : null,
+    // Schema version 22 (plan 14c): no trip signal is owed.
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: now,
     updatedAt: now,
   };

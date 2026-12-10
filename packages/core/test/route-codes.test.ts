@@ -629,8 +629,8 @@ describe("the codes that one world answers on every route (plan 11g)", () => {
                   ? { authorization: `Bearer ${windowed.token}` }
                   : key === "GET /organizations/tokens/current"
                     ? { authorization: `Bearer ${orgWindowed.token}` }
-                    : // The device page counts a request with no session only.
-                      key === "GET /oauth/device"
+                    : // The device page and the approve page (plan 14c) count a request with no session only.
+                      key === "GET /oauth/device" || key === "GET /oauth/approve"
                       ? {}
                       : // The operator user tools count a secret call before the compare
                         // (plan 12f), and so does the override of plan 12d.

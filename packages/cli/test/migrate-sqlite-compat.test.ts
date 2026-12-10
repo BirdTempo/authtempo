@@ -41,6 +41,7 @@ const COMPAT = [
   "0016_compat_schema_v19",
   "0017_compat_schema_v20",
   "0018_compat_schema_v21",
+  "0019_compat_schema_v22",
 ];
 
 /** The libSQL server of this file. migrate-sqlite.test.ts empties its own server at the same time. */
@@ -117,7 +118,7 @@ describe("authtempo migrate --target sqlite --tables compat (plan 12g Task 8b)",
       tables: "compat",
       dryRun: false,
       before: null,
-      after: 21,
+      after: 22,
       pending: COMPAT,
       applied: COMPAT,
       copied: [],
@@ -126,15 +127,15 @@ describe("authtempo migrate --target sqlite --tables compat (plan 12g Task 8b)",
     });
     expect(linesOf(r.stderr)[0]).toBe(`opening ${file}`);
     expect(metaRows()).toEqual([
-      { key: "compat_better_auth", value: "18" },
-      { key: "schema_version", value: "21" },
+      { key: "compat_better_auth", value: "19" },
+      { key: "schema_version", value: "22" },
     ]);
     expect(records()).toEqual(COMPAT);
     const again = migrate(["--json"]);
     expect(again.status, again.stderr).toBe(0);
     expect(JSON.parse(again.stdout)).toMatchObject({
-      before: 21,
-      after: 21,
+      before: 22,
+      after: 22,
       pending: [],
       applied: [],
     });
@@ -145,7 +146,7 @@ describe("authtempo migrate --target sqlite --tables compat (plan 12g Task 8b)",
     execOnFile(BEFORE_17);
     const r = migrate(["--before-1.7", "--json"]);
     expect(r.status, r.stderr).toBe(0);
-    expect(JSON.parse(r.stdout)).toMatchObject({ before: null, after: 21, applied: COMPAT });
+    expect(JSON.parse(r.stdout)).toMatchObject({ before: null, after: 22, applied: COMPAT });
     expect(rowsOf("SELECT name FROM pragma_table_info('account')").map((c) => c.name)).toContain(
       "issuer",
     );
@@ -156,7 +157,7 @@ describe("authtempo migrate --target sqlite --tables compat (plan 12g Task 8b)",
     ).toHaveLength(1);
     const again = migrate(["--before-1.7", "--json"]);
     expect(again.status, again.stderr).toBe(0);
-    expect(JSON.parse(again.stdout)).toMatchObject({ before: 21, pending: [], applied: [] });
+    expect(JSON.parse(again.stdout)).toMatchObject({ before: 22, pending: [], applied: [] });
   });
 
   it("stops on tables from before 1.7 without --before-1.7, and writes nothing", () => {
@@ -198,7 +199,7 @@ describe("authtempo migrate --target sqlite --tables compat (plan 12g Task 8b)",
     expect(r.status, r.stderr).toBe(0);
     expect(JSON.parse(r.stdout)).toMatchObject({
       before: 5,
-      after: 21,
+      after: 22,
       pending: COMPAT.slice(2),
       applied: COMPAT.slice(2),
     });
@@ -208,13 +209,13 @@ describe("authtempo migrate --target sqlite --tables compat (plan 12g Task 8b)",
   it("stops on a newer database before any write", () => {
     execOnFile(BETTER_AUTH);
     expect(migrate().status).toBe(0);
-    execOnFile(readFileSync(join(PKG, "test/fixtures/sqlite/0022_future.sql"), "utf8"));
+    execOnFile(readFileSync(join(PKG, "test/fixtures/sqlite/0023_future.sql"), "utf8"));
     const before = readFileSync(file);
     const r = migrate();
     expect(r.status).toBe(2);
     expect(r.stdout).toBe("");
     expect(linesOf(r.stderr).at(-1)).toBe(
-      "stopped: the database is at version 22; this CLI knows version 21; use a newer CLI",
+      "stopped: the database is at version 23; this CLI knows version 22; use a newer CLI",
     );
     expect(readFileSync(file).equals(before)).toBe(true);
   });
@@ -277,21 +278,21 @@ describe("authtempo migrate --target sqlite --tables compat (plan 12g Task 8b)",
         target: "sqlite",
         tables: "compat",
         before: null,
-        after: 21,
+        after: 22,
         pending: COMPAT,
         applied: COMPAT,
       });
       expect(linesOf(r.stderr)[0]).toBe(`connecting to ${LIBSQL_URL.replace(/^\w+:\/\//, "")}`);
       const meta = await client.execute("SELECT key, value FROM ta_meta ORDER BY key");
       expect(meta.rows.map((row) => ({ key: row.key, value: row.value }))).toEqual([
-        { key: "compat_better_auth", value: "18" },
-        { key: "schema_version", value: "21" },
+        { key: "compat_better_auth", value: "19" },
+        { key: "schema_version", value: "22" },
       ]);
       const names = await client.execute("SELECT name FROM ta_migrations ORDER BY name");
       expect(names.rows.map((row) => row.name)).toEqual(COMPAT);
       const again = run();
       expect(again.status, again.stderr).toBe(0);
-      expect(JSON.parse(again.stdout)).toMatchObject({ before: 21, pending: [], applied: [] });
+      expect(JSON.parse(again.stdout)).toMatchObject({ before: 22, pending: [], applied: [] });
     } finally {
       client.close();
     }

@@ -61,6 +61,25 @@ import clientsTest from "../../../../../samples/guides/oauth-clients.test.ts?raw
 - The 401 names `error="invalid_token"` only for a request with a bearer and no session cookie. Core reads a session cookie first and does not read the bearer then.
 - An authorize request with no `resource` answers `invalid_target`. Set `oauth.defaultResource` to one entry of `oauth.resources` for a client that cannot send `resource`. A named `resource` always wins.
 
+## The client on the decision pages
+
+The consent page, the device page, and the approve page show a client by values that the client chose. Core frames each such value, so that the text of a client never reads as text of core.
+
+- The heading names no client. It is "Allow a client to use your account?" or "Allow a device to use your account?", with the app name.
+- The client name stands after the label "The client gives its own name:", and the client id after "Client id:". Each stands in its own frame and `<bdi>` element.
+- Core first removes each control character, lone surrogate, and line or paragraph separator from the name. It also removes each format character but U+200C and U+200D.
+- Some clients give no name, a name equal to the id, or a name of no visible character. Each gets the line "This client gave no name."
+- A frame wraps a long value with `overflow-wrap: anywhere`, so a client id of 2048 characters stays inside the page.
+
+The text of these pages changed in 0.7. A test of your app that reads the text of a default page must change with it.
+
+An app with its own `oauth.consentPage` or `oauth.devicePage` must show the client in the same way:
+
+1. Show the client name after a label that says the client gives it. A name in the heading reads as a fact of your app.
+2. Put the name and the id each in its own `<bdi>` element. Else a bidi control in the name can turn the line around.
+3. Remove the characters of the list above from the name. Else a line separator can make a second line that looks like yours.
+4. Wrap a long client id with `overflow-wrap: anywhere`. Else an id of 2048 characters runs out of the page.
+
 ## Confidential clients
 
 A confidential client holds a credential. The token, revoke, and device routes take four client auth methods. The introspection route takes each method but `none`.
@@ -127,6 +146,7 @@ The device grant of RFC 8628 serves a device with no browser, such as a TV or a 
 3. The device shows `user_code` and `verification_uri` to the person.
 4. The person opens `GET /auth/oauth/device`, signs in, and types the code.
 5. The page shows the client, the scopes, and the line "Approve only a device that is in front of you."
+   - The heading names no client. The client name and id stand in frames, after the labels of [the consent page](#the-client-on-the-decision-pages).
 6. The device polls `/auth/oauth/token` with `device_code`, every `interval` seconds.
 
 - The user code is `XXXX-XXXX` of the letters `BCDFGHJKLMNPQRSTVWXZ`. It lives `oauth.device.codeTtlMinutes`, 10 minutes by default.
@@ -178,8 +198,42 @@ While `agents` is on, a client can change its access token into a narrower agent
 - A public client delegates only from a DPoP-bound access token, with a proof of its key.
 - The built-in scope `delegate` lets a client give a grant to another client. Its consent text is "Give a part of this access to another app".
 - A consent revoke, a ban, a password reset, and a refresh reuse end the agent trees of the user grant too.
-- Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, and each trip. A use of untrusted content taints a grant, and a tainted grant refuses writes.
+- Core keeps numbered receipts of the tool calls that it decides: by default each write, each deny, each new approval, and each trip.
+- A use of untrusted content taints a grant. A write on a tainted grant then waits for the approval of the person on the approve page.
+- A trip with `onTrip: "read-only"` taints a grant too. No approval opens a write on such a grant: only the clear of the taint.
 - A canary value or a decoy tool trips the grant of an agent that uses it. Introspection and userinfo answer a canary as an unknown token.
+
+## The approve page of an agent action
+
+`GET /auth/oauth/approve?id=<id>` is the page where the person allows or denies one action of an agent. It exists while `agents.approval` is on. [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action) tells when core asks for one.
+
+1. The agent gets the URL of the page in a wait, and opens it for the person.
+2. A person who is not signed in goes to the sign-in step first.
+3. After the sign-in, the person comes back to the page of that approval.
+4. The person allows or denies the action. The form posts to `POST /auth/oauth/approve`.
+
+The sign-in step:
+
+- With no `oauth.signInURL`, the page sends the person to the sign-in page of core, with a `next` of the approve page. `GET /oauth/sign-in` takes that `next`.
+- With `oauth.signInURL`, core holds a request for the approval and sends the person to your route with `?request_id=oq_…`, as for an authorize.
+- After the sign-in, send the browser to `continueAuthorizeURL` of `@authtempo/client/oauth`. Core then sends the person to the approve page one time.
+- Your route must not tell an authorize from an approval. It handles the `request_id` of each one in the same way.
+- An id that is not of the form of an approval id gets no sign-in step. The page answers 404 "This approval is not open".
+- Each signed-out GET counts on `oauth-authorize:ip`, as the device page does. A POST counts there only when it has the `Origin` of `baseURL` and a session.
+- The GET writes no approval row. A signed-out GET with `oauth.signInURL` writes a held request and a row of the limiter, as an authorize does.
+
+The page:
+
+- It shows the account, the client name and id, the tool, and the summary of the call. Then it shows the agent name, the purpose, and the end time.
+- Each value that a client, an agent, or a resource server chose stands in its own frame and `<bdi>` element. A label outside the frame says who chose it.
+- The end is `ttlMinutes` after the ask, or the end of the grant when that comes first.
+- It never shows the arguments of the call. Core stores only their hash, and the page says so.
+- It has no script, and uses the policy and headers of each page of core. No hook of the app replaces it in this release.
+- The POST needs an `Origin` equal to `baseURL`, else 403 [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted).
+- An impersonation session cannot open or post the page. An anonymous user cannot post it.
+- An id that the person cannot decide answers 404 with one page. That is an unknown id, or an approval of another person, decided, ended, or of a grant that is not live.
+
+For a screen of your own, call `auth.api.oauth.decideApproval` in process ([A decide screen of your own](/docs/guides/agent-grants/#a-decide-screen-of-your-own)).
 
 ## Introspection
 
@@ -195,7 +249,7 @@ A resource server asks `POST /auth/oauth/introspect` whether a token is live now
 
 ## Sign-in and auth_time
 
-- `oauth.signInURL` replaces core's sign-in page with the app's own route. The route gets `?request_id=oq_…` alone.
+- `oauth.signInURL` replaces core's sign-in page with the app's own route. The route gets `?request_id=oq_…` alone. The device page and the approve page of an agent action send the person there too.
 - After the sign-in, send the browser to `continueAuthorizeURL` of `@authtempo/client/oauth`.
 - The route must ask for a new sign-in each time, also when the browser has a live session. A route that skips its form makes a redirect loop.
 - `prompt=login`, `max_age=0`, and a sign-in older than `max_age` seconds send the person to the sign-in step again.

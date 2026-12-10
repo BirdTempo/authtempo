@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { APPROVAL_ID_RE } from "../../engine/agent-approval.js";
 import { USE_UNITS_RE } from "../../engine/agent-use.js";
 import { GRANT_ID_RE } from "../../engine/oauth-grants.js";
 import {
@@ -6,6 +7,7 @@ import {
   AGENT_TOOL_MAX,
   CANARY_TRIP_ACTIONS,
   RECEIPT_DECISIONS,
+  USE_APPROVALS,
   USE_DENY_REASONS,
   USE_EFFECTS,
   USE_SOURCES,
@@ -23,6 +25,15 @@ import type { RouteContract } from "./types.js";
  * UTF-16 code units), `details` (a JSON text whose canonical JSON has at most 8192
  * UTF-8 bytes), and `canary` (the text `true` only). A wrong field answers
  * 400 `invalid_request`. The engine rules on each value.
+ *
+ * Plan 14c Task 4 (contract section 5) adds `approval` (`never` or `always`;
+ * `always` needs `details` and `agents.approval` on, rulings A4 and A5) and
+ * `approval_id` (the approval id form, ruling P-R4).
+ *
+ * A decoy call (`canary=true`) is never refused for `details`, `approval`, or
+ * `approval_id`: the engine skips their rules, and a `details` text with no
+ * canonical form gives no hash. So the trip of the decoy always runs. The
+ * schema below gives the form of an honest call.
  */
 export const agentUseBody = z.object({
   token: z.string().min(1),
@@ -33,16 +44,30 @@ export const agentUseBody = z.object({
   summary: z.string().min(1).max(AGENT_SUMMARY_MAX).optional(),
   details: z.string().optional(),
   canary: z.literal("true").optional(),
+  approval: z.enum(USE_APPROVALS).optional(),
+  approval_id: z.string().regex(APPROVAL_ID_RE).optional(),
   client_id: z.string().optional(),
   client_secret: z.string().optional(),
   client_assertion_type: z.string().optional(),
   client_assertion: z.string().optional(),
 });
 
-/** The answer of one use: allow, or deny with its reason. */
+/**
+ * The answer of one use: allow, deny with its reason, or wait (plan 14c Task 4,
+ * contract section 5). An allow that used an approval carries `approval_id`,
+ * which does not narrow the allow (ruling A6). A wait waits for the user at
+ * `approval_url`; `interval` and `expires_in` are whole seconds, at least 1.
+ */
 export const UseAnswerJson = z.union([
-  z.strictObject({ decision: z.literal("allow") }),
+  z.strictObject({ decision: z.literal("allow"), approval_id: z.string().optional() }),
   z.strictObject({ decision: z.literal("deny"), reason: z.enum(USE_DENY_REASONS) }),
+  z.strictObject({
+    decision: z.literal("wait"),
+    approval_id: z.string(),
+    approval_url: z.string(),
+    interval: z.number().int().min(1),
+    expires_in: z.number().int().min(1),
+  }),
 ]);
 
 /**
@@ -90,6 +115,24 @@ export const ReceiptPageJson = z.strictObject({
  */
 export const clearTaintBody = z.strictObject({ grantId: z.string() });
 
+/**
+ * The query of the approve page (plan 14c Task 6), read by hand. `id` is an
+ * approval id (`APPROVAL_ID_RE`): an id of another form, two ids, and no id
+ * show the page `gone`. The route ignores each other key.
+ */
+export const approveQuery = z.object({ id: z.string().regex(APPROVAL_ID_RE) });
+
+/**
+ * A post of the approve page (plan 14c Task 6), read by hand from the form.
+ * Each field comes once. No `id`, or a `decision` other than `allow` and
+ * `deny`, answers 400 `invalid_request`. An `id` of another form, and an id
+ * that the user cannot decide, show the page `gone`.
+ */
+export const approveBody = z.object({
+  id: z.string().regex(APPROVAL_ID_RE),
+  decision: z.enum(["allow", "deny"]),
+});
+
 /** The contract of `routes/agents.ts` (plan 14a). */
 export const AGENTS_CONTRACT = {
   "POST /oauth/agents/use": {
@@ -103,5 +146,18 @@ export const AGENTS_CONTRACT = {
   "POST /oauth/grants/clear-taint": {
     body: { schema: clearTaintBody, media: ["json"], parsedBy: "zod" },
     answer: { kind: "json", schema: OkAnswer },
+  },
+  // The approve page of plan 14c Task 6, in the form of the device page. Each id that the
+  // user cannot decide gets the page `gone` with 404 (contract section 6).
+  "GET /oauth/approve": {
+    query: { schema: approveQuery, parsedBy: "hand" },
+    // The page with a session; else the sign-in step.
+    answer: { kind: "html" },
+    alt: [{ kind: "redirect" }, { kind: "html", status: 404 }],
+  },
+  "POST /oauth/approve": {
+    body: { schema: approveBody, media: ["form"], parsedBy: "hand" },
+    answer: { kind: "html" },
+    alt: { kind: "html", status: 404 },
   },
 } as const satisfies Partial<Record<RouteKey, RouteContract>>;

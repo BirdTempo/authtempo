@@ -5,6 +5,7 @@ import {
   createAuth,
   createPbkdf2PasswordHash,
   type MailMessage,
+  newId,
 } from "@authtempo/core";
 import { createLegacyPasswordHash } from "@authtempo/legacy-hashes";
 import { describe, expect, it } from "vitest";
@@ -1253,7 +1254,24 @@ describe("the D1 queries of one record", () => {
   // its delete, and the receipt read; it writes no user row. The receipt delete outside it (3):
   // the user read, the page read, and one delete. The second transaction (9): the 3 plan reads,
   // the 3 reads of the agent rows, the user, the identity, and the password.
-  const PINS = { password: 16, google: 17, repair: 16, verified: 10, again: 12, reused: 22 };
+  // Ruling A29 (2) of plan 14c (Task 10, measured 2026-12-10 12:22 (UTC+8) on the binding, on the
+  // base 855abe13b with the change of this commit, Apple M5 Max, 18 cores, one-minute load 11.89;
+  // each value as derived): a new user also reads one approval of its id: 17, 18, 11, and 13. A repair
+  // stays 16. `reused` 24: the first transaction ends at the receipt read (9), the clear outside
+  // it adds the approval delete (4), and the second transaction reads the approvals too (10).
+  // `approvals` 23: a re-import of a deleted verified user with a grant row and 2 approvals and no
+  // receipt. The schema read (1); the first transaction (9): 3 plan reads, the grant read and its
+  // 2 deletes, the canary read, the receipt read, and the approval read; the clear (3): the user
+  // read, the approval delete, and an empty receipt page; the second transaction (10).
+  const PINS = {
+    password: 17,
+    google: 18,
+    repair: 16,
+    verified: 11,
+    again: 13,
+    reused: 24,
+    approvals: 23,
+  };
 
   it("sends the pinned count for a new unverified user with a password", async () => {
     const { db, count } = counting(env.DB);
@@ -1327,7 +1345,35 @@ describe("the D1 queries of one record", () => {
     expect(count.queries).toBe(PINS.reused);
     expect(await agentRowsOf(id)).toEqual({ grants: 0, canaries: 0, receipts: 0 });
   });
+
+  it("A29 (2): sends the pinned count for a re-import of a deleted user with a grant, 2 approvals, and no receipt, and no approval stays", async () => {
+    const record = () => [user("hh", { password: { hash: BCRYPT } })];
+    await importUsers(createD1Adapter(env.DB), listSource(record()), { formats: ["bcrypt"] });
+    const id = await deletedWithRows("hh@example.com", "ag_hh", {
+      canary: false,
+      receipts: 0,
+      approvals: 2,
+    });
+    expect(await approvalsOf(id)).toBe(2);
+    const { db, count } = counting(env.DB);
+    const r = await importUsers(createD1Adapter(db), listSource(record()), { formats: ["bcrypt"] });
+    expect(r.created.user).toBe(1);
+    expect(count.queries).toBe(PINS.approvals);
+    expect(await approvalsOf(id)).toBe(0);
+    expect(await agentRowsOf(id)).toEqual({ grants: 0, canaries: 0, receipts: 0 });
+  });
 });
+
+/** The approvals of `userId` that stay. */
+async function approvalsOf(userId: string): Promise<number> {
+  return (
+    (
+      await env.DB.prepare("SELECT COUNT(*) AS n FROM ta_agent_approval WHERE user_id = ?")
+        .bind(userId)
+        .first<{ n: number }>()
+    )?.n ?? 0
+  );
+}
 
 describe("the undo of a failed re-import of a deleted user on D1 (ruling C46)", () => {
   it("deletes the new user row when a later statement fails, and a second run writes the user", async () => {
@@ -1385,7 +1431,7 @@ async function agentRowsOf(userId: string) {
 async function deletedWithRows(
   email: string,
   grantId: string,
-  opts: { canary: boolean; receipts: number },
+  opts: { canary: boolean; receipts: number; approvals?: number },
 ): Promise<string> {
   const store = createD1Adapter(env.DB);
   const [made] = await store.findMany("user", [{ field: "email", op: "eq", value: email }]);
@@ -1416,6 +1462,8 @@ async function deletedWithRows(
     seq: opts.receipts,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: at,
     updatedAt: at,
   });
@@ -1451,7 +1499,27 @@ async function deletedWithRows(
       createdAt: at,
       updatedAt: at,
     });
-  // The account delete took the user row and kept the agent rows (rulings O-R7 and C2).
+  // Pending approvals of the grant. This world models the database BEFORE an import, so it writes
+  // each source row by a storage call, and no use check runs here. Each row has the fields and the
+  // id form that the ask writes with no notice port: `aa_` and the 26 characters of `newId`, a
+  // null `summary`, and a null `notifyDueAt`.
+  for (let i = 0; i < (opts.approvals ?? 0); i++)
+    await store.create("agentApproval", {
+      id: `aa_${newId(new Date(at.getTime() + i))}`,
+      grantId,
+      userId: made.id,
+      clientId: "cl_C",
+      tool: "send",
+      summary: null,
+      detailsHash: String(i).repeat(64),
+      state: "pending",
+      expiresAt: new Date(at.getTime() + 10 * 60_000),
+      decidedAt: null,
+      notifyDueAt: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+  // The account delete took the user row and kept the agent rows (rulings O-R7, C2, and A18).
   await env.DB.prepare("DELETE FROM ta_password WHERE user_id = ?").bind(made.id).run();
   await env.DB.prepare("DELETE FROM ta_identity WHERE user_id = ?").bind(made.id).run();
   await env.DB.prepare("DELETE FROM ta_user WHERE id = ?").bind(made.id).run();

@@ -101,7 +101,8 @@ describe("the demo lists and the routes of core", () => {
       // 120 became 133 (run of 2026-11-23). Plan 14a Task 9 adds POST /oauth/agents/use of
       // agents, so 133 became 134. Plan 14b Task 8 adds GET /oauth/grants/receipts: 135.
       // Plan 14b Task 7 adds POST /oauth/grants/clear-taint of agents: 136.
-      expect(checked).toBe(136);
+      // Plan 14c Task 6 adds GET and POST /oauth/approve of agents: 138.
+      expect(checked).toBe(138);
     },
     LONG_TEST_MS,
   );

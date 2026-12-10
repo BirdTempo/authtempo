@@ -638,6 +638,8 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
         seq: 0,
         taintedAt: null,
         taintedBy: null,
+        tripDueAt: null,
+        tripOwed: null,
         createdAt: now,
         updatedAt: now,
       });
@@ -774,6 +776,8 @@ describe("a document that changes its method (ruling 25 of plan 12e)", () => {
       seq: 0,
       taintedAt: null,
       taintedBy: null,
+      tripDueAt: null,
+      tripOwed: null,
       createdAt: now,
       updatedAt: now,
     });

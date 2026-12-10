@@ -2444,6 +2444,24 @@ export const ROUTES = Object.freeze([
     oauthCodes: [],
   },
   {
+    // Plan 14c Task 6: the approve page of one agent action. Mounted while `agents.approval` is on.
+    method: "GET",
+    path: "/oauth/approve",
+    feature: "agents",
+    auth: ["none", "session"],
+    codes: ["impersonation_session"],
+    oauthCodes: ["rate_limited"],
+  },
+  {
+    // Plan 14c Task 6: the form of the approve page. `Origin` equals `baseURL`.
+    method: "POST",
+    path: "/oauth/approve",
+    feature: "agents",
+    auth: ["session"],
+    codes: ["unauthorized", "impersonation_session", "anonymous_refused"],
+    oauthCodes: ["invalid_request", "rate_limited"],
+  },
+  {
     method: "GET",
     path: "/sso/domains",
     feature: "sso",

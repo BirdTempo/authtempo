@@ -12,7 +12,8 @@ import {
 import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
 import { EVENTS } from "../src/observe/events.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
-import type { AgentGrantRow } from "../src/schema.js";
+import { newId } from "../src/primitives/ids.js";
+import { AGENT_APPROVAL_PREFIX, type AgentGrantRow } from "../src/schema.js";
 import { listCalls, listChunks } from "../src/storage/batch.js";
 import { meterOf } from "../src/storage/meter.js";
 import type { StorageAdapter } from "../src/storage/port.js";
@@ -49,6 +50,7 @@ const TRIP: ReceiptDraft = {
   summary: null,
   decision: "trip",
   reason: "report",
+  approvalId: null,
 };
 
 function world(extra: Partial<AuthConfig> = {}): W {
@@ -108,6 +110,8 @@ function grant(
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: now,
     updatedAt: now,
   };
@@ -137,6 +141,36 @@ async function refresh(w: W, id: string, of: AgentGrantRow): Promise<void> {
     createdAt: of.createdAt,
     updatedAt: of.createdAt,
   });
+}
+
+/**
+ * `n` approvals of the grant `of`, as the ask of the use check writes them (plan 14c): pending,
+ * with the default life of 10 minutes and no notice owed. No engine of this lane writes them yet
+ * (Task 4 adds the ask), so the rows go in by hand in that form.
+ */
+async function approvals(w: W, of: AgentGrantRow, n: number): Promise<void> {
+  const now = w.clock.now();
+  for (let i = 0; i < n; i++)
+    await w.storage.create("agentApproval", {
+      id: `${AGENT_APPROVAL_PREFIX}${newId(new Date(now.getTime() + i))}`,
+      grantId: of.id,
+      userId: of.userId,
+      clientId: of.clientId,
+      tool: "send_mail",
+      summary: null,
+      detailsHash: await sha256Hex(`details ${of.id} ${i}`),
+      state: "pending",
+      expiresAt: new Date(now.getTime() + 10 * 60_000),
+      decidedAt: null,
+      notifyDueAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+}
+
+/** The user ids of the approvals that stay, one entry for each row, sorted. */
+async function approvalUsers(w: W): Promise<string[]> {
+  return (await w.storage.findMany("agentApproval", [])).map((r) => r.userId).sort();
 }
 
 /** The user ids of the grant rows that stay, one entry for each row, sorted. */
@@ -334,15 +368,17 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
   });
 
   /**
-   * The rows of `userId` that the account delete keeps (rulings C2 and C14 of plan 14b): a root
-   * and its child, a refresh row of the child, a canary of the root, and 5 receipts of the
-   * child through `appendReceipt`, the path of a trip receipt.
+   * The rows of `userId` that the account delete keeps (rulings C2 and C14 of plan 14b, A18 of
+   * plan 14c): a root and its child, a refresh row of the child, a canary of the root, 2
+   * approvals of the root, and 5 receipts of the child through `appendReceipt`, the path of a
+   * trip receipt.
    */
   async function agentRows(w: W, userId: string) {
     const root = grant(w, `ag_${userId}_1`, userId);
     const child = grant(w, `ag_${userId}_2`, userId, root);
     await seed(w, [root, child]);
     await refresh(w, `rt_${userId}`, child);
+    await approvals(w, root, 2);
     const now = w.clock.now();
     await w.storage.create("agentCanary", {
       id: `ac_${userId}`,
@@ -365,15 +401,42 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
 
   /** The rows of each model of `agentRows` that stay, by the user id of the row. */
   async function agentRowsOf(w: W) {
-    const users = async (model: "agentGrant" | "oauthToken" | "agentCanary" | "agentReceipt") =>
-      (await w.storage.findMany(model, [])).map((r) => r.userId).sort();
+    const users = async (
+      model: "agentGrant" | "oauthToken" | "agentCanary" | "agentReceipt" | "agentApproval",
+    ) => (await w.storage.findMany(model, [])).map((r) => r.userId).sort();
     return {
       grants: await users("agentGrant"),
       refresh: await users("oauthToken"),
       canaries: await users("agentCanary"),
+      approvals: await users("agentApproval"),
       receipts: await users("agentReceipt"),
     };
   }
+
+  it("gone user (A18): a deleted user with grant G and 2 approvals; the approvals go by userId; the approvals of a live user stay", async () => {
+    const w = world();
+    await user(w, "u_live");
+    const g = grant(w, "ag_g", "u_gone");
+    const live = grant(w, "ag_l", "u_live");
+    await seed(w, [g, live]);
+    await approvals(w, g, 2);
+    await approvals(w, live, 1);
+    const wheres: unknown[] = [];
+    const store: StorageAdapter = {
+      ...w.storage,
+      delete: (model, where) => {
+        if (model === "agentApproval") wheres.push(where);
+        return w.storage.delete(model, where);
+      },
+    };
+    expect(await sweepGoneUserGrants(w.config, store, w.clock.now(), meterOf(store, 0))).toEqual({
+      deleted: 1,
+      full: false,
+    });
+    expect(await approvalUsers(w)).toEqual(["u_live"]);
+    // Ruling A22: the prefix userId of the index [userId, expiresAt].
+    expect(wheres).toEqual([[{ field: "userId", op: "in", value: ["u_gone"] }]]);
+  });
 
   it("gone user (C2, C14, C40): the grants, the refresh rows, the canary, and the receipts of a deleted user go in one sweep; the rows of a live user stay", async () => {
     const w = world();
@@ -396,6 +459,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       grants: ["u_live", "u_live"],
       refresh: ["u_live"],
       canaries: ["u_live"],
+      approvals: ["u_live", "u_live"],
       receipts: Array(5).fill("u_live"),
     });
   });
@@ -409,6 +473,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       grants: ["u_live", "u_live"],
       refresh: ["u_live"],
       canaries: ["u_live"],
+      approvals: ["u_live", "u_live"],
       receipts: Array(5).fill("u_live"),
     });
   });
@@ -423,8 +488,38 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       grants: [],
       refresh: [],
       canaries: [],
+      approvals: [],
       receipts: Array(5).fill("u_gone"),
     });
+  });
+
+  it("A27: a stop in the transaction after the approval delete keeps the grants and the refresh rows; the approvals are gone; the next run takes the rest", async () => {
+    const w = world();
+    await agentRows(w, "u_gone");
+    const base = w.storage;
+    const fail =
+      (s: StorageAdapter): StorageAdapter["delete"] =>
+      (m, where) =>
+        m === "agentGrant" ? Promise.reject(new Error("too many queries")) : s.delete(m, where);
+    const inTransaction: StorageAdapter = {
+      ...base,
+      transaction: (work) => base.transaction((tx) => work({ ...tx, delete: fail(tx) })),
+    };
+    await expect(
+      sweepGoneUserGrants(w.config, inTransaction, w.clock.now(), meterOf(inTransaction, 0)),
+    ).rejects.toThrow("too many queries");
+    expect(await agentRowsOf(w)).toEqual({
+      grants: ["u_gone", "u_gone"],
+      refresh: ["u_gone"],
+      canaries: [],
+      approvals: [],
+      receipts: Array(5).fill("u_gone"),
+    });
+    expect(await sweepGoneUserGrants(w.config, base, w.clock.now(), meterOf(base, 0))).toEqual({
+      deleted: 2,
+      full: false,
+    });
+    expect(await agentRowsOf(w)).toMatchObject({ grants: [], refresh: [], approvals: [] });
   });
 
   it("C47 (c): a stop at the canary delete keeps each row of the user; a stop in the transaction keeps the grants and the refresh rows", async () => {
@@ -450,9 +545,11 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       grants: ["u_gone", "u_gone"],
       refresh: ["u_gone"],
       canaries: ["u_gone"],
+      approvals: ["u_gone", "u_gone"],
       receipts: Array(5).fill("u_gone"),
     });
-    // The canary delete commits on its own; the undo of the transaction keeps the other rows.
+    // The canary and approval deletes commit on their own; the undo of the transaction keeps
+    // the other rows.
     const inTransaction = failAt("agentGrant");
     await expect(
       sweepGoneUserGrants(w.config, inTransaction, w.clock.now(), meterOf(inTransaction, 0)),
@@ -461,6 +558,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       grants: ["u_gone", "u_gone"],
       refresh: ["u_gone"],
       canaries: [],
+      approvals: [],
       receipts: Array(5).fill("u_gone"),
     });
     // The cursor stayed, so the next run reads the same page and takes the rest.
@@ -468,10 +566,15 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
       deleted: 2,
       full: false,
     });
-    expect(await agentRowsOf(w)).toMatchObject({ grants: [], refresh: [], canaries: [] });
+    expect(await agentRowsOf(w)).toMatchObject({
+      grants: [],
+      refresh: [],
+      canaries: [],
+      approvals: [],
+    });
   });
 
-  it("C47 (c): the canary delete runs before the transaction, with no transaction; the transaction holds oauthToken, then agentGrant (P-R10)", async () => {
+  it("C47 (c), A27: the canary and approval deletes run before the transaction, with no transaction; the transaction holds oauthToken, then agentGrant (P-R10)", async () => {
     const w = world();
     await agentRows(w, "u_gone");
     const calls: string[] = [];
@@ -488,6 +591,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     await sweepGoneUserGrants(w.config, store, w.clock.now(), meterOf(store, 0));
     expect(calls.filter((c) => c.startsWith("delete:") || !c.includes(":"))).toEqual([
       "delete:agentCanary",
+      "delete:agentApproval",
       "transaction",
       "delete:oauthToken",
       "delete:agentGrant",
@@ -560,17 +664,20 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
         "findOne:verification",
         "findMany:agentGrant",
         "findMany:user",
-        // Ruling C47 (c): the canary delete comes before the transaction.
+        // Ruling C47 (c): the canary delete comes before the transaction. Ruling A27 of plan
+        // 14c: the approval delete too.
         "delete:agentCanary",
+        "delete:agentApproval",
         "delete:oauthToken",
         "delete:agentGrant",
         "create:verification",
       ],
     });
-    // Ruling C40: 7, was 8; the receipt delete left this step.
-    expect(GONE_USER_CALLS).toBe(7);
+    // Ruling C40: 7, was 8; the receipt delete left this step. Plan 14c Task 10: 8, was 7; the
+    // approval delete joined it (ruling A18).
+    expect(GONE_USER_CALLS).toBe(8);
     // The last row, then the end: the cursor goes back to the start.
-    expect((await run()).calls).toHaveLength(7);
+    expect((await run()).calls).toHaveLength(8);
     expect(await run()).toEqual({
       r: { deleted: 0, full: false },
       calls: ["findOne:verification", "findMany:agentGrant"],
@@ -695,6 +802,7 @@ describe("the sweep step of the agent grants of deleted users (ruling O-R7)", ()
     expect(Object.keys(SWEEP_FLAG_KEYS).sort()).toEqual([
       "agentGrantsLeft",
       "agentReceiptsLeft",
+      "agentTripSignalsLeft",
       "goneUserGrantsLeft",
       "goneUserReceiptsLeft",
     ]);

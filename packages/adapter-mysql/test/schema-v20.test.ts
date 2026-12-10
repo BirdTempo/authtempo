@@ -95,10 +95,14 @@ for (const server of MYSQL_SERVERS) {
       await d.pool.query(USER_OF_VERSION_19);
       await d.pool.query(SESSION_OF_VERSION_19);
       const before = await rowVersionsOf(d.pool, "ta_session");
-      // The runner applies 0008 and the later files (0009 since plan 14b). 0009 does not change
-      // ta_session.
-      expect(await applyMysqlMigrations(d.pool)).toEqual(["0008_schema_v20", "0009_schema_v21"]);
-      expect(await versionOf(d.pool)).toBe("21");
+      // The runner applies 0008 and the later files (0009 since plan 14b, 0010 since plan 14c).
+      // 0009 and 0010 do not change ta_session.
+      expect(await applyMysqlMigrations(d.pool)).toEqual([
+        "0008_schema_v20",
+        "0009_schema_v21",
+        "0010_schema_v22",
+      ]);
+      expect(await versionOf(d.pool)).toBe("22");
       expect((await columnsOf(d.pool, "ta_session")).at(-1)).toEqual(CLIENT);
       // The column add is INSTANT: one row version more. A rebuild sets the count to 0.
       expect(await rowVersionsOf(d.pool, "ta_session")).toBe(before + 1);

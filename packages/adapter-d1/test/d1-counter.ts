@@ -15,7 +15,21 @@ export interface D1Count {
    * The rows that D1 read for each `run` and `all` that returned, with its SQL (plan 14b Task 12,
    * review M8): a pin of a page reads the statement that the step sent, not a copy of its SQL.
    */
-  reads: { sql: string; rows: number }[];
+  reads: Read[];
+}
+
+/**
+ * One `run` or `all` that returned (plan 14c Task 12): its SQL, the rows that D1 read and wrote
+ * (`meta`), the wall time of the call in milliseconds (the workerd clock counts whole
+ * milliseconds, and moves at I/O only), and its bound values, for the statement size and a
+ * query plan.
+ */
+export interface Read {
+  sql: string;
+  rows: number;
+  written: number;
+  ms: number;
+  values: unknown[];
 }
 
 export function countingD1(db: D1Database, cap = 50): { db: D1Database; count: D1Count } {
@@ -26,20 +40,30 @@ export function countingD1(db: D1Database, cap = 50): { db: D1Database; count: D
     count.queries += sql.length;
     count.sql.push(...sql);
   };
-  const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement =>
+  const wrap = (s: D1PreparedStatement, sql: string, values: unknown[] = []): D1PreparedStatement =>
     new Proxy(s, {
       get(target, key) {
         if (key === RAW) return target;
-        if (key === "bind") return (...values: unknown[]) => wrap(target.bind(...values), sql);
+        if (key === "bind")
+          return (...next: unknown[]) => wrap(target.bind(...next), sql, [...values, ...next]);
         if (key === "run" || key === "all" || key === "first" || key === "raw")
           return (...args: unknown[]) => {
             tick([sql]);
+            const started = performance.now();
             const out = (target[key] as (...a: unknown[]) => unknown).apply(target, args);
             if (key !== "run" && key !== "all") return out;
-            return (out as Promise<{ meta?: { rows_read?: number } }>).then((r) => {
-              count.reads.push({ sql, rows: r.meta?.rows_read ?? 0 });
-              return r;
-            });
+            return (out as Promise<{ meta?: { rows_read?: number; rows_written?: number } }>).then(
+              (r) => {
+                count.reads.push({
+                  sql,
+                  rows: r.meta?.rows_read ?? 0,
+                  written: r.meta?.rows_written ?? 0,
+                  ms: performance.now() - started,
+                  values,
+                });
+                return r;
+              },
+            );
           };
         const value = Reflect.get(target, key);
         return typeof value === "function" ? value.bind(target) : value;

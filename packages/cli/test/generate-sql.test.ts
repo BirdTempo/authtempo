@@ -19,7 +19,7 @@ import { freshDatabase } from "./support/pg.js";
 // adapter's own migrations build.
 
 /** The names of the shipped SQLite and Postgres migrations, typed here. */
-const CORE = Array.from({ length: 21 }, (_, i) => {
+const CORE = Array.from({ length: 22 }, (_, i) => {
   const n = String(i + 1);
   return `${n.padStart(4, "0")}_schema_v${n}`;
 });
@@ -79,7 +79,7 @@ describe("authtempo generate --format sql (plan 12g Task 7)", () => {
         db.close();
       }
       const doc = dryRun("sqlite", ["--file", file]);
-      expect(doc).toMatchObject({ before: 21, pending: [], applied: [] });
+      expect(doc).toMatchObject({ before: 22, pending: [], applied: [] });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -96,7 +96,7 @@ describe("authtempo generate --format sql (plan 12g Task 7)", () => {
       await db.sql.unsafe(text);
       expect(withoutDefaults(await readPostgresShape(db.sql))).toEqual(expectedPostgresShape());
       const doc = dryRun("postgres", ["--url-env", "TEST_DB_URL"], { TEST_DB_URL: db.url });
-      expect(doc).toMatchObject({ before: 21, pending: [], applied: [] });
+      expect(doc).toMatchObject({ before: 22, pending: [], applied: [] });
     } finally {
       await db.drop();
     }
@@ -113,7 +113,8 @@ describe("authtempo generate --format sql (plan 12g Task 7)", () => {
     // 0007_schema_v19 of plan 14a has 5: the column, its key, the table, the consent column
     // (ruling T17-R1), and the version. 0008_schema_v20 of plan 16a has 2: the column and
     // the version. 0009_schema_v21 of plan 14b has 4: the three columns of the grant in one
-    // statement, the two tables, and the version.
+    // statement, the two tables, and the version. 0010_schema_v22 of plan 14c has 4: the two
+    // columns of the grant in one statement, the key on trip_due_at, the table, and the version.
     expect(rows.slice(1).map((s) => /VALUES \('([^']+)', (\d+),/.exec(s)?.slice(1))).toEqual([
       ...Array.from({ length: 30 }, (_, i) => ["0001_schema_v13", String(i + 1)]),
       ...Array.from({ length: 7 }, (_, i) => ["0002_schema_v14", String(i + 1)]),
@@ -124,6 +125,7 @@ describe("authtempo generate --format sql (plan 12g Task 7)", () => {
       ...Array.from({ length: 5 }, (_, i) => ["0007_schema_v19", String(i + 1)]),
       ...Array.from({ length: 2 }, (_, i) => ["0008_schema_v20", String(i + 1)]),
       ...Array.from({ length: 4 }, (_, i) => ["0009_schema_v21", String(i + 1)]),
+      ...Array.from({ length: 4 }, (_, i) => ["0010_schema_v22", String(i + 1)]),
     ]);
 
     const server = MYSQL_SERVERS[0];
@@ -133,7 +135,7 @@ describe("authtempo generate --format sql (plan 12g Task 7)", () => {
       for (const statement of statementsOf(text)) await pool.query(statement);
       expect(withoutDefaults(await readMysqlShape(pool))).toEqual(expectedMysqlShape());
       const doc = dryRun("mysql", ["--url-env", "MYSQL_URL"], { MYSQL_URL: db.url });
-      expect(doc).toMatchObject({ before: 21, pending: [], applied: [] });
+      expect(doc).toMatchObject({ before: 22, pending: [], applied: [] });
     } finally {
       await pool.end();
       await db.drop();

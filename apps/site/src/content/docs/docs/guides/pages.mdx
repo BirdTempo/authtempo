@@ -57,6 +57,9 @@ import test from "../../../../../samples/guides/pages.test.ts?raw";
 - A custom challenge page must read `methods`, `method`, `trusted`, and `emailSent` of `TotpChallengePageInput`. Without them the page shows no email form and no trusted-device button, and a person who signs in with Apple must type a code.
 - A challenge whose only method is a passkey needs a page with a script. The default page then shows the backup code form, which passes only while a code is left.
 - The verify page of a password sign-up has no config key. Core serves `defaultPasswordVerifyPage`.
+- A custom consent page or device page gets `clientName`, the name that the client gave, or its id when it gave none. Show it after a label that says the client gives it, in its own `<bdi>`, and never in the heading. Else a client can write a name that reads as a line of your app.
+- Wrap a long client id with `overflow-wrap: anywhere`. Else an id of 2048 characters runs out of the page. [The client on the decision pages](/docs/guides/oauth-provider/#the-client-on-the-decision-pages) gives each rule.
+- The approve page of an agent action has no config key. Core serves it, and `api.oauth.decideApproval` serves a screen of your own.
 
 ## If it fails
 

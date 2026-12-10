@@ -103,6 +103,8 @@ const REFUSED_WORDS: readonly (readonly [RegExp, string])[] = [
   [/^\/oauth\/device$/, "device approval"],
   [/^\/oauth\/grants\/revoke$/, "grant revoke"],
   [/^\/oauth\/end-session$/, "end-session routes"],
+  // Plan 14c Task 6 (ruling P-R12): the GET and the POST of the approve page of an agent action.
+  [/^\/oauth\/approve$/, "the approve page of an agent action"],
   [/^\/organizations\/delete$/, "the organization delete"],
   [/^\/organizations\/members\/add$/, "the add"],
   [/^\/organizations\/members\/role$/, "the role change"],

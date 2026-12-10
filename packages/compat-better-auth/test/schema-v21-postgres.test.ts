@@ -29,14 +29,15 @@ it("moves a store of compat 17 with one agent grant to version 21 on Postgres: t
       );
     const before = [...(await betterAuth())];
     expect(before.length).toBeGreaterThan(0);
-    expect(await s.migrate()).toEqual(["0018_compat_schema_v21"]);
+    // The runner applies 0018, then 0019 of plan 14c, which names ta_ tables only.
+    expect(await s.migrate()).toEqual(["0018_compat_schema_v21", "0019_compat_schema_v22"]);
     expect([...(await betterAuth())]).toEqual(before);
     const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
       "SELECT key, value FROM ta_meta ORDER BY key",
     );
     expect([...meta]).toEqual([
-      { key: "compat_better_auth", value: "18" },
-      { key: "schema_version", value: "21" },
+      { key: "compat_better_auth", value: "19" },
+      { key: "schema_version", value: "22" },
     ]);
     expect(
       await s.storage.findOne("agentGrant", [{ field: "id", op: "eq", value: "ag_20" }]),
@@ -67,6 +68,9 @@ it("moves a store of compat 17 with one agent grant to version 21 on Postgres: t
       seq: 0,
       taintedAt: null,
       taintedBy: null,
+      // 0019 (plan 14c): a grant of compat 17 owes no trip signal.
+      tripDueAt: null,
+      tripOwed: null,
     });
     // Both tables exist and are empty.
     expect(await s.storage.findMany("agentReceipt", [])).toEqual([]);

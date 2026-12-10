@@ -52,6 +52,8 @@ const EXEMPT: readonly { method: string; path: string; reason: string }[] = [
   },
   { method: "GET", path: "/oauth/device", reason: "core's device page; a browser opens it" },
   { method: "POST", path: "/oauth/device", reason: "the form of core's device page" },
+  { method: "GET", path: "/oauth/approve", reason: "core's approval page; a browser opens it" },
+  { method: "POST", path: "/oauth/approve", reason: "the form of core's approval page" },
   {
     method: "POST",
     path: "/oauth/userinfo",

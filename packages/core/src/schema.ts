@@ -1,4 +1,4 @@
-export const SCHEMA_VERSION = 21;
+export const SCHEMA_VERSION = 22;
 
 export interface BaseRow {
   id: string;
@@ -642,7 +642,9 @@ export const USE_EFFECTS = ["read", "write"] as const;
 export type UseEffect = (typeof USE_EFFECTS)[number];
 /**
  * The reasons of a deny at the use check (plan 14a, ruling R13 adds `invalid_token`). Plan 14b
- * adds `grant_tainted` (a write on a tainted grant) and `canary` (a decoy tool, ruling C7).
+ * adds `grant_tainted` (a write on a tainted grant) and `canary` (a decoy tool, ruling C7). Plan
+ * 14c adds `approval_denied` (the user denied the action) and `approval_expired` (the approval
+ * is used or past its end, rulings A8 and A9).
  * `@authtempo/verify` holds a copy (`AGENT_DENY_REASONS`), and a test holds the two lists equal.
  */
 export const USE_DENY_REASONS = [
@@ -652,8 +654,75 @@ export const USE_DENY_REASONS = [
   "rate_limited",
   "grant_tainted",
   "canary",
+  "approval_denied",
+  "approval_expired",
 ] as const;
 export type UseDenyReason = (typeof USE_DENY_REASONS)[number];
+/** The decisions of the use check (plan 14c): a `wait` waits for the user's approval. */
+export const USE_DECISIONS = ["allow", "deny", "wait"] as const;
+export type UseDecision = (typeof USE_DECISIONS)[number];
+/**
+ * The `approval` of a use (plan 14c, contract section 5). `"always"`: each use waits for an
+ * approval. `"never"`: no approval, and a write on a tainted grant denies `grant_tainted`.
+ */
+export const USE_APPROVALS = ["never", "always"] as const;
+export type UseApproval = (typeof USE_APPROVALS)[number];
+/** The states of an approval (contract section 3.1). No row holds a state "expired" (ruling A9). */
+export const APPROVAL_STATES = ["pending", "approved", "denied", "used"] as const;
+export type ApprovalState = (typeof APPROVAL_STATES)[number];
+/** The prefix of an approval id: `aa_` and the id of `newId` (plan 14c). No other model has it. */
+export const AGENT_APPROVAL_PREFIX = "aa_";
+/** The bounds and the default of `agents.approval.ttlMinutes` (ruling A9). */
+export const AGENT_APPROVAL_TTL_MINUTES = { min: 1, max: 60, default: 10 } as const;
+/** The `interval` of a `wait` answer: the seconds that the agent waits before it asks again. */
+export const AGENT_APPROVAL_INTERVAL_SECONDS = 5;
+/**
+ * The most pending approvals of one grant (ruling A11 (1)). A start value: Task 12 measures the
+ * live read on D1. Past it a use that needs a new approval denies `rate_limited`.
+ *
+ * Keep (plan 14c Task 12, measured 2026-12-10 13:18 UTC+8 on D1 (Miniflare) before the landing
+ * of this commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, load
+ * 16.36; adapter-d1 agent-approval-budget.test.ts): the count comes from the live read and costs
+ * no query. Past it the worst use sends 13 subrequests and writes no row. With 864 old rows and 3
+ * live ones the live read reads 3 rows. No number asks for a change. Plan 14c Task 12b (ruling
+ * A40): a new ask deletes the dead rows of its grant, so a grant holds at most 2 x
+ * `AGENT_APPROVAL_ASKS.max` - 1 = 11 rows with the defaults and a shared limiter (measured again
+ * 2026-12-10 14:11 UTC+8, base 455235233 with the change of this commit, load 7.15).
+ */
+export const AGENT_APPROVALS_PENDING_MAX = 3;
+/**
+ * The most pending approvals of one user in the tree view. A start value: Task 12 measures it.
+ *
+ * Keep (Task 12, the conditions of `AGENT_APPROVALS_PENDING_MAX`): a user with 100 pending rows
+ * and 864 old rows gets `GET /oauth/grants` in 9 queries, under 50. The approval read orders by
+ * the index `[userId, expiresAt]`, latest end first, with no sort step in the store (core orders
+ * rows of one end by id after the read), and reads no old row. So the LIMIT of 101 bounds the
+ * rows read: 100 at 100 live rows, and 101 at 150 (adapter-d1 MEASURED_READS and
+ * MEASURED_VIEW_PAST_CAP: 2026-12-10 15:16 UTC+8 on D1 (Miniflare), base 2648a523c with the
+ * change, Apple M5 Max, 18 cores, load 19.10; 9 queries, 100 shown, `approvalsTruncated` true at
+ * 150). Before the ordered read the sort came before the limit, and the read took 200 rows at
+ * 100 live rows and 300 at 150. The asks of ruling A11 (2) in `ttlMinutes`
+ * bound the live rows of one grant. Since ruling A40 (Task 12b) no grant holds 864 old rows: each
+ * new ask deletes the dead rows of its grant.
+ */
+export const AGENT_APPROVALS_VIEW_MAX = 100;
+/**
+ * The seconds from an ask to the time when a poll may send the notice again (ruling A13).
+ *
+ * Keep (Task 12, the conditions of `AGENT_APPROVALS_PENDING_MAX`): a poll that takes the lease
+ * sends 18 subrequests in the worst world, with the port call, under 49. An agent polls each 5 s
+ * (`AGENT_APPROVAL_INTERVAL_SECONDS`), so at most one poll in 6 pays it.
+ */
+export const AGENT_APPROVAL_RENOTIFY_SECONDS = 30;
+/**
+ * The seconds from a trip to the time when the sweep may send its owed signal (ruling A14).
+ *
+ * Keep (Task 12, measured 2026-12-10 13:14 UTC+8 before the landing of this commit, base
+ * da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, load 7.33): no count
+ * depends on it, and the worst resend fits its 16 calls. A trip sends its own
+ * signal in the same call (the worst trip is 47 subrequests), so the sweep needs no shorter wait.
+ */
+export const AGENT_TRIP_RESEND_SECONDS = 300;
 
 /** The prefix of a receipt id: `ar_` and the id of `newId` (plan 14b). */
 export const AGENT_RECEIPT_PREFIX = "ar_";
@@ -683,8 +752,8 @@ export type CanaryReader = (typeof CANARY_READERS)[number];
 /** The uses that get a receipt (`agents.receipts.record`): the writes only, or each use. */
 export const RECEIPT_RECORDS = ["writes", "all"] as const;
 export type ReceiptRecord = (typeof RECEIPT_RECORDS)[number];
-/** The decision of a receipt. Plan 14c adds `"wait"`. */
-export const RECEIPT_DECISIONS = ["allow", "deny", "trip"] as const;
+/** The decision of a receipt. Plan 14c adds `"wait"`: the receipt of a new approval. */
+export const RECEIPT_DECISIONS = ["allow", "deny", "trip", "wait"] as const;
 export type ReceiptDecision = (typeof RECEIPT_DECISIONS)[number];
 /** The longest `summary` of a use, in characters. The text rule of `purpose` applies. */
 export const AGENT_SUMMARY_MAX = 200;
@@ -763,6 +832,73 @@ export interface AgentGrantRow extends BaseRow {
   taintedAt: Date | null;
   /** The tool of the use that set the taint, `AGENT_CANARY_MARK` for a trip, or the parent's value. Null: clean. */
   taintedBy: string | null;
+  /**
+   * Null: no trip signal is owed (plan 14c, ruling A14). Else the time from which the sweep may
+   * send the owed signal of a trip. A trip writes it before its action and clears it after its
+   * last signal step.
+   */
+  tripDueAt: Date | null;
+  /** The facts of the owed trip. Null with `tripDueAt` null. */
+  tripOwed: TripOwed | null;
+}
+
+/**
+ * The facts of one owed trip signal (plan 14c, contract section 3.2). `at`: the ISO time of the
+ * trip. `action`: the `onTrip` that the trip applied, so a resend applies the same action and
+ * not the one of the config at the resend (ruling A21). The other keys are those of the trip.
+ * `use` has the keys of `ReceiptDraft` (engine/agent-receipts.ts), so this file imports no
+ * engine file; a test holds the two types equal.
+ */
+export type TripOwed =
+  | {
+      at: string;
+      action: CanaryTripAction;
+      via: "credential";
+      reader: CanaryReader;
+      shape: CanaryShape;
+      canaryId: string;
+    }
+  | {
+      at: string;
+      action: CanaryTripAction;
+      via: "tool";
+      reader: "use";
+      use: Pick<
+        AgentReceiptRow,
+        | "tool"
+        | "effect"
+        | "source"
+        | "units"
+        | "detailsHash"
+        | "summary"
+        | "decision"
+        | "reason"
+        | "approvalId"
+      >;
+    };
+
+/**
+ * One approval of one agent action (plan 14c, contract section 3.1, spec 6.8). The action is
+ * the grant, the tool, and the hash of `details` (ruling A3). A row past `expiresAt` is expired
+ * by the read: no writer sets a state "expired" (ruling A9).
+ */
+export interface AgentApprovalRow extends BaseRow {
+  grantId: string;
+  /** The approver: the user of the grant (ruling A18). */
+  userId: string;
+  /** The client that holds the grant. */
+  clientId: string;
+  tool: string;
+  summary: string | null;
+  /** SHA-256 hex of the canonical JSON of `details`. Never null (ruling A4). */
+  detailsHash: string;
+  state: ApprovalState;
+  /** The creation time plus `agents.approval.ttlMinutes` (ruling A9). */
+  expiresAt: Date;
+  /** The time of `approved` or `denied`. Null: not decided. */
+  decidedAt: Date | null;
+  /** Null: no notice is owed. Else the time from which a poll may send it again (ruling A13). */
+  notifyDueAt: Date | null;
 }
 
 /**
@@ -1314,6 +1450,7 @@ export interface Models {
   agentGrant: AgentGrantRow;
   agentReceipt: AgentReceiptRow;
   agentCanary: AgentCanaryRow;
+  agentApproval: AgentApprovalRow;
 }
 
 export type ModelName = keyof Models;
@@ -1992,6 +2129,10 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
       seq: { type: "integer" },
       taintedAt: { type: "date", nullable: true },
       taintedBy: { type: "string", nullable: true },
+      // Schema version 22 (plan 14c): the owed signal of a trip (ruling A14). The migration
+      // fills null.
+      tripDueAt: { type: "date", nullable: true },
+      tripOwed: { type: "json", nullable: true },
     },
     // One path per grant: the path is the key of a subtree.
     unique: [["path"]],
@@ -2009,7 +2150,8 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
     // sweep, and the refresh of a client document. rootClientId alone: the client delete, a
     // fixed end of the grants of a client, and the idle client sweep. These reads have no
     // userId, so the indexes that start with userId cannot serve them (ruling T10-R2).
-    // expiresAt: the sweep.
+    // expiresAt: the sweep. tripDueAt: the sweep step of the owed trip signals reads the rows
+    // whose due time is past (plan 14c).
     indexes: [
       ["rootId"],
       ["parentId"],
@@ -2018,6 +2160,7 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
       ["clientId", "userId"],
       ["rootClientId"],
       ["expiresAt"],
+      ["tripDueAt"],
     ],
   },
   // One receipt of an agent tool call (plan 14b). Its userId field makes it a user child
@@ -2063,5 +2206,32 @@ export const schema: { [M in ModelName]: ModelDef<M> } = {
     // grantId: the count of the mint and the delete with the grant rows. userId: the sweep of
     // a gone user.
     indexes: [["grantId"], ["userId"]],
+  },
+  // One approval of an agent action (plan 14c). Its userId field makes it a user child model.
+  // The account delete keeps it, and the sweep removes it (ruling A18).
+  agentApproval: {
+    fields: {
+      ...base,
+      grantId: { type: "string" },
+      userId: { type: "string" },
+      clientId: { type: "string" },
+      tool: { type: "string" },
+      summary: { type: "string", nullable: true },
+      detailsHash: { type: "string" },
+      state: { type: "string" },
+      expiresAt: { type: "date" },
+      decidedAt: { type: "date", nullable: true },
+      notifyDueAt: { type: "date", nullable: true },
+    },
+    // Two asks in a race can make two rows of one action (ruling A23), so no unique key.
+    unique: [],
+    // Ruling A22: each read of live rows has expiresAt after now in its where, so the end time
+    // bounds the read to the rows of the last ttlMinutes. grantId and expiresAt: the live rows
+    // of one grant (the action read and the count of ruling A11 (1)). userId and expiresAt: the
+    // tree view and the deletes by user. The read by the id of a retry uses the primary key.
+    indexes: [
+      ["grantId", "expiresAt"],
+      ["userId", "expiresAt"],
+    ],
   },
 };

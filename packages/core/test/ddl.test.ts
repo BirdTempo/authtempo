@@ -103,7 +103,9 @@ describe("schemaDdl (plan 12g)", () => {
     // audit index on organizationId and id, and 3 indexes on expiryNoticeAt. Version 19 (plan
     // 14a) adds agentGrant with 8 named keys, and the index of oauthToken on grantId. Version 21
     // (plan 14b) adds agentReceipt and agentCanary, each with 1 unique key and 2 indexes.
-    expect(want).toHaveLength(91);
+    // Version 22 (plan 14c) adds agentApproval with 2 indexes, and the index of agentGrant on
+    // tripDueAt.
+    expect(want).toHaveLength(94);
     for (const d of DIALECTS) {
       const have = ddlKeys(d);
       expect({ dialect: d.name, keys: have }).toEqual({ dialect: d.name, keys: want });
@@ -140,13 +142,13 @@ describe("schemaDdl (plan 12g)", () => {
 
   it("ends with the version row", () => {
     expect(schemaDdl(SQLITE).at(-1)).toBe(
-      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '21')",
+      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '22')",
     );
     expect(schemaDdl(POSTGRES).at(-1)).toBe(
-      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '21')",
+      "INSERT INTO ta_meta (key, value) VALUES ('schema_version', '22')",
     );
     expect(schemaDdl(MYSQL).at(-1)).toBe(
-      "INSERT INTO `ta_meta` (`key`, `value`) VALUES ('schema_version', '21')",
+      "INSERT INTO `ta_meta` (`key`, `value`) VALUES ('schema_version', '22')",
     );
   });
 

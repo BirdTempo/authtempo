@@ -32,6 +32,7 @@ const DENY_ENDED: ReceiptDraft = {
   summary: null,
   decision: "deny",
   reason: "grant_ended",
+  approvalId: null,
 };
 
 /**

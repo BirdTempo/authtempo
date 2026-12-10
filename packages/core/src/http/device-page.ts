@@ -1,4 +1,4 @@
-import { escapeHtml, signedInAs } from "./confirm-page.js";
+import { clientLines, escapeHtml, FRAME_STYLE, signedInAs } from "./confirm-page.js";
 
 /**
  * The line that the consent state of the device page shows (RFC 8628
@@ -53,9 +53,10 @@ export type DevicePageInput =
   | { step: "done"; appName: string; approved: boolean };
 
 const STYLE = `body { font-family: system-ui, sans-serif; margin: 0; display: flex; min-height: 100vh; align-items: center; justify-content: center; background: #f6f6f6; color: #111; }
-main { background: #fff; padding: 2rem; border-radius: 0.5rem; box-shadow: 0 1px 4px rgba(0,0,0,0.12); max-width: 26rem; }
+main { background: #fff; padding: 2rem; border-radius: 0.5rem; box-shadow: 0 1px 4px rgba(0,0,0,0.12); max-width: 26rem; overflow-wrap: anywhere; }
 ul { padding-left: 1.25rem; }
 p.small { color: #555; font-size: 0.875rem; }
+${FRAME_STYLE}
 p.warn { font-weight: 600; }
 p.error { color: #a00; }
 input[type="text"] { font: inherit; font-size: 1.5rem; letter-spacing: 0.15em; padding: 0.5rem; width: 12rem; text-transform: uppercase; }
@@ -92,7 +93,10 @@ ${body}
 /**
  * The page of the device grant (plan 12e, RFC 8628). No script: each form
  * posts back to the page. `oauth.devicePage` replaces it; core sets the
- * headers.
+ * headers. The consent step shows the client as the consent page does
+ * (`clientLines`): the heading names no client, the claimed name stands after
+ * its label in its own frame and `<bdi>`, and a name equal to the id (the
+ * route gives the id when the client gave no name) is no name.
  */
 export function defaultDevicePage(input: DevicePageInput): string {
   const appName = escapeHtml(input.appName);
@@ -116,7 +120,7 @@ ${error}<form method="post" action="${escapeHtml(input.action)}">
 <p class="small">${signedInAs(input.email)}</p>`,
     );
   }
-  const client = escapeHtml(input.clientName);
+  const name = input.clientName === input.clientId ? null : input.clientName;
   const scopes = input.scopes
     .map((s) => `<li>${escapeHtml(s.description)} <code>${escapeHtml(s.name)}</code></li>`)
     .join("\n");
@@ -130,16 +134,17 @@ ${error}<form method="post" action="${escapeHtml(input.action)}">
     .map(([k, v]) => `<input type="hidden" name="${escapeHtml(k)}" value="${escapeHtml(v)}">`)
     .join("\n");
   return page(
-    `Allow ${client} on a device to use your ${appName} account?`,
-    `<h1>Allow ${client} on a device to use your ${appName} account?</h1>
+    `Allow a device to use your ${appName} account?`,
+    `<h1>Allow a device to use your ${appName} account?</h1>
 <p class="warn">${escapeHtml(input.warning)}</p>
+${clientLines(name, input.clientId)}
 <p>Check that your device shows the code <code>${escapeHtml(input.userCode)}</code>.</p>
 <p>It asks to:</p>
 <ul>
 ${scopes}
 </ul>
 <p class="small">For <code>${escapeHtml(input.resource)}</code>.${others}</p>
-<p class="small">${signedInAs(input.email)} Client id: <code>${escapeHtml(input.clientId)}</code>.</p>
+<p class="small">${signedInAs(input.email)}</p>
 <form method="post" action="${escapeHtml(input.action)}">
 ${fields}
 <button type="submit" name="decision" value="allow">Allow</button>

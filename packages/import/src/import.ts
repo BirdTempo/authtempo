@@ -937,6 +937,17 @@ async function writeUser(
   if (canary.length > 0) await tx.delete("agentCanary", [...ofId]);
   const receipt = await tx.findMany("agentReceipt", [...ofId], { limit: 1 });
   if (receipt.length > 0) return { kind: "clear", userId: rows.id };
+  // Rulings A18 and A29 (2) of plan 14c: the account delete keeps the approvals of the user too.
+  // Each new ask deletes the dead rows of its grant, so one grant holds about the rows of its last
+  // window of the ask limiter (11 at `ttlMinutes` 10 and 41 at 60, with the default window of the
+  // family `agents-approval:grant` and a shared limiter; an app can change the window in
+  // `limits.windows`), and the default limiter adds one window for each isolate: no fixed bound
+  // holds for the user's rows. On
+  // D1 a delete in a transaction sends each row back for the undo, so no transaction deletes an
+  // approval (ruling A27). So one row ends the record with `clear` as a receipt does, and
+  // `clearReceipts` deletes them.
+  const approval = await tx.findMany("agentApproval", [...ofId], { limit: 1 });
+  if (approval.length > 0) return { kind: "clear", userId: rows.id };
   // The user row first: a password or identity row can carry a foreign key to it (plan 9).
   await tx.create("user", {
     id: rows.id,
@@ -986,9 +997,9 @@ async function writeUser(
 }
 
 /**
- * The end of a transaction of `writeUser` that found receipts of a deleted user with the id
- * (ruling C46 of plan 14b): it wrote no user row. `importUser` deletes the receipts with
- * `clearReceipts` and plans the record again.
+ * The end of a transaction of `writeUser` that found receipts or approvals of a deleted user with
+ * the id (ruling C46 of plan 14b, ruling A29 (2) of plan 14c): it wrote no user row. `importUser`
+ * deletes them with `clearReceipts` and plans the record again.
  */
 interface Clear {
   kind: "clear";
@@ -997,8 +1008,8 @@ interface Clear {
 
 /**
  * The clears of one record. The transaction of a `clear` deleted the grant rows of the id, so no
- * flow writes a receipt of it after the first clear: the second plan finds none. A third find
- * stops the run with an error, so a fault can never loop.
+ * flow writes a receipt or an approval of it after the first clear: the second plan finds none.
+ * A third find stops the run with an error, so a fault can never loop.
  */
 const RECEIPT_CLEARS = 2;
 
@@ -1017,10 +1028,17 @@ const RECEIPT_CLEAR_PAGE = 1000;
  * Each page then reads the ids of at most `RECEIPT_CLEAR_PAGE` receipts by the index
  * `[userId, id]` and deletes them by id. A stop leaves the rest to the next run or to the sweep:
  * the user is still gone, so the sweep step of gone users takes them.
+ *
+ * After the first user read, one delete takes each approval of the id by `userId`, the prefix
+ * of the index `[userId, expiresAt]`, with no transaction (rulings A22, A27, and A29 (2) of plan
+ * 14c). The import finds a reused id only in its transaction, so this is the first place
+ * outside one. The grant rows of the id went in that transaction, so no ask writes a new row.
  */
 async function clearReceipts(storage: StorageAdapter, userId: string): Promise<void> {
-  for (;;) {
+  for (let first = true; ; first = false) {
     if (await storage.findOne("user", [{ field: "id", op: "eq", value: userId }])) return;
+    if (first)
+      await storage.delete("agentApproval", [{ field: "userId", op: "eq", value: userId }]);
     const page = await storage.findMany(
       "agentReceipt",
       [{ field: "userId", op: "eq", value: userId }],
@@ -1070,7 +1088,10 @@ async function importUser(
           });
       if (out.kind !== "clear") plan = out;
       else if (clears++ < RECEIPT_CLEARS) await clearReceipts(storage, out.userId);
-      else throw new Error(`authtempo import: receipts of the deleted user ${out.userId} stay`);
+      else
+        throw new Error(
+          `authtempo import: receipts or approvals of the deleted user ${out.userId} stay`,
+        );
     } catch (err) {
       plan = afterViolation(err, attempt++);
     }

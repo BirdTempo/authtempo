@@ -2,14 +2,16 @@ import type { ResolvedConfig } from "../config.js";
 import { clientRef } from "../redact.js";
 import { fail, ok, type Result } from "../result.js";
 import {
+  AGENT_APPROVALS_VIEW_MAX,
   AGENT_GRANT_PREFIX,
   AGENT_TREE_LIST_MAX,
+  type AgentApprovalRow,
   type AgentEndReason,
   type AgentGrantRow,
 } from "../schema.js";
 import { findManyIn, listChunks } from "../storage/batch.js";
 import type { StorageAdapter } from "../storage/port.js";
-import { endGrants, endHeldOf } from "./agent-grants.js";
+import { endGrants, endHeldOf, grantLive } from "./agent-grants.js";
 import { consentScopes } from "./oauth-authorize.js";
 import {
   deleteFamilies,
@@ -57,6 +59,32 @@ export interface OAuthGrantSummary {
    * of `agents`, with its `parentId` set.
    */
   agentsTruncated: boolean;
+  /**
+   * True on each grant of the answer when the user has more than
+   * `AGENT_APPROVALS_VIEW_MAX` pending approvals that are not past `expiresAt`
+   * (plan 14c Task 7), also of grants that do not show or are not live. The
+   * nodes then hold those of the 100 rows with the latest end whose grant
+   * shows and is live, so a live row can be missing. False: each pending
+   * approval of a live grant that shows is in its node. False while
+   * `agents.approval` is off.
+   */
+  approvalsTruncated: boolean;
+}
+
+/**
+ * One pending approval of an agent grant in the tree view (plan 14c, contract
+ * section 6). The user decides it on the approve page. It holds no hash of
+ * `details` and no user id. The list of a node is in the order of
+ * `expiresAt`, the latest end first, then `id` desc. With one `ttlMinutes`
+ * for each ask that is the newest first. A row of a longer `ttlMinutes`, or a
+ * row whose end the end of its grant cut, is out of the order of creation.
+ */
+export interface AgentApprovalNode {
+  id: string;
+  tool: string;
+  summary: string | null;
+  createdAt: Date;
+  expiresAt: Date;
 }
 
 /**
@@ -95,6 +123,14 @@ export interface AgentGrantNode {
    * answers: the sweep deletes receipts older than `retainDays`, and their numbers stay taken.
    */
   receipts: number;
+  /**
+   * The pending approvals of the grant that are not past `expiresAt`, the
+   * latest end first (plan 14c Task 7, ruling A12; the order of
+   * `AgentApprovalNode`). With no notify port, the user finds an approval
+   * here. Empty while `agents.approval` is off, and for a grant that ended or
+   * is past its `expiresAt`: the approve page refuses such an approval.
+   */
+  approvals: AgentApprovalNode[];
   children: AgentGrantNode[];
 }
 
@@ -111,7 +147,9 @@ export interface AgentGrantNode {
  * consent clients, and each client with no consent that holds a shown grant.
  * The holders add at most 4 statements, because at most 200 nodes show.
  * One read for each consent made the route stop at the D1 limit of 50
- * queries at 45 consents.
+ * queries at 45 consents. While `agents.approval` is on and the tree read
+ * found a row, 1 more (plan 14c Task 7): the pending approvals of the user
+ * (`pendingOf`).
  */
 export async function listGrants(
   config: ResolvedConfig,
@@ -150,6 +188,26 @@ export async function listGrants(
   // gone consent, which the end of that consent ended, takes no place in the cap.
   const byConsent = new Map<string, AgentGrantRow[]>(consents.map((c) => [c.clientId, []]));
   for (const row of rows.slice(0, AGENT_TREE_LIST_MAX)) byConsent.get(row.rootClientId)?.push(row);
+  // With no grant row no node can hold an approval, so the read is skipped.
+  const now = config.clock.now();
+  const pending =
+    config.agents === null || config.agents.approval === null || rows.length === 0
+      ? []
+      : await pendingOf(storage, input.userId, now);
+  const approvalsTruncated = pending.length > AGENT_APPROVALS_VIEW_MAX;
+  // Only a live grant shows its approvals: the approve page refuses an approval of a grant
+  // that ended or is past its `expiresAt`, so its link would give the page "gone". The row
+  // stays pending to its own end, and the read above still takes it.
+  const liveGrants = new Set<string>();
+  for (const shown of byConsent.values())
+    for (const row of shown) if (grantLive(row, now)) liveGrants.add(row.id);
+  const approvals = new Map<string, AgentApprovalNode[]>();
+  for (const row of pending.slice(0, AGENT_APPROVALS_VIEW_MAX)) {
+    if (!liveGrants.has(row.grantId)) continue;
+    const list = approvals.get(row.grantId) ?? [];
+    list.push(approvalNodeOf(row));
+    approvals.set(row.grantId, list);
+  }
   const ids = new Set(consents.map((c) => c.clientId));
   for (const shown of byConsent.values()) for (const row of shown) ids.add(row.clientId);
   // In chunks: D1 binds at most 100 parameters per statement.
@@ -171,10 +229,80 @@ export async function listGrants(
       scopes: consentScopes(config, c),
       createdAt: c.createdAt,
       refreshTokens: counts.get(c.clientId) ?? 0,
-      agents: treeOf(byConsent.get(c.clientId) ?? [], names),
+      agents: treeOf(byConsent.get(c.clientId) ?? [], names, approvals),
       agentsTruncated: truncated,
+      approvalsTruncated,
     })),
   );
+}
+
+/**
+ * The pending approvals of the user that are not past their end (plan 14c
+ * Task 7, ruling A22): `userId` eq and `expiresAt` after now, which the index
+ * `[userId, expiresAt]` serves, and `state` `pending`. A row past `expiresAt`
+ * stays `pending` (ruling A9), so without the `expiresAt` term the read would
+ * scan each old row of the user. With it the read scans only the rows of the
+ * last `ttlMinutes`. The `userId` term keeps each row of another user out.
+ *
+ * At most `AGENT_APPROVALS_VIEW_MAX` plus 1 rows, the latest end first: the
+ * one more row tells that the answer is cut. The order is `expiresAt` desc
+ * alone, the order of the index, so each adapter walks the index backward
+ * from its end with no sort step, and the limit bounds the rows that the
+ * store reads (D1: no temp B-tree; the plan row in
+ * `adapter-d1/test/agent-approval-budget.test.ts`). An order by `id` needed a
+ * sort of each live row of the user before the limit. The state term is not
+ * in the index, so the store also reads the live rows that are decided or
+ * used and lie between those rows.
+ *
+ * The latest end first is the newest first while each row got the same
+ * `ttlMinutes`. After a change of `ttlMinutes` between two asks, a row of the
+ * longer value can end later than a newer row, and it shows first. An ask
+ * near the end of its grant can also get an end before its creation time plus
+ * `ttlMinutes`, so it shows after older rows. Two rows of one end come in the
+ * order of the store; the code then orders them by `id` desc.
+ *
+ * The limit (review M1): pending rows of grants that the view does not show
+ * count in the cap of `AGENT_APPROVALS_VIEW_MAX`, so a shown grant can have an
+ * empty list while `approvalsTruncated` is true. Such grants are the grants
+ * that ended or are past `expiresAt` (`listGrants` drops their rows after the
+ * read), the ended grants of a gone consent, and the grants past the cap of
+ * 200 nodes. Their rows can fill the 101 rows of the read and hide a live
+ * pending row with an earlier end; the flag is then true. While the read holds
+ * 100 rows or fewer, it holds each live pending row, and the flag is false.
+ * The read has no `in` term of the live grant ids: 200 ids pass the 100 bound
+ * parameters of one D1 query. The flag tells the truth, and the state lasts at
+ * most `ttlMinutes`.
+ */
+async function pendingOf(
+  storage: StorageAdapter,
+  userId: string,
+  now: Date,
+): Promise<AgentApprovalRow[]> {
+  const rows = await storage.findMany(
+    "agentApproval",
+    [
+      { field: "userId", op: "eq", value: userId },
+      { field: "expiresAt", op: "gt", value: now },
+      { field: "state", op: "eq", value: "pending" },
+    ],
+    {
+      sort: { field: "expiresAt", dir: "desc", notNull: true },
+      limit: AGENT_APPROVALS_VIEW_MAX + 1,
+    },
+  );
+  const end = (r: AgentApprovalRow) => r.expiresAt.getTime();
+  return rows.sort((x, y) => end(y) - end(x) || (x.id < y.id ? 1 : x.id > y.id ? -1 : 0));
+}
+
+/** The node of one pending approval: no hash, no user id, no notice time. */
+function approvalNodeOf(row: AgentApprovalRow): AgentApprovalNode {
+  return {
+    id: row.id,
+    tool: row.tool,
+    summary: row.summary,
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+  };
 }
 
 /**
@@ -232,12 +360,14 @@ async function treeRowsOf(
  * when the parent is shown, else at the top. So a node whose parent is past
  * the cap stays in the view with its `parentId` set, and the reader sees
  * that a parent is missing. The order of the rows stays: newest first.
+ * `approvals` holds the pending approvals of each grant id, newest first.
  */
 function treeOf(
   rows: readonly AgentGrantRow[],
   names: ReadonlyMap<string, string | null>,
+  approvals: ReadonlyMap<string, AgentApprovalNode[]>,
 ): AgentGrantNode[] {
-  const page = rows.map((row) => nodeOf(row, names));
+  const page = rows.map((row) => nodeOf(row, names, approvals.get(row.id) ?? []));
   const byId = new Map(page.map((node) => [node.id, node]));
   const agents: AgentGrantNode[] = [];
   for (const node of page) {
@@ -247,7 +377,11 @@ function treeOf(
   return agents;
 }
 
-function nodeOf(row: AgentGrantRow, names: ReadonlyMap<string, string | null>): AgentGrantNode {
+function nodeOf(
+  row: AgentGrantRow,
+  names: ReadonlyMap<string, string | null>,
+  approvals: AgentApprovalNode[],
+): AgentGrantNode {
   return {
     id: row.id,
     parentId: row.parentId,
@@ -268,6 +402,7 @@ function nodeOf(row: AgentGrantRow, names: ReadonlyMap<string, string | null>): 
     taintedAt: row.taintedAt,
     taintedBy: row.taintedBy,
     receipts: row.seq,
+    approvals,
     children: [],
   };
 }

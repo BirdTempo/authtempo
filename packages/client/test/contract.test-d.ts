@@ -4,6 +4,7 @@ import type { CLIENT_CALLS, ClientCall, ClientOperation, Selected } from "../src
 import type {
   AgentGrantNodeJSON,
   Client,
+  OAuthGrantJSON,
   SsoConnectionJSON,
   SsoConnectionListedJSON,
 } from "../src/client.js";
@@ -559,6 +560,11 @@ export type _receiptsQuery = Expect<
 >;
 /** `taintedAt` of a node is text, as `endedAt` is (ruling C16). */
 export type _taintedAtText = Expect<Equal<AgentGrantNodeJSON["taintedAt"], string | null>>;
+/** The dates of a pending approval of a node are text too (plan 14c Task 7). */
+type ApprovalJSON = AgentGrantNodeJSON["approvals"][number];
+export type _approvalCreatedAtText = Expect<Equal<ApprovalJSON["createdAt"], string>>;
+export type _approvalExpiresAtText = Expect<Equal<ApprovalJSON["expiresAt"], string>>;
+export type _approvalsTruncated = Expect<Equal<OAuthGrantJSON["approvalsTruncated"], boolean>>;
 
 /**
  * The rows whose method sends the id in the query and the other fields in

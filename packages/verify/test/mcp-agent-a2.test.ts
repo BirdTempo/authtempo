@@ -359,15 +359,20 @@ describe.each(["core", "verifier"] as const)("the guard of plan 14b with the %s 
     }
   });
 
-  it("no arguments: save with no arguments sends no details field", async () => {
+  it("no arguments (plan 14c, ruling A25): save with no arguments sends details {}", async () => {
     const w = await world();
     const { source, seen } = sourceOf(name, w);
     const r = recorder();
     const route = requireMcpAuth(source, r.handler, { resource: MCP, tools: TOOLS });
     expect((await route(post(w.agent.token, callBody("save")))).status).toBe(200);
-    expect(seen).toEqual([{ tool: "save", effect: "write", units: name === "core" ? 1 : "1" }]);
-    // No key at all: a key with the value undefined is not "no details field".
-    expect(Object.keys(seen[0] ?? {})).toEqual(["tool", "effect", "units"]);
+    expect(seen).toEqual([
+      {
+        tool: "save",
+        effect: "write",
+        units: name === "core" ? 1 : "1",
+        details: name === "core" ? {} : "{}",
+      },
+    ]);
     expect(r.seen).toHaveLength(1);
   });
 

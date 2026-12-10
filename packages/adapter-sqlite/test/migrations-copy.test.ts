@@ -85,6 +85,18 @@ describe("the SQLite migrations (plan 12g)", () => {
     expect(sql).toContain("UPDATE ta_meta SET value = '21' WHERE key = 'schema_version';");
   });
 
+  it("holds 0022_schema_v22 as the twenty-second file (plan 14c)", () => {
+    expect(SQLITE_MIGRATIONS.findIndex((m) => m.name === "0022_schema_v22")).toBe(21);
+    const sql = SQLITE_MIGRATIONS.find((m) => m.name === "0022_schema_v22")?.sql;
+    expect(sql).toContain("ALTER TABLE ta_agent_grant ADD COLUMN trip_due_at INTEGER;");
+    expect(sql).toContain("ALTER TABLE ta_agent_grant ADD COLUMN trip_owed TEXT;");
+    expect(sql).toContain(
+      "CREATE INDEX ix_ta_agent_grant__trip_due_at ON ta_agent_grant (trip_due_at);",
+    );
+    expect(sql).toContain("CREATE TABLE ta_agent_approval (");
+    expect(sql).toContain("UPDATE ta_meta SET value = '22' WHERE key = 'schema_version';");
+  });
+
   // The typecheck runs the script after the build. A write of the same bytes
   // made src newer than dist, so the build-age rule of release-check failed
   // on a fresh build (ruling 57 of plan 12j).

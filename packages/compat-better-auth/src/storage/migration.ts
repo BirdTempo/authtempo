@@ -1767,6 +1767,77 @@ export function compatMigration0018Sql(dialect: "postgres" | "sqlite"): string {
   ].join("\n")}\n`;
 }
 
+export const MIGRATION_0019_NAME = "0019_compat_schema_v22";
+
+/** The core statements of migration 0019, by dialect: core's DDL of version 22 for the approvals and the owed trip signal. */
+const COMPAT_0019_CORE: Readonly<Record<"postgres" | "sqlite", string>> = {
+  postgres: `ALTER TABLE ta_agent_grant ADD COLUMN trip_due_at timestamptz;
+ALTER TABLE ta_agent_grant ADD COLUMN trip_owed jsonb;
+CREATE INDEX ix_ta_agent_grant__trip_due_at ON ta_agent_grant (trip_due_at);
+CREATE TABLE ta_agent_approval (
+  id text PRIMARY KEY,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  grant_id text NOT NULL,
+  user_id text NOT NULL,
+  client_id text NOT NULL,
+  tool text NOT NULL,
+  summary text,
+  details_hash text NOT NULL,
+  state text NOT NULL,
+  expires_at timestamptz NOT NULL,
+  decided_at timestamptz,
+  notify_due_at timestamptz
+);
+CREATE INDEX ix_ta_agent_approval__grant_id__expires_at ON ta_agent_approval (grant_id, expires_at);
+CREATE INDEX ix_ta_agent_approval__user_id__expires_at ON ta_agent_approval (user_id, expires_at);`,
+  sqlite: `ALTER TABLE ta_agent_grant ADD COLUMN trip_due_at INTEGER;
+ALTER TABLE ta_agent_grant ADD COLUMN trip_owed TEXT;
+CREATE INDEX ix_ta_agent_grant__trip_due_at ON ta_agent_grant (trip_due_at);
+CREATE TABLE ta_agent_approval (
+  id TEXT PRIMARY KEY NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  grant_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  client_id TEXT NOT NULL,
+  tool TEXT NOT NULL,
+  summary TEXT,
+  details_hash TEXT NOT NULL,
+  state TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  decided_at INTEGER,
+  notify_due_at INTEGER
+);
+CREATE INDEX ix_ta_agent_approval__grant_id__expires_at ON ta_agent_approval (grant_id, expires_at);
+CREATE INDEX ix_ta_agent_approval__user_id__expires_at ON ta_agent_approval (user_id, expires_at);`,
+};
+
+/**
+ * Migration 0019 (plan 14c): core's schema version 22, the approval of one
+ * agent action and the owed signal of a trip. Core 22 adds `tripDueAt` and
+ * `tripOwed` to `agentGrant` with an index on `tripDueAt`, and the model
+ * `agentApproval`. Better Auth has no approval, so `ta_agent_approval` is
+ * core's own table in this database (`CORE_TABLE_MODELS`), as
+ * `ta_agent_grant` is. So the text is core's DDL of version 22. The two
+ * columns are nullable with no default: a grant of compat 18 owes no trip
+ * signal. The approval table has the two indexes of ruling A22, on
+ * (`grant_id`, `expires_at`) and on (`user_id`, `expires_at`), and no unique
+ * key: two asks in a race can make two rows of one action (ruling A23). No
+ * column has a default, and no table here has a foreign key. So a user delete
+ * on the Better Auth tables does not reach these rows: the account delete
+ * keeps them, and the sweep removes them (ruling A18). The text changes no
+ * Better Auth row, and it names `ta_` tables only, so it is the same for
+ * every naming and for both D1 variants. Append-only.
+ */
+export function compatMigration0019Sql(dialect: "postgres" | "sqlite"): string {
+  return `${[
+    COMPAT_0019_CORE[dialect],
+    "UPDATE ta_meta SET value = '22' WHERE key = 'schema_version';",
+    "UPDATE ta_meta SET value = '19' WHERE key = 'compat_better_auth';",
+  ].join("\n")}\n`;
+}
+
 /**
  * The names of the compat migrations, in order (plan 11c). Each name is the
  * file name, without `.sql`, under `migrations/d1/` and
@@ -1792,6 +1863,7 @@ export const COMPAT_MIGRATION_NAMES: readonly string[] = [
   MIGRATION_0016_NAME,
   MIGRATION_0017_NAME,
   MIGRATION_0018_NAME,
+  MIGRATION_0019_NAME,
 ];
 
 /**
@@ -1819,6 +1891,7 @@ const POSTGRES_TEXTS: readonly ((names: Names) => string)[] = [
   () => compatMigration0016Sql("postgres"),
   (names) => compatMigration0017Sql("postgres", names),
   () => compatMigration0018Sql("postgres"),
+  () => compatMigration0019Sql("postgres"),
 ];
 if (POSTGRES_TEXTS.length !== COMPAT_MIGRATION_NAMES.length)
   throw new Error(
@@ -1876,6 +1949,8 @@ const SQLITE_TEXTS: readonly ((names: Names, variant: SqliteVariant) => string)[
   (names) => compatMigration0017Sql("sqlite", names),
   // Plan 14b: core's schema version 21, the same text for both variants.
   () => compatMigration0018Sql("sqlite"),
+  // Plan 14c: core's schema version 22, the same text for both variants.
+  () => compatMigration0019Sql("sqlite"),
 ];
 if (SQLITE_TEXTS.length !== COMPAT_MIGRATION_NAMES.length)
   throw new Error(

@@ -86,6 +86,7 @@ describe("oauth grants (plan 9g final fix wave)", () => {
           refreshTokens: 1,
           agents: [],
           agentsTruncated: false,
+          approvalsTruncated: false,
         },
       ],
     });
@@ -129,6 +130,9 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       seq: 0,
       taintedAt: null,
       taintedBy: null,
+      // Schema version 22 (plan 14c): no trip signal is owed.
+      tripDueAt: null,
+      tripOwed: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -136,6 +140,7 @@ describe("oauth grants (plan 9g final fix wave)", () => {
     if (!listed.ok) throw new Error(listed.code);
     const [grant] = listed.value;
     expect(grant?.agentsTruncated).toBe(false);
+    expect(grant?.approvalsTruncated).toBe(false);
     const node = grant?.agents[0];
     // The type of each date of a node is a string, as the wire holds it.
     const dates: [string, string, string | null] | undefined = node && [
@@ -162,6 +167,8 @@ describe("oauth grants (plan 9g final fix wave)", () => {
       taintedAt: null,
       taintedBy: null,
       receipts: 0,
+      // Plan 14c Task 7: no pending approval.
+      approvals: [],
       children: [],
     });
     expect(await browser.oauth.revoke({ grantId: id })).toEqual({ ok: true, value: { ok: true } });
@@ -342,6 +349,8 @@ describe("the receipts and the taint of an agent grant (plan 14b Task 11)", () =
       seq: 0,
       taintedAt,
       taintedBy: "web.fetch",
+      tripDueAt: null,
+      tripOwed: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -369,5 +378,159 @@ describe("the receipts and the taint of an agent grant (plan 14b Task 11)", () =
       taintedAt: null,
       taintedBy: null,
     });
+  });
+});
+
+describe("the pending approvals of an agent grant (plan 14c Task 7)", () => {
+  it("shows a pending approval of a node with its dates as text, and approvalsTruncated", async () => {
+    const { server, browser, clientId, now, userId } = await grantedBrowser();
+    const id = `ag_${"0".repeat(10)}${"C".repeat(16)}`;
+    await server.storage.create("agentGrant", {
+      id,
+      rootId: id,
+      parentId: null,
+      path: `${id}/`,
+      depth: 1,
+      userId,
+      clientId,
+      rootClientId: clientId,
+      agentName: "sender",
+      purpose: "send mail",
+      scopes: ["openid"],
+      resource: RESOURCE,
+      expiresAt: new Date(now.getTime() + 3_600_000),
+      endedAt: null,
+      endReason: null,
+      endedBy: null,
+      dpopJkt: null,
+      unitsTotal: null,
+      unitsLeft: null,
+      perMinute: null,
+      children: 0,
+      seq: 0,
+      taintedAt: null,
+      taintedBy: null,
+      tripDueAt: null,
+      tripOwed: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    // The row of an ask of the use check, with the default of 10 minutes and no notify port.
+    const expiresAt = new Date(now.getTime() + 600_000);
+    const approvalId = `aa_${"0".repeat(10)}${"D".repeat(16)}`;
+    await server.storage.create("agentApproval", {
+      id: approvalId,
+      grantId: id,
+      userId,
+      clientId,
+      tool: "send_mail",
+      summary: "Send the weekly report",
+      detailsHash: "d".repeat(64),
+      state: "pending",
+      expiresAt,
+      decidedAt: null,
+      notifyDueAt: null,
+      createdAt: now,
+      updatedAt: now,
+    });
+    const listed = await browser.oauth.grants();
+    if (!listed.ok) throw new Error(listed.code);
+    const [grant] = listed.value;
+    const truncated: boolean | undefined = grant?.approvalsTruncated;
+    expect(truncated).toBe(false);
+    const approval = grant?.agents[0]?.approvals[0];
+    // The type of each date of an approval is a string, as the wire holds it.
+    const dates: [string, string] | undefined = approval && [
+      approval.createdAt,
+      approval.expiresAt,
+    ];
+    expect(dates).toEqual([now.toISOString(), expiresAt.toISOString()]);
+    expect(grant?.agents[0]?.approvals).toEqual([
+      {
+        id: approvalId,
+        tool: "send_mail",
+        summary: "Send the weekly report",
+        createdAt: now.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+      },
+    ]);
+  });
+});
+
+describe("oauth grants against a core of release 0.6.0", () => {
+  /** One node as core 0.6.0 sends it: no `approvals` key. */
+  const oldNode = (id: string, children: unknown[]) => ({
+    id,
+    parentId: null,
+    clientId: "cl_x",
+    clientName: "Agent",
+    agentName: "sorter",
+    purpose: "sort mail",
+    scopes: ["openid"],
+    resource: RESOURCE,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    expiresAt: "2026-01-02T00:00:00.000Z",
+    endedAt: null,
+    endReason: null,
+    budget: { units: 5, left: 5, perMinute: null },
+    taintedAt: null,
+    taintedBy: null,
+    receipts: 0,
+    children,
+  });
+
+  it("fills an empty approval list at each depth and a false truncation flag", async () => {
+    const answer = {
+      grants: [
+        {
+          clientId: "cl_x",
+          clientName: "Agent",
+          scopes: ["openid"],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          refreshTokens: 1,
+          agents: [oldNode("ag_root", [oldNode("ag_child", [oldNode("ag_leaf", [])])])],
+          agentsTruncated: false,
+        },
+      ],
+    };
+    const fetch = (async () => Response.json(answer)) as typeof globalThis.fetch;
+    const client = createClient({ baseURL: BASE_URL, fetch });
+    const listed = await client.oauth.grants();
+    if (!listed.ok) throw new Error(listed.code);
+    const [grant] = listed.value;
+    expect(grant?.approvalsTruncated).toBe(false);
+    const root = grant?.agents[0];
+    expect(root?.approvals).toEqual([]);
+    expect(root?.children[0]?.approvals).toEqual([]);
+    expect(root?.children[0]?.children[0]?.approvals).toEqual([]);
+  });
+
+  it("keeps the approvals and the flag that a current core sends", async () => {
+    const approval = {
+      id: "aa_x",
+      tool: "send_mail",
+      summary: "s",
+      createdAt: "2026-01-01T00:00:00.000Z",
+      expiresAt: "2026-01-01T00:10:00.000Z",
+    };
+    const answer = {
+      grants: [
+        {
+          clientId: "cl_x",
+          clientName: "Agent",
+          scopes: [],
+          createdAt: "2026-01-01T00:00:00.000Z",
+          refreshTokens: 1,
+          agents: [{ ...oldNode("ag_root", []), approvals: [approval] }],
+          agentsTruncated: false,
+          approvalsTruncated: true,
+        },
+      ],
+    };
+    const fetch = (async () => Response.json(answer)) as typeof globalThis.fetch;
+    const listed = await createClient({ baseURL: BASE_URL, fetch }).oauth.grants();
+    if (!listed.ok) throw new Error(listed.code);
+    expect(listed.value[0]?.approvalsTruncated).toBe(true);
+    expect(listed.value[0]?.agents[0]?.approvals).toEqual([approval]);
   });
 });

@@ -16,6 +16,8 @@ export type {
   AccountNoticesConfig,
   AgentsConfig,
   AnonymousConfig,
+  ApprovalNotice,
+  ApprovalNotifyPort,
   AuthConfig,
   DraftSummary,
   DynamicRolesConfig,
@@ -53,6 +55,7 @@ export type {
   VerifyCodeConfig,
 } from "./config.js";
 export {
+  APPROVAL_URL_MAX_BYTES,
   ConfigError,
   DEFAULT_RESERVED_SLUGS,
   DELETE_CONFIRM_TTL_MINUTES,
@@ -87,6 +90,7 @@ export {
 } from "./create-auth.js";
 export type { AccountDelete } from "./engine/account-delete.js";
 export { type AccountMailInput, defaultAccountMail } from "./engine/account-mail.js";
+export type { DecideApprovalInput } from "./engine/agent-approval.js";
 export type { ReceiptPage, ReceiptPageInput } from "./engine/agent-receipt-list.js";
 export type { UseAnswer, UseDenyReason, UseInput } from "./engine/agent-use.js";
 export {
@@ -165,7 +169,11 @@ export {
   DEVICE_VERIFY_PER_SESSION,
   type DeviceAuthorizationAnswer,
 } from "./engine/oauth-device.js";
-export type { AgentGrantNode, OAuthGrantSummary } from "./engine/oauth-grants.js";
+export type {
+  AgentApprovalNode,
+  AgentGrantNode,
+  OAuthGrantSummary,
+} from "./engine/oauth-grants.js";
 export type { OAuthResult } from "./engine/oauth-result.js";
 export type { OAuthAccess, TokenAnswer } from "./engine/oauth-token.js";
 export type { FirstSignIn, OperatorCreateUser } from "./engine/operator/accounts.js";
@@ -382,11 +390,13 @@ export type { Keyring, SecretVersion } from "./primitives/keyring.js";
 export { PASSKEY_HINTS, type PasskeyHint } from "./primitives/passkey-hints.js";
 export type { Result } from "./result.js";
 export {
+  type AgentApprovalRow,
   type AgentCanaryRow,
   type AgentGrantRow,
   type AgentReceiptJson,
   type AgentReceiptRow,
   type ApiTokenRow,
+  type ApprovalState,
   type CanaryReader,
   type CanaryShape,
   type CanaryTripAction,
@@ -425,7 +435,10 @@ export {
   type TeamMemberRow,
   type TeamRow,
   type TotpRow,
+  type TripOwed,
   type TrustedDeviceRow,
+  type UseApproval,
+  type UseDecision,
   type UserRow,
   type UseSource,
   type VerificationRow,

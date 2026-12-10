@@ -302,6 +302,8 @@ export const GrantJson = z.strictObject({
   refreshTokens: z.number().int().min(0),
   agents: z.array(AgentGrantNodeJson),
   agentsTruncated: z.boolean(),
+  // Plan 14c Task 7: true when the user has more pending approvals than the view shows.
+  approvalsTruncated: z.boolean(),
 });
 
 /**

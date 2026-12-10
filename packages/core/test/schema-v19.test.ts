@@ -68,6 +68,9 @@ function grantRow(id: string, path: string): AgentGrantRow {
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    // Schema version 22 (plan 14c): no trip signal is owed.
+    tripDueAt: null,
+    tripOwed: null,
   };
 }
 
@@ -118,7 +121,8 @@ describe("schema version 19 (plan 14a)", () => {
     });
     expect(Object.keys(first)).toHaveLength(23);
     expect(schema.agentGrant.unique).toEqual([["path"]]);
-    expect(schema.agentGrant.indexes).toEqual([
+    // Plan 14c adds one index after these: test/schema-v22.test.ts pins it.
+    expect(schema.agentGrant.indexes.slice(0, 7)).toEqual([
       ["rootId"],
       ["parentId"],
       ["userId", "rootClientId", "depth", "expiresAt"],
@@ -223,9 +227,9 @@ describe("schema version 19 (plan 14a)", () => {
     expect(make).toThrow("agents must be an object or false");
   });
 
-  // Plan 14b makes canary, taint, and receipts keys. The key approval waits for plan 14c, and
-  // test/schema-v21.test.ts pins its whole message (ruling C10).
-  it.each(["approval"])("later key: agents.%s throws the key message", (key) => {
+  // Plan 14b makes canary, taint, and receipts keys, and plan 14c makes approval a key.
+  // test/schema-v22.test.ts pins the whole message of an unknown key.
+  it.each(["other"])("unknown key: agents.%s throws the key message", (key) => {
     const make = () => agentsOf({ agents: { [key]: {} } });
     expect(make).toThrow(ConfigError);
     expect(make).toThrow(

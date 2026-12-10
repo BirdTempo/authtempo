@@ -69,6 +69,7 @@ export const ALLOW_WRITE: ReceiptDraft = {
   summary: null,
   decision: "allow",
   reason: null,
+  approvalId: null,
 };
 
 /** The draft of a deny of a rival use: a write on a tainted grant. */
@@ -81,6 +82,7 @@ export const RIVAL_DENY: ReceiptDraft = {
   summary: null,
   decision: "deny",
   reason: "grant_tainted",
+  approvalId: null,
 };
 
 /** A memory store with the double `around` on it, a log of each port call, and `extra` in the config. */
@@ -126,6 +128,8 @@ export function seedRoot(
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: at,
     updatedAt: at,
     ...over,

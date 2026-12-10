@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { z } from "zod";
 import { DELETE_TOKEN_RE } from "../src/engine/account-delete.js";
+import { APPROVAL_ID_RE } from "../src/engine/agent-approval.js";
 import { EMAIL_CHANGE_TOKEN_RE } from "../src/engine/email-change.js";
 import { CHALLENGE_RE, ID_RE, startHandoff } from "../src/engine/handoff.js";
 import { MAGIC_LINK_TOKEN_RE } from "../src/engine/magic-link.js";
@@ -45,6 +46,8 @@ const SHORT = "A".repeat(42);
 /** The redirect URI of the test OAuth client, and the one resource of `everyFeature`. */
 const REDIRECT = "https://client.example.com/callback";
 const RESOURCE = `${BASE_URL}/mcp`;
+/** An approval id of the form that names no row (plan 14c Task 6). */
+const APPROVAL_NONE = `aa_${"0".repeat(26)}`;
 /** The operator secret whose hash the world's config holds. */
 const OPERATOR_SECRET = "operator-secret-0123456789abcdef-0123456789";
 /** The header of that secret. */
@@ -1016,7 +1019,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 14a Task 9 adds POST /oauth/agents/use.
     // Plan 14b Task 8 adds GET /oauth/grants/receipts.
     // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
-    expect(keys.length).toBe(227);
+    // Plan 14c Task 6 adds GET and POST /oauth/approve.
+    expect(keys.length).toBe(229);
     // Every mounted route of every module has a key with a contract, and every contract is mounted.
     const mounted = new Set<string>();
     const modules = coreRouteModules(everyFeature());
@@ -1341,6 +1345,23 @@ describe("the route contract (plan 11g)", () => {
         missing: {},
       },
       {
+        // Plan 14c Task 6: an id of the approval id form that names no row, an id of another
+        // form, and no id each show the page gone (404).
+        key: "GET /oauth/approve",
+        path: "/oauth/approve",
+        query: { id: APPROVAL_NONE },
+        headers: cookie,
+        required: ["id"],
+        valid: { status: 404, code: null },
+        missing: { id: { status: 404, code: null } },
+        wrong: {
+          key: "id",
+          value: `aa_${SHORT}`,
+          answer: { status: 404, code: null },
+          regex: APPROVAL_ID_RE,
+        },
+      },
+      {
         key: "GET /oauth/sign-in",
         path: "/oauth/sign-in",
         query: { next: `/auth/oauth/authorize?client_id=${clientId}` },
@@ -1365,7 +1386,8 @@ describe("the route contract (plan 11g)", () => {
       .sort();
     expect(hand).toEqual(VALID_QUERIES.map((row) => row.key).sort());
     // Plan 12f2 Task 3 adds the query of GET /user/invite/confirm: 25.
-    expect(hand.length).toBe(25);
+    // Plan 14c Task 6 adds the query of GET /oauth/approve: 26.
+    expect(hand.length).toBe(26);
     let wrongForms = 0;
     for (const row of VALID_QUERIES) {
       const contract = CONTRACT[row.key];
@@ -1393,9 +1415,10 @@ describe("the route contract (plan 11g)", () => {
       const refused = await w.handle(get(`/auth${row.path}?${query(wrong)}`, row.headers));
       expect(await answerOf(refused), `${row.key}: the wrong form`).toEqual(row.wrong.answer);
     }
-    // The ten GETs whose schema holds a key to an engine regex. Plan 12f2
-    // Task 3 adds the invitation link: nine became ten.
-    expect(wrongForms).toBe(10);
+    // The GETs whose schema holds a key to an engine regex. Plan 12f2
+    // Task 3 adds the invitation link: nine became ten. Plan 14c Task 6 adds
+    // the approve page: eleven.
+    expect(wrongForms).toBe(11);
   });
 
   it("holds a hand-read body to its schema", async () => {
@@ -1542,6 +1565,17 @@ describe("the route contract (plan 11g)", () => {
         },
       },
       {
+        // Plan 14c Task 6: an id that names no row shows the page gone (404). With no id or no
+        // decision the route answers 400 before any read of an approval.
+        key: "POST /oauth/approve",
+        media: "form",
+        body: { id: APPROVAL_NONE, decision: "allow" },
+        headers: consent,
+        required: ["id", "decision"],
+        valid: { status: 404, code: null },
+        missing: { id: INVALID_REQUEST, decision: INVALID_REQUEST },
+      },
+      {
         // The SAML ACS (plan 12d Task 8): a form of no start answers the step request, and a
         // form without a key the step form. Each failure of the ACS is a redirect with sso_failed.
         key: "POST /sso/:connectionId/acs",
@@ -1573,7 +1607,8 @@ describe("the route contract (plan 11g)", () => {
       .sort();
     expect(hand).toEqual(VALID_FORMS.map((row) => row.key).sort());
     // Plan 12d Task 8 adds the SAML ACS. Plan 14a Task 9 adds the use route.
-    expect(hand.length).toBe(10);
+    // Plan 14c Task 6 adds the form of the approve page: 11.
+    expect(hand.length).toBe(11);
     for (const row of VALID_FORMS) {
       const contract = CONTRACT[row.key];
       const body = contract?.body;
@@ -1692,7 +1727,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 13a Task 11 mounts the routes, and the media of the bodies do not change.
     // Plan 14a Task 9 adds the use route to form.
     // Plan 14b Task 7 adds the body of the clear of a taint to json.
-    expect(counts).toEqual({ json: 109, both: 12, form: 9 });
+    // Plan 14c Task 6 adds the form of the approve page to form.
+    expect(counts).toEqual({ json: 109, both: 12, form: 10 });
     // The valid body as a form: a `json` route refuses it, and a route that reads a form does not.
     for (const row of rows) {
       const path = row.path ?? row.key.slice("POST ".length);
@@ -1704,7 +1740,7 @@ describe("the route contract (plan 11g)", () => {
         expect(answer, `${row.key}: a form`).not.toEqual(INVALID_BODY);
       else expect(answer, `${row.key}: a form`).toEqual(INVALID_BODY);
     }
-    // The eight hand-read forms refuse a JSON body, and the hand-read JSON refuses a form.
+    // The nine hand-read forms refuse a JSON body, and the hand-read JSON refuses a form.
     // The consent route checks its origin and the session before the body.
     const consent = { ...cookie, origin: BASE_URL };
     for (const key of [
@@ -1716,6 +1752,7 @@ describe("the route contract (plan 11g)", () => {
       "POST /oauth/device_authorization",
       "POST /oauth/device",
       "POST /oauth/end-session",
+      "POST /oauth/approve",
     ] as const)
       expect(
         await answerOf(await w.handle(post(`/auth${key.slice(5)}`, {}, consent))),

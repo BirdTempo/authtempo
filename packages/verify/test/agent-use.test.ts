@@ -1,4 +1,6 @@
+import { APPROVAL_URL_MAX_BYTES } from "@authtempo/core";
 import { describe, expect, it } from "vitest";
+import { APPROVAL_ID_RE as CORE_APPROVAL_ID_RE } from "../../core/src/engine/agent-approval.js";
 import {
   AGENT_DETAILS_MAX_BYTES as CORE_DETAILS_MAX_BYTES,
   USE_DENY_REASONS,
@@ -6,6 +8,8 @@ import {
 import {
   AGENT_DENY_REASONS,
   AGENT_DETAILS_MAX_BYTES,
+  APPROVAL_ID_RE,
+  detailsText,
   readUseAnswer,
   USE_ANSWER_MAX_BYTES,
 } from "../src/agent-use.js";
@@ -356,24 +360,302 @@ describe("Verifier.agentUse, the fields of plan 14b (Task 10)", () => {
     expect(forms[4]?.get("details")).toBe(JSON.stringify(at));
   });
 
-  it("old reasons: a reason of no release, such as approval_denied, reads as deny invalid_token (T12-R2)", () => {
-    for (const reason of ["approval_denied", "approval_needed", "tainted", "Canary"])
-      expect(readUseAnswer({ decision: "deny", reason })).toEqual({
+  it("old reasons: a reason of no release, such as approval_needed, reads as deny invalid_token (T12-R2)", () => {
+    const origin = new URL(ISSUER).origin;
+    // Plan 14c makes approval_denied a reason of core, so the row below reads it as itself.
+    for (const reason of ["approval_needed", "approval_required", "tainted", "Canary"])
+      expect(readUseAnswer({ decision: "deny", reason }, origin)).toEqual({
         decision: "deny",
         reason: "invalid_token",
       });
-    expect(readUseAnswer({ decision: "deny", reason: "grant_tainted" })).toEqual({
+    expect(readUseAnswer({ decision: "deny", reason: "grant_tainted" }, origin)).toEqual({
       decision: "deny",
       reason: "grant_tainted",
     });
-    expect(readUseAnswer({ decision: "deny", reason: "canary" })).toEqual({
+    expect(readUseAnswer({ decision: "deny", reason: "canary" }, origin)).toEqual({
       decision: "deny",
       reason: "canary",
     });
+    expect(readUseAnswer({ decision: "deny", reason: "approval_denied" }, origin)).toEqual({
+      decision: "deny",
+      reason: "approval_denied",
+    });
   });
 
-  it("list: AGENT_DENY_REASONS equals core's list, with the two reasons of plan 14b at the end", () => {
+  it("list: AGENT_DENY_REASONS equals core's list, with the two reasons of plan 14c at the end", () => {
     expect([...AGENT_DENY_REASONS]).toEqual([...USE_DENY_REASONS]);
-    expect(AGENT_DENY_REASONS.slice(-2)).toEqual(["grant_tainted", "canary"]);
+    expect(AGENT_DENY_REASONS).toHaveLength(8);
+    expect(AGENT_DENY_REASONS.slice(4, 6)).toEqual(["grant_tainted", "canary"]);
+    expect(AGENT_DENY_REASONS.slice(-2)).toEqual(["approval_denied", "approval_expired"]);
+  });
+});
+
+describe("Verifier.agentUse, the approval of plan 14c (Task 11)", () => {
+  const ID = "aa_0123456789ABCDEFGHJKMNPQRS";
+  const WAIT = {
+    decision: "wait",
+    approval_id: ID,
+    approval_url: `${ISSUER}/oauth/approve?id=${ID}`,
+    interval: 5,
+    expires_in: 600,
+  } as const;
+  const invalid = { decision: "deny", reason: "invalid_token" };
+  const ORIGIN = new URL(ISSUER).origin;
+
+  it("wait: a wait with each key of the right type reads as that wait; an extra key is dropped", () => {
+    expect(readUseAnswer(WAIT, ORIGIN)).toEqual(WAIT);
+    expect(readUseAnswer({ ...WAIT, reason: "budget_exhausted", extra: 1 }, ORIGIN)).toEqual(WAIT);
+    expect(readUseAnswer({ ...WAIT, interval: 1, expires_in: 1 }, ORIGIN)).toEqual({
+      ...WAIT,
+      interval: 1,
+      expires_in: 1,
+    });
+  });
+
+  it("wrong wait: a key missing or of a wrong type reads as deny invalid_token", () => {
+    const { approval_url: _url, ...noUrl } = WAIT;
+    const wrong: unknown[] = [
+      // The row of the case table: no approval_url, and interval "5".
+      { ...noUrl, interval: "5" },
+      noUrl,
+      { ...WAIT, interval: "5" },
+      { ...WAIT, approval_id: undefined },
+      { ...WAIT, approval_id: 7 },
+      { ...WAIT, approval_id: "" },
+      { ...WAIT, approval_id: "a".repeat(65) },
+      { ...WAIT, approval_url: 5 },
+      { ...WAIT, approval_url: "not a url" },
+      { ...WAIT, approval_url: "javascript:alert(1)" },
+      { ...WAIT, interval: 0 },
+      { ...WAIT, interval: 1.5 },
+      { ...WAIT, interval: null },
+      { ...WAIT, expires_in: 0 },
+      { ...WAIT, expires_in: -1 },
+      { ...WAIT, expires_in: "600" },
+      { ...WAIT, decision: "WAIT" },
+    ];
+    for (const value of wrong)
+      expect({ value, r: readUseAnswer(value, ORIGIN) }).toEqual({ value, r: invalid });
+  });
+
+  it("origin (A35 (3)): a wait reads only when approval_url has the origin of the issuer", () => {
+    const path = `/auth/oauth/approve?id=${ID}`;
+    const wrong = [
+      `https://evil.example${path}`,
+      `http://api.example.com${path}`,
+      `https://api.example.com@evil.example${path}`,
+      `https://user@api.example.com${path}`,
+      `https://api.example.com:8443${path}`,
+      `https://sub.api.example.com${path}`,
+      path,
+      `//evil.example${path}`,
+    ];
+    for (const approval_url of wrong)
+      expect({ approval_url, r: readUseAnswer({ ...WAIT, approval_url }, ORIGIN) }).toEqual({
+        approval_url,
+        r: invalid,
+      });
+    // The correct URL, also with the default port written out.
+    expect(readUseAnswer(WAIT, ORIGIN)).toEqual(WAIT);
+    const port = `https://api.example.com:443${path}`;
+    expect(readUseAnswer({ ...WAIT, approval_url: port }, ORIGIN)).toEqual({
+      ...WAIT,
+      approval_url: port,
+    });
+    // No origin to compare: a wait never reads; the other decisions still do.
+    expect(readUseAnswer(WAIT, null)).toEqual(invalid);
+    expect(readUseAnswer({ decision: "allow" }, null)).toEqual({ decision: "allow" });
+  });
+
+  it("origin (A35 (3)): Verifier.agentUse reads a wait of another origin as deny invalid_token", async () => {
+    const { server, agent, rs } = await world();
+    const other = { ...WAIT, approval_url: `https://evil.example/auth/oauth/approve?id=${ID}` };
+    for (const [body, value] of [
+      [other, invalid],
+      [WAIT, WAIT],
+    ] as const) {
+      const v = verifierOf(
+        server,
+        rs,
+        answering(server, () => Response.json(body)),
+      );
+      expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({ ok: true, value });
+    }
+  });
+
+  it("unsafe integers (A35 (2)): details with an integer outside the safe range go as no field", async () => {
+    const { server, agent, rs } = await world();
+    const forms: URLSearchParams[] = [];
+    const v = verifierOf(server, rs, async (input, init) => {
+      const r = new Request(input, init);
+      if (r.url !== `${ISSUER}/oauth/agents/use`) return server.fetch(input, init);
+      forms.push(new URLSearchParams(await r.text()));
+      return Response.json({ decision: "allow" });
+    });
+    for (const details of [{ n: 2 ** 53 }, [[{ n: -(2 ** 53) }]], 1e21, { n: 2 ** 53 - 1 }])
+      await v.agentUse?.({ token: agent.token, tool: "save", effect: "write", details });
+    expect(forms.map((f) => f.get("details"))).toEqual([
+      null,
+      null,
+      null,
+      '{"n":9007199254740991}',
+    ]);
+  });
+
+  // Parked item 8: the guard checks the form of the `_meta` approval id with a copy of core's
+  // pattern. Core exports it from no entry that verify imports, so this test holds the two equal.
+  it("id form: APPROVAL_ID_RE equals core's APPROVAL_ID_RE; it takes an id of core's form and refuses each other form", () => {
+    expect([APPROVAL_ID_RE.source, APPROVAL_ID_RE.flags]).toEqual([
+      CORE_APPROVAL_ID_RE.source,
+      CORE_APPROVAL_ID_RE.flags,
+    ]);
+    expect(APPROVAL_ID_RE.test(ID)).toBe(true);
+    for (const value of [
+      "abc",
+      `aa_${"A".repeat(27)}`,
+      `aa_${ID.slice(3).toLowerCase()}`,
+      `${ID}\n`,
+    ])
+      expect({ value, ok: APPROVAL_ID_RE.test(value) }).toEqual({ value, ok: false });
+  });
+
+  // Ruling A47 (final review 4, M2): a stated limit of the bind. On Node 24.21.0 and 26.10.0
+  // (read 2026-12-10), after `JSON.parse('{"":1,"\\\\":2}')` a later parse of
+  // `{"":1,"\\u0000":3}` reads its second key as a backslash. So two bodies can parse to one
+  // value, and so to one hash; the docs state it. The fault is in the parse, before the bind.
+  // This test asserts no behaviour of the parse: it holds the part that this package owns. Two
+  // values that differ in one key, the backslash or U+0000, give two different details texts.
+  it("bind (A47, a stated limit): the details texts of values with the key backslash and the key U+0000 differ; the limit is in the parse of the engine, not here", () => {
+    const backslash = { "": 1, "\\": 3 };
+    const nul = { "": 1, "\u0000": 3 };
+    expect([detailsText(backslash), detailsText(nul)]).toEqual([
+      '{"":1,"\\\\":3}',
+      '{"":1,"\\u0000":3}',
+    ]);
+  });
+
+  it("allow: approval_id is kept when it is a string, and dropped for another type", () => {
+    expect(readUseAnswer({ decision: "allow", approval_id: ID }, ORIGIN)).toEqual({
+      decision: "allow",
+      approval_id: ID,
+    });
+    for (const approval_id of [7, null, [ID], { id: ID }])
+      expect(readUseAnswer({ decision: "allow", approval_id }, ORIGIN)).toEqual({
+        decision: "allow",
+      });
+  });
+
+  it("wire: approval and approval_id go as form fields, after the fields of plan 14b", async () => {
+    const { server, agent, rs } = await world();
+    const forms: URLSearchParams[] = [];
+    const fetch: Server["fetch"] = async (input, init) => {
+      const r = new Request(input, init);
+      if (r.url === `${ISSUER}/oauth/agents/use`) {
+        forms.push(new URLSearchParams(await r.clone().text()));
+        return Response.json(WAIT);
+      }
+      return server.fetch(input, init);
+    };
+    const v = verifierOf(server, rs, fetch);
+    const answer = await v.agentUse?.({
+      token: agent.token,
+      tool: "send",
+      effect: "write",
+      details: {},
+      approval: "always",
+      approvalId: ID,
+    });
+    expect(answer).toEqual({ ok: true, value: WAIT });
+    await v.agentUse?.({ token: agent.token, tool: "peek", effect: "read", approval: "never" });
+    expect(forms.map((f) => [...f])).toEqual([
+      [
+        ["token", agent.token],
+        ["tool", "send"],
+        ["effect", "write"],
+        ["details", "{}"],
+        ["approval", "always"],
+        ["approval_id", ID],
+      ],
+      [
+        ["token", agent.token],
+        ["tool", "peek"],
+        ["effect", "read"],
+        ["approval", "never"],
+      ],
+    ]);
+  });
+
+  it("cap (A26): a wait answer with a baseURL of 2048 characters reads as wait", async () => {
+    const { server, agent, rs } = await world();
+    // The longest wait: a baseURL of 2048 characters, the default basePath, an id of core's form,
+    // and expires_in of 60 minutes, the top of ttlMinutes.
+    const baseURL = `https://${"a".repeat(2048 - "https://".length - ".test".length)}.test`;
+    expect(baseURL).toHaveLength(2048);
+    const longest = {
+      decision: "wait",
+      approval_id: ID,
+      approval_url: `${baseURL}/auth/oauth/approve?id=${ID}`,
+      interval: 5,
+      expires_in: 3600,
+    };
+    const body = JSON.stringify(longest);
+    expect(body.length).toBe(2214);
+    expect(USE_ANSWER_MAX_BYTES).toBeGreaterThan(body.length);
+    // The issuer of that app is `${baseURL}/auth`: a wait reads only of the issuer origin
+    // (ruling A35 (3)). The use route of this double answers the longest wait.
+    const v = createVerifier({
+      issuer: `${baseURL}/auth`,
+      resources: [MCP],
+      accept: ["oauth"],
+      fetch: async (input, init) =>
+        new Request(input, init).url === `${baseURL}/auth/oauth/agents/use`
+          ? new Response(body)
+          : server.fetch(input, init),
+      clock: server.clock,
+      agentUse: { clientId: rs.id, clientSecret: rs.secret },
+    });
+    expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: true,
+      value: longest,
+    });
+  });
+
+  it("cap at the config bound of core (final fix wave, item 52): an approval URL of APPROVAL_URL_MAX_BYTES bytes gives a wait of that many bytes plus 114, under the cap, and it reads as wait", async () => {
+    const { server, agent, rs } = await world();
+    // Core refuses at start a baseURL and basePath whose approval URL of the longest id has more
+    // than APPROVAL_URL_MAX_BYTES bytes. This is the longest URL that core takes, with the
+    // default basePath. A bound of core that lets a wait pass USE_ANSWER_MAX_BYTES makes each
+    // wait of such a deploy read as invalid_token here.
+    const bytes = (s: string) => new TextEncoder().encode(s).byteLength;
+    const tail = `.test/auth/oauth/approve?id=${ID}`;
+    const host = `${"a".repeat(APPROVAL_URL_MAX_BYTES - "https://".length - bytes(tail))}.test`;
+    const baseURL = `https://${host}`;
+    const url = `${baseURL}/auth/oauth/approve?id=${ID}`;
+    expect(bytes(url)).toBe(APPROVAL_URL_MAX_BYTES);
+    const longest = {
+      decision: "wait",
+      approval_id: ID,
+      approval_url: url,
+      interval: 5,
+      expires_in: 3600,
+    };
+    const body = JSON.stringify(longest);
+    expect(bytes(body)).toBe(APPROVAL_URL_MAX_BYTES + 114);
+    expect(bytes(body)).toBeLessThanOrEqual(USE_ANSWER_MAX_BYTES);
+    const v = createVerifier({
+      issuer: `${baseURL}/auth`,
+      resources: [MCP],
+      accept: ["oauth"],
+      fetch: async (input, init) =>
+        new Request(input, init).url === `${baseURL}/auth/oauth/agents/use`
+          ? new Response(body)
+          : server.fetch(input, init),
+      clock: server.clock,
+      agentUse: { clientId: rs.id, clientSecret: rs.secret },
+    });
+    expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: true,
+      value: longest,
+    });
   });
 });

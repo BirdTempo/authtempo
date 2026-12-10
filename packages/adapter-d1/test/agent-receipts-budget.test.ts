@@ -54,6 +54,11 @@ import {
 // fix round after the review: 2026-12-09 18:22 (UTC+8), head 70bac441a with the files of the
 // round (rulings C42 and C44 in the code), the same machine, one-minute load 13.30. Each pin of
 // this file holds at that head; a pin that moved names the round beside it.
+//
+// MEASURED_ON_D1_FH (ruling A53 (1), lane FH of the final fix wave): measured 2026-12-10 16:12
+// (UTC+8) on Miniflare, base 907bdc9f8 with the change of this commit, Apple M5 Max, 18 cores,
+// one-minute load 3.00. The run with 9 tries before the change gave each old pin (4 red); the
+// run with 8 gave each new pin.
 
 const SCHEMA = "SELECT ta_meta";
 const LIMIT = "INSERT ta_limit";
@@ -105,8 +110,22 @@ const WORST_HEAD = [
  * load 15.10).
  */
 const DECOY_END = [UPDATE, UPDATE, GRANT, ...WON];
+/**
+ * Ruling A49 (final fix wave, lane FG): each run of the action of "read-only" is two updates, the
+ * clean rows and then the rows that a use tainted, so a decoy trip with "read-only" sends 2 more.
+ */
+const DECOY_READ_ONLY = [UPDATE, UPDATE, UPDATE, UPDATE, GRANT, ...WON];
 /** The mark of a canary, with no transaction (ruling C45). */
 const MARK = "UPDATE ta_agent_canary";
+/**
+ * Plan 14c, ruling A14: a trip that owes its signal writes `tripDueAt` and `tripOwed` on its grant
+ * row before the action, and clears them after its last signal step. Each is one update with no
+ * transaction, so 1 statement (measured 2026-12-10 13:09 (UTC+8) before the landing of this
+ * commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute
+ * load 7.80).
+ */
+const OWE = UPDATE;
+const CLEAR = UPDATE;
 
 /**
  * The pins, measured 2026-12-09 17:13 (UTC+8) on Miniflare, head 16cd88421 with the files of
@@ -147,19 +166,25 @@ const MEASURED = {
    * the limiter `agents-deny:grant` first, and no mail (ruling C28). Ruling C45: "end" and
    * "read-only" send 1 fewer, the action with no transaction (17 and 18 before; measured
    * 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of lane FA, load 15.10).
+   * Plan 14c Task 12 (ruling A14, the conditions of OWE): "end" and "read-only" send 2 more, the
+   * owed write before the action and the clear after the notice (16 to 18, 17 to 19). "report"
+   * owes no signal (plan ruling P-R9), so it does not change. Ruling A49 (final fix wave, lane
+   * FG): "read-only" sends 2 more, the second update of each run of the action (18 to 20, 19 to
+   * 21; measured 2026-12-10 15:51 (UTC+8) on Miniflare, base bb6e8d648 with the change of this
+   * commit, Apple M5 Max, 18 cores, one-minute load 4.32).
    */
   decoy: {
     end: {
-      queries: 16,
+      queries: 18,
       fetches: [MAIL_API],
-      list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
-      subrequests: 17,
+      list: [...ROUTE_HEAD, OWE, ...DECOY_END, LIMIT, USER, CLEAR],
+      subrequests: 19,
     },
     "read-only": {
-      queries: 16,
+      queries: 20,
       fetches: [MAIL_API],
-      list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
-      subrequests: 17,
+      list: [...ROUTE_HEAD, OWE, ...DECOY_READ_ONLY, LIMIT, USER, CLEAR],
+      subrequests: 21,
     },
     report: {
       queries: 13,
@@ -211,26 +236,28 @@ const MEASURED = {
    * Each is 1 more than at Task 12: the limiter `agents-trip:user` before the user read (ruling
    * C44, measured 2026-12-09 in lane 14b-fix). Ruling C45: each is 2 fewer, the end and the mark
    * with no transaction (measured 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of
-   * lane FA, load 15.10).
+   * lane FA, load 15.10). Plan 14c Task 12 (ruling A14, the conditions of OWE): each is 2 more,
+   * the owed write and the clear.
    */
   trips: {
-    "api-token caller": [14, 15],
-    "api-token tokensCurrent": [14, 15],
-    "api-token token": [15, 16],
-    "api-token introspect": [16, 17],
-    "api-token use": [16, 17],
-    "api-token userinfo": [13, 14],
-    "access-token caller": [14, 15],
-    "access-token token": [16, 17],
-    "access-token introspect": [17, 18],
-    "access-token use": [17, 18],
-    "access-token userinfo": [14, 15],
+    "api-token caller": [16, 17],
+    "api-token tokensCurrent": [16, 17],
+    "api-token token": [17, 18],
+    "api-token introspect": [18, 19],
+    "api-token use": [18, 19],
+    "api-token userinfo": [15, 16],
+    "access-token caller": [16, 17],
+    "access-token token": [18, 19],
+    "access-token introspect": [19, 20],
+    "access-token use": [19, 20],
+    "access-token userinfo": [16, 17],
   },
   /**
    * The trip of an access token canary at introspection: the head of introspection, the key,
    * the canary by its hash, its grant, the canary again by id (`tripGrant`, P-R1), the end and
    * the mark as two writes with no transaction (C45), the second end (R18), `actorsOf`, the
-   * receipt, the limiter of the trip mails (C44), the user.
+   * receipt, the limiter of the trip mails (C44), the user. Plan 14c (ruling A14): the owed write
+   * before the end, and the clear after the user read.
    */
   tripList: [
     LIMIT,
@@ -241,6 +268,7 @@ const MEASURED = {
     CANARY,
     GRANT,
     CANARY,
+    OWE,
     UPDATE,
     MARK,
     UPDATE,
@@ -248,6 +276,7 @@ const MEASURED = {
     ...WON,
     LIMIT,
     USER,
+    CLEAR,
   ],
   /**
    * A repeat trip at introspection: before (4 and 5, BEFORE) plus 3 reads, the canary by its
@@ -584,15 +613,27 @@ async function worstWorld(units: number, opts: Options = {}) {
 }
 type Worst = Awaited<ReturnType<typeof worstWorld>>;
 
-/** Runs `act(n)` before the n-th update of a grant row (from 0). Each act writes through `raw`. */
-const onUpdate = (act: (n: number) => Promise<void> | undefined): Hooks => {
+/**
+ * Runs `act(n)` before the n-th update of a grant row (from 0) whose data `counted` accepts. Each
+ * act writes through `raw`.
+ */
+const onUpdate = (
+  act: (n: number) => Promise<void> | undefined,
+  counted: (data: Record<string, unknown>) => boolean = () => true,
+): Hooks => {
   let n = 0;
   return {
-    beforeUpdate: async (model) => {
-      if (model === "agentGrant") await act(n++);
+    beforeUpdate: async (model, data) => {
+      if (model === "agentGrant" && counted(data)) await act(n++);
     },
   };
 };
+/**
+ * Plan 14c Task 12: the clear of the owed fields of a trip (ruling A14) writes `tripDueAt` null
+ * after the last signal step. It is no receipt try, so a trip test does not count it.
+ */
+const notClear = (data: Record<string, unknown>) =>
+  !("tripDueAt" in data && data.tripDueAt === null);
 const byId = (gid: string) => [{ field: "id" as const, op: "eq" as const, value: gid }];
 /** A rival use spends one unit: the try loses. */
 const rivalSpend = async (gid: string) => {
@@ -730,16 +771,25 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
   /**
    * One worst trip of `kind` in a new worst world: the decoy tool with "end" on the grant at
    * depth 5, or an access token canary of that grant at a reader with a `private_key_jwt` caller
-   * by `jwks_uri` (and a DPoP proof at the token endpoint). The updates of a grant row: the end
-   * (0), its second run (1), then the number tries of the receipt; a rival
+   * by `jwks_uri` (and a DPoP proof at the token endpoint). The updates of a grant row: the owed
+   * write (0, plan 14c), the end (1), its second run (2), then the number tries of the receipt,
+   * and the clear, which is not counted; a rival
    * number makes try n lose while `lose(n)` answers true. `tries.n` counts the number tries.
+   * `onTrip` "read-only" (ruling A49): each run of the action is two updates, so the receipt
+   * tries start at the update 5.
    */
   async function worstTrip(
     kind: "decoy" | "introspect" | "use" | "token",
     lose: (n: number) => boolean,
     tries: { n: number },
+    fail = false,
+    onTrip: "end" | "read-only" = "end",
   ) {
-    const w = await worstWorld(1000, { mailFetch: true });
+    const w = await worstWorld(1000, {
+      mailFetch: true,
+      ...(onTrip === "read-only" ? { agents: { canary: { onTrip } } } : {}),
+    });
+    const head = onTrip === "read-only" ? 5 : 3;
     let req: Request;
     if (kind === "decoy")
       req = await useForm(w.rs, w.token, { tool: "export_all", canary: "true" });
@@ -769,16 +819,31 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
             ? await useForm(w.rs, value)
             : await delegation(kc, value, {}, await proofKey.proof(TOKEN_URL));
     }
-    const r = await invocation(
-      (auth) => auth.handle(req),
-      w.opts,
-      onUpdate((n) => {
-        if (n < 2) return undefined;
+    const r = await invocation((auth) => auth.handle(req), w.opts, {
+      // Plan 14c Task 12: the owed write (0, ruling A14) comes before the end (1) and its
+      // second run (2); the receipt tries follow. The clear after the notice is not counted.
+      ...onUpdate((n) => {
+        if (n < head) return undefined;
         const k = tries.n++;
         return lose(k) ? rivalNumber(w.gid) : undefined;
-      }),
+      }, notClear),
+      // `fail`: D1 refuses the receipt insert by the unique key [grantId, seq], after the update
+      // of `seq` ran, so the adapter undoes it. The fault of agent-receipt-undo.test.ts: a
+      // restore of `ta_agent_grant` alone leaves a receipt with the number that the row gives.
+      ...(fail
+        ? {
+            beforeCreate: async (model: string, data: Record<string, unknown>) => {
+              if (model !== "agentReceipt") return;
+              const id = `ar_restored${crypto.randomUUID().replaceAll("-", "").slice(0, 18)}`;
+              await raw().create("agentReceipt", { ...data, id } as never);
+            },
+          }
+        : {}),
+    });
+    const g = await grantOf(w.gid);
+    expect([g.endReason, g.taintedBy]).toEqual(
+      onTrip === "end" ? ["canary", null] : [null, "canary"],
     );
-    expect((await grantOf(w.gid)).endReason).toBe("canary");
     expect(r.count.fetches.at(-1)).toBe(MAIL_API);
     return { gid: w.gid, count: r.count };
   }
@@ -816,7 +881,90 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
       console.log(`MEASURED tripWorst ${name} ${JSON.stringify(v)}`);
     expect(out).toEqual(MEASURED_TRIP_WORST);
   });
+
+  it("C41 (plan 14c Task 12): each worst trip whose receipt insert fails at its last try: the undo, the notice, and the clear fit in 50", async () => {
+    const out: Record<string, unknown> = {};
+    for (const kind of ["decoy", "introspect", "use", "token"] as const) {
+      const all = { n: 0 };
+      await worstTrip(kind, () => true, all);
+      const r = await worstTrip(kind, (n) => n < all.n - 1, { n: 0 }, true);
+      // No trip receipt of the product: the insert failed, and the undo took the number back.
+      const rows = await receiptsOf(r.gid);
+      expect(rows.filter((x) => x.decision === "trip").map((x) => x.id.slice(0, 11))).toEqual([
+        "ar_restored",
+      ]);
+      expect((await grantOf(r.gid)).seq).toBe((rows.at(-1)?.seq ?? 0) - 1);
+      const grant = await grantOf(r.gid);
+      expect([grant.endReason, grant.tripDueAt, grant.tripOwed]).toEqual(["canary", null, null]);
+      const list = listOf(r.count);
+      const insertAt = list.indexOf(RECEIPT) + 1 + 1;
+      expect(insertAt).toBeLessThanOrEqual(47);
+      // The insert, then the undo, the limiter, the user read, and the clear.
+      out[kind] = { subrequests: subrequests(r.count), insertAt, tail: list.slice(-5) };
+    }
+    console.log(`MEASURED tripFailed ${JSON.stringify(out)}`);
+    for (const v of Object.values(out))
+      expect((v as { subrequests: number }).subrequests).toBeLessThanOrEqual(50);
+    expect(out).toEqual(MEASURED_TRIP_FAILED);
+  });
+
+  it("A49: each worst trip with onTrip read-only, the receipt at its last allowed try, stays at or under 49 subrequests with the insert at or before 47", async () => {
+    const out: Record<string, unknown> = {};
+    for (const kind of ["decoy", "introspect", "use", "token"] as const) {
+      const all = { n: 0 };
+      const lost = await worstTrip(kind, () => true, all, false, "read-only");
+      expect(subrequests(lost.count)).toBeLessThanOrEqual(49);
+      const r = await worstTrip(kind, (n) => n < all.n - 1, { n: 0 }, false, "read-only");
+      expect((await receiptsOf(r.gid)).at(-1)).toMatchObject({
+        decision: "trip",
+        reason: "read-only",
+      });
+      const list = listOf(r.count);
+      // The `jwks_uri` fetch comes at the client auth, before each query of the trip.
+      const insertAt = list.indexOf(RECEIPT) + 1 + 1;
+      out[kind] = {
+        tries: all.n,
+        lost: { queries: lost.count.queries, subrequests: subrequests(lost.count) },
+        // D1's own count: one `db.batch()` is one query (D1 limits page, read 2026-12-09).
+        d1Count: subrequests(r.count) - list.filter((s) => s === TX_UPDATE[0]).length / 2,
+        queries: r.count.queries,
+        subrequests: subrequests(r.count),
+        insertAt,
+        list,
+      };
+      expect(subrequests(r.count)).toBeLessThanOrEqual(49);
+      expect(insertAt).toBeLessThanOrEqual(47);
+    }
+    for (const [name, v] of Object.entries(out))
+      console.log(`MEASURED tripReadOnly ${name} ${JSON.stringify(v)}`);
+    expect(out).toEqual(MEASURED_TRIP_READ_ONLY);
+  });
+
+  it("A49: each worst trip with onTrip read-only whose receipt insert fails at its last try: the undo, the notice, and the clear fit in 50", async () => {
+    const out: Record<string, unknown> = {};
+    for (const kind of ["decoy", "introspect", "use", "token"] as const) {
+      const all = { n: 0 };
+      await worstTrip(kind, () => true, all, false, "read-only");
+      const f = await worstTrip(kind, (n) => n < all.n - 1, { n: 0 }, true, "read-only");
+      const grant = await grantOf(f.gid);
+      expect([grant.taintedBy, grant.tripDueAt, grant.tripOwed]).toEqual(["canary", null, null]);
+      const list = listOf(f.count);
+      const insertAt = list.indexOf(RECEIPT) + 1 + 1;
+      expect(insertAt).toBeLessThanOrEqual(47);
+      out[kind] = { subrequests: subrequests(f.count), insertAt, tail: list.slice(-5) };
+    }
+    console.log(`MEASURED tripReadOnlyFailed ${JSON.stringify(out)}`);
+    for (const v of Object.values(out))
+      expect((v as { subrequests: number }).subrequests).toBeLessThanOrEqual(50);
+    expect(out).toEqual(MEASURED_TRIP_READ_ONLY_FAILED);
+  });
 });
+
+/**
+ * The value of `TRIP_RECEIPT_TRIES` (core engine/agent-trip.ts), which core does not export from
+ * its package. Ruling A53 (1), lane FH of the final fix wave: 9 to 8.
+ */
+const TRIP_TRIES = 8;
 
 /** The head of a worst credential reader: the limit, the schema check, the client auth, a jti. */
 const tripWorstList = (head: string[]) => [
@@ -825,14 +973,16 @@ const tripWorstList = (head: string[]) => [
   CANARY,
   GRANT,
   CANARY,
+  OWE,
   UPDATE,
   MARK,
   UPDATE,
   GRANT,
-  ...LOST(8),
+  ...LOST(TRIP_TRIES - 1),
   ...WON,
   LIMIT,
   USER,
+  CLEAR,
 ];
 const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_client"];
 
@@ -861,45 +1011,139 @@ const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_clie
  * transaction. The decoy trip sends 1 fewer (46 to 45 subrequests, the insert at 42) and each
  * credential trip 2 fewer (47 to 45, the insert at 42). `TRIP_RECEIPT_TRIES` stays 9 in this
  * round. `d1Count` stays 36: a batch was one query by D1's own count.
+ *
+ * Plan 14c Task 12, ruling A14 (measured 2026-12-10 13:09 (UTC+8) before the landing of this
+ * commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute
+ * load 7.80): the owed write before the action
+ * and the clear after the notice are one update each with no transaction. Each worst trip sends
+ * 2 more (45 to 47), and the insert moves by the owed write only (42 to 43). The hand count of
+ * Task 8 (47, the insert at 43) holds. `d1Count` 36 to 38. `TRIP_RECEIPT_TRIES` stays 9: with 10
+ * each worst trip sends 50.
+ *
+ * Ruling A53 (1), lane FH of the final fix wave (MEASURED_ON_D1_FH): `TRIP_RECEIPT_TRIES` 9 to 8,
+ * because a trip with "read-only" now sends 2 more (MEASURED_TRIP_READ_ONLY). One try fewer is 3
+ * statements fewer (a lost try: the update in a transaction, 2, and the read again). Each worst
+ * trip with "end": 47 to 44, the insert 43 to 40, `d1Count` 38 to 36 (D1 counts a batch as 1).
  */
+const endTrip = (list: string[]) => ({
+  tries: TRIP_TRIES,
+  lost: { queries: 42, subrequests: 44 },
+  d1Count: 36,
+  queries: 42,
+  subrequests: 44,
+  insertAt: 40,
+  list,
+});
 const MEASURED_TRIP_WORST = {
-  decoy: {
-    tries: 9,
-    lost: { queries: 43, subrequests: 45 },
-    d1Count: 36,
-    queries: 43,
-    subrequests: 45,
-    insertAt: 42,
-    list: [...WORST_HEAD, UPDATE, UPDATE, GRANT, ...LOST(8), ...WON, LIMIT, USER],
-  },
-  introspect: {
-    tries: 9,
-    lost: { queries: 43, subrequests: 45 },
-    d1Count: 36,
-    queries: 43,
-    subrequests: 45,
-    insertAt: 42,
-    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
-  },
-  use: {
-    tries: 9,
-    lost: { queries: 43, subrequests: 45 },
-    d1Count: 36,
-    queries: 43,
-    subrequests: 45,
-    insertAt: 42,
-    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
-  },
+  decoy: endTrip([
+    ...WORST_HEAD,
+    OWE,
+    UPDATE,
+    UPDATE,
+    GRANT,
+    ...LOST(TRIP_TRIES - 1),
+    ...WON,
+    LIMIT,
+    USER,
+    CLEAR,
+  ]),
+  introspect: endTrip(tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT])),
+  use: endTrip(tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT])),
   // The proof jti of DPoP takes the place of the client limit.
-  token: {
-    tries: 9,
-    lost: { queries: 43, subrequests: 45 },
-    d1Count: 36,
-    queries: 43,
-    subrequests: 45,
-    insertAt: 42,
-    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
-  },
+  token: endTrip(tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"])),
+};
+
+/**
+ * Plan 14c Task 12: each worst trip of MEASURED_TRIP_WORST whose receipt insert fails at its last
+ * try. The hand count of Task 8: the undo at 44, then the limiter, the user read, the notice
+ * `fetch`, and the clear: 48. Measured 2026-12-10 13:12 (UTC+8) before the landing of this
+ * commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute
+ * load 7.66; the first run had each pin at 0 and
+ * failed: 48 for each, as the hand count. The undo of the update of `seq` is 1 statement.
+ * Ruling A53 (1), lane FH (MEASURED_ON_D1_FH): 8 tries, so 48 to 45 and the insert 43 to 40.
+ */
+const FAILED_TAIL = [RECEIPT, UPDATE, LIMIT, USER, CLEAR];
+const failedTrip = { subrequests: 45, insertAt: 40, tail: FAILED_TAIL };
+const MEASURED_TRIP_FAILED = {
+  decoy: failedTrip,
+  introspect: failedTrip,
+  use: failedTrip,
+  token: failedTrip,
+};
+
+/**
+ * Ruling A49 (final fix wave, lane FG): the worst trips of MEASURED_TRIP_WORST with `onTrip`
+ * "read-only". Each run of the action is two updates, the clean rows and then the rows that a use
+ * tainted, so each trip sends 2 more than with "end" (47 to 49) and the insert moves by 2 (43 to
+ * 45). With a failed insert at the last try: 48 to 50. Each holds the bound: 49 with the insert at
+ * or before 47, and 50 with the undo. So `TRIP_RECEIPT_TRIES` stays 9 for "read-only" too, with no
+ * subrequest to spare. Measured 2026-12-10 15:52 (UTC+8) on Miniflare, base bb6e8d648 with the
+ * change of this commit, Apple M5 Max, 18 cores, one-minute load 3.85 at the start of the run;
+ * the first run had each pin empty and failed, and the counts below are that run's.
+ *
+ * Ruling A53 (1), lane FH of the final fix wave (MEASURED_ON_D1_FH): at 49 the notice `fetch` is
+ * subrequest 48, so a hook or an event sink had 2 calls before the notice was lost (1 after a
+ * failed insert), where the limits page of release 0.6.0 states 3 (2), with the notice `fetch`
+ * at 47. `TRIP_RECEIPT_TRIES` 9 to 8: each worst trip with "read-only" 49 to 46, the insert 45 to
+ * 42, `d1Count` 40 to 38; with a failed insert 50 to 47. The notice `fetch` is then subrequest 45
+ * (46 after a failed insert).
+ */
+const tripReadOnlyList = (head: string[]) => [
+  ...head,
+  "SELECT ta_jwk",
+  CANARY,
+  GRANT,
+  CANARY,
+  OWE,
+  UPDATE,
+  UPDATE,
+  MARK,
+  UPDATE,
+  UPDATE,
+  GRANT,
+  ...LOST(TRIP_TRIES - 1),
+  ...WON,
+  LIMIT,
+  USER,
+  CLEAR,
+];
+const readOnlyTrip = (list: string[]) => ({
+  tries: TRIP_TRIES,
+  lost: { queries: 44, subrequests: 46 },
+  d1Count: 38,
+  queries: 44,
+  subrequests: 46,
+  insertAt: 42,
+  list,
+});
+const MEASURED_TRIP_READ_ONLY = {
+  decoy: readOnlyTrip([
+    ...WORST_HEAD,
+    OWE,
+    UPDATE,
+    UPDATE,
+    UPDATE,
+    UPDATE,
+    GRANT,
+    ...LOST(TRIP_TRIES - 1),
+    ...WON,
+    LIMIT,
+    USER,
+    CLEAR,
+  ]),
+  introspect: readOnlyTrip(tripReadOnlyList([...KEY_AUTH, "INSERT ta_verification", LIMIT])),
+  use: readOnlyTrip(tripReadOnlyList([...KEY_AUTH, "INSERT ta_verification", LIMIT])),
+  // The proof jti of DPoP takes the place of the client limit.
+  token: readOnlyTrip(
+    tripReadOnlyList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
+  ),
+};
+const failedReadOnly = { subrequests: 47, insertAt: 42, tail: FAILED_TAIL };
+const MEASURED_TRIP_READ_ONLY_FAILED = {
+  decoy: failedReadOnly,
+  introspect: failedReadOnly,
+  use: failedReadOnly,
+  token: failedReadOnly,
 };
 
 describe("the credential trips at the five readers on D1 (plan 14b Task 12, rulings C27, C36, C37)", () => {
@@ -1048,4 +1292,239 @@ describe("the receipt page on D1 (plan 14b Task 12, ruling C34)", () => {
     console.log(`MEASURED page ${JSON.stringify(out)}`);
     expect(out).toEqual(MEASURED.page);
   }, 120_000);
+});
+
+const APPROVAL = "SELECT ta_agent_approval";
+/** The form of a write that asks for the approval of one action (plan 14c Task 4). */
+const APPROVE_FORM = { effect: "write", approval: "always", details: '{"path":"a.txt"}' };
+/** An `approval_id` of the id form that names no row: the rule reads by the id too. */
+const NO_ROW = `aa_${"0".repeat(26)}`;
+
+/**
+ * The worst use route calls with an approval (plan 14c Task 4, rulings C38, P-R5, A36): the
+ * worst world of plan 14b with the D1 limiter, `private_key_jwt` by `jwks_uri`, a pairwise
+ * client, a grant at depth 5 with units and perMinute, and an `approval_id` that names no row.
+ * The notify port of the wait sends by one `fetch` of the app: the test counts its calls, and
+ * each call is one more subrequest of the invocation.
+ *
+ * The first run had each pin at 0 and failed; the counts below are that run's: 2026-12-10
+ * 12:38 (UTC+8) on Miniflare, head ef341d3c1 with this file, Apple M5 Max, 18 cores, one-minute
+ * load 19.71 at the start of the run. That head is not in the history after a rebase: it is base
+ * d6a358f6b with the change of plan 14c Task 4, which landed as 5ac8b0dca and f2dfaecc7. Each
+ * measured count is the derived one (the comments of
+ * `WAIT_RECEIPT_TRIES` and `ASK_ENDED_QUERIES` of core, and the pins of agent-use-route.test.ts
+ * of core plus the schema check and the `jwks_uri` fetch). So no try count moves.
+ */
+const APPROVAL_HEAD = [...WORST_HEAD, APPROVAL, APPROVAL];
+const CONSUME = "UPDATE ta_agent_approval";
+const MEASURED_APPROVAL = {
+  // Plan 14c Task 12b (ruling A40) moved this row: a new ask with 2 approval reads, the two
+  // limiters, the insert, the read of the grant (A36), the delete of the dead rows of the grant
+  // (A40), actorsOf, the receipt wait at its 8th try (floor((34 - 2 - 6) / 3) = 8), the user
+  // read, the port, and the clear. Before A40: 47 queries and 49 subrequests with 9 tries.
+  // Task 12b measured it 2026-12-10 13:53 (UTC+8) on Miniflare before the landing of this
+  // commit, one-minute load 11.80; the first run had the pin at 0 and failed. Measured again
+  // 2026-12-10 14:11 (UTC+8), base 455235233 with the change of this commit, Apple M5 Max, 18
+  // cores, one-minute load 7.15: the same, and waitOneRead 49.
+  wait: {
+    queries: 45,
+    fetches: 1,
+    port: 1,
+    subrequests: 47,
+    list: [
+      ...APPROVAL_HEAD,
+      LIMIT,
+      LIMIT,
+      "INSERT ta_agent_approval",
+      GRANT,
+      "DELETE ta_agent_approval",
+      GRANT,
+      ...LOST(7),
+      ...WON,
+      USER,
+      "UPDATE ta_agent_approval",
+    ],
+  },
+  // Plan 14c Task 12b: the same with 1 approval read (no `approval_id`), so the receipt gets 9
+  // tries (floor((34 - 1 - 6) / 3) = 9): the worst wait, at the bound of 49. The same run.
+  waitOneRead: {
+    queries: 47,
+    fetches: 1,
+    port: 1,
+    subrequests: 49,
+    list: [
+      ...WORST_HEAD,
+      APPROVAL,
+      LIMIT,
+      LIMIT,
+      "INSERT ta_agent_approval",
+      GRANT,
+      "DELETE ta_agent_approval",
+      GRANT,
+      ...LOST(8),
+      ...WON,
+      USER,
+      "UPDATE ta_agent_approval",
+    ],
+  },
+  // The approved write: 2 approval reads, the rate limit, the consume, actorsOf, and the spend
+  // with its receipt at its 10th try (floor((34 - 3) / 3) = 10).
+  approvedWrite: {
+    queries: 46,
+    fetches: 1,
+    port: 0,
+    subrequests: 47,
+    list: [...APPROVAL_HEAD, LIMIT, CONSUME, GRANT, ...LOST(9), ...WON],
+  },
+  // The approved write that denies after the consume: 4 spend tries lost (the last to an end),
+  // then the deny receipt with floor((34 - 3 - 12) / 3) = 6 tries, the last one won.
+  approvedDeny: {
+    queries: 47,
+    fetches: 1,
+    port: 0,
+    subrequests: 48,
+    list: [...APPROVAL_HEAD, LIMIT, CONSUME, GRANT, ...LOST(4), LIMIT, ...LOST(5), ...WON],
+  },
+  // A new ask whose grant ends after the insert (A36): the delete, then the deny receipt of
+  // grant_ended with floor((34 - 2 - 5) / 3) = 9 tries, each lost.
+  askEnded: {
+    queries: 47,
+    fetches: 1,
+    port: 0,
+    subrequests: 48,
+    list: [
+      ...APPROVAL_HEAD,
+      LIMIT,
+      LIMIT,
+      "INSERT ta_agent_approval",
+      GRANT,
+      "DELETE ta_agent_approval",
+      LIMIT,
+      GRANT,
+      ...LOST(9),
+    ],
+  },
+};
+
+describe("the worst use route calls with an approval on D1 (plan 14c Task 4)", () => {
+  it("the worst wait, the worst approved write, the worst deny after a consume, and an ask on an ended grant stay at or under 49 subrequests", async () => {
+    const out: Record<string, unknown> = {};
+    const port = { calls: 0 };
+    const opts: Options = {
+      agents: {
+        approval: {
+          notify: {
+            send: async () => {
+              port.calls += 1;
+            },
+          },
+        },
+      },
+    };
+    const row = (r: { count: Count }, calls: number) => ({
+      queries: r.count.queries,
+      fetches: r.count.fetches.length,
+      port: calls,
+      subrequests: subrequests(r.count) + calls,
+      list: listOf(r.count),
+    });
+    /** One cold call, with the port calls of that call only. */
+    const call = async (w: Worst, fields: Record<string, string>, hooks: Hooks) => {
+      port.calls = 0;
+      const r = await worstCall(w, fields, hooks);
+      return { ...r, calls: port.calls };
+    };
+    /** An approved row of the action, from an ask and the decide of the user. */
+    const approved = async (w: Worst) => {
+      const res = await w.setup.handle(await useForm(w.rs, w.token, APPROVE_FORM));
+      const id = String(((await res.json()) as Record<string, unknown>).approval_id);
+      const userId = (await grantOf(w.gid)).userId;
+      const r = await w.setup.api.oauth?.decideApproval?.({
+        userId,
+        approvalId: id,
+        decision: "allow",
+      });
+      expect(r).toEqual({ ok: true, value: { state: "approved" } });
+      return id;
+    };
+    {
+      const w = await worstWorld(1000, opts);
+      const r = await call(
+        w,
+        { ...APPROVE_FORM, approval_id: NO_ROW },
+        onUpdate((n) => (n < 7 ? rivalNumber(w.gid) : undefined)),
+      );
+      expect(r.body.decision).toBe("wait");
+      expect((await receiptsOf(w.gid)).at(-1)?.decision).toBe("wait");
+      out.wait = row(r, r.calls);
+    }
+    {
+      const w = await worstWorld(1000, opts);
+      const r = await call(
+        w,
+        APPROVE_FORM,
+        onUpdate((n) => (n < 8 ? rivalNumber(w.gid) : undefined)),
+      );
+      expect(r.body.decision).toBe("wait");
+      expect((await receiptsOf(w.gid)).at(-1)?.decision).toBe("wait");
+      out.waitOneRead = row(r, r.calls);
+    }
+    {
+      const w = await worstWorld(1000, opts);
+      const id = await approved(w);
+      const r = await call(
+        w,
+        { ...APPROVE_FORM, approval_id: NO_ROW },
+        onUpdate((n) => (n < 9 ? rivalSpend(w.gid) : undefined)),
+      );
+      expect(r.body).toEqual({ decision: "allow", approval_id: id });
+      out.approvedWrite = row(r, r.calls);
+    }
+    {
+      const w = await worstWorld(1000, opts);
+      const id = await approved(w);
+      const r = await call(
+        w,
+        { ...APPROVE_FORM, approval_id: NO_ROW },
+        onUpdate((n) =>
+          n < 3
+            ? rivalSpend(w.gid)
+            : n === 3
+              ? rivalEnd(w.gid)
+              : n < 9
+                ? rivalNumber(w.gid)
+                : undefined,
+        ),
+      );
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_ended" });
+      expect((await receiptsOf(w.gid)).at(-1)).toMatchObject({
+        reason: "grant_ended",
+        approvalId: id,
+      });
+      out.approvedDeny = row(r, r.calls);
+    }
+    {
+      const w = await worstWorld(1000, opts);
+      const r = await call(
+        w,
+        { ...APPROVE_FORM, approval_id: NO_ROW },
+        {
+          ...onUpdate(() => rivalNumber(w.gid)),
+          afterCreate: async (model) => {
+            if (model === "agentApproval") await rivalEnd(w.gid);
+          },
+        },
+      );
+      expect(r.body).toEqual({ decision: "deny", reason: "grant_ended" });
+      expect(
+        await raw().findMany("agentApproval", [{ field: "grantId", op: "eq", value: w.gid }]),
+      ).toEqual([]);
+      out.askEnded = row(r, r.calls);
+    }
+    for (const [name, v] of Object.entries(out))
+      console.log(`MEASURED approval ${name} ${JSON.stringify(v)}`);
+    for (const v of Object.values(out))
+      expect((v as { subrequests: number }).subrequests).toBeLessThanOrEqual(49);
+    expect(out).toEqual(MEASURED_APPROVAL);
+  });
 });

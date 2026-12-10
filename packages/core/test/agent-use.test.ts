@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ConfigError } from "../src/config.js";
+import { decideApproval } from "../src/engine/agent-approval.js";
 import { BUDGET_TRIES } from "../src/engine/agent-budget.js";
 import {
   AGENT_RATE_SECONDS,
@@ -10,7 +11,7 @@ import {
 import type { Caller } from "../src/engine/tokens.js";
 import { LIMITS_FROM_SETTINGS } from "../src/limiter/limits-config.js";
 import { STAMP_FIELDS } from "../src/observe/port.js";
-import { USE_DENY_REASONS } from "../src/schema.js";
+import { USE_DECISIONS, USE_DENY_REASONS } from "../src/schema.js";
 import {
   answerOf,
   atResource,
@@ -133,8 +134,9 @@ describe("the use check in process (plan 14a Task 9)", () => {
     expect([await use(h, caller), await use(h, caller)]).toEqual([ALLOW, ALLOW]);
     await ended(h, gid);
     expect(await use(h, caller)).toEqual(deny("grant_ended"));
-    // Plan 14b Task 5 adds canary and taint after live (contract section 2).
-    expect(USE_RULE_ORDER).toEqual(["live", "canary", "taint", "rate", "budget"]);
+    // Plan 14b Task 5 adds canary and taint after live (contract section 2). Plan 14c Task 4 adds
+    // approval before rate (ruling A7).
+    expect(USE_RULE_ORDER).toEqual(["live", "canary", "taint", "approval", "rate", "budget"]);
   });
 
   it("rate: a third use in 60 s denies rate_limited and moves no unit; the next window allows", async () => {
@@ -499,6 +501,51 @@ describe("the use check in process (plan 14a Task 9)", () => {
     seen.push(await api(wCaller, { effect: "write" }));
     seen.push(await route2({ canary: "true" }));
     seen.push(await api(wCaller, { canary: true }));
+    // Plan 14c Task 4: the answers of an approval on a grant A, through the route and the api.
+    // A wait, an allow with approval_id, a deny approval_expired (the row is used), and a deny
+    // approval_denied. The approval rows come from the ask and from decideApproval.
+    const third = await grantWorld(null);
+    const h3 = third.h;
+    const route3 = async (extra: Record<string, string>) =>
+      (
+        await answerOf(
+          await h3.auth.handle(
+            usePost(
+              {
+                ...routeUse(third.t.access_token),
+                effect: "write",
+                approval: "always",
+                details: '{"path":"a.txt"}',
+                ...extra,
+              },
+              { authorization: third.rs.auth },
+            ),
+          ),
+        )
+      ).body;
+    const decide = async (id: unknown, decision: "allow" | "deny") => {
+      const r = await decideApproval(h3.config, {
+        userId: third.s.user.id,
+        approvalId: String(id),
+        decision,
+      });
+      if (!r.ok) throw new Error("the decide failed");
+    };
+    const waited = await route3({});
+    seen.push(waited);
+    await decide(waited.approval_id, "allow");
+    seen.push(await route3({ approval_id: String(waited.approval_id) }));
+    seen.push(await route3({ approval_id: String(waited.approval_id) }));
+    const aCaller = await callerOf(h3, third.t.access_token);
+    const other = { effect: "write", approval: "always", details: { path: "b.txt" } };
+    const waitedApi = await use(h3, aCaller, other);
+    if (!waitedApi.ok) throw new Error("the api failed");
+    seen.push(waitedApi.value as unknown as Record<string, unknown>);
+    await decide((waitedApi.value as { approval_id?: string }).approval_id, "deny");
+    const deniedApi = await use(h3, aCaller, other);
+    if (!deniedApi.ok) throw new Error("the api failed");
+    seen.push(deniedApi.value as unknown as Record<string, unknown>);
+    const WAIT_KEYS = ["approval_id", "approval_url", "decision", "expires_in", "interval"];
     expect(seen.map((a) => [Object.keys(a).sort(), a.decision, a.reason ?? null])).toEqual([
       [["decision"], "allow", null],
       [["decision", "reason"], "deny", "budget_exhausted"],
@@ -510,11 +557,17 @@ describe("the use check in process (plan 14a Task 9)", () => {
       [["decision", "reason"], "deny", "grant_tainted"],
       [["decision", "reason"], "deny", "canary"],
       [["decision", "reason"], "deny", "canary"],
+      [WAIT_KEYS, "wait", null],
+      [["approval_id", "decision"], "allow", null],
+      [["decision", "reason"], "deny", "approval_expired"],
+      [WAIT_KEYS, "wait", null],
+      [["decision", "reason"], "deny", "approval_denied"],
     ]);
-    // Each reason of the list has its row above.
+    // Each reason of the list has its row above, and each decision of the list.
     expect(new Set(seen.map((a) => a.reason).filter((r) => r !== undefined))).toEqual(
       new Set(USE_DENY_REASONS),
     );
+    expect(new Set(seen.map((a) => a.decision))).toEqual(new Set(USE_DECISIONS));
   });
 });
 

@@ -114,8 +114,9 @@ for (const server of MYSQL_SERVERS) {
       expect(M0007?.statements.at(-1)).toBe(
         "UPDATE `ta_meta` SET `value` = '19' WHERE `key` = 'schema_version'",
       );
-      // Plan 14b adds seq, tainted_at, and tainted_by after children.
-      expect((await columnsOf(db.pool, "ta_agent_grant")).slice(0, -3)).toEqual(
+      // Plan 14b adds seq, tainted_at, and tainted_by after children. Plan 14c adds trip_due_at
+      // and trip_owed after them, and the key on trip_due_at.
+      expect((await columnsOf(db.pool, "ta_agent_grant")).slice(0, -5)).toEqual(
         AGENT_GRANT_COLUMNS,
       );
       expect((await columnsOf(db.pool, "ta_oauth_token")).slice(-1)).toEqual([
@@ -134,7 +135,7 @@ for (const server of MYSQL_SERVERS) {
         "ux_ta_oauth_consent__client_id__user_id",
       ]);
       const [keys] = await db.pool.query<RowDataPacket[]>(
-        "SELECT INDEX_NAME AS i, MIN(NON_UNIQUE) AS u, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS c FROM information_schema.statistics WHERE TABLE_SCHEMA = DATABASE() AND (TABLE_NAME = 'ta_agent_grant' OR INDEX_NAME = 'ix_ta_oauth_token__grant_id') GROUP BY INDEX_NAME ORDER BY INDEX_NAME",
+        "SELECT INDEX_NAME AS i, MIN(NON_UNIQUE) AS u, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS c FROM information_schema.statistics WHERE TABLE_SCHEMA = DATABASE() AND (TABLE_NAME = 'ta_agent_grant' OR INDEX_NAME = 'ix_ta_oauth_token__grant_id') AND INDEX_NAME <> 'ix_ta_agent_grant__trip_due_at' GROUP BY INDEX_NAME ORDER BY INDEX_NAME",
       );
       expect(keys.map((r) => `${r.i} ${Number(r.u) === 0 ? "unique " : ""}(${r.c})`)).toEqual([
         "ix_ta_agent_grant__client_id__user_id (client_id,user_id)",
@@ -165,14 +166,16 @@ for (const server of MYSQL_SERVERS) {
       await d.pool.query(CONSENT_OF_VERSION_18);
       const before = await rowVersionsOf(d.pool, "ta_oauth_token");
       const consentBefore = await rowVersionsOf(d.pool, "ta_oauth_consent");
-      // The runner applies 0007 and the later files (0008 since plan 16a, 0009 since plan 14b).
-      // 0008 changes ta_session only. 0009 adds columns to ta_agent_grant, which is empty here.
+      // The runner applies 0007 and the later files (0008 since plan 16a, 0009 since plan 14b,
+      // 0010 since plan 14c). 0008 changes ta_session only. 0009 and 0010 add columns and a key
+      // to ta_agent_grant, which is empty here.
       expect(await applyMysqlMigrations(d.pool)).toEqual([
         "0007_schema_v19",
         "0008_schema_v20",
         "0009_schema_v21",
+        "0010_schema_v22",
       ]);
-      expect(await versionOf(d.pool)).toBe("21");
+      expect(await versionOf(d.pool)).toBe("22");
       // The column add of 0007 is INSTANT, so ta_oauth_token gets one row version more. A
       // rebuild sets the count to 0. The key step after it keeps the count.
       expect(await rowVersionsOf(d.pool, "ta_oauth_token")).toBe(before + 1);

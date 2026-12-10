@@ -169,6 +169,9 @@ export type MappedModel = Exclude<
   // receipt and no canary. Compat migration 0018 creates them.
   | "agentReceipt"
   | "agentCanary"
+  // Plan 14c: core's own table of schema version 22. Better Auth has no
+  // approval of an agent action. Compat migration 0019 creates it.
+  | "agentApproval"
 >;
 
 export const MAPPING: { [M in MappedModel]: ModelMap<M> } = {

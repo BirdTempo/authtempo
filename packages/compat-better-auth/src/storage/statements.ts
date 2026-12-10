@@ -282,6 +282,11 @@ export const CORE_TABLE_MODELS: ReadonlySet<ModelName> = new Set<ModelName>([
   // their rows, and the sweep removes them (rulings C2 and C14).
   "agentReceipt",
   "agentCanary",
+  // Plan 14c: core's own table of schema version 22. Better Auth has no
+  // approval of an agent action, so no Better Auth table is read or written.
+  // Compat migration 0019 creates it with no foreign key: the account delete
+  // keeps its rows, and the sweep removes them (ruling A18).
+  "agentApproval",
 ]);
 
 function withCoreTables(st: CompatStatements, dialect: "postgres" | "sqlite"): CompatStatements {

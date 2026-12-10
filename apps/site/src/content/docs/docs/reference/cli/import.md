@@ -157,13 +157,13 @@ The conflicts are `unmatched_row`, `duplicate_row`, `status_compromised`, `statu
 
 - The import never merges two accounts. A taken address or identity skips the record.
 - A second run of the same export writes nothing.
-- A run after an account delete makes the same user id again. The delete left the agent grants, canaries, and receipts of that id to the sweep.
-- So the import first reads the grants, the canaries, and the receipts of that id: 3 queries for each new user.
-- The canary read and the receipt read add 2 queries to each new user. On D1 a new unverified user with a password now takes 16 queries, not 14.
-- A new verified user takes 10, not 8 (measured on D1 2026-12-09).
+- A run after an account delete makes the same user id again. The delete left the agent grants, canaries, approvals, and receipts of that id to the sweep.
+- So the import first reads the grants, the canaries, the receipts, and the approvals of that id: 4 queries for each new user.
+- The approval read is one more read for each imported user record. On D1 a new unverified user with a password takes 17 queries, and a new verified user 11 (measured 2026-12-10).
 - When a grant row exists, 2 more queries delete the grants and their refresh rows. When a canary exists, 1 more query deletes the canaries.
-- When a receipt exists, the import deletes the receipts in pages of 1000, with no transaction. Then it plans the record again and writes the user.
-- On D1 a deleted user with a grant, a canary, and 3 receipts took 22 queries. So no old grant, canary, or receipt returns with the new user.
+- When a receipt or an approval exists, the import deletes the approvals in 1 query and the receipts in pages of 1000, with no transaction. Then it plans the record again and writes the user.
+- On D1 a deleted user with a grant, a canary, and 3 receipts takes 24 queries. A deleted user with a grant and 2 approvals and no receipt takes 23 (measured 2026-12-10).
+- So no old grant, canary, receipt, or approval returns with the new user.
 - A repair writes nothing for a user that a claim verified since the import. The record then stays `partial` with `not repaired: verified_since_import`.
 - The import holds the claim of each unverified user while it writes the rows of that user. A claim of the address in that time waits for the import's commit, or answers 409 `conflict` on D1. A claim after the import works. When a claim verified the user before the import checks it after its writes, the import deletes those rows.
 - A first run can list a new unverified user as `partial` with `not repaired: claimed`. A claim of the address held the user or verified it during the import, so the import kept no credential. The owner of the address now holds the account, and the record stays `partial`. A second run writes nothing for it, with or without `--repair`. After a claim that threw before its flip, the user stays unverified, and a run with `--repair` writes the rows. When that run still reports `not repaired: claimed`, a lease stays on D1. A claim at the D1 query cap leaves one, and so does an import run that stopped. The app's scheduled sweep deletes the lease at its first run 60 seconds or more after its write. A run after that works. [Delete expired rows (the sweep)](/docs/guides/sweep/) tells how to schedule the sweep.

@@ -94,22 +94,24 @@ const nullString = { type: "string", nullable: true };
 const integer = { type: "integer" };
 
 describe("schema version 21 (plan 14b)", () => {
-  it("version: is schema version 21 in schema.ts and in the core package.json", () => {
-    expect(SCHEMA_VERSION).toBe(21);
+  it("version: is schema version 21 or later in schema.ts and in the core package.json", () => {
+    // Plan 14c moves the version to 22: test/schema-v22.test.ts pins it.
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(21);
     const manifest = JSON.parse(manifestText) as { authtempo: { schemaVersion: number } };
-    expect(manifest.authtempo.schemaVersion).toBe(21);
+    expect(manifest.authtempo.schemaVersion).toBeGreaterThanOrEqual(21);
   });
 
-  it("grant fields: agentGrant has 26 fields, the three new ones last, and its seven indexes", () => {
+  it("grant fields: agentGrant has the three fields of version 21 after children, and its seven indexes", () => {
+    // Plan 14c adds two fields and one index after these: test/schema-v22.test.ts pins them.
     const fields = Object.entries(schema.agentGrant.fields);
-    expect(fields).toHaveLength(26);
-    expect(fields.slice(-3)).toEqual([
+    const at = fields.findIndex(([name]) => name === "children");
+    expect(fields.slice(at + 1, at + 4)).toEqual([
       ["seq", integer],
       ["taintedAt", { type: "date", nullable: true }],
       ["taintedBy", nullString],
     ]);
     expect(schema.agentGrant.unique).toEqual([["path"]]);
-    expect(schema.agentGrant.indexes).toEqual([
+    expect(schema.agentGrant.indexes.slice(0, 7)).toEqual([
       ["rootId"],
       ["parentId"],
       ["userId", "rootClientId", "depth", "expiresAt"],
@@ -232,8 +234,9 @@ describe("schema version 21 (plan 14b)", () => {
     expect(AGENT_CANARY_MARK).toBe("canary");
     expect(AGENT_END_REASONS.at(-1)).toBe("canary");
     expect(AGENT_END_REASONS).toHaveLength(9);
-    expect(USE_DENY_REASONS.slice(-2)).toEqual(["grant_tainted", "canary"]);
-    expect(USE_DENY_REASONS).toHaveLength(6);
+    // Plan 14c adds two reasons after these (test/schema-v22.test.ts).
+    expect(USE_DENY_REASONS.slice(4, 6)).toEqual(["grant_tainted", "canary"]);
+    expect(USE_DENY_REASONS).toHaveLength(8);
     expect([...USE_SOURCES]).toEqual(["trusted", "untrusted"]);
     expect([...CANARY_SHAPES]).toEqual(["api-token", "access-token"]);
     expect([...CANARY_TRIP_ACTIONS]).toEqual(["end", "read-only", "report"]);
@@ -241,7 +244,8 @@ describe("schema version 21 (plan 14b)", () => {
     // Ruling C37 adds the fifth reader, userinfo, at the end.
     expect([...CANARY_READERS]).toEqual(["caller", "token", "introspect", "use", "userinfo"]);
     expect([...RECEIPT_RECORDS]).toEqual(["writes", "all"]);
-    expect([...RECEIPT_DECISIONS]).toEqual(["allow", "deny", "trip"]);
+    // Plan 14c adds "wait" at the end (test/schema-v22.test.ts).
+    expect(RECEIPT_DECISIONS.slice(0, 3)).toEqual(["allow", "deny", "trip"]);
     expect(AGENT_SUMMARY_MAX).toBe(200);
     expect(AGENT_DETAILS_MAX_BYTES).toBe(8192);
     expect(RECEIPT_RETAIN_DAYS).toEqual({ min: 1, max: 3650, default: 90 });
@@ -257,7 +261,8 @@ describe("schema version 21 (plan 14b)", () => {
   });
 
   it("defaults: oauth on and no agents resolves the three new parts on", () => {
-    expect(configOf({}).agents).toEqual({
+    // Plan 14c adds `approval` (test/schema-v22.test.ts).
+    expect(configOf({}).agents).toMatchObject({
       accessTtlMinutes: 5,
       maxDepth: 3,
       maxLifeHours: 24,
@@ -296,11 +301,12 @@ describe("schema version 21 (plan 14b)", () => {
     expect(make).toThrow("agents.canary.onTrip read-only needs agents.taint");
   });
 
-  it("C10: agents.approval throws the key message that names the eight keys", () => {
-    const make = () => agentsOf({ approval: {} });
+  it("nine keys: an unknown key of agents throws the key message that names the nine keys", () => {
+    // Plan 14c adds the key `approval`, and the ConfigError of ruling C10 goes.
+    const make = () => agentsOf({ other: {} });
     expect(make).toThrow(ConfigError);
     expect(make).toThrow(
-      "agents.approval is not an option; core has accessTtlMinutes, maxDepth, maxLifeHours, dpop, budget, canary, taint, and receipts",
+      "agents.other is not an option; core has accessTtlMinutes, maxDepth, maxLifeHours, dpop, budget, canary, taint, approval, and receipts",
     );
   });
 

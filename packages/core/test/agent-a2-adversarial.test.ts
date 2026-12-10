@@ -428,11 +428,13 @@ describe("a decoy flood (plan 14b Task 14, C28)", () => {
       expect(w.hooks).toEqual([
         expect.objectContaining({ grantId: gid, via: "tool", reader: "use", action: onTrip }),
       ]);
-      // The action changed no row (the grant was tainted by its use), so no mail goes (C28).
-      expect(w.mail.filter((m) => m.text.includes(NOTICE))).toEqual([]);
+      // "report" changes no row, so no mail goes (C28). Ruling A49: "read-only" writes the
+      // canary mark over the taint of the read, so that trip changed a row and sends the mail.
+      const marks = onTrip === "read-only";
+      expect(w.mail.filter((m) => m.text.includes(NOTICE))).toHaveLength(marks ? 1 : 0);
       expect(await eventsOf(h, "agents.canary_tripped", from)).toHaveLength(1);
       expect(await eventsOf(h, "limit.hit", from)).toEqual([]);
-      expect(await taintOf(h, gid)).toMatchObject({ taintedBy: "fetch" });
+      expect(await taintOf(h, gid)).toMatchObject({ taintedBy: marks ? "canary" : "fetch" });
     });
 });
 
@@ -895,19 +897,23 @@ describe("the receipt read of another user (plan 14b Task 14)", () => {
  * The faults of the lookup and the trip (ruling C35): a port call that throws at its `n`-th
  * call after the arm, or the mail port or the hook of the app. `before` marks a fault before
  * the mark of the trip took the canary: the canary then has no mark, and the next use trips
- * again. A fault of the mark leaves the end in place (ruling C45).
+ * again. A fault of the mark leaves the end in place (ruling C45). Plan 14c Task 8 (ruling A14):
+ * update 1 of `agentGrant` is the owed write before the end, and update 5 is the clear after the
+ * notice (update 4 is the number of the receipt).
  */
 const FAULTS = [
   { at: "the canary read", call: "findOne:agentCanary", n: 1, before: true },
   { at: "the grant read", call: "findOne:agentGrant", n: 1, before: true },
   { at: "the canary read of the trip", call: "findOne:agentCanary", n: 2, before: true },
-  { at: "the end of the trip", call: "update:agentGrant", n: 1, before: true },
+  { at: "the owed write of the trip", call: "update:agentGrant", n: 1, before: true },
+  { at: "the end of the trip", call: "update:agentGrant", n: 2, before: true },
   { at: "the mark of the trip", call: "update:agentCanary", n: 1, before: true },
   { at: "the receipt insert", call: "create:agentReceipt", n: 1, before: false },
-  { at: "the second run of the end", call: "update:agentGrant", n: 2, before: false },
+  { at: "the second run of the end", call: "update:agentGrant", n: 3, before: false },
   { at: "the user read of the notice", call: "findOne:user", n: 1, before: false },
   { at: "the mail port", call: "mail", n: 1, before: false },
   { at: "the hook", call: "hook", n: 1, before: false },
+  { at: "the clear of the trip", call: "update:agentGrant", n: 5, before: false },
 ] as const;
 
 /**
@@ -920,6 +926,8 @@ const AFTER_COMMIT: Partial<Record<(typeof FAULTS)[number]["at"], string>> = {
   "the user read of the notice": "agents.trip_failed",
   "the mail port": "notice.mail_failed",
   "the hook": "hook.after_failed",
+  // The clear runs alone: the signal went, and the owed fields stay for the sweep.
+  "the clear of the trip": "agents.trip_failed",
 };
 
 /** The count of the fault event of `f` after the first `from` events: one for a fault after the commit. */

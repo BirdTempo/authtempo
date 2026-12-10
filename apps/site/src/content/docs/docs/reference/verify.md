@@ -109,10 +109,19 @@ With `introspect`, each access token that passes the offline check costs one cal
 An `oauth` caller has `agent`: `{ grantId, purpose }` for a token of an agent grant, from its claims `gid` and `purpose`. It is null for a token of no grant. The offline check cannot see the budget or the end of a grant. So ask `verifier.agentUse` at each tool call of such a caller. [Give an agent a narrow grant](/docs/guides/agent-grants/) tells the rules.
 
 - `verifier.agentUse({ token, tool, effect, units })` posts one tool call to `POST /oauth/agents/use`, with `client_secret_basic`.
-- The input also takes `source`, `summary`, `details`, and `canary: true`. Each goes as a form field only when it is set. `details` goes as its canonical JSON (RFC 8785), and only when that text has at most 8192 UTF-8 bytes. A larger value, or a value with no JSON form, sends no `details`, and the use goes on.
+- The input also takes `source`, `summary`, `details`, and `canary: true`. Each goes as a form field only when it is set. `details` goes as its canonical JSON (RFC 8785), and only when the value can bind. That text then has at most 8192 UTF-8 bytes, and the value holds no integer outside the safe range of a double. A value that cannot bind sends no `details`, and the use goes on. Such a value is larger, has no JSON form (a lone surrogate, a depth above 64), or holds an integer such as 2^53 or 1e21.
 - Taint, receipts, and canary need core 0.6. Core 0.5.0 ignores these fields.
-- The deny reasons are `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, and `canary`.
-- The answer is `{ ok: true, value }` with `{ decision: "allow" }` or `{ decision: "deny", reason }`, or a failure.
+- `summary` is a text here. A `summary` function of `requireMcpAuth` runs in the guard, and its result goes as this field ([The summary of a call](/docs/reference/verify-mcp/#the-summary-of-a-call)).
+- The input also takes `approval` (`"never"` or `"always"`) and `approvalId`. They go as the form fields `approval` and `approval_id`. An approval needs core 0.7. Core 0.6.0 ignores both fields and allows with no approval. An allow after an approval has `approval_id`, so check it.
+- `verifier.agentUse` sends `approvalId` as it is. Core answers 400 for a value that is not `aa_` and 26 characters, and that reads as `unexpected`. `requireMcpAuth` sends only an id of that form, and ignores each other value.
+- Core binds an approval to the grant, the `tool`, the hash of `details`, and the `summary`. Send the same `summary` at each retry of one call, else core asks the person again.
+- One limit of the bind comes from a fault of `JSON.parse` in V8, found on Node 24.21.0 and 26.10.0. Two argument objects can then get one hash at core's use route. They differ only in a key of one escaped control character or of one backslash. Then an approval of one binds the other. A tool that reads named fields is not affected. [The verify MCP entry](/docs/reference/verify-mcp/#an-agent-token) gives the exact case.
+- The deny reasons are `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, `canary`, `approval_denied`, and `approval_expired`.
+- The answer is `{ ok: true, value }` with `{ decision: "allow", approval_id? }`, `{ decision: "deny", reason }`, or `{ decision: "wait", approval_id, approval_url, interval, expires_in }`, or a failure. A wait means that the user must approve the call at `approval_url`. Ask again after `interval` seconds. The approval ends in `expires_in` seconds.
+- A wait needs each of its four keys. `approval_id` has 1 to 64 characters. `approval_url` is an absolute URL of the origin of `issuer`, with no user info. `interval` and `expires_in` are whole numbers from 1. A wait with a key missing or of a wrong type reads as deny `invalid_token`.
+- The verifier compares the origin of `approval_url` with the origin of its `issuer`. The `issuer` keeps its full value, path too, and no setting changes.
+- So a verifier whose `issuer` has another origin than the `baseURL` of core, such as behind a proxy, gets no wait. Each wait then reads as deny `invalid_token`.
+- [The approval of one action](/docs/guides/agent-grants/#the-approval-of-one-action) tells when core answers a wait, and what the agent does next.
 - A decision or a reason that the package does not know reads as deny `invalid_token`. An extra key of a known answer is ignored.
 - A 200 body that is not JSON, or longer than `USE_ANSWER_MAX_BYTES`, reads as deny `invalid_token`.
 - A status other than 200 gives `unexpected` with that status. A call with no answer gives `network`. Treat each failure as a deny.
@@ -182,7 +191,7 @@ The receipt read of core answers a page of receipts of one agent grant and a sig
 | `dpopChallenge` | The text of a `DPoP` challenge (RFC 9449 section 7.1). |
 | `memoryReplayStore`, `REPLAY_STORE_DEFAULT_MAX` | The default replay store of one isolate, and its default bound. |
 | `INTROSPECT_MAX_BYTES` | The longest introspection answer that the verifier reads: 64 KiB. |
-| `USE_ANSWER_MAX_BYTES` | The longest answer of the use check of an agent grant that the verifier reads: 1 KiB. |
+| `USE_ANSWER_MAX_BYTES` | The longest answer of the use check of an agent grant that the verifier reads: 4 KiB. A wait with a `baseURL` of 2048 characters fits. |
 
 | Area | Types |
 | --- | --- |

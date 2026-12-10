@@ -361,8 +361,12 @@ async function sweepAll(sent: MailMessage[], extra: Partial<AuthConfig> = {}) {
  * to 32. In a sweep of 47 its 6 calls do not fit, so it does not start. The acts do not change.
  * Plan 14b Task 9 (run of 2026-12-09 on the binding): the step of the receipts of deleted users
  * sends 2 idle queries in the last removal sweep, 32 to 34. The acts do not change.
+ * Plan 14c Task 10 (run of 2026-12-10 on the binding, load 14.71): the last delete sweep comes to
+ * the agent steps at 44. The step of the gone users (8 calls) does not start, as before, and the
+ * step of the receipts of deleted users now needs 7, so 44 + 7 > 50 and it does not start either
+ * (both flags true): 44, was 46. The removal sweeps and the acts do not change.
  */
-const DELETE_COUNTS: [number, number, number[]] = [46, 3, [47, 47, 46]];
+const DELETE_COUNTS: [number, number, number[]] = [46, 3, [47, 47, 44]];
 const REMOVE_COUNTS: [number, number, number[]] = [46, 9, [47, 47, 34]];
 
 const asUser = (token: string) => ({ cookie: `__Host-tempo_session=${token}`, origin: BASE });

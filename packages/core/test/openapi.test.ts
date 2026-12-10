@@ -114,7 +114,8 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 14a Task 9 adds POST /oauth/agents/use.
     // Plan 14b Task 8 adds GET /oauth/grants/receipts.
     // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
-    expect(keys.length).toBe(227);
+    // Plan 14c Task 6 adds GET and POST /oauth/approve.
+    expect(keys.length).toBe(229);
     const firstSeen = [...new Set(ROUTES.map((r) => r.path.replace(/:([A-Za-z]+)/g, "{$1}")))];
     expect(Object.keys(doc.paths)).toEqual(firstSeen);
   });
@@ -226,8 +227,9 @@ describe("openApiDocument (plan 11g)", () => {
     // adds the body of the operator create: 121. Plan 13a Task 0 adds the
     // seven bodies of the enterprise setup: 128. Plan 14a Task 9 adds the
     // form of the use route: 129. Plan 14b Task 7 adds the body of the
-    // clear of a taint: 130.
-    expect(bodies.length).toBe(130);
+    // clear of a taint: 130. Plan 14c Task 6 adds the form of the approve
+    // page: 131.
+    expect(bodies.length).toBe(131);
   });
 
   it("gives the operator route its own scheme and the default off", () => {
@@ -274,6 +276,24 @@ describe("openApiDocument (plan 11g)", () => {
     expect(Object.keys(doc.paths["/social/{provider}/start"]?.get?.responses ?? {})).toContain(
       "302",
     );
+  });
+
+  it("writes the page gone of the approve page beside the 404 code of the router (plan 14c Task 6)", () => {
+    const paths = reference().paths["/oauth/approve"];
+    for (const op of [paths?.get, paths?.post]) {
+      const gone = op?.responses["404"];
+      expect(Object.keys(gone?.content ?? {}).sort()).toEqual(["application/json", "text/html"]);
+      expect(gone?.description).toMatch(
+        /^A page of core that refuses the request with no code\. The codes: \[`not_found`\]/,
+      );
+      expect(op?.responses["200"]?.description).toBe("A page of core.");
+    }
+    // No other route has a page of a refusal: each other 404 is the JSON code alone.
+    const others = Object.entries(reference().paths)
+      .filter(([path]) => path !== "/oauth/approve")
+      .flatMap(([, item]) => Object.values(item ?? {}))
+      .filter((op) => op.responses["404"]?.content?.["text/html"] !== undefined);
+    expect(others).toEqual([]);
   });
 
   it("lists one security requirement per credential form", () => {
@@ -537,7 +557,8 @@ describe("openApiDocument (plan 11g)", () => {
     // Plan 14a Task 9 adds the answer and the form of POST /oauth/agents/use.
     // Plan 14b Task 8 adds the answer and the query of GET /oauth/grants/receipts.
     // Plan 14b Task 7 adds the answer and the body of POST /oauth/grants/clear-taint.
-    expect([answers, bodies, queries]).toEqual([175, 130, 42]);
+    // Plan 14c Task 6 adds the query and the form of the approve page; its answers are pages.
+    expect([answers, bodies, queries]).toEqual([175, 131, 43]);
   });
 
   it("lists the not_found of the related origins document, which it answers on another host (final fix wave item 29)", () => {

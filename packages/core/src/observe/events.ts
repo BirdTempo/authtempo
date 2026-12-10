@@ -64,6 +64,7 @@ import {
   CANARY_VIAS,
   EXPIRY_KINDS,
   type SecondFactorMethod,
+  USE_DECISIONS,
   USE_DENY_REASONS,
 } from "../schema.js";
 import type { AuthEvent } from "./port.js";
@@ -785,6 +786,12 @@ export const EVENTS = {
     "authtempo: the sweep agent grants step stopped",
     SWEEP_STOP,
   ),
+  // The sweep of the owed trip signals of plan 14c (ruling A14).
+  "sweep.agent_trip_signals_stopped": fault(
+    "error",
+    "authtempo: the sweep agent trip signals step stopped",
+    SWEEP_STOP,
+  ),
   // The sweep of the agent grants of deleted users (ruling O-R7 of plan 14a).
   "sweep.gone_user_grants_stopped": fault(
     "error",
@@ -828,6 +835,19 @@ export const EVENTS = {
     rowId: OPTIONAL_ID,
     errorName: ERROR_NAME,
   }),
+  // Plan 14c rulings A13, A31, and A32: a step of the notice of an approval failed. The step is
+  // the user read, the limiter, the lease, the port, the wait for the port past its bound, the
+  // clear after the port, or a row that is not an approval of its grant. After a clear fault the
+  // notice went out. The answer of the use does not change, and the notice stays owed for the
+  // next poll. `rowId` is the approval; `errorName` names the throw.
+  "agents.approval_notify_failed": fault(
+    "error",
+    "authtempo: a step of an approval notice failed",
+    {
+      rowId: ROW_ID,
+      errorName: ERROR_NAME,
+    },
+  ),
   // The lines of plan 12d (SSO and SCIM). The raw IP of a refused sign-in is
   // an address input: only the include rule writes it (spec 31 item 8).
   "sso.guard_refused": fault("error", "authtempo: sso guard refused", {
@@ -905,12 +925,19 @@ export const EVENTS = {
   },
   "agents.end": { level: "info", fields: { reason: enumOf(AGENT_END_REASONS), count: COUNT } },
   // Plan 14a Task 9: one answer of the use check. A deny has `reason`. No tool name, no token.
+  // Plan 14c adds the decision `wait`.
   "agents.use": {
     level: "info",
     fields: {
-      decision: enumOf(["allow", "deny"]),
+      decision: enumOf(USE_DECISIONS),
       reason: { ...enumOf(USE_DENY_REASONS), optional: true },
     },
+  },
+  // Plan 14c: one change of the state of an approval (contract section 3.1). No tool name, no
+  // summary, no hash, and no id.
+  "agents.approval": {
+    level: "info",
+    fields: { change: enumOf(["asked", "approved", "denied", "used"]) },
   },
   // Plan 14b: a canary trip (spec 6.6). `shape` is the form of a canary credential; a trip of a
   // decoy tool (`via: "tool"`) has no shape, so the field is absent (ruling C22). No value, no

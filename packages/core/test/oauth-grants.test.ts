@@ -109,9 +109,10 @@ describe("api.oauth.grants and api.oauth.revoke (plan 9g final fix wave)", () =>
         scopes: ["mcp:write"],
         createdAt: h.clock.now(),
         refreshTokens: 0,
-        // No agent grant: plan 14a Task 11.
+        // No agent grant: plan 14a Task 11. No pending approval: plan 14c Task 7.
         agents: [],
         agentsTruncated: false,
+        approvalsTruncated: false,
       },
       {
         clientId: c.clientId,
@@ -121,6 +122,7 @@ describe("api.oauth.grants and api.oauth.revoke (plan 9g final fix wave)", () =>
         refreshTokens: 1,
         agents: [],
         agentsTruncated: false,
+        approvalsTruncated: false,
       },
     ]);
     // An expired refresh token does not count either.
@@ -324,6 +326,8 @@ describe("the grant routes (plan 9g final fix wave)", () => {
           refreshTokens: 1,
           agents: [],
           agentsTruncated: false,
+          // No pending approval: plan 14c Task 7.
+          approvalsTruncated: false,
         },
       ],
     });

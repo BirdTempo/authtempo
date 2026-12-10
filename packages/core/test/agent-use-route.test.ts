@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import type { AuthConfig } from "../src/config.js";
+import { decideApproval } from "../src/engine/agent-approval.js";
+import { ASK_ENDED_QUERIES, WAIT_RECEIPT_TRIES } from "../src/engine/agent-approval-ask.js";
 import { BUDGET_TRIES, RECEIPT_TRIES, USE_TRY_QUERIES } from "../src/engine/agent-budget.js";
 import { insertReceipt } from "../src/engine/agent-receipts.js";
 import { AGENT_USE_PER_CLIENT, AGENT_USE_PER_IP } from "../src/engine/agent-use.js";
@@ -7,6 +10,8 @@ import { EXCHANGE_GRANT } from "../src/engine/oauth-grant-types.js";
 import { IMPERSONATION_ALLOWED } from "../src/http/impersonation-rules.js";
 import { ROUTES } from "../src/http/route-list.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
+import { newId } from "../src/primitives/ids.js";
+import { AGENT_APPROVAL_PREFIX } from "../src/schema.js";
 import { RIVAL_DENY } from "./agent-receipts-world.js";
 import {
   answerOf,
@@ -293,6 +298,72 @@ describe("the use route (plan 14a Task 9)", () => {
     expect(edge.body).toEqual(ALLOW);
   });
 
+  // Ruling A44 (final review 5, I-1, and final review 4 on agents.approval false): a decoy call
+  // always reaches the rule canary. Before, each of these forms answered 400 with no trip, so an
+  // agent that shaped the arguments of a decoy could stop the trap.
+  it("decoy inputs (A44): a canary use with approval always and no details, details with no canonical form, approval off, or a wrong approval field trips: deny canary, the grant ends, one trip receipt", async () => {
+    const big = JSON.stringify({ a: "x".repeat(8185) });
+    const cases: [string, Partial<AuthConfig>, Record<string, string>][] = [
+      ["always, no details", {}, { approval: "always" }],
+      ["always, details above the cap", {}, { approval: "always", details: big }],
+      ["always, a lone surrogate", {}, { approval: "always", details: '{"a":"\\ud800"}' }],
+      ["always, details that do not parse", {}, { approval: "always", details: "{" }],
+      ["details above the cap, no approval", {}, { details: big }],
+      [
+        "always with approval off",
+        { agents: { approval: false } },
+        { approval: "always", details: "{}" },
+      ],
+      ["a wrong approval", {}, { approval: "x" }],
+      ["a wrong approval_id", {}, { approval_id: "abc" }],
+    ];
+    for (const [name, extra, form] of cases) {
+      const { h, rs, t, gid } = await grantWorld(null, extra);
+      const r = await answerOf(
+        await h.auth.handle(
+          usePost(asked(t.access_token, { canary: "true", ...form }), { authorization: rs.auth }),
+        ),
+      );
+      // Soft: a failure names each case that does not trip, not only the first.
+      expect.soft([r.status, r.body], name).toEqual([200, deny("canary")]);
+      expect.soft((await grantOf(h, gid)).endReason, name).toBe("canary");
+      // Details with a canonical form keep their hash; the others give none.
+      const hash = form.details === "{}" ? await detailsHashOf({}) : null;
+      expect
+        .soft(
+          (await receiptsOf(h, gid)).map((x) => [x.decision, x.reason, x.detailsHash]),
+          name,
+        )
+        .toEqual([["trip", "end", hash]]);
+    }
+  });
+
+  it("decoy inputs (A44): the other wrong fields of a canary use stay wrong inputs: 400 and no trip", async () => {
+    const { h, rs, t, gid } = await grantWorld(null);
+    const wrong: Record<string, string>[] = [
+      { tool: "" },
+      { effect: "delete" },
+      { units: "-1" },
+      { source: "x" },
+      { summary: "" },
+    ];
+    for (const extra of wrong) {
+      const r = await answerOf(
+        await h.auth.handle(
+          usePost(asked(t.access_token, { canary: "true", ...extra }), {
+            authorization: rs.auth,
+          }),
+        ),
+      );
+      expect([r.status, r.body], JSON.stringify(extra)).toEqual([
+        400,
+        { error: "invalid_request" },
+      ]);
+    }
+    expect((await grantOf(h, gid)).endedAt).toBeNull();
+    expect(await receiptsOf(h, gid)).toEqual([]);
+  });
+
   it("route token: a plain token, a client token, x, and a token of a resource outside the set of I answer the same 200 deny invalid_token", async () => {
     const { h, c, rs, s, u, t } = await grantWorld();
     // A twin with two resources, whose map shows I the resource RESOURCE only.
@@ -499,10 +570,15 @@ describe("the use route (plan 14a Task 9)", () => {
  * use form (for example a write, or `canary`).
  */
 async function worstWorld(
-  opts: { child?: boolean; units?: number; form?: Record<string, string> } = {},
+  opts: {
+    child?: boolean;
+    units?: number;
+    form?: Record<string, string>;
+    agents?: AuthConfig["agents"];
+  } = {},
 ) {
   const { child = false, units = child ? 500 : 1000, form = {} } = opts;
-  const h = world();
+  const h = world(opts.agents === undefined ? {} : { agents: opts.agents });
   const key = await dpopKey();
   const made = await h.auth.api.oauth?.clients.create({
     name: "Key server",
@@ -524,7 +600,8 @@ async function worstWorld(
   const t = child ? await delegated(h, c, root.access_token, { units, per_minute: 1000 }) : root;
   const gid = gidOf(t.access_token);
   const nowS = () => Math.floor(h.clock.now().getTime() / 1000);
-  const ask = async () => {
+  // `extra`: more fields of the use form for this call only.
+  const ask = async (extra: Record<string, string> = {}) => {
     // I was last seen a day ago, so its client auth writes lastSeenAt once more.
     await h.storage.update("oauthClient", [{ field: "id", op: "eq", value: rsId }], {
       lastSeenAt: new Date(h.clock.now().getTime() - 86_400_000),
@@ -541,7 +618,7 @@ async function worstWorld(
       },
     );
     const body = {
-      ...asked(t.access_token, form),
+      ...asked(t.access_token, { ...form, ...extra }),
       client_assertion_type: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
       client_assertion: assertion,
     };
@@ -902,6 +979,8 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
     expect(r.calls).toEqual([
       // The rule canary runs before rate, so no limit:agents-rate:grant.
       ...WORST_BEFORE_SPEND.slice(0, -1),
+      // The owed write of the trip signal (plan 14c Task 8, ruling A14).
+      "update:agentGrant",
       // tripGrant: the end with no transaction (ruling C45), then its second run (ruling R18).
       "update:agentGrant",
       "update:agentGrant",
@@ -911,27 +990,301 @@ describe("the worst use route call on D1 (ruling T9-R2 of plan 14a)", () => {
       // The notice passes the limiter of the trip mails of the user (ruling C44), then reads the user.
       "limit:agents-trip:user",
       "findOne:user",
+      // The clear of the owed signal after the last signal step (ruling A14).
+      "update:agentGrant",
     ]);
-    // Ruling C45: 1 fewer, the transaction of the trip (19 before).
-    expect(r.calls.length).toBe(18);
+    // Ruling C45: 1 fewer, the transaction of the trip (19 before). Plan 14c Task 8: 2 more, the
+    // owed write and its clear (18 before).
+    expect(r.calls.length).toBe(20);
     expect((await receiptsOf(w.h, w.gid)).map((x) => [x.seq, x.decision, x.reason])).toEqual([
       [1, "trip", "end"],
     ]);
   });
+
+  // Plan 14c Task 4 (ruling P-R5): the queries of the rule approval come out of the one query
+  // budget of the use (ruling C38). The worst approval read: an approval_id of the id form that
+  // names no row of the read, so a read by the id follows the read of the live rows. A use that
+  // needs no approval sends none of these: each pin above stays as it was.
+  const APPROVE_FORM = { effect: "write", approval: "always", details: '{"path":"a.txt"}' };
+  const BEFORE_APPROVAL = WORST_BEFORE_SPEND.slice(0, -1);
+
+  // The derivation of the worst approved write. The rule approval reads 2, and the consume
+  // writes 1: run.used = 3. The spend with a receipt then takes floor((34 - 3) / 3) = 10 tries.
+  // Port calls: 10 before the rule + 2 reads + 1 limiter of the rate + 1 consume + 1 actorsOf
+  // + 3 x 10 = 45. D1 adds the schema check of a cold adapter and a jwks_uri fetch: 47
+  // subrequests, at most 49.
+  it("the worst approved write: a child grant, two approval reads, the consume, and a spend that wins at the 10th try: 45 port calls", async () => {
+    const w = await worstWorld({ child: true, form: APPROVE_FORM });
+    const first = await w.ask();
+    const id = String(first.body.approval_id);
+    const userId = (await grantOf(w.h, w.gid)).userId;
+    const decided = await decideApproval(w.h.config, { userId, approvalId: id, decision: "allow" });
+    expect(decided.ok).toBe(true);
+    const spendTries = Math.floor((USE_TRY_QUERIES - 3) / 3);
+    expect(spendTries).toBe(10);
+    onUpdate(w, (n) => (n < spendTries - 1 ? rivalSpend(w) : undefined));
+    const none = AGENT_APPROVAL_PREFIX + newId(w.h.clock.now());
+    const r = await w.ask({ approval_id: none });
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual({ decision: "allow", approval_id: id });
+    expect(r.calls).toEqual([
+      ...BEFORE_APPROVAL,
+      "findMany:agentApproval",
+      "findOne:agentApproval",
+      "limit:agents-rate:grant",
+      "update:agentApproval",
+      "findMany:agentGrant",
+      ...SPEND_LOST(spendTries - 1),
+      ...WON,
+    ]);
+    expect(r.calls.length).toBe(45);
+    expect(r.calls.length + 2).toBeLessThanOrEqual(47);
+  });
+
+  // The derivation of the worst approved write that denies after the consume: the spend loses
+  // u tries, the last to an end of the grant, and the deny receipt takes the rest of the budget:
+  // floor((34 - 3 - 3u) / 3) = 10 - u tries. Port calls: 10 + 2 + 1 + 1 + 1 + 3u + 1 (the
+  // limiter agents-deny:grant) + 3 (10 - u) = 46, 48 subrequests on D1, for each u.
+  it("the worst approved write that denies after the consume: grant_ended after u lost tries, then the deny receipt with 10 - u tries: 46 port calls", async () => {
+    const u = 4;
+    const w = await worstWorld({ child: true, form: APPROVE_FORM });
+    const id = String((await w.ask()).body.approval_id);
+    const userId = (await grantOf(w.h, w.gid)).userId;
+    expect(
+      (await decideApproval(w.h.config, { userId, approvalId: id, decision: "allow" })).ok,
+    ).toBe(true);
+    // Tries 0 to u - 2 lose to rival spends, try u - 1 loses to an end of the grant. Then the
+    // append loses each of its 10 - u tries but the last to rival numbers.
+    onUpdate(w, (n) =>
+      n < u - 1
+        ? rivalSpend(w)
+        : n === u - 1
+          ? ended(w.h, w.gid)
+          : n < 9
+            ? rivalNumber(w)
+            : undefined,
+    );
+    const r = await w.ask({ approval_id: AGENT_APPROVAL_PREFIX + newId(w.h.clock.now()) });
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("grant_ended"));
+    expect(r.calls).toEqual([
+      ...BEFORE_APPROVAL,
+      "findMany:agentApproval",
+      "findOne:agentApproval",
+      "limit:agents-rate:grant",
+      "update:agentApproval",
+      "findMany:agentGrant",
+      ...SPEND_LOST(u),
+      "limit:agents-deny:grant",
+      ...APPEND_LOST(10 - u - 1),
+      ...WON,
+    ]);
+    expect(r.calls.length).toBe(46);
+    expect(r.calls.length + 2).toBeLessThanOrEqual(49);
+    expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+      decision: "deny",
+      reason: "grant_ended",
+      approvalId: id,
+    });
+  });
+
+  // Ruling P-R5 at its edges: the queries of the rule approval and of the consume shorten the
+  // spend and the deny receipt. Without them, the spend takes 11 tries and the receipt 7.
+  it("an approved write whose spend loses each try, and whose deny receipt loses each try: 10 spend tries, then 0, and 4 lost spend tries, then 6 append tries", async () => {
+    const w = await worstWorld({ child: true, form: APPROVE_FORM });
+    const userId = (await grantOf(w.h, w.gid)).userId;
+    const approved = async () => {
+      const id = String((await w.ask()).body.approval_id);
+      const r = await decideApproval(w.h.config, { userId, approvalId: id, decision: "allow" });
+      expect(r.ok).toBe(true);
+    };
+    // Each spend try loses. The rule read 1 and the consume wrote 1: floor((34 - 2) / 3) = 10
+    // tries. A spend that loses each try is busy, so the use denies rate_limited, with no receipt.
+    await approved();
+    onUpdate(w, () => rivalSpend(w));
+    const all = await w.ask();
+    w.h.meter.before = undefined;
+    expect(all.body).toEqual(deny("rate_limited"));
+    expect(all.calls).toEqual([
+      ...BEFORE_APPROVAL,
+      "findMany:agentApproval",
+      "limit:agents-rate:grant",
+      "update:agentApproval",
+      "findMany:agentGrant",
+      ...SPEND_LOST(10),
+    ]);
+    // A second approval. 4 spend tries lose, the 4th to an end of the grant. The rule read 1 and
+    // the consume wrote 1, and the spend used 12: floor((34 - 2 - 12) / 3) = 6 append tries, and
+    // each of them loses to a rival number.
+    await approved();
+    const u = 4;
+    onUpdate(w, (n) =>
+      n < u - 1 ? rivalSpend(w) : n === u - 1 ? ended(w.h, w.gid) : rivalNumber(w),
+    );
+    const lost = await w.ask();
+    w.h.meter.before = undefined;
+    expect(lost.body).toEqual(deny("grant_ended"));
+    expect(lost.calls).toEqual([
+      ...BEFORE_APPROVAL,
+      "findMany:agentApproval",
+      "limit:agents-rate:grant",
+      "update:agentApproval",
+      "findMany:agentGrant",
+      ...SPEND_LOST(u),
+      "limit:agents-deny:grant",
+      ...APPEND_LOST(10 - u),
+    ]);
+  });
+
+  // The derivation of the worst wait (ruling A40 adds the delete of the dead rows): the rule
+  // approval reads 1, or 2 with an approval_id that names no row of the read; the ask sends the
+  // limiters agents-approval:grant and agents-approval:user, the insert, the read of the grant
+  // after the insert (ruling A36), the delete of the dead rows, actorsOf, and the receipt wait
+  // with min(WAIT_RECEIPT_TRIES, floor((34 - used - 6) / 3)) tries: 9 with 1 read, 8 with 2.
+  // Then the notice: the user read, the port, and the clear. Port calls: 10 + 1 + 2 + 1 + 1 + 1
+  // + 1 + 3 x 9 + 2 = 46 with 1 read; 10 + 2 + ... + 3 x 8 + 2 = 44 with 2. D1 adds the schema
+  // check, the jwks_uri fetch, and the fetch of a port that sends by fetch: 49 and 47
+  // subrequests, at most 49.
+  it.each([
+    { reads: 1, tries: 9, calls: 46 },
+    { reads: 2, tries: 8, calls: 44 },
+  ])(
+    "the worst wait with $reads approval reads: both limiters, the insert, the read of the grant, the delete of dead rows, a receipt that wins at try $tries, and the notice: $calls port calls",
+    async ({ reads, tries, calls }) => {
+      const w = await worstWorld({
+        child: true,
+        form: APPROVE_FORM,
+        agents: { approval: { notify: { send: async () => {} } } },
+      });
+      expect(WAIT_RECEIPT_TRIES).toBe(9);
+      onUpdate(w, (n) => (n < tries - 1 ? rivalNumber(w) : undefined));
+      const named =
+        reads === 2 ? { approval_id: AGENT_APPROVAL_PREFIX + newId(w.h.clock.now()) } : {};
+      const r = await w.ask(named);
+      w.h.meter.before = undefined;
+      expect(r.body.decision).toBe("wait");
+      expect(r.calls).toEqual([
+        ...BEFORE_APPROVAL,
+        "findMany:agentApproval",
+        ...(reads === 2 ? ["findOne:agentApproval"] : []),
+        "limit:agents-approval:grant",
+        "limit:agents-approval:user",
+        "create:agentApproval",
+        "findOne:agentGrant",
+        "delete:agentApproval",
+        "findMany:agentGrant",
+        ...APPEND_LOST(tries - 1),
+        ...WON,
+        "findOne:user",
+        "update:agentApproval",
+      ]);
+      expect(r.calls.length).toBe(calls);
+      expect(r.calls.length + 3).toBeLessThanOrEqual(49);
+      expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+        decision: "wait",
+        approvalId: r.body.approval_id,
+      });
+    },
+  );
+
+  // The same with each try of the receipt lost: the tries of the floor rule, and no more.
+  it.each([
+    { reads: 1, tries: 9 },
+    { reads: 2, tries: 8 },
+  ])(
+    "a wait with $reads approval reads whose receipt loses each try sends $tries tries",
+    async ({ reads, tries }) => {
+      const w = await worstWorld({
+        child: true,
+        form: APPROVE_FORM,
+        agents: { approval: { notify: { send: async () => {} } } },
+      });
+      onUpdate(w, () => rivalNumber(w));
+      const named =
+        reads === 2 ? { approval_id: AGENT_APPROVAL_PREFIX + newId(w.h.clock.now()) } : {};
+      const r = await w.ask(named);
+      w.h.meter.before = undefined;
+      expect(r.body.decision).toBe("wait");
+      expect(r.calls.filter((c) => c === "update:agentGrant")).toHaveLength(tries);
+    },
+  );
+
+  // Ruling A36 and its budget: the grant ends between the insert and the read. The ask counts
+  // ASK_ENDED_QUERIES in run.used (the derivation is in the comment of the constant), so the deny
+  // receipt of grant_ended gets the rest of the budget after the 2 reads of the rule approval.
+  it("the worst ask on a grant that ends after the insert: the delete, then the deny receipt with the rest of the budget, each try lost: 46 port calls", async () => {
+    const tries = Math.floor((USE_TRY_QUERIES - 2 - ASK_ENDED_QUERIES) / 3);
+    expect(tries).toBe(9);
+    const w = await worstWorld({
+      child: true,
+      form: APPROVE_FORM,
+      agents: { approval: { notify: { send: async () => {} } } },
+    });
+    let inserted = false;
+    let n = 0;
+    w.h.meter.before = async (call) => {
+      if (call === "create:agentApproval") inserted = true;
+      if (call === "findOne:agentGrant" && inserted && n === 0) {
+        n += 1;
+        await ended(w.h, w.gid);
+      }
+      if (call === "update:agentGrant") await rivalNumber(w);
+    };
+    const r = await w.ask({ approval_id: AGENT_APPROVAL_PREFIX + newId(w.h.clock.now()) });
+    w.h.meter.before = undefined;
+    expect(r.body).toEqual(deny("grant_ended"));
+    const ask = [
+      "limit:agents-approval:grant",
+      "limit:agents-approval:user",
+      "create:agentApproval",
+      "findOne:agentGrant",
+      "delete:agentApproval",
+    ];
+    // The constant is the count of the calls of the ask on this path.
+    expect(ask).toHaveLength(ASK_ENDED_QUERIES);
+    expect(r.calls).toEqual([
+      ...BEFORE_APPROVAL,
+      "findMany:agentApproval",
+      "findOne:agentApproval",
+      ...ask,
+      "limit:agents-deny:grant",
+      "findMany:agentGrant",
+      ...APPEND_LOST(tries),
+    ]);
+    expect(r.calls.length).toBe(46);
+    expect(r.calls.length + 2).toBeLessThanOrEqual(49);
+    expect(
+      await w.h.storage.findMany("agentApproval", [{ field: "grantId", op: "eq", value: w.gid }]),
+    ).toEqual([]);
+  });
 });
 
 describe("a limiter store that throws (plan 14a Task 9 fix round 1)", () => {
-  it.each(["agents-use:ip", "agents-use:client", "agents-rate:grant"])(
-    "a throw at %s answers 500 internal, never an allow, and spends no unit",
+  // Plan 14c Task 4 (review M2): a throw of agents-approval:grant at a new ask is a failed call,
+  // as a throw of agents-rate:grant in the rule rate is. The bound of ruling A11 (2) answers
+  // rate_limited only when the limiter refuses; a throw is no answer of the limiter.
+  it.each(["agents-use:ip", "agents-use:client", "agents-rate:grant", "agents-approval:grant"])(
+    "a throw at %s answers 500 internal, never an allow, spends no unit, and writes no approval row",
     async (family) => {
       const { h, rs, t, gid } = await grantWorld();
       h.meter.limiterFails = family;
-      const r = await answerOf(
-        await h.auth.handle(usePost(asked(t.access_token), { authorization: rs.auth })),
-      );
+      // The rule rate runs after the rule approval, so only the approval family asks.
+      const form =
+        family === "agents-approval:grant"
+          ? asked(t.access_token, {
+              effect: "write",
+              approval: "always",
+              details: '{"path":"a.txt"}',
+            })
+          : asked(t.access_token);
+      const r = await answerOf(await h.auth.handle(usePost(form, { authorization: rs.auth })));
       expect([r.status, r.body]).toEqual([500, { error: "internal" }]);
       expect((await grantOf(h, gid)).unitsLeft).toBe(10);
       expect(useEvents(await h.events())).toEqual([]);
+      expect(
+        await h.storage.findMany("agentApproval", [{ field: "grantId", op: "eq", value: gid }]),
+      ).toEqual([]);
+      expect(await receiptsOf(h, gid)).toEqual([]);
     },
   );
 });

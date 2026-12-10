@@ -10,6 +10,7 @@ import {
   endHeldOf,
   endTreesOf,
   grantLive,
+  treePageOf,
 } from "../src/engine/agent-grants.js";
 import { idTime } from "../src/primitives/ids.js";
 import { AGENT_CHILDREN_MAX, type AgentGrantRow } from "../src/schema.js";
@@ -58,6 +59,8 @@ function grant(
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: now,
     updatedAt: now,
     ...over,
@@ -96,6 +99,34 @@ async function refresh(storage: StorageAdapter, id: string, of: AgentGrantRow | 
     createdAt: now,
     updatedAt: now,
   });
+}
+
+/**
+ * One approval of `of`, as the ask of the use check writes it (plan 14c): pending, with no notice
+ * owed. No engine of this lane writes one yet (Task 4 adds the ask), so the row goes in by hand
+ * in that form.
+ */
+async function approval(storage: StorageAdapter, of: AgentGrantRow): Promise<void> {
+  await storage.create("agentApproval", {
+    id: `aa_${of.id}`,
+    grantId: of.id,
+    userId: of.userId,
+    clientId: of.clientId,
+    tool: "send_mail",
+    summary: null,
+    detailsHash: of.id.padEnd(64, "0"),
+    state: "pending",
+    expiresAt: new Date(at.getTime() + 10 * 60_000),
+    decidedAt: null,
+    notifyDueAt: null,
+    createdAt: at,
+    updatedAt: at,
+  });
+}
+
+/** The grant ids of the approvals that stay, sorted. */
+async function approvalGrants(storage: StorageAdapter): Promise<string[]> {
+  return (await storage.findMany("agentApproval", [])).map((r) => r.grantId).sort();
 }
 
 /** Records the method, the model, and the `where` of each port call. */
@@ -538,6 +569,8 @@ describe("deleteTreesOf", () => {
     const es = grant("ag_ZS", er, { clientId: "cl_C" });
     await seed(memory, [...roots, er, es]);
     for (const row of [...roots, es, er]) await refresh(memory, `t_${row.id}`, row);
+    // One approval of each grant: more rows than one page (plan 14c Task 10).
+    for (const row of [...roots, es, er]) await approval(memory, row);
     const { storage, calls } = recording(memory);
 
     expect(await deleteTreesOf(storage, { clientId: "cl_C" })).toBe(AGENT_DELETE_PAGE + 2);
@@ -546,30 +579,80 @@ describe("deleteTreesOf", () => {
     // costs 3 statements, a page of a held subtree 4, and the end 2 (plan 14a T10-R1 I2).
     // Plan 14b Task 9 (ruling C14): each page deletes the canaries of its grants last (P-R10),
     // so a page of trees costs 4 statements and a page of a held subtree 5.
+    // Plan 14c Task 10 (rulings A27, A29 (1)): the reads of a page come before its transaction,
+    // then the approval delete by the ids of the page, with no transaction. So a page of trees
+    // costs 5 statements and a page of a held subtree 7. The end has no delete.
     const tree = [
       "findMany:agentGrant",
+      "delete:agentApproval",
+      "transaction",
       "delete:oauthToken",
       "delete:agentGrant",
       "delete:agentCanary",
     ];
     expect(steps(calls)).toEqual([
-      "transaction",
       ...tree,
-      "transaction",
       ...tree,
+      "findMany:agentGrant",
+      "findMany:agentGrant",
+      "findMany:agentGrant",
+      "delete:agentApproval",
       "transaction",
-      "findMany:agentGrant",
-      "findMany:agentGrant",
-      "findMany:agentGrant",
       "delete:oauthToken",
       "delete:agentGrant",
       "delete:agentCanary",
-      "transaction",
       "findMany:agentGrant",
       "findMany:agentGrant",
     ]);
+    // Ruling A22: each approval delete by the prefix grantId of [grantId, expiresAt], with the
+    // ids of its page.
+    const deletes = calls.filter((c) => c.method === "delete" && c.model === "agentApproval");
+    expect(deletes.map((c) => (c.where as { field: string; op: string }[])[0])).toEqual(
+      Array(3).fill(expect.objectContaining({ field: "grantId", op: "in" })),
+    );
+    expect(deletes.map((c) => ((c.where as { value: string[] }[])[0]?.value ?? []).length)).toEqual(
+      [AGENT_DELETE_PAGE, 1, 1],
+    );
     expect(await memory.findMany("agentGrant", [])).toEqual([er]);
     expect((await memory.findMany("oauthToken", [])).map((t) => t.id)).toEqual(["t_ag_ER"]);
+    expect(await approvalGrants(memory)).toEqual(["ag_ER"]);
+  });
+
+  it("A27: a fault of the transaction of a page after its approval delete keeps the grants of the page; their approvals are gone; a later call goes on", async () => {
+    const memory = createMemoryAdapter();
+    const roots = Array.from({ length: AGENT_DELETE_PAGE + 1 }, (_, i) =>
+      grant(`ag_P${String(i).padStart(3, "0")}`, null),
+    );
+    const other = grant("ag_OTHER", null, { clientId: "cl_E" });
+    await seed(memory, [...roots, other]);
+    for (const row of [...roots, other]) await approval(memory, row);
+    let txs = 0;
+    // The second transaction throws at its last delete: the undo keeps its grant deletes.
+    const failing: StorageAdapter = {
+      ...memory,
+      transaction: (work) => {
+        const n = ++txs;
+        return memory.transaction((tx) =>
+          work({
+            ...tx,
+            delete: (model, where) =>
+              n === 2 && model === "agentCanary"
+                ? Promise.reject(new Error("too many queries"))
+                : tx.delete(model, where),
+          }),
+        );
+      },
+    };
+    await expect(deleteTreesOf(failing, { clientId: "cl_C" })).rejects.toThrow("too many queries");
+    // The first page committed. The approval of the second page is gone; its grant stays.
+    expect((await memory.findMany("agentGrant", [])).map((r) => r.id).sort()).toEqual([
+      "ag_OTHER",
+      "ag_P050",
+    ]);
+    expect(await approvalGrants(memory)).toEqual(["ag_OTHER"]);
+    expect(await deleteTreesOf(memory, { clientId: "cl_C" })).toBe(1);
+    expect((await memory.findMany("agentGrant", [])).map((r) => r.id)).toEqual(["ag_OTHER"]);
+    expect(await approvalGrants(memory)).toEqual(["ag_OTHER"]);
   });
 
   it("a held subtree of more rows than a page goes deepest first: the top stays until the last page", async () => {
@@ -584,9 +667,9 @@ describe("deleteTreesOf", () => {
     expect(rows.length - 1).toBeGreaterThan(AGENT_DELETE_PAGE);
     await seed(memory, rows);
 
-    expect(await memory.transaction((tx) => deleteTreesPage(tx, { clientId: "cl_C" }))).toBe(
-      AGENT_DELETE_PAGE,
-    );
+    const ids = await treePageOf(memory, { clientId: "cl_C" });
+    expect(ids).toHaveLength(AGENT_DELETE_PAGE);
+    expect(await memory.transaction((tx) => deleteTreesPage(tx, ids))).toBe(AGENT_DELETE_PAGE);
     // The 40 rows of depth 4 went first, then 10 of depth 3. The top and 10 kids stay.
     expect(await read(memory, "ag_ES")).toEqual(es);
     expect(await memory.findMany("agentGrant", [{ field: "depth", op: "eq", value: 4 }])).toEqual(

@@ -64,6 +64,8 @@ export function sqlNames(naming: Omit<NamingOptions, "pgSchema">, rawDb: D1Subse
         // Core's receipts and canaries of the agent grants (migration 0018, plan 14b).
         "ta_agent_receipt",
         "ta_agent_canary",
+        // Core's approvals of agent actions (migration 0019, plan 14c).
+        "ta_agent_approval",
       ].map((t) => rawDb.prepare(`DELETE FROM ${t}`)),
     );
   };
@@ -180,10 +182,11 @@ export function mappingCases(
         "ssoSetupLink",
         "ssoTestRun",
         "ssoSetupSession",
-        // Core's agent tables: migration 0016 (plan 14a), then 0018 (plan 14b).
+        // Core's agent tables: migration 0016 (plan 14a), 0018 (plan 14b), then 0019 (plan 14c).
         "agentGrant",
         "agentReceipt",
         "agentCanary",
+        "agentApproval",
       ] as const) {
         const info = await rows<{ name: string; notnull: number }>(
           `PRAGMA table_info(${TABLES[model]})`,
@@ -223,6 +226,7 @@ export function mappingCases(
         "agentGrant",
         "agentReceipt",
         "agentCanary",
+        "agentApproval",
       ] as const) {
         const list = await rows<{ name: string; unique: number; origin: string }>(
           `PRAGMA index_list(${TABLES[model]})`,

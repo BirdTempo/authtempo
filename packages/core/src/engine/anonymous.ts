@@ -99,6 +99,8 @@ export const ANONYMOUS_REFUSED: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "POST /tokens",
   "POST /oauth/authorize",
   "POST /oauth/device",
+  // The decision of an agent action (plan 14c ruling P-R12). Its GET reads only.
+  "POST /oauth/approve",
 ]);
 
 /**
@@ -137,6 +139,9 @@ export const ANONYMOUS_ROWS: Readonly<Record<string, string>> = {
     "A receipt comes from a use of an agent grant, and an anonymous user has no agent grant (see agentGrant).",
   agentCanary:
     "A canary comes from a mint on an agent grant, and an anonymous user has no agent grant (see agentGrant).",
+  // Plan 14c: the same guard holds for an approval.
+  agentApproval:
+    "An approval comes from a use of an agent grant, and an anonymous user has no agent grant (see agentGrant).",
 };
 
 // Per hour, per IP (spec 32 item 8): each sign-in writes a user row.

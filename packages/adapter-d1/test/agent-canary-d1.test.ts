@@ -399,7 +399,7 @@ describe("two trips of one canary at one time on D1 (plan 14b Task 14, ruling C2
         endReason: "canary",
         hooks: 1,
         mails: 1,
-        // One signal, one receipt: TRIP_RECEIPT_TRIES (9) covers the one rival of a round.
+        // One signal, one receipt: TRIP_RECEIPT_TRIES (8) covers the one rival of a round.
         trips: 1,
         seqs: [1],
         grantSeq: 1,

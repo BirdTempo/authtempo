@@ -90,6 +90,25 @@ describe("checkLimitConstants", () => {
       "AGENT_DENY_RECEIPTS",
       // Ruling C48: the tool trips of one grant on their own family.
       "AGENT_TOOL_TRIPS",
+      // Plan 14c: the approval of one action. The page states each value, and the check holds
+      // each one to the code. AGENT_APPROVAL_TTL_MINUTES is a { min, max, default } object, so
+      // the page names it in the table of the lives, which this check does not read.
+      "AGENT_APPROVAL_ASKS",
+      "AGENT_APPROVAL_NOTICES",
+      "AGENT_APPROVALS_PENDING_MAX",
+      "AGENT_APPROVALS_VIEW_MAX",
+      "AGENT_APPROVAL_NOTIFY_MS",
+      "AGENT_APPROVAL_INTERVAL_SECONDS",
+      "AGENT_APPROVAL_RENOTIFY_SECONDS",
+      "AGENT_APPROVAL_TTL_MINUTES",
+      "WAIT_RECEIPT_TRIES",
+      // Plan 14c Task 9: the owed signal of a trip, its resend, and the sweep step.
+      "AGENT_TRIP_SIGNALS_MAX",
+      "AGENT_TRIP_SIGNAL_CALLS",
+      "AGENT_TRIP_RESEND_CALLS",
+      "AGENT_TRIP_RESEND_SECONDS",
+      "AGENT_TRIP_STEP_MS",
+      "RESEND_RECEIPT_TRIES",
     ])
       expect([name, named.has(name)]).toEqual([name, true]);
   });

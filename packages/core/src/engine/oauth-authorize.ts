@@ -15,6 +15,7 @@ import type {
 } from "../schema.js";
 import { StorageError } from "../storage/port.js";
 import { provedAccount } from "./address.js";
+import { APPROVAL_ID_RE } from "./agent-approval.js";
 import { issuerOf, primaryIssuer } from "./jwt.js";
 import { pkceRequired } from "./oauth-client-auth.js";
 import { findClient } from "./oauth-clients.js";
@@ -532,6 +533,16 @@ async function codeRedirect(
 const limited = async (config: ResolvedConfig, ip: string | null) =>
   !(await limit(config, "oauth-authorize:ip", ipKey(ip), AUTHORIZE_PER_IP));
 
+/**
+ * True when the IP is past `AUTHORIZE_PER_IP`. The approve page counts on
+ * the key of the authorize step: its signed-out GET and each POST (plan 14c
+ * ruling P-R6). A person decides a few approvals, and the device page shares
+ * the same count, so no new family is needed.
+ */
+export function approveLimited(config: ResolvedConfig, ip: string | null): Promise<boolean> {
+  return limited(config, ip);
+}
+
 /** A held request as read: its clear short id, its row, and its data. */
 interface HeldRequest {
   id: string;
@@ -740,6 +751,51 @@ export async function deviceSignIn(
   return signInStep(config, id).location;
 }
 
+/**
+ * The params of a held row of the approve page start with this text, and
+ * the approval id follows (plan 14c ruling P-R7). The id is not a secret: the
+ * page shows an approval only to its own user.
+ */
+const APPROVE_HELD_PREFIX = "approve=";
+/** The identifier of a held row of the approve page: it names no client. */
+const APPROVE_HELD_IDENTIFIER = "approve";
+
+/** The path of the approve page, with an approval id or with none (the form action). */
+export function approvePagePath(config: ResolvedConfig, id: string | null): string {
+  return `${config.basePath}/oauth/approve${id === null ? "" : `?id=${id}`}`;
+}
+
+/**
+ * The sign-in step of the approve page (plan 14c Task 6, ruling P-R7), in the
+ * way of `deviceSignIn`. Core's sign-in page lands back on the approve page
+ * of `approvalId`. An app's own sign-in route gets the id of a held row with
+ * the params `approve=<approvalId>`, and `heldStep` sends the signed-in person
+ * to the approve page one time. Null: the IP is past `AUTHORIZE_PER_IP`.
+ *
+ * Precondition: `approvalId` has the form of `APPROVAL_ID_RE`; the route
+ * checks it. A held row of another form never redirects (`heldApproval`).
+ */
+export async function approveSignIn(
+  config: ResolvedConfig,
+  approvalId: string,
+  ip: string | null,
+): Promise<string | null> {
+  // The count of the authorize step, before any row is held.
+  if (await limited(config, ip)) return null;
+  if (oauthOf(config).signInURL === null)
+    return signInPageUrl(config, approvePagePath(config, approvalId));
+  const params = new URLSearchParams(`${APPROVE_HELD_PREFIX}${approvalId}`);
+  const id = await holdRequest(config, APPROVE_HELD_IDENTIFIER, params, null, null);
+  return signInStep(config, id).location;
+}
+
+/** The approval id of a held row of the approve page, or null for each other row. */
+function heldApproval(params: string): string | null {
+  if (!params.startsWith(APPROVE_HELD_PREFIX)) return null;
+  const id = params.slice(APPROVE_HELD_PREFIX.length);
+  return APPROVAL_ID_RE.test(id) ? id : null;
+}
+
 /** `params` with `login` dropped from `prompt`: the sign-in page is the fresh sign-in that `login` asks for. */
 function withoutLogin(params: URLSearchParams): URLSearchParams {
   const back = new URLSearchParams(params);
@@ -833,6 +889,13 @@ async function heldStep(
   if (held.data.params === DEVICE_HELD_PARAMS) {
     if (!session) return signInStep(config, held.id);
     const location = `${config.baseURL}${devicePagePath(config, null)}`;
+    return settle(config, held, () => Promise.resolve({ kind: "redirect", location }));
+  }
+  // A held row of the approve page goes to core's own approve page after the sign-in, once (plan 14c ruling P-R7).
+  const approvalId = heldApproval(held.data.params);
+  if (approvalId !== null) {
+    if (!session) return signInStep(config, held.id);
+    const location = `${config.baseURL}${approvePagePath(config, approvalId)}`;
     return settle(config, held, () => Promise.resolve({ kind: "redirect", location }));
   }
   const params = new URLSearchParams(held.data.params);

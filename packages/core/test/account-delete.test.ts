@@ -39,6 +39,7 @@ import { coreRoutes } from "../src/http/routes/index.js";
 import { newId } from "../src/primitives/ids.js";
 import { base32Decode } from "../src/primitives/totp.js";
 import {
+  AGENT_APPROVAL_PREFIX,
   AGENT_CANARY_PREFIX,
   AGENT_GRANT_PREFIX,
   AGENT_RECEIPT_PREFIX,
@@ -472,6 +473,8 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
       seq: 1,
       taintedAt: null,
       taintedBy: null,
+      tripDueAt: null,
+      tripOwed: null,
       createdAt: at,
       updatedAt: at,
     });
@@ -509,6 +512,30 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
       createdAt: at,
       updatedAt: at,
     });
+    // An approval of that grant (schema version 22, plan 14c). No engine writes it yet, so the
+    // row goes in as the ask of the use check writes it: pending, with no notice owed.
+    // Plan 14c Task 10: 2 approvals of two actions, so the check of the act and of the sweep
+    // sees more than one row.
+    const approvalIds = [
+      `${AGENT_APPROVAL_PREFIX}${newId(at)}`,
+      `${AGENT_APPROVAL_PREFIX}${newId(new Date(at.getTime() + 1))}`,
+    ];
+    for (const [i, id] of approvalIds.entries())
+      await w.auth.storage.create("agentApproval", {
+        id,
+        grantId,
+        userId: me.user.id,
+        clientId: oauthClientId,
+        tool: "send_mail",
+        summary: null,
+        detailsHash: String(i).repeat(64),
+        state: "pending",
+        expiresAt: new Date(at.getTime() + 10 * 60_000),
+        decidedAt: null,
+        notifyDueAt: null,
+        createdAt: at,
+        updatedAt: at,
+      });
     // Proofs in flight for the address and for the user id.
     await requestMagicLink(w.auth.config, { email: EMAIL, ip: null });
     expect(
@@ -537,15 +564,21 @@ describe("the account delete (plan 12a, spec 8.15)", () => {
     });
     expect(await userOf(w, me.user.id)).toBeNull();
     // The act keeps the agent grant rows (ruling O-R7 of plan 14a), and the receipts and the
-    // canaries of the grants (rulings C2 and C14 of plan 14b): the sweep removes them.
-    const kept: readonly string[] = ["agentGrant", "agentReceipt", "agentCanary"];
+    // canaries of the grants (rulings C2 and C14 of plan 14b), and the approvals (ruling A18 of
+    // plan 14c): the sweep removes them.
+    const kept: readonly string[] = ["agentGrant", "agentReceipt", "agentCanary", "agentApproval"];
     for (const model of USER_CHILD_MODELS)
       if (!kept.includes(model)) expect(await childRows(w, model, me.user.id), model).toEqual([]);
     expect((await childRows(w, "agentGrant", me.user.id)).map((r) => r.id)).toEqual([grantId]);
     expect((await childRows(w, "agentReceipt", me.user.id)).map((r) => r.seq)).toEqual([1]);
     expect((await childRows(w, "agentCanary", me.user.id)).map((r) => r.id)).toEqual([canaryId]);
+    expect((await childRows(w, "agentApproval", me.user.id)).map((r) => r.id).sort()).toEqual(
+      [...approvalIds].sort(),
+    );
     expect((await sweepExpired(w.auth.config)).goneUserGrants).toBe(1);
     expect(await childRows(w, "agentGrant", me.user.id)).toEqual([]);
+    // The step of the gone users deletes the approval of the user by userId (plan 14c Task 10).
+    expect(await childRows(w, "agentApproval", me.user.id)).toEqual([]);
     // The delete sent the logout of its own session and the one that waited
     // for a retry. The outbox rows stay through the delete, and both were due.
     expect(backchannel.posts.map((t) => decodeJwt(t).sid).sort()).toEqual(

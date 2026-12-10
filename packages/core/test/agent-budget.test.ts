@@ -82,6 +82,8 @@ function seed(w: World, over: Partial<AgentGrantRow> = {}): Promise<AgentGrantRo
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: at,
     updatedAt: at,
     ...over,

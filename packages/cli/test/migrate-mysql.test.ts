@@ -17,7 +17,7 @@ import { freshMysqlDatabase, MYSQL_SERVERS } from "./support/mysql.js";
 /**
  * The MySQL migrations, typed here. The first is the baseline of adapter-mysql at version
  * 13. Then come the files of version 14 (plan 12d), 15 (plan 12i), 16 (plan 12p), 17
- * (plan 13a), 18 (plan 13b), 19 (plan 14a), 20 (plan 16a), and 21 (plan 14b).
+ * (plan 13a), 18 (plan 13b), 19 (plan 14a), 20 (plan 16a), 21 (plan 14b), and 22 (plan 14c).
  */
 const CORE = [
   "0001_schema_v13",
@@ -29,6 +29,7 @@ const CORE = [
   "0007_schema_v19",
   "0008_schema_v20",
   "0009_schema_v21",
+  "0010_schema_v22",
 ];
 
 beforeAll(() => {
@@ -60,7 +61,7 @@ describe.each(MYSQL_SERVERS)(
         tables: "core",
         dryRun: false,
         before: null,
-        after: 21,
+        after: 22,
         pending: CORE,
         applied: CORE,
         copied: [],
@@ -71,8 +72,8 @@ describe.each(MYSQL_SERVERS)(
       const again = migrate(["--json"]);
       expect(again.status, again.stderr).toBe(0);
       expect(JSON.parse(again.stdout)).toMatchObject({
-        before: 21,
-        after: 21,
+        before: 22,
+        after: 22,
         pending: [],
         applied: [],
       });
@@ -141,7 +142,7 @@ describe.each(MYSQL_SERVERS)(
       expect(r.status, r.stderr).toBe(0);
       expect(JSON.parse(r.stdout)).toMatchObject({
         before: null,
-        after: 21,
+        after: 22,
         pending: CORE,
         applied: CORE,
       });
@@ -167,7 +168,7 @@ describe.each(MYSQL_SERVERS)(
         id: "schema_version",
         status: "pass",
         code: null,
-        detail: "the database is at version 21",
+        detail: "the database is at version 22",
       });
       expect(result("schema_shape")).toEqual({
         id: "schema_shape",

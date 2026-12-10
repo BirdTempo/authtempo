@@ -1,7 +1,12 @@
 import { newId } from "../primitives/ids.js";
-import { AGENT_GRANT_PREFIX, type AgentEndReason, type AgentGrantRow } from "../schema.js";
+import {
+  AGENT_CANARY_MARK,
+  AGENT_GRANT_PREFIX,
+  type AgentEndReason,
+  type AgentGrantRow,
+} from "../schema.js";
 import { IN_CHUNK } from "../storage/batch.js";
-import type { StorageAdapter } from "../storage/port.js";
+import type { StorageAdapter, Where } from "../storage/port.js";
 
 /**
  * The rows of the agent grants and the end of a subtree (plan 14a). No
@@ -15,9 +20,10 @@ export type { AgentEndReason };
 /**
  * The most rows of one page of `deleteTreesPage` and of one read of
  * `endGrantsOfClient`: 50, as `IN_CHUNK`. A page of 50 ids is one `in` list
- * on each store, and a page of a tree costs 4 D1 statements (3 before the
- * canary delete of plan 14b), so one D1 call deletes 50 rows for each 4
- * statements that stay after the fixed steps of a client delete.
+ * on each store, and a page of a tree costs 5 D1 statements (3 before the
+ * canary delete of plan 14b, 4 before the approval delete of plan 14c), so
+ * one D1 call deletes 50 rows for each 5 statements that stay after the
+ * fixed steps of a client delete.
  */
 export const AGENT_DELETE_PAGE = IN_CHUNK;
 
@@ -64,30 +70,50 @@ export function endGrants(
 }
 
 /**
- * Taints the grant at `at.path` and each live grant below it, in one update,
- * as `endGrants` ends them (plan 14b). The term `taintedAt` eq null keeps the
- * first mark of each row (spec 6.7 item 1). The term `endedAt` eq null skips
- * an ended row, as `endGrants` does: a trip of a grant that ended changes no
- * grant (final review 3, M2). Answers the count of rows that this call
- * marked. A trip with `onTrip: "read-only"` calls it with the mark
- * `AGENT_CANARY_MARK`. Each caller runs it again after its action (ruling
- * R18).
+ * Taints the grant at `at.path` and each live grant below it, as `endGrants`
+ * ends them (plan 14b). The term `endedAt` eq null skips an ended row, as
+ * `endGrants` does: a trip of a grant that ended changes no grant. Answers
+ * the count of rows that this call marked. Each caller runs it again after
+ * its action (ruling R18).
+ *
+ * The first update marks the clean rows. Its term `taintedAt` eq null keeps
+ * the first mark of each row (spec 6.7 item 1).
+ *
+ * With the mark `AGENT_CANARY_MARK` (a trip with `onTrip: "read-only"`), a
+ * second update also marks each live row whose `taintedBy` is set and is not
+ * that mark: a row that an untrusted read tainted with a tool name. It writes
+ * the mark and the time of the trip. An untrusted read and then a decoy call
+ * is the usual order of a prompt injection. With the tool name kept, a write
+ * still got an approval request after the trip, and the page said nothing of
+ * the trip. The port has no "is null or not equal" in one term (`ne` does not
+ * match null), so the mark of a trip is two statements. The clean rows go
+ * first: a use that taints a row between the two statements is caught by the
+ * second. A row that has the mark does not change, so a repeat of a trip
+ * answers 0, and the trip code tells a first trip from a repeat by that count.
  */
-export function taintGrants(
+export async function taintGrants(
   storage: StorageAdapter,
   at: { rootId: string; path: string },
   mark: { at: Date; by: string },
 ): Promise<number> {
-  return storage.update(
+  const tree: Where<"agentGrant">[] = [
+    { field: "rootId", op: "eq", value: at.rootId },
+    { field: "path", op: "startsWith", value: at.path },
+    { field: "endedAt", op: "eq", value: null },
+  ];
+  const data = { taintedAt: mark.at, taintedBy: mark.by, updatedAt: mark.at };
+  const clean = await storage.update(
     "agentGrant",
-    [
-      { field: "rootId", op: "eq", value: at.rootId },
-      { field: "path", op: "startsWith", value: at.path },
-      { field: "taintedAt", op: "eq", value: null },
-      { field: "endedAt", op: "eq", value: null },
-    ],
-    { taintedAt: mark.at, taintedBy: mark.by, updatedAt: mark.at },
+    [...tree, { field: "taintedAt", op: "eq", value: null }],
+    data,
   );
+  if (mark.by !== AGENT_CANARY_MARK) return clean;
+  const tainted = await storage.update(
+    "agentGrant",
+    [...tree, { field: "taintedBy", op: "ne", value: AGENT_CANARY_MARK }],
+    data,
+  );
+  return clean + tainted;
 }
 
 /**
@@ -273,6 +299,22 @@ function outerTops(tops: readonly AgentGrantRow[]): AgentGrantRow[] {
  * and a call that D1 stops at its 51st query keeps the pages that committed. A
  * later call goes on from there. Answers the count of rows that it deleted.
  * Do not call it inside a transaction.
+ *
+ * Each page first reads its ids with no transaction (`treePageOf`), then
+ * deletes the approvals of those grants with no transaction, then runs its
+ * transaction (rulings A27 and A29 (1) of plan 14c). Each new ask deletes the
+ * dead rows of its grant, so one grant holds about the rows of its last
+ * window of `AGENT_APPROVAL_ASKS` (11 at `ttlMinutes` 10 and 41 at 60, with
+ * the default window of the limiter family `agents-approval:grant` and a
+ * shared limiter; an app can change the window in `limits.windows`), and the
+ * default limiter adds one window for each isolate. On D1 a delete in a transaction reads each row back for the undo,
+ * so its answer grows with those rows, and no fixed bound holds for it. No
+ * transaction deletes an approval, so the lock order of ruling P-R10 does not
+ * change. An empty page ends the loop with no
+ * delete. When a transaction fails, the grants of its page stay for a later
+ * call, and their approvals are gone: each grant of the page has an end, so
+ * no person could decide them. A row that commits between the read and the
+ * transaction waits for the next page, as before.
  */
 export async function deleteTreesOf(
   storage: StorageAdapter,
@@ -280,19 +322,16 @@ export async function deleteTreesOf(
 ): Promise<number> {
   let n = 0;
   for (;;) {
-    const page = await storage.transaction((tx) => deleteTreesPage(tx, where));
-    if (page === 0) return n;
-    n += page;
+    const ids = await treePageOf(storage, where);
+    if (ids.length === 0) return n;
+    await storage.delete("agentApproval", [{ field: "grantId", op: "in", value: ids }]);
+    n += await storage.transaction((tx) => deleteTreesPage(tx, ids));
   }
 }
 
 /**
- * One page of `deleteTreesOf`, in the caller's transaction: at most
- * `AGENT_DELETE_PAGE` rows. The refresh rows of the page go first, then its
- * grants, then the canaries of its grants (plan 14b, ruling C14): the lock
- * order of ruling P-R10 is `oauthToken`, `agentGrant`, `agentCanary`,
- * `agentReceipt` in each transaction. The receipts stay for the user to
- * `retainDays` (ruling C4). Answers the count of grant rows, 0 when none is left.
+ * The ids of one page of `deleteTreesOf`, with no transaction: at most
+ * `AGENT_DELETE_PAGE` rows, none when no row of the client is left.
  *
  * First the rows of the trees of the consent of the client, by the index
  * `[rootClientId]`: each row of such a tree has it, also a root that another
@@ -300,44 +339,55 @@ export async function deleteTreesOf(
  * client holds in a tree of another root client (the prefix `clientId` of
  * the index `[clientId, userId]`): its
  * rows by `rootId` and `path`, the deepest first, so the top goes last and a
- * later page still finds it. The D1 statements: 4 for a page of a tree (the
- * read and 3 deletes), 6 for a page of a subtree (the empty read by
- * `rootClientId`, the top read, the subtree read, and 3 deletes), and 2 at
- * the end. So N rows of trees cost 4 * ceil(N / 50) + 2 in all.
+ * later page still finds it. The D1 statements of a page: 5 for a page of a
+ * tree (the read, the approval delete, and 3 deletes in the transaction), 7
+ * for a page of a subtree (the empty read by `rootClientId`, the top read,
+ * the subtree read, the approval delete, and 3 deletes), and 2 at the end. So
+ * N rows of trees cost 5 * ceil(N / 50) + 2 in all.
  */
-export async function deleteTreesPage(
-  tx: StorageAdapter,
+export async function treePageOf(
+  storage: StorageAdapter,
   where: { clientId: string },
-): Promise<number> {
+): Promise<string[]> {
   // No order on the two reads by client: each row of a page goes in it, so the next read never
   // finds it again, and a sort would read each row of the client (final review M2).
-  let rows: AgentGrantRow[] = await tx.findMany(
+  const rows: AgentGrantRow[] = await storage.findMany(
     "agentGrant",
     [{ field: "rootClientId", op: "eq", value: where.clientId }],
     { limit: AGENT_DELETE_PAGE },
   );
-  if (rows.length === 0) {
-    const [top] = await tx.findMany(
-      "agentGrant",
-      [
-        { field: "clientId", op: "eq", value: where.clientId },
-        { field: "rootClientId", op: "ne", value: where.clientId },
-      ],
-      { limit: 1 },
-    );
-    if (top === undefined) return 0;
-    rows = await tx.findMany(
-      "agentGrant",
-      [
-        { field: "rootId", op: "eq", value: top.rootId },
-        { field: "path", op: "startsWith", value: top.path },
-      ],
-      { sort: { field: "depth", dir: "desc" }, limit: AGENT_DELETE_PAGE },
-    );
-  }
-  const ids = rows.map((r) => r.id);
+  if (rows.length > 0) return rows.map((r) => r.id);
+  const [top] = await storage.findMany(
+    "agentGrant",
+    [
+      { field: "clientId", op: "eq", value: where.clientId },
+      { field: "rootClientId", op: "ne", value: where.clientId },
+    ],
+    { limit: 1 },
+  );
+  if (top === undefined) return [];
+  const subtree = await storage.findMany(
+    "agentGrant",
+    [
+      { field: "rootId", op: "eq", value: top.rootId },
+      { field: "path", op: "startsWith", value: top.path },
+    ],
+    { sort: { field: "depth", dir: "desc" }, limit: AGENT_DELETE_PAGE },
+  );
+  return subtree.map((r) => r.id);
+}
+
+/**
+ * One page of `deleteTreesOf`, in the caller's transaction: the grants
+ * `ids` of `treePageOf`. The refresh rows of the page go first, then its
+ * grants, then the canaries of its grants (plan 14b, ruling C14): the lock
+ * order of ruling P-R10 is `oauthToken`, `agentGrant`, `agentCanary`,
+ * `agentReceipt` in each transaction. The receipts stay for the user to
+ * `retainDays` (ruling C4). Answers the count of grant rows that it deleted.
+ */
+export async function deleteTreesPage(tx: StorageAdapter, ids: string[]): Promise<number> {
   await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: ids }]);
-  await tx.delete("agentGrant", [{ field: "id", op: "in", value: ids }]);
+  const n = await tx.delete("agentGrant", [{ field: "id", op: "in", value: ids }]);
   await tx.delete("agentCanary", [{ field: "grantId", op: "in", value: ids }]);
-  return rows.length;
+  return n;
 }

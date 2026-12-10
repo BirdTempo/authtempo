@@ -271,3 +271,65 @@ The rules:
   challenge follows the `Bearer` one in a 401, and stands alone in a 403.
 - A token of the `client_credentials` grant gets 401: the wrapper needs a
   person.
+
+### Agent tokens and approvals
+
+An access token of an agent grant needs the `tools` option: a map of each
+tool name to `{ effect, units?, source?, summary?, canary?, approval? }`.
+The wrapper then asks the use check of core at each `tools/call`. With no
+`tools`, it answers 403 `tool_not_listed` to each agent token. A `Verifier`
+source needs its `agentUse` option.
+
+- `approval: "always"` makes each call of the tool wait for the approval of
+  the person. With no `approval` key, only a write on a grant that an
+  untrusted read tainted waits. `approval: "never"` never waits.
+- A write on a grant that a canary trip tainted gets 403 `grant_tainted`
+  with each value of `approval`. Only the clear of the taint opens it.
+- A decoy (`canary: true`) takes no `approval` key: the wrapper throws at
+  construction for an entry with both. So each decoy call reaches core and
+  trips, also with arguments that cannot bind.
+- A call with no `arguments` sends `details` `{}`. So on a grant that an
+  untrusted read tainted, such a call of a write tool waits too, where 0.6
+  answered 403 `grant_tainted`. Give the tool `approval: "never"` to keep
+  the deny.
+- The wrapper answers a wait in the form of the MCP revision of the client.
+  A client of revision 2026-07-28 with the capability `elicitation.url` gets
+  the result `input_required` with a URL elicitation.
+- A client of revision 2026-07-28 with no `elicitation.url` gets 400 and the
+  JSON-RPC error `-32021` of a missing client capability. Its `data` holds
+  `approval_id`, `approval_url`, `interval`, and `expires_in`.
+- A client of revision 2025-11-25 gets the error `-32042` only with the
+  option `urlElicitation2025: true`. Each other client gets 403
+  `approval_required` with `approval_url`.
+- The client of the agent opens the URL for the person. After the decision
+  it sends the same call again, with the same arguments.
+- The wrapper sends the approval id of `params._meta` to core only in the
+  form of an approval id (`aa_` and 26 characters). It ignores another
+  value, and the call goes on with no id.
+- `summary` is a text, or a synchronous function of the arguments of the
+  call. The approve page of core never shows the arguments, so the summary
+  is what the person reads. Make it name what the person must check, such as
+  a recipient or an amount.
+- Core binds an approval to the summary too. So the function must give the
+  same text for the same arguments, else each retry asks the person again.
+- The arguments come from the agent: check each field in the function, and
+  throw for a wrong one. A throw or a wrong result answers 503, and the
+  handler does not run. Keep other personal data out of the summary.
+- 403 `approval_unbound`: a tool with `approval: "always"` has arguments that
+  cannot bind, such as arguments above 8192 canonical bytes. Send each
+  integer above 2^53 as a string.
+- 403 `approval_unsupported`: core allowed such a call with no approval, as
+  core 0.6.0 does. An approval needs the core of this release.
+- The wrapper reads a wait only when its URL has the origin of the issuer.
+  Behind a proxy with another origin, each wait reads as 403
+  `invalid_token`. A core source of your own, an object in place of
+  `auth`, needs `baseURL`, equal to `auth.baseURL`: with none, each wait
+  reads as 403 `invalid_token`.
+- One limit of the bind: a fault of `JSON.parse` in V8 (Node 24.21.0 and
+  26.10.0) can give two argument objects one hash. The guard parses the body
+  of a call with `JSON.parse`, and core parses `details` so at its use route.
+  The two objects differ only in a key of one escaped control character or of one
+  backslash. A tool that reads named fields is not affected.
+
+The site pages "Protect your MCP server" and "The verify MCP entry" give
+each rule.

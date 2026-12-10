@@ -1,0 +1,353 @@
+import { describe, expect, it } from "vitest";
+import { type ApprovalPageInput, defaultApprovalPage } from "../src/http/approve-page.js";
+
+/**
+ * The approve page of core (plan 14c Task 6, contract section 6, ruling
+ * A17). The page has three steps and no script. Each value that an agent or
+ * a client chose is text: the agent name and the purpose (the delegation),
+ * the client name and id (the registration), and the tool and the summary
+ * (the ask). The page escapes each of them.
+ */
+
+/** A value with markup, both quotes, an entity, and a `javascript:` text. */
+const HOSTILE = `<img src=x onerror="alert(1)">'&amp;javascript:alert(2)`;
+const ESCAPED = "&lt;img src=x onerror=&quot;alert(1)&quot;&gt;&#39;&amp;amp;javascript:alert(2)";
+
+const ASK: Extract<ApprovalPageInput, { step: "ask" }> = {
+  step: "ask",
+  action: "/auth/oauth/approve",
+  appName: "Example",
+  email: "ada@example.com",
+  clientName: "Mail app",
+  clientId: "cl_mail",
+  agentName: "sorter",
+  purpose: "sort mail",
+  tool: "save",
+  summary: "Save the draft",
+  expiresAt: new Date("2026-01-01T00:10:00.000Z"),
+  fields: { id: "aa_01KCM0000000000000000000AA" },
+};
+const END = "Thu, 01 Jan 2026 00:10:00 GMT";
+
+/** The attribute values of each tag of `html`. */
+function attributeValues(html: string): string[] {
+  return [...html.matchAll(/="([^"]*)"/g)].map((m) => m[1] ?? "");
+}
+
+/** The open tag of a frame: the one block element that holds one chosen value. */
+const FRAME_OPEN = '<div class="chosen">';
+
+/**
+ * Each frame of `html`, in the order of the bytes: where it starts and ends, and its inner
+ * text. A frame holds no element that closes a `div`, so the first `</div>` ends it.
+ */
+function framesOf(html: string): { start: number; end: number; inner: string }[] {
+  return [...html.matchAll(/<div class="chosen">([\s\S]*?)<\/div>/g)].map((m) => ({
+    start: m.index,
+    end: m.index + m[0].length,
+    inner: m[1] ?? "",
+  }));
+}
+
+/** `html` with each frame removed: the text that core itself writes. */
+function outsideFrames(html: string): string {
+  return html.replace(/<div class="chosen">[\s\S]*?<\/div>/g, "");
+}
+
+/** The labels of the framed values of the ask step, in the order of the page. */
+const LABELS = [
+  "The client gives its own name:",
+  "Client id:",
+  "The agent asks to run one call of this tool:",
+  "What the app says this call does:",
+  "The agent calls itself:",
+  "The agent states its purpose:",
+];
+
+describe("defaultApprovalPage (plan 14c Task 6)", () => {
+  it("ask: shows the agent, the client name and id, the purpose, the tool, the summary, the end time, and the address, with one form of the hidden id and two decisions", () => {
+    const html = defaultApprovalPage(ASK);
+    for (const text of [
+      "sorter",
+      "Mail app",
+      "cl_mail",
+      "sort mail",
+      "<code><bdi>save</bdi></code>",
+      "Save the draft",
+      END,
+      "Signed in as ada@example.com.",
+    ])
+      expect(html, text).toContain(text);
+    expect(html.match(/<form /g)).toHaveLength(1);
+    expect(html).toContain('<form method="post" action="/auth/oauth/approve">');
+    expect(html).toContain('<input type="hidden" name="id" value="aa_01KCM0000000000000000000AA">');
+    expect(html).toContain('<button type="submit" name="decision" value="allow">');
+    expect(html).toContain('<button type="submit" name="decision" value="deny">');
+    expect(html).toContain('<meta name="referrer" content="strict-origin">');
+    expect(html).toContain('<meta name="robots" content="noindex">');
+  });
+
+  it("ask: a user with no address and an ask with no summary: the page names no address and says that no summary came", () => {
+    const html = defaultApprovalPage({ ...ASK, email: null, summary: null });
+    expect(html).toContain("Signed in.");
+    expect(html).not.toContain("Signed in as");
+    expect(html).toContain("The app gave no summary of this call.");
+    expect(html).not.toContain("What the app says this call does:");
+    // The summary has no frame: five values in their own frames.
+    expect(framesOf(html)).toHaveLength(5);
+  });
+
+  it("order (final review, item 22): core's own facts first: the heading, the address, the client lines, the tool, the summary, then the claims of the agent, the sentences, the end time, and the form", () => {
+    const html = defaultApprovalPage(ASK);
+    const frames = framesOf(html);
+    expect(frames.map((f) => f.inner)).toEqual([
+      "<bdi>Mail app</bdi>",
+      "<code><bdi>cl_mail</bdi></code>",
+      "<code><bdi>save</bdi></code>",
+      "<bdi>Save the draft</bdi>",
+      "<bdi>sorter</bdi>",
+      "<bdi>sort mail</bdi>",
+    ]);
+    const at = (text: string) => {
+      const i = html.indexOf(text);
+      expect(i, text).toBeGreaterThanOrEqual(0);
+      return i;
+    };
+    const order = [
+      at("<h1>Allow an agent action on your Example account?</h1>"),
+      at("Signed in as ada@example.com."),
+      ...LABELS.flatMap((label, i) => [at(label), frames[i]?.start ?? -1]),
+      at("This page does not show the arguments of the call."),
+      at(`Decide before ${END}.`),
+      at("<form "),
+    ];
+    expect(order).toEqual([...order].sort((x, y) => x - y));
+  });
+
+  it("frames (final review, item 22): each of the six chosen values stands in its own frame; each label is outside its frame and before it in the bytes", () => {
+    const html = defaultApprovalPage(ASK);
+    const frames = framesOf(html);
+    expect(frames).toHaveLength(6);
+    expect(html.split(FRAME_OPEN)).toHaveLength(7);
+    const outside = outsideFrames(html);
+    for (const [i, label] of LABELS.entries()) {
+      const frame = frames[i];
+      if (frame === undefined) throw new Error(`no frame ${i}`);
+      // The label is core's text: it shows one time, outside each frame.
+      expect(outside.split(label), label).toHaveLength(2);
+      for (const f of frames) expect(f.inner, label).not.toContain(label);
+      // The label comes right before its frame: no other frame is between them.
+      const labelAt = html.lastIndexOf(label, frame.start);
+      expect(labelAt, label).toBeGreaterThanOrEqual(0);
+      expect(
+        frames.filter((f) => f.start > labelAt && f.start < frame.start),
+        label,
+      ).toEqual([]);
+    }
+    // Each value keeps its own <bdi>: one in each frame, and none outside.
+    for (const f of frames) expect(f.inner.match(/<bdi>/g)).toHaveLength(1);
+    expect(outside).not.toContain("<bdi>");
+  });
+
+  it("spoof (final review, item 22, M3): a purpose that holds the text of the client lines stays inside the frame of the purpose, after the real client lines", () => {
+    const fake =
+      "sort mail. The client gives its own name: Google. Client id: https://accounts.google.com/c.";
+    for (const field of ["purpose", "summary", "agentName"] as const) {
+      const html = defaultApprovalPage({ ...ASK, [field]: fake });
+      const frames = framesOf(html);
+      const holder = frames.find((f) => f.inner.includes(fake));
+      if (holder === undefined) throw new Error(`${field}: no frame holds the value`);
+      // The real client lines: the first label of each, each outside the frames, before the
+      // frame of the real name and the real id.
+      const name = html.indexOf("The client gives its own name:");
+      const id = html.indexOf("Client id:");
+      expect(name, field).toBeLessThan(frames[0]?.start ?? -1);
+      expect(id, field).toBeLessThan(frames[1]?.start ?? -1);
+      expect(frames[0]?.inner, field).toBe("<bdi>Mail app</bdi>");
+      expect(frames[1]?.inner, field).toBe("<code><bdi>cl_mail</bdi></code>");
+      // The copy is after the real id frame, and only inside its own frame.
+      expect(holder.start, field).toBeGreaterThan(frames[1]?.end ?? Number.POSITIVE_INFINITY);
+      expect(outsideFrames(html), field).not.toContain("Google");
+      expect(outsideFrames(html).split("Client id:"), field).toHaveLength(2);
+    }
+  });
+
+  it("clip (final review, item 23): the style of a frame has a border, a background, padding, overflow-wrap anywhere, a clip of the overflow, and a max height", () => {
+    const html = defaultApprovalPage(ASK);
+    const rule = /\n\.chosen \{([^}]*)\}/.exec(html)?.[1] ?? "";
+    for (const decl of [
+      "border: 1px solid",
+      "background:",
+      "padding:",
+      "overflow-wrap: anywhere;",
+      "overflow: auto;",
+      "max-height:",
+    ])
+      expect(rule, decl).toContain(decl);
+    // The one <style> element holds the rule: the CSP allows inline style, and no script.
+    expect(html.match(/<style>/g)).toHaveLength(1);
+  });
+
+  it("bdi: each of the six values that a client or an agent chose stands in its own <bdi> element, after a fixed label that says who chose it (ruling A37 (3))", () => {
+    const html = defaultApprovalPage(ASK);
+    for (const value of ["Mail app", "cl_mail", "sorter", "sort mail", "save", "Save the draft"])
+      expect(html, value).toContain(`<bdi>${value}</bdi>`);
+    expect(html.match(/<bdi>/g)).toHaveLength(6);
+    expect(html).toContain(
+      `<p class="label">The client gives its own name:</p>\n${FRAME_OPEN}<bdi>Mail app</bdi></div>`,
+    );
+    expect(html).toContain(
+      `<p class="label">Client id:</p>\n${FRAME_OPEN}<code><bdi>cl_mail</bdi></code></div>`,
+    );
+    expect(html).not.toContain("This client gave no name.");
+    expect(html).toContain(
+      `<p class="label">The agent calls itself:</p>\n${FRAME_OPEN}<bdi>sorter</bdi></div>`,
+    );
+    expect(html).toContain(
+      `<p class="label">The agent states its purpose:</p>\n${FRAME_OPEN}<bdi>sort mail</bdi></div>`,
+    );
+    expect(html).toContain(
+      `<p class="label">What the app says this call does:</p>\n${FRAME_OPEN}<bdi>Save the draft</bdi></div>`,
+    );
+  });
+
+  it("bidi: a client name with U+202E or U+2028 loses the character on the page and stays inside <bdi> (ruling A37 (3))", () => {
+    for (const mark of ["‮", " "]) {
+      const html = defaultApprovalPage({ ...ASK, clientName: `${mark}elif_daer loot${mark}` });
+      expect(html.includes("‮"), JSON.stringify(mark)).toBe(false);
+      expect(html.includes(" "), JSON.stringify(mark)).toBe(false);
+      expect(html).toContain("<bdi>elif_daer loot</bdi>");
+    }
+  });
+
+  it("no name: a client with no name, and a name of only U+202E characters, get the fixed sentence, no empty element, and no name label; the id line stays", () => {
+    for (const clientName of [null, "‮‮‮"]) {
+      const html = defaultApprovalPage({ ...ASK, clientName });
+      const name = JSON.stringify(clientName);
+      expect(html, name).toContain("This client gave no name.");
+      expect(html, name).not.toContain("<bdi></bdi>");
+      expect(html, name).not.toContain("gives its own name");
+      expect(html.includes("‮"), name).toBe(false);
+      expect(html, name).toContain(`Client id:</p>\n${FRAME_OPEN}<code><bdi>cl_mail</bdi></code>`);
+      // The client name has no element: five values in their own <bdi> and frames.
+      expect(html.match(/<bdi>/g), name).toHaveLength(5);
+      expect(framesOf(html), name).toHaveLength(5);
+    }
+  });
+
+  it("no visible name (final review, item 23): a name of white space, Hangul fillers, combining marks, or other characters that draw nothing counts as no name", () => {
+    for (const clientName of ["   ", "ㅤᅟ", "ᅠﾠ", "́́́", " 　\t", "͏️­", "ㅤ ́‮"]) {
+      const html = defaultApprovalPage({ ...ASK, clientName });
+      const name = JSON.stringify(clientName);
+      expect(html, name).toContain("This client gave no name.");
+      expect(html, name).not.toContain("gives its own name");
+      expect(framesOf(html), name).toHaveLength(5);
+    }
+    // One character that draws makes a name: the rest of the text stays as it came.
+    const html = defaultApprovalPage({ ...ASK, clientName: "ㅤxㅤ" });
+    expect(html).toContain(`${FRAME_OPEN}<bdi>ㅤxㅤ</bdi></div>`);
+    expect(html).not.toContain("This client gave no name.");
+  });
+
+  it("name label: the label comes before the name in the page bytes, and a name that holds the label text stays inside its own <bdi> after the real label", () => {
+    const html = defaultApprovalPage(ASK);
+    const label = html.indexOf("The client gives its own name:");
+    expect(label).toBeGreaterThanOrEqual(0);
+    expect(label).toBeLessThan(html.indexOf("<bdi>Mail app</bdi>"));
+    const fake = "The client gives its own name: Bank";
+    const spoof = defaultApprovalPage({ ...ASK, clientName: fake });
+    const real = spoof.indexOf("The client gives its own name:");
+    const inside = spoof.indexOf(`<bdi>${fake}</bdi>`);
+    expect(inside).toBeGreaterThan(real);
+    expect(spoof.indexOf("The client gives its own name:", real + 1)).toBe(inside + "<bdi>".length);
+  });
+
+  it("arguments: the page says what it shows and what it does not show, and never claims an exact action (ruling A37 (1))", () => {
+    const html = defaultApprovalPage(ASK);
+    for (const sentence of [
+      "This page shows the tool and a summary of the call that the app gave.",
+      "This page does not show the arguments of the call.",
+      "An allow is for one call with the arguments that the agent sent.",
+      "Another call needs a new approval.",
+    ])
+      expect(html, sentence).toContain(sentence);
+    expect(html.toLowerCase()).not.toContain("exact action");
+  });
+
+  it("escape: each value that an agent or a client chose is escaped: markup, quotes, and a javascript: text stay text", () => {
+    const fields = ["agentName", "purpose", "tool", "summary", "clientName", "clientId"] as const;
+    for (const field of fields) {
+      const html = defaultApprovalPage({ ...ASK, [field]: HOSTILE });
+      expect(html, field).toContain(ESCAPED);
+      expect(html, field).not.toContain("<img");
+      expect(html, field).not.toContain('"alert(1)"');
+      // The value is never an attribute: a javascript: text can be no link or source.
+      for (const value of attributeValues(html)) expect(value, field).not.toContain("javascript:");
+      // A value cannot close its frame: the six frames stay.
+      expect(framesOf(html), field).toHaveLength(6);
+    }
+    const html = defaultApprovalPage({ ...ASK, appName: HOSTILE, fields: { id: HOSTILE } });
+    expect(html).not.toContain("<img");
+    expect(html).toContain(`value="${ESCAPED}"`);
+  });
+
+  it("no script: no step has a script, an event handler, a link, a frame, or a remote source", () => {
+    const at = ASK.expiresAt;
+    const pages = [
+      defaultApprovalPage(ASK),
+      defaultApprovalPage({ step: "done", appName: "Example", decision: "allow", expiresAt: at }),
+      defaultApprovalPage({ step: "done", appName: "Example", decision: "deny", expiresAt: at }),
+      defaultApprovalPage({ step: "gone", appName: "Example" }),
+    ];
+    for (const html of pages) {
+      expect(html.toLowerCase()).not.toContain("<script");
+      expect(html).not.toMatch(/\son[a-z]+=/i);
+      expect(html).not.toMatch(/<(a|iframe|img|link|object|embed)\b/i);
+      expect(html).not.toMatch(/\s(href|src)=/i);
+    }
+  });
+
+  it("done (final review, item 21; re-review N2): the allow gives the end time of the one run, and the deny says that the app does not ask again for this call before the end time; neither has a form", () => {
+    const at = ASK.expiresAt;
+    const allow = defaultApprovalPage({
+      step: "done",
+      appName: "Example",
+      decision: "allow",
+      expiresAt: at,
+    });
+    const deny = defaultApprovalPage({
+      step: "done",
+      appName: "Example",
+      decision: "deny",
+      expiresAt: at,
+    });
+    expect(allow).toContain("<h1>You allowed the action.</h1>");
+    expect(allow).toContain(`<p>The agent can run this call one time, before ${END}.</p>`);
+    expect(deny).toContain("<h1>You denied the action.</h1>");
+    // Ruling A55 (3): a deny binds to one grant, "this access of the agent". A child grant that
+    // this grant delegates to can ask for the same call, so the page says so.
+    expect(deny).toContain(
+      `<p>For this access of the agent, Example does not ask you again for this call before ${END}. An agent that this agent gives work to has its own access, and it can ask you for the same call.</p>`,
+    );
+    // A deny holds to its end only. A clear of the taint, `approval: "never"`, or a call with no
+    // details needs no approval and never reads the denied row: no line says that the call is
+    // denied or cannot run.
+    expect(deny).not.toContain("is denied");
+    expect(deny).not.toContain("cannot run");
+    expect(allow).not.toContain("cannot run");
+    for (const html of [allow, deny])
+      expect(html).toContain("You can close this page and go back to the agent.");
+    expect(allow).not.toContain("<form");
+    expect(deny).not.toContain("<form");
+    expect(allow).not.toContain("<bdi>");
+  });
+
+  it("gone (final review, item 21): one page with no form; it names each cause: unknown, decided, ended, of another account, or an ended access of the agent", () => {
+    const html = defaultApprovalPage({ step: "gone", appName: "Example" });
+    expect(html).toContain("<h1>This approval is not open.</h1>");
+    expect(html).toContain(
+      "<p>The approval does not exist, is decided, has ended, or is for another account. Or the access of the agent ended. You can close this page.</p>",
+    );
+    expect(html).not.toContain("<form");
+  });
+});

@@ -18,6 +18,7 @@ import {
 } from "./captcha.js";
 import { configKeyPaths } from "./config-paths.js";
 import { type AccountMailInput, defaultAccountMail } from "./engine/account-mail.js";
+import { approvalUrl } from "./engine/agent-approval.js";
 import {
   defaultEmailOtpMail,
   defaultResetOtpMail,
@@ -104,6 +105,7 @@ import { movedPrefixFault, sessionCookieNames } from "./primitives/credentials.j
 import { DPOP_WINDOW_SECONDS } from "./primitives/dpop.js";
 import { FOREIGN_ALGS, type ForeignAlg } from "./primitives/foreign-jwk.js";
 import { onDomainTree } from "./primitives/host.js";
+import { newId } from "./primitives/ids.js";
 import { JWS_ALGS, type JwsAlg, runtimeHasJwsAlg } from "./primitives/jwk.js";
 import {
   createKeyring,
@@ -120,6 +122,8 @@ import { isResourceUrl } from "./primitives/resource.js";
 import { hasControlChar } from "./primitives/text.js";
 import { secretParts } from "./redact.js";
 import {
+  AGENT_APPROVAL_PREFIX,
+  AGENT_APPROVAL_TTL_MINUTES,
   AGENT_DEPTH_MAX,
   CANARY_TRIP_ACTIONS,
   type CanaryTripAction,
@@ -1324,9 +1328,41 @@ export interface OAuthConfig {
 }
 
 /**
+ * The port that sends the notice of a new approval to the user (plan 14c,
+ * ruling A12): by mail, push, or chat. Core calls `send` after the ask, and
+ * again on a later poll when an earlier send threw or did not end (ruling
+ * A13). So one approval can come two times: key the send on `approvalId`.
+ * A throw never changes the answer of the use.
+ */
+export interface ApprovalNotifyPort {
+  send(notice: ApprovalNotice): Promise<void>;
+}
+
+/**
+ * One notice of a new approval (plan 14c, contract section 4). The port can get one approval
+ * two times, so it keys its send on `approvalId`.
+ *
+ * `tool`, `summary`, `agentName`, and `purpose` are text that an agent or a client chose, not
+ * core. Show them as plain text, never as markup and never as a trusted instruction. A hijacked
+ * agent can put a false link or a false instruction in them. Link only to `url`: core makes it.
+ */
+export interface ApprovalNotice {
+  approvalId: string;
+  /** The approve page of core: `${baseURL}${basePath}/oauth/approve?id=<approvalId>`. */
+  url: string;
+  user: { id: string; email: string | null };
+  grantId: string;
+  clientId: string;
+  agentName: string;
+  purpose: string;
+  tool: string;
+  summary: string | null;
+  expiresAt: Date;
+}
+
+/**
  * The agent grants (plan 14a). Plan 14b adds `canary`, `taint`, and
- * `receipts`. The key `approval` comes with plan 14c. Until then it throws a
- * `ConfigError`, because a key that does nothing looks done (ruling R10).
+ * `receipts`. Plan 14c adds `approval`.
  */
 export interface AgentsConfig {
   /** The life of an access token of an agent grant: 1 to 15 minutes, default 5. */
@@ -1358,6 +1394,17 @@ export interface AgentsConfig {
    */
   taint?: boolean;
   /**
+   * The approval of one agent action (plan 14c, spec 6.8). A use that
+   * needs an approval answers `wait`, and the user allows or denies the
+   * action on the approve page of core. `ttlMinutes`: the life of one
+   * approval, 1 to 60, default 10. `notify`: the port that tells the user of
+   * a new approval; with no port the tree view shows it. `false`: off; a use
+   * with `approval: "always"` is then a wrong input, and a write on a
+   * tainted grant denies `grant_tainted` (ruling A5). Default on (ruling
+   * A19): a write on a tainted grant then waits for an approval.
+   */
+  approval?: false | { ttlMinutes?: number; notify?: ApprovalNotifyPort };
+  /**
    * The receipts of the use check (plan 14b, spec 6.9). `record`:
    * `"writes"` (default) records each use with `effect: "write"`, and
    * `"all"` each use. `retainDays`: 1 to 3650, default 90. `false`: no
@@ -1376,6 +1423,8 @@ export interface ResolvedAgents {
   /** Null: `canary` is `false` (plan 14b). */
   canary: { onTrip: CanaryTripAction } | null;
   taint: boolean;
+  /** Null: `approval` is `false` (plan 14c). `notify` null: no port. */
+  approval: { ttlMinutes: number; notify: ApprovalNotifyPort | null } | null;
   /** Null: `receipts` is `false` (plan 14b). */
   receipts: { record: ReceiptRecord; retainDays: number } | null;
 }
@@ -2366,6 +2415,7 @@ export function resolveConfig(input: AuthConfig): ResolvedConfig {
       );
   }
   const agents = resolveAgents(input.agents, oauthOn);
+  if (agents?.approval) checkApprovalUrl(baseURLs, basePath);
   return {
     basePath,
     baseURL,
@@ -4004,9 +4054,49 @@ const AGENTS_KEYS: Readonly<Record<keyof AgentsConfig, true>> = {
   budget: true,
   canary: true,
   taint: true,
+  approval: true,
   receipts: true,
 };
 
+/**
+ * The most UTF-8 bytes of the approval URL (`approvalUrl`: `baseURL`, `basePath`, the page path,
+ * and an id of 29 characters) as it stands in the JSON of a `wait` answer of the use route,
+ * while `agents.approval` is on. A longer one is a ConfigError at start.
+ *
+ * Why: the guard of `@authtempo/verify` reads the use answer only up to `USE_ANSWER_MAX_BYTES`
+ * (packages/verify/src/agent-use.ts, 4096 bytes; core does not import verify), and reads a
+ * longer answer as a deny `invalid_token`. With no bound a long `baseURL` or `basePath` made
+ * each wait a deny. The other parts of the longest wait (the keys, the id, the two quotes of
+ * the URL, `interval` 5, `expires_in` 3600) take 114 bytes: 2214 bytes with a `baseURL` of
+ * 2048 characters and `basePath` `/auth` (a URL of 2100 bytes; the "cap" test of verify,
+ * measured 2026-12-10). So the longest wait has 3072 + 114 = 3186 bytes, and 910 bytes of the
+ * cap stay free for a later field. A `baseURL` of 2048 characters fits with a `basePath` of up
+ * to 977 bytes.
+ */
+export const APPROVAL_URL_MAX_BYTES = 3072;
+
+/**
+ * The start check of `APPROVAL_URL_MAX_BYTES`, for each entry of `baseURL`: a request on an
+ * entry gets the approval URL of that entry. The id is one of the product form and length. The
+ * count is of the JSON text of the URL without its quotes, so a character that JSON escapes
+ * counts as its escape.
+ */
+function checkApprovalUrl(baseURLs: readonly string[], basePath: string): void {
+  const id = `${AGENT_APPROVAL_PREFIX}${newId(new Date(0))}`;
+  for (const baseURL of baseURLs) {
+    const json = JSON.stringify(approvalUrl({ baseURL, basePath }, id));
+    const bytes = new TextEncoder().encode(json).length - 2;
+    if (bytes > APPROVAL_URL_MAX_BYTES)
+      throw new ConfigError(
+        `baseURL and basePath make an approval URL of ${bytes} bytes; the most is ${APPROVAL_URL_MAX_BYTES} while agents.approval is on, so that a wait answer fits the answer cap of @authtempo/verify. Use a shorter baseURL or basePath, or set agents.approval to false`,
+      );
+  }
+}
+
+/** The keys of `agents.approval` (plan 14c). */
+const APPROVAL_KEYS: Readonly<
+  Record<keyof Exclude<AgentsConfig["approval"], false | undefined>, true>
+> = { ttlMinutes: true, notify: true };
 /** The keys of `agents.canary` (plan 14b). */
 const CANARY_KEYS: Readonly<
   Record<keyof Exclude<AgentsConfig["canary"], false | undefined>, true>
@@ -4065,6 +4155,36 @@ function resolveReceipts(input: unknown): ResolvedAgents["receipts"] {
 }
 
 /**
+ * `agents.approval` (plan 14c). Absent: `{ ttlMinutes: 10, notify: null }` (ruling A19).
+ * `false`: null. A `notify` is any object with a function `send`, also an instance of a class.
+ * Only an absent `notify` means no port: a `null` is a ConfigError (contract section 4).
+ */
+function resolveApproval(input: unknown): ResolvedAgents["approval"] {
+  if (input === false) return null;
+  const given: unknown = input === undefined ? {} : input;
+  if (!isPlainObject(given)) throw new ConfigError("agents.approval must be an object or false");
+  refuseOtherKeys("agents.approval", given, APPROVAL_KEYS);
+  const path = "agents.approval.ttlMinutes";
+  const { min, max } = AGENT_APPROVAL_TTL_MINUTES;
+  const ttl =
+    given.ttlMinutes === undefined ? AGENT_APPROVAL_TTL_MINUTES.default : given.ttlMinutes;
+  if (typeof ttl !== "number")
+    throw new ConfigError(`${path} must be an integer from ${min} to ${max}`);
+  const notify = given.notify;
+  if (
+    notify !== undefined &&
+    (typeof notify !== "object" ||
+      notify === null ||
+      typeof (notify as { send?: unknown }).send !== "function")
+  )
+    throw new ConfigError("agents.approval.notify must be an object with a send function");
+  return {
+    ttlMinutes: integerIn(path, ttl, min, max),
+    notify: notify === undefined ? null : (notify as ApprovalNotifyPort),
+  };
+}
+
+/**
  * `agents` (plan 14a). Absent: on while `oauth` is on (ruling R1). `false`:
  * off. An object with `oauth` off is a config error, not a key that does
  * nothing.
@@ -4077,7 +4197,6 @@ function resolveAgents(
   // Not `??`: `null` must reach the check and be refused, as `oauth: null` is.
   const given: unknown = input === undefined ? {} : input;
   if (!isPlainObject(given)) throw new ConfigError("agents must be an object or false");
-  // The key `approval` comes with plan 14c (ruling C10): until then this message refuses it.
   refuseOtherKeys("agents", given, AGENTS_KEYS);
   if (!oauthOn)
     throw new ConfigError(
@@ -4112,6 +4231,7 @@ function resolveAgents(
     budget,
     canary,
     taint,
+    approval: resolveApproval(given.approval),
     receipts: resolveReceipts(given.receipts),
   };
 }

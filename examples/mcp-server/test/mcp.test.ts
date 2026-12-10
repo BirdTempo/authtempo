@@ -1,6 +1,11 @@
 import { applyD1Migrations, env } from "cloudflare:test";
 import type { MailMessage } from "@authtempo/core";
+import { type McpTool, requireMcpAuth } from "@authtempo/verify/mcp";
+// The seam rule (packages/mcp/test/sdk-seam.test.ts) holds for the files under src: there only
+// src/mcp.ts imports the SDK. This test imports it to run a real SDK tool behind the guard.
+import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { beforeAll, describe, expect, it } from "vitest";
+import { MCP_SCOPE } from "../src/auth.js";
 import worker, { createApp } from "../src/index.js";
 
 // The values of wrangler.jsonc and vitest.config.ts, written out here, so a
@@ -217,4 +222,211 @@ describe("the MCP server example (plan 11e)", () => {
     );
     expect(res.status).toBe(500);
   });
+});
+
+/** The grant type and the token type of a delegation: a token exchange of RFC 8693. */
+const EXCHANGE_GRANT = "urn:ietf:params:oauth:grant-type:token-exchange";
+const ACCESS_TOKEN_URN = "urn:ietf:params:oauth:token-type:access_token";
+/** The redirect URI of the confidential agent app. */
+const AGENT_REDIRECT = "https://agent-app.example.com/callback";
+/** The key of the approval in `inputRequests` and `inputResponses`. */
+const INPUT_KEY = "authtempo-approval";
+
+/**
+ * An agent token through the real flow of the example's core. A confidential client gets a user
+ * token for the MCP route by the code flow, and delegates it at the token route.
+ */
+async function agentToken(app: App, cookie: string): Promise<string> {
+  const clients = app.auth.api.oauth?.clients;
+  if (!clients) throw new Error("oauth is off");
+  const made = await clients.create({
+    name: "Agent app",
+    authMethod: "client_secret_basic",
+    redirectUris: [AGENT_REDIRECT],
+    grantTypes: ["authorization_code", "refresh_token", EXCHANGE_GRANT],
+  });
+  if (!made.ok || !made.value.clientSecret) throw new Error("the client create failed");
+  const basic = `Basic ${btoa(`${made.value.client.id}:${made.value.clientSecret}`)}`;
+  const form = { "content-type": "application/x-www-form-urlencoded" };
+  const verifier = crypto.randomUUID() + crypto.randomUUID();
+  const query = new URLSearchParams({
+    response_type: "code",
+    client_id: made.value.client.id,
+    redirect_uri: AGENT_REDIRECT,
+    code_challenge: await s256(verifier),
+    code_challenge_method: "S256",
+    scope: MCP_SCOPE,
+    resource: RESOURCE,
+    state: "st",
+  });
+  const page = await app.fetch(
+    new Request(`${BASE}/auth/oauth/authorize?${query}`, { headers: { cookie } }),
+  );
+  const id = /name="request_id" value="([^"]+)"/.exec(await page.text())?.[1] ?? "";
+  const allowed = await app.fetch(
+    post(
+      "/auth/oauth/authorize",
+      { ...form, origin: BASE, cookie },
+      new URLSearchParams({ request_id: id, decision: "allow" }).toString(),
+    ),
+  );
+  const code = new URL(allowed.headers.get("location") ?? "").searchParams.get("code") ?? "";
+  const token = async (body: Record<string, string>) => {
+    const res = await app.fetch(
+      post(
+        "/auth/oauth/token",
+        { ...form, authorization: basic },
+        new URLSearchParams(body).toString(),
+      ),
+    );
+    expect(res.status, JSON.stringify(body.grant_type)).toBe(200);
+    return ((await res.json()) as { access_token: string }).access_token;
+  };
+  const subject = await token({
+    grant_type: "authorization_code",
+    code,
+    code_verifier: verifier,
+    redirect_uri: AGENT_REDIRECT,
+    resource: RESOURCE,
+  });
+  return token({
+    grant_type: EXCHANGE_GRANT,
+    subject_token: subject,
+    subject_token_type: ACCESS_TOKEN_URN,
+    scope: MCP_SCOPE,
+    purpose: "send mail",
+    agent_name: "sender",
+  });
+}
+
+/**
+ * The MCP route of the app with a guard that names `tools`, before a real server of the MCP
+ * SDK. Each SDK tool of `tools` answers its name, and keeps the `inputResponses` that it got.
+ */
+function sdkRoute(app: App, tools: Record<string, McpTool>) {
+  const inputs: unknown[] = [];
+  const sdk = createMcpHandler(
+    () => {
+      const server = new McpServer(
+        { name: "approval", version: "0.0.0" },
+        { capabilities: { tools: {} } },
+      );
+      for (const name of Object.keys(tools))
+        server.registerTool(name, { description: `The tool ${name}.` }, async (ctx) => {
+          inputs.push(ctx.mcpReq.inputResponses);
+          return { content: [{ type: "text" as const, text: name }] };
+        });
+      return server;
+    },
+    { legacy: "stateless" },
+  );
+  const route = requireMcpAuth(app.auth, (request) => sdk.fetch(request), {
+    resource: RESOURCE,
+    scopes: [MCP_SCOPE],
+    tools,
+  });
+  return { route, inputs };
+}
+
+/** A `tools/call` of revision 2026-07-28 from a client that declares `elicitation.url`. */
+function call2026(
+  token: string,
+  name: string,
+  c: { id: number; args: unknown; params?: Record<string, unknown> },
+) {
+  const meta = {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": { elicitation: { url: {} } },
+    "io.modelcontextprotocol/clientInfo": { name: "c", version: "1" },
+  };
+  return post(
+    "/mcp",
+    {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": "2026-07-28",
+      "mcp-method": "tools/call",
+      "mcp-name": name,
+    },
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: c.id,
+      method: "tools/call",
+      params: { name, arguments: c.args, _meta: meta, ...c.params },
+    }),
+  );
+}
+
+/**
+ * The decision of the person through the real page of core: the GET of `url` with the session
+ * cookie, the id of the hidden field, and the POST of the form with the `Origin` of the app.
+ */
+async function approve(app: App, cookie: string, url: string) {
+  const page = await app.fetch(new Request(url, { headers: { cookie } }));
+  expect(page.status).toBe(200);
+  const id = /<input type="hidden" name="id" value="([^"]+)">/.exec(await page.text())?.[1] ?? "";
+  const res = await app.fetch(
+    post(
+      "/auth/oauth/approve",
+      { "content-type": "application/x-www-form-urlencoded", origin: BASE, cookie },
+      new URLSearchParams({ id, decision: "allow" }).toString(),
+    ),
+  );
+  expect(res.status).toBe(200);
+}
+
+// biome-ignore lint/suspicious/noExplicitAny: test reads loose JSON
+type Loose = Record<string, any>;
+
+// Moved from packages/verify/test/mcp-approval-e2e.test.ts ("hand-off 6"): verify must not
+// depend on the SDK (the seam rule), and this example owns the seam. The rows run on workerd
+// with the example's own core on D1.
+describe("an approval of one call of a tool of the MCP server SDK behind the guard (@modelcontextprotocol/server 2.3.1)", () => {
+  const rows: [string, Record<string, McpTool>, boolean][] = [
+    ["approval always on a clean grant", { send: { effect: "write", approval: "always" } }, false],
+    [
+      "a write on a grant that an untrusted read tainted",
+      { send: { effect: "write" }, fetch: { effect: "read", source: "untrusted" } },
+      true,
+    ],
+  ];
+  for (const [name, tools, taint] of rows)
+    it(`${name}: input_required for revision 2026-07-28; the person allows on the page; the retry reaches the SDK tool, which runs one time and gets inputResponses with the key authtempo-approval`, async () => {
+      const { app, sent } = start();
+      const { cookie } = await signIn(app, sent);
+      const token = await agentToken(app, cookie);
+      const { route, inputs } = sdkRoute(app, tools);
+      if (taint) {
+        // An untrusted read through the guard taints the grant: the SDK tool runs.
+        const read = await route(call2026(token, "fetch", { id: 1, args: { url: "x" } }));
+        expect(read.status).toBe(200);
+        expect(((await message(read)) as Loose).result.content).toEqual([
+          { type: "text", text: "fetch" },
+        ]);
+        expect(inputs).toEqual([undefined]);
+        inputs.length = 0;
+      }
+      const args = { to: "a@example.com" };
+      const first = await route(call2026(token, "send", { id: 2, args }));
+      expect(first.status).toBe(200);
+      const wait = (await message(first)) as Loose;
+      expect(wait.result.resultType).toBe("input_required");
+      expect(inputs).toEqual([]);
+      await approve(app, cookie, String(wait.result.inputRequests[INPUT_KEY].params.url));
+      const answer = await route(
+        call2026(token, "send", {
+          id: 3,
+          args,
+          params: { inputResponses: { [INPUT_KEY]: { action: "accept" } } },
+        }),
+      );
+      expect(answer.status).toBe(200);
+      expect(await message(answer)).toMatchObject({
+        jsonrpc: "2.0",
+        id: 3,
+        result: { content: [{ type: "text", text: "send" }] },
+      });
+      expect(inputs).toEqual([{ [INPUT_KEY]: { action: "accept" } }]);
+    });
 });

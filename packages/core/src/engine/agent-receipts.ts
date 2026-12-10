@@ -41,10 +41,22 @@ import { RECEIPT_TRIES } from "./agent-budget.js";
  */
 export const AGENT_DENY_RECEIPTS = { seconds: 60, max: 60 };
 
-/** The fields of a receipt that the caller decides. The caller makes the hash of `details`. */
+/**
+ * The fields of a receipt that the caller decides. The caller makes the hash of `details`.
+ * Plan 14c adds `approvalId`: the approval of the use, or null. `TripOwed` (schema.ts) holds
+ * the same keys, and a test holds the two types equal.
+ */
 export type ReceiptDraft = Pick<
   AgentReceiptRow,
-  "tool" | "effect" | "source" | "units" | "detailsHash" | "summary" | "decision" | "reason"
+  | "tool"
+  | "effect"
+  | "source"
+  | "units"
+  | "detailsHash"
+  | "summary"
+  | "decision"
+  | "reason"
+  | "approvalId"
 >;
 
 /**
@@ -74,7 +86,6 @@ export async function actorsOf(config: ResolvedConfig, row: AgentGrantRow): Prom
  * Inserts the receipt `seq` of `row` in the caller's transaction `tx`, after
  * the update that took the number. Each field of the draft is copied by its
  * name, so another key of the caller's object never reaches the row.
- * `approvalId` is null until plan 14c (ruling C11).
  */
 export function insertReceipt(
   tx: StorageAdapter,
@@ -100,7 +111,7 @@ export function insertReceipt(
     summary: draft.summary,
     decision: draft.decision,
     reason: draft.reason,
-    approvalId: null,
+    approvalId: draft.approvalId,
     createdAt: now,
     updatedAt: now,
   });

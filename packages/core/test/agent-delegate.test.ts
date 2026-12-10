@@ -1288,6 +1288,7 @@ describe("the taint at the delegation (plan 14b Task 7, ruling P-R9)", () => {
       summary: "export the list",
       decision: "allow",
       reason: null,
+      approvalId: null,
     },
   });
 
@@ -1307,6 +1308,37 @@ describe("the taint at the delegation (plan 14b Task 7, ruling P-R9)", () => {
     delete h.hooks.beforeCreate;
     expect(tripped).toBe(1);
     expect(await grantOf(h, id)).toMatchObject({ taintedBy: "canary" });
+    expect(await grantOf(h, gidOf(child))).toMatchObject({
+      parentId: id,
+      taintedBy: "canary",
+      taintedAt: h.clock.now(),
+      endedAt: null,
+    });
+  });
+
+  // Ruling A53 (3): a trip with "read-only" marks a parent that a use tainted (ruling A49),
+  // so a child that copied the taint of the use takes the canary mark in the race too.
+  it("race, a parent tainted by a use and a canary trip between the reserve and the insert: the child copied the taint of the use, and the check after the insert gives it the canary mark", async () => {
+    const { h, c, u } = await rootWorld({ agents: { canary: { onTrip: "read-only" } } });
+    const g = await delegated(h, c, u.access_token);
+    const id = gidOf(g);
+    await taint(h, id);
+    h.clock.advance(5_000);
+    const trip = await tripOf();
+    let tripped = 0;
+    h.hooks.beforeCreate = async (model) => {
+      if (model !== "agentGrant" || tripped++ > 0) return;
+      const parent = await grantOf(h, id);
+      expect(parent.taintedBy).toBe("fetch");
+      await tripGrant(h.rival.config, parent, trip);
+    };
+    const child = await delegated(h, c, g.access_token);
+    delete h.hooks.beforeCreate;
+    expect(tripped).toBe(1);
+    expect(await grantOf(h, id)).toMatchObject({
+      taintedBy: "canary",
+      taintedAt: h.clock.now(),
+    });
     expect(await grantOf(h, gidOf(child))).toMatchObject({
       parentId: id,
       taintedBy: "canary",

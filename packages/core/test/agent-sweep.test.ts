@@ -10,7 +10,8 @@ import {
 import { SWEEP_FLAG_KEYS, SWEEP_KEYS } from "../src/engine/sweep-keys.js";
 import { EVENTS } from "../src/observe/events.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
-import { AGENT_GRANT_KEEP_DAYS, type AgentGrantRow } from "../src/schema.js";
+import { newId } from "../src/primitives/ids.js";
+import { AGENT_APPROVAL_PREFIX, AGENT_GRANT_KEEP_DAYS, type AgentGrantRow } from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import type { StorageAdapter } from "../src/storage/port.js";
 import { makeAuth } from "./helpers.js";
@@ -74,6 +75,8 @@ function grant(
     seq: 0,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: times.createdAt,
     updatedAt: endedAt ?? times.createdAt,
     ...over,
@@ -166,6 +169,36 @@ async function orphans(storage: StorageAdapter): Promise<string[]> {
 }
 
 const ago = (now: Date, ms: number) => new Date(now.getTime() - ms);
+
+/**
+ * `n` approvals of `g` in its life, as the ask of the use check writes them (plan 14c): pending,
+ * with the default life of 10 minutes and no notice owed. No engine of this lane writes them yet
+ * (Task 4 adds the ask), so the rows go in by hand in that form.
+ */
+async function approvals(storage: StorageAdapter, g: AgentGrantRow, n: number): Promise<void> {
+  const at = new Date(g.createdAt.getTime() + 60_000);
+  for (let i = 0; i < n; i++)
+    await storage.create("agentApproval", {
+      id: `${AGENT_APPROVAL_PREFIX}${newId(new Date(at.getTime() + i))}`,
+      grantId: g.id,
+      userId: g.userId,
+      clientId: g.clientId,
+      tool: "send_mail",
+      summary: null,
+      detailsHash: await sha256Hex(`details ${g.id} ${i}`),
+      state: "pending",
+      expiresAt: new Date(at.getTime() + i + 10 * 60_000),
+      decidedAt: null,
+      notifyDueAt: null,
+      createdAt: new Date(at.getTime() + i),
+      updatedAt: new Date(at.getTime() + i),
+    });
+}
+
+/** The grant ids of the approvals that stay, one entry for each row, sorted. */
+async function approvalGrants(storage: StorageAdapter): Promise<string[]> {
+  return (await storage.findMany("agentApproval", [])).map((r) => r.grantId).sort();
+}
 
 describe("the sweep of old agent grants (plan 14a Task 13)", () => {
   it("old expiry: a row 30 days and 1 ms past its expiresAt goes with its refresh row; agentGrants 1", async () => {
@@ -266,15 +299,39 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     ]);
   });
 
-  it("the step alone: 4 calls, and the lock order of P-R10 in its transaction", async () => {
+  it("old grant (A18): a grant 30 days and 1 ms past its expiry, with 2 approvals and 1 canary, goes with them; receipts stay", async () => {
+    const w = world();
+    const now = w.clock.now();
+    const old = expiringAt("ag_old", ago(now, KEEP + 1));
+    const kept = expiringAt("ag_kept", ago(now, KEEP));
+    await seed(w.storage, [old, kept]);
+    await canaryAndReceipts(w.storage, old, 2);
+    await approvals(w.storage, old, 2);
+    // A grant of the same user that is not old keeps its approval.
+    await approvals(w.storage, kept, 1);
+    expect(await approvalGrants(w.storage)).toEqual(["ag_kept", "ag_old", "ag_old"]);
+    expect(await sweepExpired(w.config)).toMatchObject({ agentGrants: 1, agentReceipts: 0 });
+    expect(await grantIds(w.storage)).toEqual(["ag_kept"]);
+    expect(await w.storage.findMany("agentCanary", [])).toEqual([]);
+    expect(await approvalGrants(w.storage)).toEqual(["ag_kept"]);
+    expect((await w.storage.findMany("agentReceipt", [])).map((r) => r.id).sort()).toEqual([
+      "ar_ag_old_1",
+      "ar_ag_old_2",
+    ]);
+  });
+
+  it("the step alone: 5 calls; the approval delete by grantId before the transaction; the lock order of P-R10 in it", async () => {
     const w = world();
     const now = w.clock.now();
     const old = expiringAt("ag_old", ago(now, KEEP + 1));
     await seed(w.storage, [old]);
     await refresh(w.storage, "rt_old", old, now);
     await canaryAndReceipts(w.storage, old, 1);
-    expect(AGENT_SWEEP_CALLS).toBe(4);
+    await approvals(w.storage, old, 2);
+    // Ruling A27 of plan 14c: 5, was 4. The approval delete has no transaction.
+    expect(AGENT_SWEEP_CALLS).toBe(5);
     const calls: string[] = [];
+    const wheres: unknown[] = [];
     const methods = ["findMany", "delete"] as const;
     const record = (store: StorageAdapter, inTx: boolean): StorageAdapter => {
       const out = { ...store } as Record<string, unknown>;
@@ -282,6 +339,7 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
         const original = store[method] as (...a: unknown[]) => unknown;
         out[method] = (...args: unknown[]) => {
           calls.push(`${inTx ? "tx." : ""}${method}:${String(args[0])}`);
+          if (args[0] === "agentApproval") wheres.push(args[1]);
           return original.apply(store, args);
         };
       }
@@ -290,18 +348,62 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
       return out as unknown as StorageAdapter;
     };
     const store = record(w.storage, false);
-    expect(await sweepAgentGrants(store, now, meterOf(store, 0))).toEqual({
-      deleted: 1,
-      full: false,
-    });
+    const meter = meterOf(store, 0);
+    expect(await sweepAgentGrants(store, now, meter)).toEqual({ deleted: 1, full: false });
     expect(calls).toEqual([
       "findMany:agentGrant",
+      "delete:agentApproval",
       "tx.delete:oauthToken",
       "tx.delete:agentGrant",
       "tx.delete:agentCanary",
     ]);
+    expect(meter.used).toBe(AGENT_SWEEP_CALLS);
+    // Ruling A22: the prefix grantId of the index [grantId, expiresAt].
+    expect(wheres).toEqual([[{ field: "grantId", op: "in", value: ["ag_old"] }]]);
     expect(await w.storage.findMany("agentCanary", [])).toEqual([]);
+    expect(await w.storage.findMany("agentApproval", [])).toEqual([]);
     expect(await w.storage.findMany("agentReceipt", [])).toHaveLength(1);
+  });
+
+  it("grant transaction fails (A27): the approvals are gone, the grant and its canary stay; the next sweep takes them", async () => {
+    const events: { name: string }[] = [];
+    const w = world({ observe: { sink: { write: (batch) => void events.push(...batch) } } });
+    const now = w.clock.now();
+    const old = expiringAt("ag_old", ago(now, KEEP + 1));
+    await seed(w.storage, [old]);
+    await canaryAndReceipts(w.storage, old, 1);
+    await approvals(w.storage, old, 2);
+    const base = w.storage;
+    // The last delete of the transaction of the step throws, so the undo takes each delete of
+    // the transaction. The approval delete before it committed on its own. (The refresh step of
+    // the sweep deletes an expired refresh row first; "a stop between the refresh delete and the
+    // grant delete" below checks the undo of the refresh rows.)
+    const failing: StorageAdapter = {
+      ...base,
+      transaction: (work) =>
+        base.transaction((tx) =>
+          work({
+            ...tx,
+            delete: (model, where) =>
+              model === "agentCanary"
+                ? Promise.reject(new Error("too many queries"))
+                : tx.delete(model, where),
+          }),
+        ),
+    };
+    expect(await sweepExpired({ ...w.config, storage: failing })).toMatchObject({
+      agentGrants: 0,
+      agentGrantsLeft: true,
+    });
+    await w.config.observe.flush();
+    expect(events.filter((e) => e.name === "sweep.agent_grants_stopped")).toHaveLength(1);
+    // The approvals of the old grant are gone: none of them could be decided (ruling A27).
+    expect(await approvalGrants(base)).toEqual([]);
+    expect(await grantIds(base)).toEqual(["ag_old"]);
+    expect((await base.findMany("agentCanary", [])).map((r) => r.grantId)).toEqual(["ag_old"]);
+    expect(await sweepExpired(w.config)).toMatchObject({ agentGrants: 1, agentGrantsLeft: false });
+    expect(await grantIds(base)).toEqual([]);
+    expect(await base.findMany("agentCanary", [])).toEqual([]);
   });
 
   it("old end: an ended row goes 30 days after its expiry, not after its end", async () => {
@@ -381,6 +483,9 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     for (let i = 0; i < AGENT_SWEEP_MAX + 1; i++)
       rows.push(expiringAt(`ag_${String(i).padStart(3, "0")}`, ago(now, KEEP + 1 + i)));
     await seed(w.storage, rows);
+    // One approval of each grant: more rows than one page (plan 14c Task 10). The approvals of
+    // the page go with it, and the approval of the row that stays stays.
+    for (const row of rows) await approvals(w.storage, row, 1);
     const reads = vi.spyOn(w.storage, "findMany");
     expect(await sweepExpired(w.config)).toMatchObject({
       agentGrants: 100,
@@ -397,8 +502,10 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     reads.mockRestore();
     // Oldest first: the row with the latest expiry stays.
     expect(await grantIds(w.storage)).toEqual(["ag_000"]);
+    expect(await approvalGrants(w.storage)).toEqual(["ag_000"]);
     expect(await sweepExpired(w.config)).toMatchObject({ agentGrants: 1, agentGrantsLeft: false });
     expect(await grantIds(w.storage)).toEqual([]);
+    expect(await approvalGrants(w.storage)).toEqual([]);
   });
 
   it("a full page of exactly 100 says that rows can stay; an idle step says no", async () => {
@@ -620,8 +727,8 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
       reads.mockRestore();
     }
     for (const p of passes) expect(p.calls).toBeLessThanOrEqual(50);
-    // The first sweep leaves fewer calls than the 4 of the step (3 before plan 14b Task 9): no
-    // read of agentGrant.
+    // The first sweep leaves fewer calls than the 5 of the step (3 before plan 14b Task 9, 4
+    // before plan 14c Task 10): no read of agentGrant.
     expect(passes[0]).toMatchObject({ agentGrants: 0, left: true, read: false });
     expect(passes.at(-1)).toMatchObject({ agentGrants: 1, left: false });
     expect(await grantIds(w.storage)).toEqual([]);
@@ -634,12 +741,14 @@ describe("the sweep of old agent grants (plan 14a Task 13)", () => {
     // (ruling T13-R4, apps/demo/test/node/no-secret.test.ts).
     expect(new Set(Object.values(SWEEP_KEYS))).toEqual(new Set([true]));
     // Ruling O-R7 adds the flag of the step of the gone users.
-    // Plan 14b Task 9 adds the flags of the receipt steps.
+    // Plan 14b Task 9 adds the flags of the receipt steps, and plan 14c Task 9 the flag of the
+    // owed trip signals.
     expect(Object.keys(SWEEP_FLAG_KEYS)).toEqual([
       "agentGrantsLeft",
       "goneUserGrantsLeft",
       "agentReceiptsLeft",
       "goneUserReceiptsLeft",
+      "agentTripSignalsLeft",
     ]);
     expect(EVENTS.sweep.fields).toMatchObject({
       agentGrants: { kind: "count" },

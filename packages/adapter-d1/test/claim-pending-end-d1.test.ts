@@ -46,7 +46,10 @@ const PASSWORD = "correct horse battery";
 // grants of deleted users sends 2 idle queries. The acts do not change.
 // Plan 14b Task 9 (run of 2026-12-09): the sweep sends 46. The step of the receipts of deleted
 // users sends 2 idle queries. The acts do not change.
-const PINS = { link: 29, sweep: 46, reset: 43, confirm: 27 };
+// Plan 14c Task 10 (run of 2026-12-10 on the binding, load 14.71): the sweep sends 44. The step
+// of the gone users now needs 8 calls and starts at 42 (2 idle queries); the step of the receipts
+// of deleted users needs 7, and 44 + 7 > 50, so it does not start. The acts do not change.
+const PINS = { link: 29, sweep: 44, reset: 43, confirm: 27 };
 
 /** A view of `db` that counts each statement, and each statement of a batch. Query 51 throws. */
 function counting(db: D1Database) {

@@ -23,12 +23,12 @@ describe("the Postgres files of the compat migrations", () => {
 
 describe("the count of the compat migrations (plan 13b)", () => {
   // Plan 13b adds 0015 for core's schema version 18, plan 14a adds 0016 for
-  // version 19, plan 16a adds 0017 for version 20, and plan 14b adds 0018 for
-  // version 21. Each of the three folders ships one file for each name of the
-  // runner, and no other file.
-  it("is eighteen names, and each folder holds one file for each name", () => {
-    expect(COMPAT_MIGRATION_NAMES).toHaveLength(18);
-    expect(COMPAT_MIGRATION_NAMES.at(-1)).toBe("0018_compat_schema_v21");
+  // version 19, plan 16a adds 0017 for version 20, plan 14b adds 0018 for
+  // version 21, and plan 14c adds 0019 for version 22. Each of the three
+  // folders ships one file for each name of the runner, and no other file.
+  it("is nineteen names, and each folder holds one file for each name", () => {
+    expect(COMPAT_MIGRATION_NAMES).toHaveLength(19);
+    expect(COMPAT_MIGRATION_NAMES.at(-1)).toBe("0019_compat_schema_v22");
     for (const folder of ["d1", "d1-before-1.7", "postgres"]) {
       const files = readdirSync(new URL(`../migrations/${folder}/`, import.meta.url)).sort();
       expect({ folder, files }).toEqual({
