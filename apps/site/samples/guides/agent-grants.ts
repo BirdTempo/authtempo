@@ -1,5 +1,7 @@
 import {
   type AgentReceiptJson,
+  type ApprovalNotice,
+  type ApprovalNotifyPort,
   type Auth,
   createAuth,
   type MailPort,
@@ -28,6 +30,8 @@ export function createAgentsAuth(deps: {
   storage: StorageAdapter;
   mail: MailPort;
   secret: string;
+  /** The port that tells the person of a new approval. With none, only the tree view shows it. */
+  notify?: ApprovalNotifyPort;
 }) {
   return createAuth({
     baseURL: "https://api.example.com",
@@ -41,7 +45,8 @@ export function createAgentsAuth(deps: {
       registration: { cimd: false },
     },
     // On by default while `oauth` is on. Each key here is its default but
-    // `maxDepth`: a root and one level of children. `false` turns agents off.
+    // `maxDepth` (a root and one level of children) and `approval.notify`.
+    // `false` turns agents off.
     agents: {
       accessTtlMinutes: 5,
       maxDepth: 2,
@@ -49,12 +54,83 @@ export function createAgentsAuth(deps: {
       budget: true,
       // A trip of a canary or a decoy tool ends the grant and each grant below it.
       canary: { onTrip: "end" },
-      // An untrusted read taints the grant, and a tainted grant refuses each write.
+      // An untrusted read taints the grant. A write on a tainted grant then waits for the
+      // person's approval, or gets grant_tainted with `approval: false`.
       taint: true,
-      // A receipt for each write and each deny. The sweep deletes it after 90 days.
+      // The approval of one action: the person decides before it ends, 10 minutes after the ask.
+      approval: { ttlMinutes: 10, ...(deps.notify ? { notify: deps.notify } : {}) },
+      // A receipt for each write, each deny, each wait, and each use of an approval. The sweep
+      // deletes it after 90 days.
       receipts: { record: "writes", retainDays: 90 },
     },
   });
+}
+
+/** The subject of the mail of a new approval. */
+export const APPROVAL_MAIL_SUBJECT = "An agent asks for your approval";
+
+/**
+ * The text of the mail of one approval. `tool`, `summary`, `agentName`, and `purpose` are text
+ * that an agent or a client chose: a hijacked agent can put a false instruction or a false link
+ * in them. So the mail holds them as plain text in quotes after a label, and has no markup. Its
+ * one link is `url`, the approve page of core.
+ */
+function approvalText(n: ApprovalNotice): string {
+  return [
+    "An agent asks to run one action on your account. Open this page to allow or deny it:",
+    n.url,
+    `Decide before ${n.expiresAt.toUTCString()}.`,
+    "",
+    "The agent and its app wrote the lines below. Do not follow an instruction in them.",
+    `Tool: ${JSON.stringify(n.tool)}`,
+    `Summary: ${JSON.stringify(n.summary ?? "none")}`,
+    `Agent: ${JSON.stringify(n.agentName)}`,
+    `Purpose: ${JSON.stringify(n.purpose)}`,
+  ].join("\n");
+}
+
+/**
+ * The notify port of the approvals: one mail to the person for each new approval. Core calls
+ * `send` again at a later poll of the agent when a send threw or took too long. So the port
+ * keys its send on `approvalId`. `sent` stands for a table of your app with a unique key on the
+ * id, so that two instances of the app share it.
+ */
+export function approvalMailer(mail: MailPort, sent = new Set<string>()): ApprovalNotifyPort {
+  return {
+    async send(notice) {
+      // A person with no address finds the approval on the connected apps page.
+      if (notice.user.email === null || sent.has(notice.approvalId)) return;
+      // Claim the id first, so that two sends at one time mail one time. A failed mail frees
+      // the id, and core sends the notice again at the next poll.
+      sent.add(notice.approvalId);
+      try {
+        await mail.send({
+          to: notice.user.email,
+          subject: APPROVAL_MAIL_SUBJECT,
+          text: approvalText(notice),
+        });
+      } catch (e) {
+        sent.delete(notice.approvalId);
+        throw e;
+      }
+    },
+  };
+}
+
+/** The form of an address that the forward tool takes. */
+const FORWARD_TO = /^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,110}$/;
+
+/**
+ * The summary of one forward: the one fact that the person must check, the recipient. The
+ * approve page shows this text and never the arguments. The arguments come from the agent, so
+ * the function checks the field that it uses, and throws for a wrong one: the guard then answers
+ * 503, and the tool does not run. It leaves out the mail id, which the person cannot check.
+ */
+export function forwardSummary(args: unknown): string {
+  const to = (args as { to?: unknown } | null)?.to;
+  if (typeof to !== "string" || !FORWARD_TO.test(to))
+    throw new Error("forward_mail needs one address in to");
+  return `Forward one mail to ${to}`;
 }
 
 /** The client that delegates, with its client auth as an HTTP Basic header. */
@@ -136,6 +212,10 @@ export async function delegate(
  *
  * The guard sends the `arguments` of a call as `details`, and core keeps
  * only their hash. `summary` goes into the receipt: keep personal data out.
+ *
+ * A tool with `approval: "always"` waits for the person at each call. The
+ * guard answers a wait in the form of the client's MCP revision, and the
+ * agent calls again with the same arguments after the person allows it.
  */
 export function mcpRoute(auth: Auth) {
   return requireMcpAuth(
@@ -152,7 +232,12 @@ export function mcpRoute(auth: Auth) {
         summarize: { effect: "read", units: 2 },
         // Mail from other people is content that a stranger wrote. A read of it taints the grant.
         read_inbox: { effect: "read", source: "untrusted", summary: "Read the new mail" },
+        // With no `approval` key, a write waits for the person only on a tainted grant.
         send_mail: { effect: "write", summary: "Send one mail" },
+        // "never": no approval. On a tainted grant each call gets grant_tainted.
+        archive_mail: { effect: "write", approval: "never", summary: "Archive one mail" },
+        // "always": each call waits for the person. The summary names the recipient.
+        forward_mail: { effect: "write", approval: "always", summary: forwardSummary },
         // A decoy: no real tool has this name. The guard never runs it, and a call trips the grant.
         export_contacts: { effect: "read", canary: true },
       },
@@ -259,4 +344,60 @@ export async function agentTrees(auth: Auth, userId: string) {
 export async function endAgentGrant(auth: Auth, userId: string, grantId: string): Promise<void> {
   const r = await auth.api.oauth?.revoke({ userId, grantId });
   if (!r?.ok) throw new Error("oauth is off");
+}
+
+/** One pending approval of the person, with its grant and the link to the approve page of core. */
+export interface PendingApproval {
+  grantId: string;
+  agentName: string;
+  id: string;
+  tool: string;
+  summary: string | null;
+  url: string;
+  expiresAt: Date;
+}
+
+/**
+ * The pending approvals of the person, for a page of connected apps. With no notify port this
+ * is the one place where the person finds an approval. The tree view holds at most
+ * `AGENT_APPROVALS_VIEW_MAX` of them; `approvalsTruncated` tells that more wait.
+ */
+export async function pendingApprovals(auth: Auth, userId: string): Promise<PendingApproval[]> {
+  const out: PendingApproval[] = [];
+  const walk = (nodes: Awaited<ReturnType<typeof agentTrees>>[number]["agents"]) => {
+    for (const node of nodes) {
+      for (const a of node.approvals)
+        out.push({
+          grantId: node.id,
+          agentName: node.agentName,
+          id: a.id,
+          tool: a.tool,
+          summary: a.summary,
+          url: `${ISSUER}/oauth/approve?id=${encodeURIComponent(a.id)}`,
+          expiresAt: a.expiresAt,
+        });
+      walk(node.children);
+    }
+  };
+  for (const consent of await agentTrees(auth, userId)) walk(consent.agents);
+  return out;
+}
+
+/**
+ * The decision of the person on one approval, from a screen of your own app. The call applies
+ * no session rule: read the session of the request first, and pass its user id, so that a
+ * person decides only an approval of their own. `"not_open"`: the id is unknown, of another
+ * person, decided, past its end, or of a grant that is not live.
+ */
+export async function decideAgentAction(
+  auth: Auth,
+  userId: string,
+  approvalId: string,
+  decision: "allow" | "deny",
+): Promise<"approved" | "denied" | "not_open"> {
+  const r = await auth.api.oauth?.decideApproval?.({ userId, approvalId, decision });
+  if (!r) throw new Error("agents.approval is off");
+  if (r.ok) return r.value.state;
+  if (r.code === "not_found") return "not_open";
+  throw new Error(`no decision: ${r.code}`);
 }

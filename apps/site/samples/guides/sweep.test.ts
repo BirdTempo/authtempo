@@ -15,6 +15,8 @@ describe("delete expired rows", () => {
       "agentGrantsLeft",
       "agentReceipts",
       "agentReceiptsLeft",
+      "agentTripSignals",
+      "agentTripSignalsLeft",
       "anonymousUsers",
       "apiTokens",
       "goneUserGrants",
