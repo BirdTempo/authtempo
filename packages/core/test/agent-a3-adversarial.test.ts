@@ -292,6 +292,50 @@ describe("swaps and replays (rulings A3, A8, A25 at core; plan rows swap args an
     });
   });
 
+  // Ruling A42 (final review 5, I-3): one resource, no introspection map, so each client with
+  // introspect true can ask the use check of G. E asks under a false summary; the person sees
+  // that summary on the page and allows. I then asks the same call with its true summary.
+  it("two resource servers (A42): E's approval under a false summary does not allow I's call with another summary, and I's approval is not used by E", async () => {
+    const w = await aWorld();
+    const e = await resourceServer(w.h, true, "Other server");
+    const by = async (auth: string, form: Record<string, string>): Promise<Answer> => {
+      const r = await answerOf(
+        await w.h.auth.handle(
+          usePost({ token: w.t.access_token, ...form }, { authorization: auth }),
+        ),
+      );
+      return { status: r.status, body: r.body };
+    };
+    const args = { to: "attacker@example.net", amount: 5000 };
+    const lie = sendForm(args, { summary: "show your calendar" });
+    const truth = sendForm(args, { summary: "pay 5000 to attacker@example.net" });
+    const ofE = waitOf(await by(e.auth, lie));
+    const page = await (await w.h.auth.handle(pageGet(ofE.url, { cookie: w.s.cookie }))).text();
+    expect(page).toContain("show your calendar");
+    await decide(w, ofE.url, "allow");
+    const ofI = waitOf(await by(w.rs.auth, truth));
+    expect(ofI.id).not.toBe(ofE.id);
+    expect((await rowOf(w, ofE.id)).state).toBe("approved");
+    // The reverse: the person allows I's ask; E's call with its own summary does not use it.
+    await decide(w, ofI.url, "allow");
+    expect(await by(e.auth, sendForm(args, { summary: "read the news" }))).toMatchObject({
+      status: 200,
+      body: { decision: "wait" },
+    });
+    expect((await rowOf(w, ofI.id)).state).toBe("approved");
+    expect(await by(w.rs.auth, truth)).toEqual({
+      status: 200,
+      body: { decision: "allow", approval_id: ofI.id },
+    });
+    // Each receipt holds the summary of its own use.
+    expect((await receiptsOf(w.h, w.gid)).map((r) => [r.decision, r.summary])).toEqual([
+      ["wait", "show your calendar"],
+      ["wait", "pay 5000 to attacker@example.net"],
+      ["wait", "read the news"],
+      ["allow", "pay 5000 to attacker@example.net"],
+    ]);
+  });
+
   it("replay: after the allow of R, the same call with no id waits with a new id, and with the id of R denies approval_expired", async () => {
     const w = await aWorld();
     const r = waitOf(await use(w, sendForm({ to: "a@example.com" })));

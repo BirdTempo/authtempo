@@ -525,7 +525,93 @@ describe("the rule approval: the approved use and the consume (plan 14c Task 4)"
     expect(other).not.toBe(id);
     expect((await rowOf(w, id)).state).toBe("approved");
   });
+});
 
+describe("the summary is part of the bind (ruling A42)", () => {
+  /** The summary and the approval id of each receipt of G, in `seq` order. */
+  const summaries = async (w: ApprovalWorld) =>
+    (await receiptsOf(w.h, w.gid)).map((r) => [r.decision, r.summary, r.approvalId]);
+
+  it("other summary: an approval asked with S1 does not allow a retry with S2: a new wait with a new id; the S1 row stays approved; S1 then allows", async () => {
+    const w = await approvalWorld();
+    const s1 = idOf(await use(w, save({ summary: "S1" })));
+    await decide(w, s1, "allow");
+    const s2 = idOf(await use(w, save({ summary: "S2" })));
+    expect(s2).not.toBe(s1);
+    expect((await rowOf(w, s1)).state).toBe("approved");
+    expect((await rowOf(w, s2)).summary).toBe("S2");
+    // The id of the S1 row names a row of another action: it is ignored.
+    expect(await use(w, save({ summary: "S2", approvalId: s1 }))).toStrictEqual(waitOf(w, s2, 600));
+    expect((await rowOf(w, s1)).state).toBe("approved");
+    expect(await use(w, save({ summary: "S1" }))).toStrictEqual({
+      decision: "allow",
+      approval_id: s1,
+    });
+    // Each receipt holds the summary of its own use.
+    expect(await summaries(w)).toEqual([
+      ["wait", "S1", s1],
+      ["wait", "S2", s2],
+      ["allow", "S1", s1],
+    ]);
+  });
+
+  it("same summary: the retry with S1 binds; the poll answers the same id", async () => {
+    const w = await approvalWorld();
+    const id = idOf(await use(w, save({ summary: "S1" })));
+    expect(idOf(await use(w, save({ summary: "S1" })))).toBe(id);
+    await decide(w, id, "allow");
+    expect(await use(w, save({ summary: "S1", approvalId: id }))).toStrictEqual({
+      decision: "allow",
+      approval_id: id,
+    });
+  });
+
+  it("deny with S1 does not deny S2: the S2 use asks; a retry with S1 denies approval_denied", async () => {
+    const w = await approvalWorld();
+    const s1 = idOf(await use(w, save({ summary: "S1" })));
+    await decide(w, s1, "deny");
+    const s2 = idOf(await use(w, save({ summary: "S2" })));
+    expect(s2).not.toBe(s1);
+    expect(await use(w, save({ summary: "S1" }))).toStrictEqual(deny("approval_denied"));
+    expect(await summaries(w)).toEqual([
+      ["wait", "S1", s1],
+      ["wait", "S2", s2],
+      ["deny", "S1", s1],
+    ]);
+  });
+
+  it("null is a value: an approval with no summary does not allow S1, and an approval of S1 does not allow a use with no summary", async () => {
+    const w = await approvalWorld();
+    const none = idOf(await use(w, save()));
+    await decide(w, none, "allow");
+    const s1 = idOf(await use(w, save({ summary: "S1" })));
+    expect(s1).not.toBe(none);
+    await decide(w, s1, "allow");
+    expect(await use(w, save())).toStrictEqual({ decision: "allow", approval_id: none });
+    expect(idOf(await use(w, save()))).not.toBe(s1);
+    expect(await use(w, save({ summary: "S1" }))).toStrictEqual({
+      decision: "allow",
+      approval_id: s1,
+    });
+    expect((await rowOf(w, none)).summary).toBeNull();
+  });
+
+  it("an empty summary stays a wrong input: invalid_body with 0 storage calls", async () => {
+    const w = await approvalWorld();
+    const caller = await callerOf(w.h, w.t.access_token);
+    const r = await callsOf(w.h, () => apiUse(w.h, caller, { ...save(), summary: "" }));
+    expect([r.value, r.calls]).toEqual([{ ok: false, code: "invalid_body", status: 400 }, []]);
+  });
+
+  it("the bound of A11 (1) still counts by the grant: 3 pending rows of one action with S1, S2, S3; a 4th summary denies rate_limited", async () => {
+    const w = await approvalWorld();
+    for (const summary of ["S1", "S2", "S3"]) idOf(await use(w, save({ summary })));
+    expect(await use(w, save({ summary: "S4" }))).toStrictEqual(deny("rate_limited"));
+    expect(await rowsOf(w)).toHaveLength(3);
+  });
+});
+
+describe("the rule approval: the approved use and the consume, continued (plan 14c Task 4)", () => {
   it("stale id: row 1 used and no live row; the use with approvalId row 1 denies approval_expired with a receipt of row 1, and no new row", async () => {
     const w = await approvalWorld();
     const id = idOf(await use(w, save()));

@@ -118,7 +118,11 @@ export interface UseInput {
    * grant, and a tainted grant denies each write with `grant_tainted`.
    */
   source?: UseSource;
-  /** A short text for the receipt: 1 to `AGENT_SUMMARY_MAX` (200) UTF-16 code units, the text rule of `purpose`. */
+  /**
+   * A short text for the receipt: 1 to `AGENT_SUMMARY_MAX` (200) UTF-16 code units, the text rule
+   * of `purpose`. It is part of the action of an approval: a use with another summary, or with
+   * none, does not use the approval of this one. So give the same text for the same arguments.
+   */
   summary?: string;
   /**
    * The arguments of the call: a JSON value whose canonical JSON (RFC 8785)
@@ -309,7 +313,12 @@ async function approvalRule(
   // Ruling A38: a use that the budget refuses by the row as read never asks the user and never
   // uses an approval, with no query. A budget never grows, so such an approval could never run.
   if (row.unitsLeft !== null && row.unitsLeft < use.units) return "budget_exhausted";
-  const action = { grantId: row.id, tool: use.tool, detailsHash: use.detailsHash };
+  const action = {
+    grantId: row.id,
+    tool: use.tool,
+    detailsHash: use.detailsHash,
+    summary: use.summary,
+  };
   const found = await liveApproval(config, action, use.approvalId);
   run.used = found.queries;
   if (found.stale !== null) {
@@ -330,7 +339,6 @@ async function approvalRule(
     return null;
   }
   const asked = await askApproval(config, row, action, {
-    summary: use.summary,
     draft: draftOf(use, "wait", null, 0),
     used: run.used,
     pending: found.pending,

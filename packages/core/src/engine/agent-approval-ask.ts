@@ -20,8 +20,9 @@ import { appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
  * last step before the spend (ruling A7).
  *
  * The promise "one approval allows exactly one use of exactly one action" is kept here and in
- * the storage adapter, never by a supplier. The bind is the action: the grant, the tool, and the
- * hash of `details` (ruling A3). An `approvalId` only names the row that the caller waits for.
+ * the storage adapter, never by a supplier. The bind is the action: the grant, the tool, the
+ * hash of `details`, and the summary (`ApprovalAction`). An `approvalId` only names the row that
+ * the caller waits for.
  * The one conditional update from `approved` to `used` has one winner (ruling A8).
  */
 
@@ -49,11 +50,18 @@ import { appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
  */
 export const WAIT_RECEIPT_TRIES = 9;
 
-/** The action of one use (ruling A3): an approval binds to these three values. */
+/**
+ * The action of one use: an approval binds to these four values. The summary is the text that
+ * the person saw on the page and in the notice, so an approval binds to that text too. Null is a
+ * value: a use with no summary matches only a row with no summary. So a resource server that
+ * gives another summary for the same call gets a new ask, and never the approval that the person
+ * gave for the text of another caller.
+ */
 export interface ApprovalAction {
   grantId: string;
   tool: string;
   detailsHash: string;
+  summary: string | null;
 }
 
 /** True when `row` is an approval of `action`. */
@@ -61,7 +69,8 @@ function ofAction(row: AgentApprovalRow, action: ApprovalAction): boolean {
   return (
     row.grantId === action.grantId &&
     row.tool === action.tool &&
-    row.detailsHash === action.detailsHash
+    row.detailsHash === action.detailsHash &&
+    row.summary === action.summary
   );
 }
 
@@ -164,7 +173,7 @@ export async function askApproval(
   config: ResolvedConfig,
   row: AgentGrantRow,
   action: ApprovalAction,
-  wait: { summary: string | null; draft: ReceiptDraft; used: number; pending: number },
+  wait: { draft: ReceiptDraft; used: number; pending: number },
 ): Promise<AgentApprovalRow | "bounded" | "ended"> {
   const approval = config.agents?.approval;
   if (!approval) throw new Error("askApproval needs agents.approval");
@@ -178,7 +187,7 @@ export async function askApproval(
     userId: row.userId,
     clientId: row.clientId,
     tool: action.tool,
-    summary: wait.summary,
+    summary: action.summary,
     detailsHash: action.detailsHash,
     state: "pending",
     expiresAt: new Date(now.getTime() + approval.ttlMinutes * 60_000),
