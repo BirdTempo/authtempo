@@ -1,5 +1,5 @@
 {
-  "publish": "2026-12-10T13:00:00Z",
+  "publish": "2026-12-10T23:00:00Z",
   "support": [
     {
       "minor": "0.1",
@@ -45,6 +45,13 @@
     },
     {
       "minor": "0.7",
+      "status": "security",
+      "released": "2026-12-10",
+      "securityUntil": "2027-03-10",
+      "schemaFrom": [22]
+    },
+    {
+      "minor": "0.8",
       "status": "current",
       "released": "2026-12-10",
       "schemaFrom": [22]

@@ -1,5 +1,30 @@
 # @authtempo/client
 
+## 0.8.0
+
+### Minor Changes
+
+- 5a93c79: `client.oauth.approvalPasskey({ id })` gets the passkey proof of an allow for a decide screen of your own, while the server has `agents.approval.presence` `"passkey"`. It posts to `POST /oauth/approve/passkey/options`, runs the passkey prompt, and answers `{ passkey }`, an `AuthenticationResponseJSON`. It decides nothing. Send the `passkey` object to your server, and pass it as `proof: { passkey }`, with the `ip` of the request, to `auth.api.oauth.decideApproval`.
+  
+  The call works from the origin of the app only when that origin is a `trustedOrigins` entry and a `passkey.origins` entry. The options route takes the `Origin` of `baseURL` or of a `trustedOrigins` entry, and core checks the assertion against `passkey.origins`. With the origin only in `trustedOrigins`, the prompt runs, and each allow answers `approval_presence_failed`.
+  
+  The call answers `not_found` for an unknown id, an id of another person, a decided id, and while the mode is not `"passkey"`. It answers `approval_presence_unavailable` when the person has no passkey that `passkey.algorithms` admits and that is at least `agents.approval.passkeyAgeMinutes` old. It answers `cancelled` when the person closes the prompt. The route can also answer `origin_not_trusted`, `unauthorized`, `invalid_body` for an id that is not of the approval id form, `rate_limited`, `impersonation_session`, and `anonymous_refused`. `ClientOperation` has the new member `oauth.approvalPasskey`.
+  
+  Breaking: `ClientCode` has five new members: `approval_presence_required`, `approval_presence_failed`, `approval_presence_unavailable`, `passkey_proof_required`, and `passkey_proof_failed`. An app table of the type `Record<ClientCode, string>` adds a text for each.
+  
+  `errorText` has a text for each of the five new codes.
+- 906c25c: `passkey.register` and `passkeys.delete` run the passkey proof by themselves. The server needs the proof while it has `agents.approval.presence` `"passkey"` and the account has a passkey. On the answer `passkey_proof_required`, the call gets the options of `POST /reauth/passkey/options`, shows one passkey prompt, and sends the request again with the field `passkey`.
+  
+  The call retries one time only. A second `passkey_proof_required`, or `passkey_proof_failed`, is the answer. A closed prompt answers `cancelled`, and `passkey.abort()` ends the proof prompt. A PRF output or a large blob of the proof stays in the browser.
+  
+  A registration with a proof shows two prompts: the proof, then the new passkey. Under `withFresh` with `reauth.passkey`, a person can see three. The verify of a registration can answer `passkey_proof_required` when the registration started before the account had a passkey. The client does not retry it: call `passkey.register` again from the start.
+
+### Patch Changes
+
+- Updated dependencies [5a93c79]
+- Updated dependencies [906c25c]
+  - @authtempo/core@0.8.0
+
 ## 0.7.0
 
 ### Minor Changes

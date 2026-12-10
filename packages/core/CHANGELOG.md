@@ -1,5 +1,64 @@
 # @authtempo/core
 
+## 0.8.0
+
+### Minor Changes
+
+- 5a93c79: An allow of an agent action can need a proof that the person is present. The new key `agents.approval.presence` takes `"none"`, `"fresh"`, or `"passkey"`. The default `"none"` asks for no proof, as in 0.7.0. A deny needs no proof in each mode.
+  
+  Breaking: `ErrorCode` has five new members: `approval_presence_required` (403), `approval_presence_failed` (403), `approval_presence_unavailable` (409), `passkey_proof_required` (403), and `passkey_proof_failed` (403). An app table of the type `Record<ErrorCode, string>` adds a text for each.
+  
+  Breaking: the `status` of an `html` answer of `AnswerKind` (`@authtempo/core/openapi`) can now be 403 too. An exhaustive `switch` over it fails its type check. Add a case for 403.
+  
+  With `"fresh"`, an allow needs a session whose `freshAt` is less than `agents.approval.presenceMinutes` before now. The key is an integer from 1 to 60, 5 by default. It is not `session.freshMinutes`, and it is refused with another mode. A `freshAt` more than 60 seconds after now is refused. So two servers of one app whose clocks differ by more than 60 seconds can refuse an allow for a time. The approve page of core has no re-authentication of its own. The person signs in again, or uses the re-authentication of the app, and then loads the page again.
+  
+  With `"passkey"`, an allow needs one passkey assertion with user presence and user verification. Its challenge is for this approval and this user, has one use, and lives 5 minutes. The mode needs `passkey`, else `createAuth` throws. The approve page runs the passkey prompt on the origin of `baseURL`, and core checks the assertion against `passkey.origins`. So `passkey.origins` must hold the origin of each `baseURL` entry. Else `createAuth` throws: `agents.approval.presence "passkey" needs the origin of baseURL in passkey.origins: <origin>`. Core reads the user-present and user-verified flags of the assertion itself, also with a replaced WebAuthn seam. A replaced seam that does not check the signature makes each passkey ceremony unsafe, not only this one.
+  
+  The new route `POST /oauth/approve/passkey/options` gives the options of the assertion. Core mounts it only in mode `"passkey"`. It takes the `Origin` of `baseURL` or of a `trustedOrigins` entry, and refuses a request with no `Origin`. It counts on `oauth-authorize:ip`, and on `passkey-options:ip`, which it shares with the passkey sign-in and re-authentication options. An unknown id, an id of another user, and an approval that is not open get the same 404. A user gets 409 `approval_presence_unavailable` when no passkey of the user is old enough to confirm an allow. Such a passkey is admitted by `passkey.algorithms` and at least `agents.approval.passkeyAgeMinutes` old. The approve page then shows no Allow button. `ROUTES` and `RouteKey` of `@authtempo/core/routes` hold the new route in each config.
+  
+  In mode `"passkey"`, the GET of the approve page makes one more storage read, the passkeys of the user. For a user with such a passkey that can confirm an allow, the page has one script under a nonce. Its policy is `script-src 'nonce-…'` and `connect-src 'self'`. Each other page and state of the approve page has no script. With scripts off, no allow leaves the page.
+  
+  For an allow in mode `"passkey"`, `POST /oauth/approve` reads the new form field `passkey`, the JSON text of the assertion. An empty field is an absent field. A field above 16384 bytes, or text that `JSON.parse` refuses, answers 400 `invalid_request`. A deny does not read, measure, or parse the field `passkey`, in each mode. The form reader still refuses a bad form for each decision, with 400 `invalid_request`. A bad form has a content type other than `application/x-www-form-urlencoded`, or more than 256 pairs. It can also have a field two times, or a NUL or a lone surrogate in a key or a value. A body past the body cap of the route answers 413 `body_too_large`, also for a deny. The route gives the client IP of the request as `ip`. An allow with a missing or bad proof answers the page step `prove` with status 403, and the approval stays `pending`.
+  
+  `auth.api.oauth.decideApproval` enforces the same rule. `DecideApprovalInput` gains the optional fields `proof`, of the new type `ApprovalProof`, and `ip`. A `proof` of another form answers `invalid_body`, also for a deny. With no valid proof, an allow answers `session_not_fresh` in mode `"fresh"`. In mode `"passkey"`, it answers `approval_presence_required` with no proof, and `approval_presence_failed` with a bad proof. With `ip`, a passkey proof counts on `passkey-verify:ip`, and past the limit an allow answers `approval_presence_failed`. Without `ip`, that limiter does not count. In mode `"fresh"`, core compares the `userId` and the `freshAt` of the session object that the caller gives. It does not read the session row again. So pass the session that your own session check gave for the request.
+  
+  These changes reach each config, also one in mode `"none"`:
+  
+  - The event `agents.approval` gains the optional field `presence`, the mode, on `approved` and `denied`. In mode `"none"` too, these changes carry `presence: "none"`. `validateEvent` of `@authtempo/core/observe` in this version accepts the field. A reader of your own that refuses unknown fields must accept `presence`, with the values `none`, `fresh`, and `passkey`.
+  - The enum of `operator.guard_refused.route` has one more value, the new route: 231 values.
+  - In each mode, the OpenAPI document lists the optional form field `passkey` of `POST /oauth/approve` and a `text/html` 403 page of that route. So the served document of a deployment that sets no key changes too. An app that keeps a copy of the served document updates its copy. The served document lists the new route only in mode `"passkey"`.
+  
+  No record of the proof stands on the approval row or on a receipt. The new exported type `ApprovalPresence` names the three modes. The schema version stays 22.
+  
+  Mode `"fresh"` proves a recent sign-in or re-authentication, not a person. An agent that drives the browser can finish some sign-ins with no person, such as a social sign-in with a live session at the provider. It can also use a mail code in an open mailbox, or a password that the browser fills. In mode `"fresh"` the passkey rules of mode `"passkey"` do not apply. So a holder of the cookie inside `session.freshMinutes` can add a passkey of its own, and each re-authentication with it opens the window. Use mode `"fresh"` for a session that was left open, not against an agent in the browser. With `"passkey"`, an authenticator in the same profile with no user verification gate can allow, because the user-verified flag is its own claim.
+- 906c25c: Two passkey rules apply while `agents.approval.presence` is `"passkey"`. Without them, a holder of the session cookie alone could add a passkey of its own, and that passkey would then confirm each allow. In the other modes, neither rule applies.
+  
+  The new key `agents.approval.passkeyAgeMinutes` sets the age that a passkey needs before it can confirm an allow. It is an integer from 0 to 10080, 1440 by default, and 0 turns the rule off. With another `presence`, `createAuth` throws. The age counts from the time that core stored the passkey. So an imported passkey counts from the import, and an imported user cannot confirm an allow for that time after an import.
+  
+  Core checks the age at the proof, on the passkey that made the assertion. A younger passkey answers `approval_presence_failed`, the challenge is spent, and no counter moves. `POST /oauth/approve/passkey/options` lists only passkeys that are old enough, and answers 409 `approval_presence_unavailable` when none is. For a person whose passkeys are all too new, the approve page shows no Allow button and no script. It gives the time at which the first passkey can confirm an allow. It also tells a person who did not add a passkey to deny and to contact the support of the app.
+  
+  While the account has a passkey that `passkey.algorithms` admits, of any age, `POST /passkey/register/options` and `POST /passkeys/delete` need a passkey proof. The proof is one assertion over the options of `POST /reauth/passkey/options`, in the new optional body field `passkey`. Core reads the user-present and user-verified flags of the proof itself. With no proof, the route answers 403 `passkey_proof_required`, counts no limit, and spends no challenge. A failed proof answers 403 `passkey_proof_failed`. The proof counts on `passkey-verify:ip`, and past the limit the route answers `passkey_proof_failed` and spends no challenge.
+  
+  The fresh rule of the two routes stays. The checks run in this order: the session, the fresh rule, the body, the proof, and then the change. The proof does not make the session fresh, and `POST /reauth` does not change. A user with no admitted passkey adds the first passkey with the fresh rule alone, and the age rule then holds that passkey.
+  
+  `POST /passkey/register/verify` answers 403 `passkey_proof_required` when the registration started with no proof and the account has an admitted passkey now. Start the registration again with a proof.
+  
+  In mode `"passkey"`, `POST /passkey/register/options` and `POST /passkeys/delete` read the passkeys of the user one more time. The verify of a registration with no proof does too. A proof adds the limiter count, the spend of its challenge, the read of its passkey, and the counter update. The limits page gives the D1 counts.
+  
+  `auth.api.passkeyRegistrationOptions`, `auth.api.verifyPasskeyRegistration`, and `auth.api.deletePasskey` apply no fresh rule and no passkey proof. They are the support path for a person who lost each authenticator, or whose account holds a passkey that they did not add. Check the person by your own means first. Then register a new passkey for the person with the two in-process registration calls. The route `POST /passkey/register/verify` refuses that registration with `passkey_proof_required`. Then delete each lost passkey with `auth.api.deletePasskey({ user, id })`, and `auth.api.listPasskeys({ user })` gives the ids. A delete before the new registration can answer `last_credential` for the last way in. It can also answer 409 `second_factor_last_method` while the passkey method of the second factor is on.
+  
+  Warning: do not call these three functions for a browser request with only a session check. Such an endpoint goes around the passkey proof, and a holder of the cookie can then add a passkey that confirms allows. No in-process call applies the passkey proof. An app that changes passkeys from its own server code sends the person through the two routes. Or it applies a check that is as strong.
+  
+  Core sends the notice `passkey_added` through the mail port `mail`, while `account.notices` is not `false` and the user has an address. With `presence: "passkey"`, keep the notices on, so that a person learns of a passkey that they did not add.
+  
+  Three limits stay. An account with no passkey stays open to a holder of the cookie. Inside `session.freshMinutes` it can add the first passkey, and after `passkeyAgeMinutes` that passkey confirms allows. Keep the notices on, show the passkeys of the account to the person, and set a shorter `session.freshMinutes`. Also, a person who lost each authenticator cannot add or delete a passkey alone, so your support uses the steps above. Last, an agent with script in the page of the person can put a challenge of `POST /reauth/passkey/options` behind any passkey prompt. It can use that one touch as the passkey proof and add a passkey of its own, which confirms allows after `passkeyAgeMinutes`. The notice `passkey_added` goes, so do not give an agent a browser with the session of the person.
+  
+  These changes reach each config, also one with another `presence`:
+  
+  - The body of `POST /passkeys/delete` reads the field `passkey`. A value that is not of the form of a passkey credential JSON answers 400 `invalid_body`. Before, core dropped the field. Outside the rule, core ignores a field of the right form.
+  - `POST /passkey/register/options` takes the field `passkey`, and ignores it outside the rule.
+  - The OpenAPI document lists the optional body field `passkey` of the two routes, and the new codes of the three routes. `ROUTES` of `@authtempo/core/routes` lists the two new codes on the two routes, and `passkey_proof_required` on `POST /passkey/register/verify`.
+
 ## 0.7.0
 
 ### Minor Changes
