@@ -1,4 +1,4 @@
-// authtempo schema version 21, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
+// authtempo schema version 22, dialect sqlite, authtempo CLI <version>. authtempo owns these tables. Create and change them with `authtempo migrate`. Write rows through the engine only.
 // This file is for reads. A write through the ORM skips the engine's guards: the claim rule, the conditional consume, and the undo of a user create.
 // Keep this file out of the schema glob of drizzle.config.ts, so drizzle-kit generate writes no migration for it.
 // Set tablesFilter in drizzle.config.ts to the table patterns of the app, so drizzle-kit push and pull leave the ta_ tables alone.
@@ -791,6 +791,8 @@ export const taAgentGrant = sqliteTable(
     seq: integer("seq").notNull(),
     taintedAt: integer("tainted_at", { mode: "timestamp_ms" }),
     taintedBy: text("tainted_by"),
+    tripDueAt: integer("trip_due_at", { mode: "timestamp_ms" }),
+    tripOwed: text("trip_owed", { mode: "json" }),
   },
   (t) => [
     uniqueIndex("ux_ta_agent_grant__path").on(t.path),
@@ -801,6 +803,7 @@ export const taAgentGrant = sqliteTable(
     index("ix_ta_agent_grant__client_id__user_id").on(t.clientId, t.userId),
     index("ix_ta_agent_grant__root_client_id").on(t.rootClientId),
     index("ix_ta_agent_grant__expires_at").on(t.expiresAt),
+    index("ix_ta_agent_grant__trip_due_at").on(t.tripDueAt),
   ],
 );
 
@@ -849,5 +852,28 @@ export const taAgentCanary = sqliteTable(
     uniqueIndex("ux_ta_agent_canary__value_hash").on(t.valueHash),
     index("ix_ta_agent_canary__grant_id").on(t.grantId),
     index("ix_ta_agent_canary__user_id").on(t.userId),
+  ],
+);
+
+export const taAgentApproval = sqliteTable(
+  "ta_agent_approval",
+  {
+    id: text("id").primaryKey(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+    grantId: text("grant_id").notNull(),
+    userId: text("user_id").notNull(),
+    clientId: text("client_id").notNull(),
+    tool: text("tool").notNull(),
+    summary: text("summary"),
+    detailsHash: text("details_hash").notNull(), // hash
+    state: text("state").notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    decidedAt: integer("decided_at", { mode: "timestamp_ms" }),
+    notifyDueAt: integer("notify_due_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    index("ix_ta_agent_approval__grant_id__expires_at").on(t.grantId, t.expiresAt),
+    index("ix_ta_agent_approval__user_id__expires_at").on(t.userId, t.expiresAt),
   ],
 );

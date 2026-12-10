@@ -19,7 +19,7 @@ import { freshDatabase } from "./support/pg.js";
 // adapter's own migrations build.
 
 /** The names of the shipped SQLite and Postgres migrations, typed here. */
-const CORE = Array.from({ length: 21 }, (_, i) => {
+const CORE = Array.from({ length: 22 }, (_, i) => {
   const n = String(i + 1);
   return `${n.padStart(4, "0")}_schema_v${n}`;
 });
@@ -79,7 +79,7 @@ describe("authtempo generate --format sql (plan 12g Task 7)", () => {
         db.close();
       }
       const doc = dryRun("sqlite", ["--file", file]);
-      expect(doc).toMatchObject({ before: 21, pending: [], applied: [] });
+      expect(doc).toMatchObject({ before: 22, pending: [], applied: [] });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -96,7 +96,7 @@ describe("authtempo generate --format sql (plan 12g Task 7)", () => {
       await db.sql.unsafe(text);
       expect(withoutDefaults(await readPostgresShape(db.sql))).toEqual(expectedPostgresShape());
       const doc = dryRun("postgres", ["--url-env", "TEST_DB_URL"], { TEST_DB_URL: db.url });
-      expect(doc).toMatchObject({ before: 21, pending: [], applied: [] });
+      expect(doc).toMatchObject({ before: 22, pending: [], applied: [] });
     } finally {
       await db.drop();
     }
@@ -133,7 +133,7 @@ describe("authtempo generate --format sql (plan 12g Task 7)", () => {
       for (const statement of statementsOf(text)) await pool.query(statement);
       expect(withoutDefaults(await readMysqlShape(pool))).toEqual(expectedMysqlShape());
       const doc = dryRun("mysql", ["--url-env", "MYSQL_URL"], { MYSQL_URL: db.url });
-      expect(doc).toMatchObject({ before: 21, pending: [], applied: [] });
+      expect(doc).toMatchObject({ before: 22, pending: [], applied: [] });
     } finally {
       await pool.end();
       await db.drop();
