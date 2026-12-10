@@ -105,6 +105,8 @@ const REFUSED_WORDS: readonly (readonly [RegExp, string])[] = [
   [/^\/oauth\/end-session$/, "end-session routes"],
   // Plan 14c Task 6 (ruling P-R12): the GET and the POST of the approve page of an agent action.
   [/^\/oauth\/approve$/, "the approve page of an agent action"],
+  // Plan 14d: the passkey options of the proof of an allow, while `agents.approval.presence` is "passkey".
+  [/^\/oauth\/approve\/passkey\/options$/, "the passkey options of an approval"],
   [/^\/organizations\/delete$/, "the organization delete"],
   [/^\/organizations\/members\/add$/, "the add"],
   [/^\/organizations\/members\/role$/, "the role change"],

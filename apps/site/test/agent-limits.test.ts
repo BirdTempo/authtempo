@@ -22,6 +22,15 @@ function constant(file: string, name: string): number {
   return Number((m[1] ?? "").replaceAll("_", ""));
 }
 
+/** The bounds of `const NAME = { min: A, max: B, default: C } as const;` in `file`. */
+function boundsOf(file: string, name: string): { min: number; max: number; default: number } {
+  const m = new RegExp(
+    `const ${name} = \\{ min: (\\d+), max: (\\d+), default: (\\d+) \\} as const;`,
+  ).exec(source(file));
+  if (!m) throw new Error(`no bounds ${name} in ${file}`);
+  return { min: Number(m[1]), max: Number(m[2]), default: Number(m[3]) };
+}
+
 /** The first group of `re` in `text`, as a number. */
 function captured(text: string, re: RegExp, what: string): number {
   const m = re.exec(text);
@@ -89,6 +98,7 @@ const DELEGATE = "engine/agent-delegate.ts";
 const depth = agentsKey("maxDepth");
 const ttl = agentsKey("accessTtlMinutes");
 const life = agentsKey("maxLifeHours");
+const presence = boundsOf("schema.ts", "AGENT_APPROVAL_PRESENCE_MINUTES");
 
 // Each fact: its value in the code, and each sentence of a page that states it.
 const facts: [string, () => number, [string, RegExp][]][] = [
@@ -256,6 +266,36 @@ const facts: [string, () => number, [string, RegExp][]][] = [
         "reference/config.md",
         /\| `agents\.maxLifeHours` \| number \| \d+ \| An integer from 1 to (\d+)\./,
       ],
+    ],
+  ],
+  // Plan 14d: the window of a fresh session at an allow, and the skew of its `freshAt` (ruling P17).
+  [
+    "the default window of a fresh session at an allow",
+    () => presence.default,
+    [
+      ["reference/config.md", /\| `agents\.approval\.presenceMinutes` \| number \| (\d+) \|/],
+      [LIMITS, /`agents\.approval\.presenceMinutes`, (\d+) minutes by default/],
+      [GUIDE, /`presenceMinutes` \(1 to \d+, default (\d+)\)/],
+    ],
+  ],
+  [
+    "the top of the window of a fresh session at an allow",
+    () => presence.max,
+    [
+      [
+        "reference/config.md",
+        /\| `agents\.approval\.presenceMinutes` \| number \| \d+ \| An integer from 1 to (\d+)\./,
+      ],
+      [LIMITS, /`agents\.approval\.presenceMinutes`, \d+ minutes by default, 1 to (\d+)\./],
+      [GUIDE, /`presenceMinutes` \(1 to (\d+), default \d+\)/],
+    ],
+  ],
+  [
+    "the seconds that freshAt can stand after now at an allow",
+    () => constant("schema.ts", "AGENT_APPROVAL_FRESH_SKEW_SECONDS"),
+    [
+      [LIMITS, /\| Seconds that `freshAt` can stand after now at an allow \| (\d+)\./],
+      [GUIDE, /A `freshAt` more than (\d+) seconds after now/],
     ],
   ],
 ];

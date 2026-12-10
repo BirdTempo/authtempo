@@ -1,0 +1,23 @@
+---
+"@authtempo/core": minor
+---
+
+An allow of an agent action can need a proof that the person is present. The new key `agents.approval.presence` takes `"none"`, `"fresh"`, or `"passkey"`. The default `"none"` asks for no proof, as in 0.7.0. A deny needs no proof in each mode.
+
+Breaking: `ErrorCode` has three new members: `approval_presence_required` (403), `approval_presence_failed` (403), and `approval_presence_unavailable` (409). An app table of the type `Record<ErrorCode, string>` adds a text for each.
+
+Breaking: the `status` of an `html` answer of `AnswerKind` (`@authtempo/core/openapi`) can now be 403 too. A `switch` over it with no default fails its type check.
+
+With `"fresh"`, an allow needs a session whose `freshAt` is less than `agents.approval.presenceMinutes` before now. The key is an integer from 1 to 60, 5 by default. It is not `session.freshMinutes`, and it is refused with another mode. A `freshAt` more than 60 seconds after now is refused. So two servers of one app whose clocks differ by more than 60 seconds can refuse an allow for a time. The approve page of core has no re-authentication of its own. The person signs in again, or uses the re-authentication of the app, and then loads the page again.
+
+With `"passkey"`, an allow needs one passkey assertion with user presence and user verification. Its challenge is for this approval and this user, has one use, and lives 5 minutes. The mode needs `passkey`, else `createAuth` throws. Core reads the user-present and user-verified flags of the assertion itself, also with a replaced WebAuthn seam. A replaced seam that does not check the signature breaks each passkey ceremony.
+
+The new route `POST /oauth/approve/passkey/options` gives the options of the assertion. Core mounts it only in mode `"passkey"`. It takes the `Origin` of `baseURL` or of a `trustedOrigins` entry, and refuses a request with no `Origin`. An unknown id, an id of another user, and an approval that is not open get the same 404. A user with no passkey that `passkey.algorithms` admits gets 409 `approval_presence_unavailable`, and the approve page then shows no Allow button. For a user with such a passkey, the approve page has one script under a nonce. Each other page and state of the approve page has no script. With scripts off, no allow leaves the page.
+
+`POST /oauth/approve` reads the new form field `passkey`, the JSON text of the assertion, at most 16384 bytes. An empty field is an absent field. An allow with a missing or bad proof answers the page step `prove` with status 403, and the approval stays `pending`.
+
+`auth.api.oauth.decideApproval` enforces the same rule. `DecideApprovalInput` gains the optional fields `proof`, of the new type `ApprovalProof`, and `ip`. With no valid proof, an allow answers `session_not_fresh` in mode `"fresh"`. In mode `"passkey"`, it answers `approval_presence_required` with no proof, and `approval_presence_failed` with a bad proof. With `ip`, a passkey proof counts on `passkey-verify:ip`, and past the limit an allow answers `approval_presence_failed`. Without `ip`, that limiter does not count. In mode `"fresh"`, core compares the `userId` and the `freshAt` of the session object that the caller gives. It does not read the session row again. So pass the session that your own session check gave for the request.
+
+The event `agents.approval` gains the optional field `presence`, the mode, on `approved` and `denied`. A reader needs no change. No record of the proof stands on the approval row or on a receipt. The new exported type `ApprovalPresence` names the three modes. The served OpenAPI document lists the new route only in mode `"passkey"`. The schema version stays 22.
+
+With `"fresh"`, an agent that drives the browser inside the window after a sign-in or a re-authentication can press Allow. With `"passkey"`, an authenticator in the same profile with no user verification gate can allow, because the user-verified flag is its own claim.

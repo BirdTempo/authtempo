@@ -71,7 +71,7 @@ Each event has these fields too:
 | `agents.delegate` | info | `clientRef: clientRef`, `outcome: enum`, `code?: code`, `depth?: count` | A client asks for a narrower agent grant at the token endpoint, and gets it or a refusal. A refusal has `code`. `depth` is 1 for a grant below the user grant, and a refusal before the read of the subject token has no `depth`. The event holds no purpose, no agent name, and no token. |
 | `agents.end` | info | `reason: enum`, `count: count` | Agent grants end. `count` is the count of grants that the update ended. |
 | `agents.use` | info | `decision: enum`, `reason?: enum` | One answer of the use check, in process or at `POST /oauth/agents/use`. A deny has `reason`. A `wait` waits for the user's approval of the action. A wrong input and a refused client auth emit none. The event holds no tool name, no grant id, and no token. |
-| `agents.approval` | info | `change: enum` | An approval of an agent action changed. A use asked for it (`asked`), or the user allowed it (`approved`) or denied it (`denied`). Or a use spent it (`used`). The event holds no tool name, no summary, no hash, and no id. |
+| `agents.approval` | info | `change: enum`, `presence?: enum` | An approval of an agent action changed. A use asked for it (`asked`), or the user allowed it (`approved`) or denied it (`denied`). Or a use spent it (`used`). `approved` and `denied` carry `presence`, the mode of `agents.approval.presence` at the decision. It names the proof that the mode asks of an allow. A deny needs no proof in any mode. The event holds no tool name, no summary, no hash, no id, and no proof. |
 | `agents.canary_tripped` | warn | `via: enum`, `reader: enum`, `action: enum`, `shape?: enum` | A canary of an agent grant tripped: a canary credential at a reader, or a decoy tool at the use check. `action` is the `onTrip` rule that core applied. A trip of a decoy tool has no `shape`. A later trip of the same credential emits this event only. The event holds no value, no hash, and no tool name. |
 | `agents.taint` | info | `change: enum` | A grant got the taint (`set`), or the user cleared it (`clear`). A child that copies the taint of its parent at the delegation emits none. |
 | `oauth.client_register` | info | `clientRef?: clientRef`, `outcome: enum`, `code?: code` | An OAuth client is registered, or its registration is refused. |
@@ -246,7 +246,7 @@ An enum field takes only the values of its list. A long list names its count and
 | `passkey.algorithm_refused.ceremony` | `registration`, `authentication` |
 | `oauth.client_metadata_refused.why` | 29 values: the fetch guards, `status`, the type and size rules, and each rule of a member. |
 | `oauth.client_key_set_refused.why` | `no fetch`, `the fetch failed or timed out`, `not JSON`, `not a JSON object`, `status`, `not application/json or application/jwk-set+json`, `larger than 65536 bytes, not UTF-8, or not in time`, `no keys array`, `no public signing key` |
-| `operator.guard_refused.route` | 230 values: each route key of [Routes](/docs/reference/routes/), and `api` for a call of `auth.api`. |
+| `operator.guard_refused.route` | 231 values: each route key of [Routes](/docs/reference/routes/), and `api` for a call of `auth.api`. |
 | `operator.read.actor` | `secret`, `user`, `app` |
 | `operator.route_unauthorized.reason` | `secret_mismatch`, `secret_and_session`, `secret_not_accepted`, `no_session` |
 | `api_token.create.kind` | `tk`, `to` |
@@ -266,6 +266,7 @@ An enum field takes only the values of its list. A long list names its count and
 | `agents.use.decision` | `allow`, `deny`, `wait` |
 | `agents.use.reason` | `invalid_token`, `grant_ended`, `budget_exhausted`, `rate_limited`, `grant_tainted`, `canary`, `approval_denied`, `approval_expired` |
 | `agents.approval.change` | `asked`, `approved`, `denied`, `used` |
+| `agents.approval.presence` | `none`, `fresh`, `passkey` |
 | `agents.canary_tripped.via` | `credential`, `tool` |
 | `agents.canary_tripped.reader` | `caller`, `token`, `introspect`, `use`, `userinfo` |
 | `agents.canary_tripped.action` | `end`, `read-only`, `report` |

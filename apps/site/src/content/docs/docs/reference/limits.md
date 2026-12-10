@@ -31,8 +31,8 @@ The first two parts of a key are its family, such as `magic-link:email`. A refus
 | `social-start:ip:<ip>` | 15 minutes | 30 | Social start and link start, for every provider |
 | `social-link:user:<userId>` | 15 minutes | 10 | Link start of a provider, after the start key |
 | `social-callback:ip:<ip>` | 15 minutes | 30 | Callback form post of a provider, such as Apple's, before the read of its form. A post past it reads no byte. `CALLBACK_POST_LIMIT` |
-| `passkey-options:ip:<ip>` | 15 minutes | 30 | Passkey sign-in options and re-authentication options |
-| `passkey-verify:ip:<ip>` | 15 minutes | 20 | Passkey sign-in verify and passkey sign-up verify |
+| `passkey-options:ip:<ip>` | 15 minutes | 30 | Passkey sign-in options, re-authentication options, and the options of the passkey proof of an approval (`POST /oauth/approve/passkey/options`) |
+| `passkey-verify:ip:<ip>` | 15 minutes | 20 | Passkey sign-in verify, passkey sign-up verify, and the passkey proof of an allow of an approval. The proof counts only when the caller gives an `ip`: the approve page gives it, and `api.oauth.decideApproval` takes it. Past the limit the allow answers `approval_presence_failed`, spends no challenge, and the approval stays pending |
 | `passkey-sign-up:ip:<ip>` | 1 hour | 10 | Passkey sign-up options, after the name rule and the sign-up rule, before the captcha |
 | `passkey-sign-up:all-day:deployment` | 24 hours | `passkey.signUp.dailyCap`, default 1000 | Passkey sign-up options, after the per-IP limit and the captcha. It needs a shared limiter |
 | `handoff-start:ip:<ip>` | 15 minutes | 30 | Handoff start |
@@ -103,7 +103,7 @@ The first two parts of a key are its family, such as `magic-link:email`. A refus
 | `operator-create:actor:<kind>:<id>` | 1 hour | 200 | Every call of one actor to the operator create route, before the body and the scope check. The subject is `secret:<name>` or `user:<userId>`. Each create can mail the person once, so a leaked credential must not become a mail cannon. `OPERATOR_CREATE_PER_ACTOR` |
 | `user-invite-confirm:ip:<ip>` | 15 minutes | 20 | The confirm POST of an invitation link, before the token check, so a malformed token counts too. `INVITE_CONFIRM_PER_IP` |
 | `oauth-register:ip:<ip>` | 1 hour | 10 | OAuth client registration |
-| `oauth-authorize:ip:<ip>` | 15 minutes | 60 | OAuth authorize, and each `GET /oauth/device` and `GET /oauth/approve` with no session. Each `POST /oauth/approve` with the `Origin` of `baseURL` and a session counts too. The count runs before a request is held for the sign-in |
+| `oauth-authorize:ip:<ip>` | 15 minutes | 60 | OAuth authorize, and each `GET /oauth/device` and `GET /oauth/approve` with no session. Each `POST /oauth/approve` with the `Origin` of `baseURL` and a session counts too. So does each `POST /oauth/approve/passkey/options` with a trusted `Origin` and a session. The count runs before a request is held for the sign-in |
 | `oauth-token:ip:<ip>` | 15 minutes | 60 | OAuth token and revoke. A device poll counts here unless it names a known code and the client of that code. A failed client auth of any poll counts here too |
 | `oauth-token-origin:ip:<ip>` | 15 minutes | 60 | The origin check of a foreign origin at the token endpoint and its preflight |
 | `oauth-device:ip:<ip>` | 15 minutes | 30 | The device authorization request, before the client auth, so a failed auth counts too |
@@ -269,6 +269,7 @@ These counts live in their rows, so they hold under every limiter.
 | The wait before a poll of the agent sends an owed notice again | 30 seconds. A port call that threw or did not end keeps the notice owed. The first poll after this time takes a lease and calls the port again. `AGENT_APPROVAL_RENOTIFY_SECONDS` | The poll answers `wait`, as before |
 | The `interval` of a `wait` answer | 5 seconds: the agent waits this long before it calls again. `AGENT_APPROVAL_INTERVAL_SECONDS` | none |
 | Pending approvals in one answer of `GET /oauth/grants` | 100 in all, the latest end first. The read takes 101 rows, so the answer knows when more exist. `AGENT_APPROVALS_VIEW_MAX` | `approvalsTruncated` is true on each grant |
+| Seconds that `freshAt` can stand after now at an allow | 60. Only with `agents.approval.presence` `"fresh"`. Two servers of one app can have clocks that differ, so a session from one server can show a `freshAt` in the future on another. A `freshAt` further in the future is a clock fault or a bad row. Without the bound, it would open the window for longer than `presenceMinutes`. A smaller skew passes, so the window can last up to 60 seconds longer. A server whose clock is D seconds behind another, with D above 60, refuses an allow with a session that the other made fresh. It does so for the first D − 60 seconds after the sign-in or the re-authentication. `AGENT_APPROVAL_FRESH_SKEW_SECONDS` | `session_not_fresh`, and the approval stays pending |
 | The wait before the sweep sends the owed signal of a trip again | 300 seconds. A trip writes its owed signal on the grant row before its action, and clears it after its last signal step. A stop between them leaves the signal owed. The first sweep after this time takes a lease and sends it. `AGENT_TRIP_RESEND_SECONDS` | The signal waits for that sweep |
 | Owed trip signals that one sweep reads | 5, oldest due time first. The step runs while `agents` is on and `agents.canary` is not false. `AGENT_TRIP_SIGNALS_MAX` | `agentTripSignalsLeft` is true, and the next sweep goes on |
 | Calls of the step of the owed trip signals before it starts | 17: the read and one resend. The step runs after the two steps of deleted users, in the calls that they left. Each resend after the first also leaves the 7 calls of the old grants and the old receipts. `AGENT_TRIP_SIGNAL_CALLS` | The step does not start, and `agentTripSignalsLeft` is true |
@@ -331,6 +332,8 @@ Off Workers, pass `clientIp`, as [Deploy](/docs/operations/deploy/) says. Withou
 | OAuth refresh token | `oauth.refreshTtlDays`, 30 days by default |
 | OAuth device code and user code | `oauth.device.codeTtlMinutes`, 10 minutes by default |
 | Approval of one agent action | `agents.approval.ttlMinutes`, 10 minutes by default, 1 to 60. `AGENT_APPROVAL_TTL_MINUTES` |
+| Fresh session for an allow of an approval | `agents.approval.presenceMinutes`, 5 minutes by default, 1 to 60. It counts from `freshAt` of the session, only with `agents.approval.presence` `"fresh"`. `AGENT_APPROVAL_PRESENCE_MINUTES` |
+| Passkey challenge of an approval | 5 minutes, one use, for one approval and one user |
 | Pending SSO domain | 7 days |
 | Recheck of a verified SSO domain | 30 days after its last check. Three failures that span 72 hours lose the domain |
 | SSO state of an OIDC start, and SAML request | 10 minutes |
