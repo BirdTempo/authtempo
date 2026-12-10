@@ -1,3 +1,4 @@
+import { APPROVAL_URL_MAX_BYTES } from "@authtempo/core";
 import { describe, expect, it } from "vitest";
 import { APPROVAL_ID_RE as CORE_APPROVAL_ID_RE } from "../../core/src/engine/agent-approval.js";
 import {
@@ -602,6 +603,45 @@ describe("Verifier.agentUse, the approval of plan 14c (Task 11)", () => {
     expect(USE_ANSWER_MAX_BYTES).toBeGreaterThan(body.length);
     // The issuer of that app is `${baseURL}/auth`: a wait reads only of the issuer origin
     // (ruling A35 (3)). The use route of this double answers the longest wait.
+    const v = createVerifier({
+      issuer: `${baseURL}/auth`,
+      resources: [MCP],
+      accept: ["oauth"],
+      fetch: async (input, init) =>
+        new Request(input, init).url === `${baseURL}/auth/oauth/agents/use`
+          ? new Response(body)
+          : server.fetch(input, init),
+      clock: server.clock,
+      agentUse: { clientId: rs.id, clientSecret: rs.secret },
+    });
+    expect(await v.agentUse?.({ token: agent.token, ...USE })).toEqual({
+      ok: true,
+      value: longest,
+    });
+  });
+
+  it("cap at the config bound of core (final fix wave, item 52): an approval URL of APPROVAL_URL_MAX_BYTES bytes gives a wait of that many bytes plus 114, under the cap, and it reads as wait", async () => {
+    const { server, agent, rs } = await world();
+    // Core refuses at start a baseURL and basePath whose approval URL of the longest id has more
+    // than APPROVAL_URL_MAX_BYTES bytes. This is the longest URL that core takes, with the
+    // default basePath. A bound of core that lets a wait pass USE_ANSWER_MAX_BYTES makes each
+    // wait of such a deploy read as invalid_token here.
+    const bytes = (s: string) => new TextEncoder().encode(s).byteLength;
+    const tail = `.test/auth/oauth/approve?id=${ID}`;
+    const host = `${"a".repeat(APPROVAL_URL_MAX_BYTES - "https://".length - bytes(tail))}.test`;
+    const baseURL = `https://${host}`;
+    const url = `${baseURL}/auth/oauth/approve?id=${ID}`;
+    expect(bytes(url)).toBe(APPROVAL_URL_MAX_BYTES);
+    const longest = {
+      decision: "wait",
+      approval_id: ID,
+      approval_url: url,
+      interval: 5,
+      expires_in: 3600,
+    };
+    const body = JSON.stringify(longest);
+    expect(bytes(body)).toBe(APPROVAL_URL_MAX_BYTES + 114);
+    expect(bytes(body)).toBeLessThanOrEqual(USE_ANSWER_MAX_BYTES);
     const v = createVerifier({
       issuer: `${baseURL}/auth`,
       resources: [MCP],

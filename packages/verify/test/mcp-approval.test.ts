@@ -364,6 +364,23 @@ describe("the key approval and the option urlElicitation2025 (Task 11)", () => {
       ).toThrow(/ trap .*approval/);
   });
 
+  it("decoy with an inherited approval (re-review of lane FD, M-1): an entry that gets approval from its prototype throws; an instance with no approval builds", () => {
+    // A class instance: `Object.keys` and `Object.hasOwn` see no approval key, but a read of the
+    // entry gets the value of the prototype. The guard reads the entry so, and it sent that value
+    // to core for a decoy.
+    class Decoy {
+      effect = "read";
+      canary = true as const;
+    }
+    for (const approval of ["always", "never"]) {
+      const proto = class extends Decoy {};
+      Object.defineProperty(proto.prototype, "approval", { get: () => approval });
+      expect(() => build({ trap: new proto() }), approval).toThrow(/ trap .*approval/);
+    }
+    // A prototype with no approval value is a decoy with no approval key.
+    expect(typeof build({ trap: new Decoy() })).toBe("function");
+  });
+
   it("build (Task 11b): a summary of text or a function builds; 5, an empty text, null, and an object throw with the entry name", () => {
     expect(typeof build({ send: { effect: "write", summary: "send a mail" } })).toBe("function");
     expect(typeof build({ send: { effect: "write", summary: () => "send a mail" } })).toBe(

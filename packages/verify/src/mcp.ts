@@ -344,8 +344,9 @@ function toolsOf(input: unknown): Map<string, ToolRule> {
       );
     // A decoy takes no approval: each call of it must reach the canary rule of core. With
     // "always", the guard refused arguments that cannot bind, and core refused "always" with no
-    // details before that rule, so the trap did not trip. Each value of the key throws.
-    if (canary === true && Object.hasOwn(entry, "approval"))
+    // details before that rule, so the trap did not trip. Each value of the key throws. The read
+    // above also gets a value from the prototype, so an inherited value throws too.
+    if (canary === true && (approval !== undefined || Object.hasOwn(entry, "approval")))
       throw new Error(
         `authtempo verify: the tools entry ${name} is a decoy (canary true) and takes no approval key`,
       );

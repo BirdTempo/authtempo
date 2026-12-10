@@ -426,6 +426,59 @@ describe.each(["core", "verifier"] as const)(
   },
 );
 
+// Final review 5, I-1, and parked item 44 (ruling A44, the part of core; hand-off of lane FD): a
+// use with canary true passes the input rules of the approval fields, so the rule canary decides
+// it. A direct caller of the use check (not the guard, which never sends approval for a decoy)
+// sends approval "always" with arguments that cannot bind, or with approval off, or a wrong
+// approval id. Each call trips the grant. On the core of 2648a523c each row failed: over HTTP the
+// verifier answered { ok: false, code: "unexpected", status: 400 } (run 2026-12-10).
+describe("a decoy use with approval fields trips at the real core (ruling A44, core part)", () => {
+  const decoy = { tool: "export", effect: "read", units: 0, canary: true } as const;
+  it.each([
+    [
+      "approval always, arguments above the byte cap",
+      {},
+      { approval: "always", details: argsOf(9000) },
+    ],
+    ["approval always, an unsafe integer", {}, { approval: "always", details: { n: 2 ** 53 } }],
+    [
+      "approval always, agents.approval false",
+      { approval: false },
+      { approval: "always", details: { n: 1 } },
+    ],
+    ["a wrong approval id", {}, { approvalId: "not-an-id", details: { n: 1 } }],
+  ] as const)(
+    "%s: over HTTP and in process, deny canary and the grant ends",
+    async (_c, agents, more) => {
+      for (const name of ["verifier", "core"] as const) {
+        const w = await world({ ...agents, canary: { onTrip: "end" } });
+        const answer =
+          name === "verifier"
+            ? await createVerifier({
+                issuer: ISSUER,
+                resources: [MCP],
+                accept: ["oauth"],
+                fetch: w.server.fetch,
+                clock: w.server.clock,
+                agentUse: { clientId: w.rs.id, clientSecret: w.rs.secret },
+              }).agentUse?.({ token: w.agent.token, ...decoy, ...more })
+            : await w.server.auth.api.agents?.use({
+                caller: await w.server.auth.caller(
+                  new Request(MCP, { headers: { authorization: `Bearer ${w.agent.token}` } }),
+                ),
+                ...decoy,
+                ...more,
+              } as never);
+        expect({ name, answer }).toEqual({
+          name,
+          answer: { ok: true, value: { decision: "deny", reason: "canary" } },
+        });
+        expect(await grantOf(w.server, w.agent.grantId)).toMatchObject({ endReason: "canary" });
+      }
+    },
+  );
+});
+
 describe("a core that answers canary for a tool with no canary key (plan 14b Task 14)", () => {
   it("the guard answers the bytes of an unknown tool, and the handler does not run", async () => {
     const w = await world();

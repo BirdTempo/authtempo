@@ -745,6 +745,17 @@ describe("hand-off 7: the longest wait answer of core at the config bound is und
       // The default appName comes from the host, and a host of this length is too long for it.
       appName: "Mail",
       agents: { approval: { ttlMinutes: 60 } },
+      // An approval ends no later than its grant, and the grant of the agent ends with its
+      // subject token. With the default token life of 15 minutes the wait had expires_in 900,
+      // and the answer had 2 bytes fewer than the longest wait. A token of 60 minutes gives a
+      // grant of 60 minutes, so expires_in is 3600 and the bytes below are those of the longest
+      // wait.
+      oauth: {
+        resources: [MCP],
+        scopes: SCOPES,
+        registration: { cimd: false, dynamic: true },
+        accessTtlMinutes: 60,
+      },
     });
     const form = new URLSearchParams({
       token: w.agent.token,
