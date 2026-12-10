@@ -541,6 +541,8 @@ The sweep step `agentTripSignals` sends each owed signal past its due time:
 - A resend has fewer receipt tries than a trip, `RESEND_RECEIPT_TRIES`. Under contention it writes no receipt, and `agents.receipt_failed` counts it.
 - A row whose owed fields have an unknown form gets them cleared, with the event `agents.trip_failed`.
 - The step runs only while `agents.canary` is on. With `agents.canary: false`, the owed rows stay until their grant rows go.
+- A resend that fails in its action or its mark keeps the owed signal. Its lease moved the due time, so the row waits `AGENT_TRIP_RESEND_SECONDS`. When the lease itself fails, the next sweep takes the row again.
+- The hook runs inside the sweep for a resend, and the sweep does not count its `fetch` calls. So on Workers Free a hook with `fetch` calls can take a sweep past 50 subrequests. Keep the hook light, or run the sweep with a larger budget.
 
 Run the sweep on a schedule. Without the sweep, an owed signal waits. [Delete expired rows](/docs/guides/sweep/) gives the step and its flag `agentTripSignalsLeft`.
 
@@ -656,7 +658,7 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
   - A storage fault stopped the step. The sweep writes `sweep.agent_grants_stopped`. Read the fault when the event comes again.
 - A sweep that always uses its whole budget never starts the step. Run the sweep more often, or raise `callBudget`.
 - With `agents` off, the sweep removes no old grant row.
-- The sweep deletes the grant rows of a deleted user, with their refresh rows, canaries, and approvals, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer free calls than `GONE_USER_CALLS` does not run the step, and that sweep does not count as a run.
+- The sweep deletes the grant rows of a deleted user, with their refresh rows, canaries, and approvals, with `agents` on or off. A cursor walks the grant rows by user id. The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go within at most R / 1000 + 1 runs of the step. A sweep with fewer than 8 free calls (`GONE_USER_CALLS`) does not run the step, and that sweep does not count as a run.
 - `goneUserGrantsLeft` is true while a round of the cursor over the grant rows is open. It is also true when the step did not run or a storage error stopped it. It is false at the run that ends a round. Each user who was gone when that round began has no grant row left. A storage fault writes `sweep.gone_user_grants_stopped`.
 - A second step deletes the receipts, the canaries, and the approvals of a deleted user (`goneUserReceipts`), also when the grant rows went first. A cursor of its own walks the receipt rows by user id. It reads page after page of `GONE_RECEIPT_PAGE` rows while its calls fit, so a larger `callBudget` walks more rows. `goneUserReceiptsLeft` is true while receipts of a deleted user can stay. A storage fault writes `sweep.gone_user_receipts_stopped`.
 - To erase each user who is gone now, run the sweep until `goneUserGrantsLeft` is false two times. Then run it until `goneUserReceiptsLeft` is false two times.
@@ -666,7 +668,8 @@ The rule holds in the other direction too. Set `agents: false` and add an app sc
 - A canary of a deleted user with no grant row and no receipt stays. Such a canary never trips: a reader that finds it finds no grant, and answers as for an unknown value.
 - An approval of a deleted user with no grant row and no receipt stays too. No use and no decision acts on it.
 - The sweep deletes a receipt `agents.receipts.retainDays` after it was written (`agentReceipts`), at most `AGENT_RECEIPT_SWEEP_MAX` in one sweep. With `agents.receipts` false it keeps the default of 90 days. `agentReceiptsLeft` is true when old receipts can still wait.
-- The step of the owed trip signals (`agentTripSignals`) runs first of the agent steps, while `agents.canary` is on. It sends at most `AGENT_TRIP_SIGNALS_MAX` signals in one sweep.
+- The step of the owed trip signals (`agentTripSignals`) runs first of the agent steps, while `agents.canary` is on. It reads at most `AGENT_TRIP_SIGNALS_MAX` due rows in one sweep, oldest due time first.
+- It starts only while the read and one resend fit and leave the calls of `goneUserGrants`. So the first resend can take one sweep from the later agent steps. Each later row also leaves their calls.
 - `agentTripSignalsLeft` is true while a due signal waits. Then run the sweep again, or with a larger `callBudget`. A storage fault writes `sweep.agent_trip_signals_stopped`.
 
 [Delete expired rows](/docs/guides/sweep/) lists each step of the sweep.
@@ -739,6 +742,10 @@ The owed signal of a trip:
 - In a resend the hook and the notice each wait at most `AGENT_TRIP_STEP_MS`, and a slower step counts as a fault.
 - On a call budget of 50, one sweep sends at most one owed signal, and a sweep with busy earlier steps sends none.
 - `agentTripSignalsLeft` shows a waiting signal, so run the sweep again or with a larger `callBudget`.
+- The first resend of a sweep leaves the calls of `goneUserGrants` only, so one owed signal can take one sweep from the later agent steps.
+- The hook `agents.tripped` runs inside the sweep for a resend, and the sweep does not count its `fetch` calls.
+- So on Workers Free a hook with `fetch` calls can take a sweep past 50 subrequests. Keep the hook light, or run the sweep with a larger budget.
+- A failed resend waits `AGENT_TRIP_RESEND_SECONDS` only when it took the lease; after a failed lease the next sweep tries the row again.
 
 ## The limits
 

@@ -91,7 +91,7 @@ Each number comes from a constant of core. [Limits](/docs/reference/limits/#the-
 - While `agents` is on, the step leaves 7 calls for `agentGrants` and `agentReceipts`. So old rows still go during a long erase.
 - Let F be the free calls at the start of `goneUserReceipts`, less those 7 while `agents` is on. One sweep then reads at least 1 + (F - 7) / 5 pages, rounded down.
 - On D1, a sweep of 50 calls with no other work reads 4 pages: 4000 receipt rows (measured 2026-12-10).
-- The step of the owed trip signals runs before both steps. A sweep that sends an owed trip signal leaves fewer calls for the erase.
+- The step of the owed trip signals runs before both steps. It never takes the 8 calls of `goneUserGrants` (`GONE_USER_CALLS`). Its first resend can take one sweep from `goneUserReceipts`.
 - With R receipt rows in the table and P pages in each sweep, a round of `goneUserReceipts` takes at most R / (1000 × P) + 1 sweeps.
 - An example with 1000000 receipt rows and 4 pages in each sweep: a round takes at most 251 sweeps. That is about 10.5 days with an hourly sweep.
 - Two falses of a flag can take up to two rounds. The same example then takes up to 21 days with an hourly sweep.
