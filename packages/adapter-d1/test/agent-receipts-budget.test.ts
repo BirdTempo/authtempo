@@ -54,6 +54,11 @@ import {
 // fix round after the review: 2026-12-09 18:22 (UTC+8), head 70bac441a with the files of the
 // round (rulings C42 and C44 in the code), the same machine, one-minute load 13.30. Each pin of
 // this file holds at that head; a pin that moved names the round beside it.
+//
+// MEASURED_ON_D1_FH (ruling A53 (1), lane FH of the final fix wave): measured 2026-12-10 16:12
+// (UTC+8) on Miniflare, base 907bdc9f8 with the change of this commit, Apple M5 Max, 18 cores,
+// one-minute load 3.00. The run with 9 tries before the change gave each old pin (4 red); the
+// run with 8 gave each new pin.
 
 const SCHEMA = "SELECT ta_meta";
 const LIMIT = "INSERT ta_limit";
@@ -955,6 +960,12 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
   });
 });
 
+/**
+ * The value of `TRIP_RECEIPT_TRIES` (core engine/agent-trip.ts), which core does not export from
+ * its package. Ruling A53 (1), lane FH of the final fix wave: 9 to 8.
+ */
+const TRIP_TRIES = 8;
+
 /** The head of a worst credential reader: the limit, the schema check, the client auth, a jti. */
 const tripWorstList = (head: string[]) => [
   ...head,
@@ -967,7 +978,7 @@ const tripWorstList = (head: string[]) => [
   MARK,
   UPDATE,
   GRANT,
-  ...LOST(8),
+  ...LOST(TRIP_TRIES - 1),
   ...WON,
   LIMIT,
   USER,
@@ -1008,45 +1019,40 @@ const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_clie
  * 2 more (45 to 47), and the insert moves by the owed write only (42 to 43). The hand count of
  * Task 8 (47, the insert at 43) holds. `d1Count` 36 to 38. `TRIP_RECEIPT_TRIES` stays 9: with 10
  * each worst trip sends 50.
+ *
+ * Ruling A53 (1), lane FH of the final fix wave (MEASURED_ON_D1_FH): `TRIP_RECEIPT_TRIES` 9 to 8,
+ * because a trip with "read-only" now sends 2 more (MEASURED_TRIP_READ_ONLY). One try fewer is 3
+ * statements fewer (a lost try: the update in a transaction, 2, and the read again). Each worst
+ * trip with "end": 47 to 44, the insert 43 to 40, `d1Count` 38 to 36 (D1 counts a batch as 1).
  */
+const endTrip = (list: string[]) => ({
+  tries: TRIP_TRIES,
+  lost: { queries: 42, subrequests: 44 },
+  d1Count: 36,
+  queries: 42,
+  subrequests: 44,
+  insertAt: 40,
+  list,
+});
 const MEASURED_TRIP_WORST = {
-  decoy: {
-    tries: 9,
-    lost: { queries: 45, subrequests: 47 },
-    d1Count: 38,
-    queries: 45,
-    subrequests: 47,
-    insertAt: 43,
-    list: [...WORST_HEAD, OWE, UPDATE, UPDATE, GRANT, ...LOST(8), ...WON, LIMIT, USER, CLEAR],
-  },
-  introspect: {
-    tries: 9,
-    lost: { queries: 45, subrequests: 47 },
-    d1Count: 38,
-    queries: 45,
-    subrequests: 47,
-    insertAt: 43,
-    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
-  },
-  use: {
-    tries: 9,
-    lost: { queries: 45, subrequests: 47 },
-    d1Count: 38,
-    queries: 45,
-    subrequests: 47,
-    insertAt: 43,
-    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
-  },
+  decoy: endTrip([
+    ...WORST_HEAD,
+    OWE,
+    UPDATE,
+    UPDATE,
+    GRANT,
+    ...LOST(TRIP_TRIES - 1),
+    ...WON,
+    LIMIT,
+    USER,
+    CLEAR,
+  ]),
+  introspect: endTrip(tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT])),
+  use: endTrip(tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT])),
   // The proof jti of DPoP takes the place of the client limit.
-  token: {
-    tries: 9,
-    lost: { queries: 45, subrequests: 47 },
-    d1Count: 38,
-    queries: 45,
-    subrequests: 47,
-    insertAt: 43,
-    list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
-  },
+  token: endTrip(
+    tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
+  ),
 };
 
 /**
@@ -1056,9 +1062,10 @@ const MEASURED_TRIP_WORST = {
  * commit, base da4973c0a with the change of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute
  * load 7.66; the first run had each pin at 0 and
  * failed: 48 for each, as the hand count. The undo of the update of `seq` is 1 statement.
+ * Ruling A53 (1), lane FH (MEASURED_ON_D1_FH): 8 tries, so 48 to 45 and the insert 43 to 40.
  */
 const FAILED_TAIL = [RECEIPT, UPDATE, LIMIT, USER, CLEAR];
-const failedTrip = { subrequests: 48, insertAt: 43, tail: FAILED_TAIL };
+const failedTrip = { subrequests: 45, insertAt: 40, tail: FAILED_TAIL };
 const MEASURED_TRIP_FAILED = {
   decoy: failedTrip,
   introspect: failedTrip,
@@ -1075,6 +1082,12 @@ const MEASURED_TRIP_FAILED = {
  * subrequest to spare. Measured 2026-12-10 15:52 (UTC+8) on Miniflare, base bb6e8d648 with the
  * change of this commit, Apple M5 Max, 18 cores, one-minute load 3.85 at the start of the run;
  * the first run had each pin empty and failed, and the counts below are that run's.
+ *
+ * Ruling A53 (1), lane FH of the final fix wave (MEASURED_ON_D1_FH): at 49 the notice `fetch` is
+ * subrequest 48, so a hook or an event sink had 2 calls before the notice was lost (1 after a
+ * failed insert), where release 0.6.0 states 4 (3). `TRIP_RECEIPT_TRIES` 9 to 8: each worst trip
+ * with "read-only" 49 to 46, the insert 45 to 42, `d1Count` 40 to 38; with a failed insert 50 to
+ * 47. The notice `fetch` is then subrequest 45 (46 after a failed insert).
  */
 const tripReadOnlyList = (head: string[]) => [
   ...head,
@@ -1089,19 +1102,19 @@ const tripReadOnlyList = (head: string[]) => [
   UPDATE,
   UPDATE,
   GRANT,
-  ...LOST(8),
+  ...LOST(TRIP_TRIES - 1),
   ...WON,
   LIMIT,
   USER,
   CLEAR,
 ];
 const readOnlyTrip = (list: string[]) => ({
-  tries: 9,
-  lost: { queries: 47, subrequests: 49 },
-  d1Count: 40,
-  queries: 47,
-  subrequests: 49,
-  insertAt: 45,
+  tries: TRIP_TRIES,
+  lost: { queries: 44, subrequests: 46 },
+  d1Count: 38,
+  queries: 44,
+  subrequests: 46,
+  insertAt: 42,
   list,
 });
 const MEASURED_TRIP_READ_ONLY = {
@@ -1113,7 +1126,7 @@ const MEASURED_TRIP_READ_ONLY = {
     UPDATE,
     UPDATE,
     GRANT,
-    ...LOST(8),
+    ...LOST(TRIP_TRIES - 1),
     ...WON,
     LIMIT,
     USER,
@@ -1126,7 +1139,7 @@ const MEASURED_TRIP_READ_ONLY = {
     tripReadOnlyList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
   ),
 };
-const failedReadOnly = { subrequests: 50, insertAt: 45, tail: FAILED_TAIL };
+const failedReadOnly = { subrequests: 47, insertAt: 42, tail: FAILED_TAIL };
 const MEASURED_TRIP_READ_ONLY_FAILED = {
   decoy: failedReadOnly,
   introspect: failedReadOnly,

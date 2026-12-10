@@ -107,6 +107,14 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  *   sends 47, the insert at 43 (13:09 UTC+8, load 7.80), and 48 when its insert fails at the last
  *   try (13:12 UTC+8, load 7.66). As the hand count. With 10 tries each sends 50 (51 with a
  *   failed insert), past the bound. So 9 stays. D1's own count is 38, as derived below.
+ * - 2026-12-10, base 907bdc9f8 with the change of this commit: a trip with `"read-only"` now
+ *   sends two updates in each run of its action (it marks a grant that an untrusted read tainted
+ *   too), so 2 more. At 9 tries its worst trip measured 49, and 50 with a failed insert: no call
+ *   to spare for a hook. So 8. Measured 16:12 UTC+8 on D1 (Miniflare), Apple M5 Max, 18 cores,
+ *   load 3.00: the worst trip with `"end"` 44, the insert at 40, 45 with a failed insert; with
+ *   `"read-only"` 46, the insert at 42, 47 with a failed insert. The notice `fetch` is then at 43
+ *   (`"end"`) and 45 (`"read-only"`), so 7 and 5 calls of a hook or an event sink stay free
+ *   before the notice is lost (6 and 4 after a failed insert).
  *
  * Where the end of the worst trip falls (after ruling A14, derived). When the insert succeeds:
  * the insert at 43, the limiter at 44, the user read at 45, the notice `fetch` at 46, and the
@@ -124,7 +132,7 @@ function tripReceipt(trip: Trip, action: CanaryTripAction): ReceiptDraft {
  * so only deny receipts of other calls race it, and `agents-deny:grant` bounds them.
  * `AGENT_TOOL_TRIPS` (ruling C48) bounds the receipts of the tool trips that changed no row.
  */
-export const TRIP_RECEIPT_TRIES = 9;
+export const TRIP_RECEIPT_TRIES = 8;
 
 /**
  * The most number tries of the receipt of a resend (plan 14c, ruling A20, plan ruling P-R8). A
