@@ -282,15 +282,17 @@ describe("the column map (plan 12g)", () => {
     // the grant id.
     // Plan 14d Task 1 (ruling P11) adds 2: the passkey options and the passkey proof of one
     // approval, on the per-IP families of the passkey sign-in.
-    expect(sites.length).toBe(133);
+    // The extension of plan 14d, Task 11 (rule B) adds 1: the proof of a passkey change, on the
+    // per-IP family of the passkey verify.
+    expect(sites.length).toBe(134);
     // The sign-in, the re-authentication, and the approval options.
     expect(
       sites.filter((s) => s === 'engine/passkeys.ts "passkey-options:ip" ipKey(input.ip)'),
     ).toHaveLength(3);
-    // The sign-in, the passkey-first sign-up, and the approval proof.
+    // The sign-in, the passkey-first sign-up, the approval proof, and the proof of rule B.
     expect(
       sites.filter((s) => s === 'engine/passkeys.ts "passkey-verify:ip" ipKey(input.ip)'),
-    ).toHaveLength(3);
+    ).toHaveLength(4);
     expect(sites).toContain('engine/agent-approval-notice.ts "agents-approval:user" row.userId');
     expect(sites).toContain('engine/agent-approval-ask.ts "agents-approval:grant" row.id');
     // Ruling C48 moves the site of the trip to its own family, with no new site.

@@ -382,9 +382,16 @@ export interface PasskeyRegistrationInput {
   name?: string | undefined;
 }
 
+/**
+ * The options of a passkey registration. `rule`: only the route `POST /passkey/register/options`
+ * gives it, after `requirePasskeyProof`. The challenge row then holds `data.proved` (ruling P34):
+ * true when rule B applied and the proof passed, false when rule B did not apply. The in-process
+ * call gives no `rule`, so its row holds no `proved`, and the verify route reads that as false.
+ */
 export async function passkeyRegistrationOptions(
   config: ResolvedConfig,
   input: PasskeyRegistrationOptionsInput,
+  rule?: { proved: boolean },
 ): Promise<Result<PublicKeyCredentialCreationOptionsJSON>> {
   if (!config.passkey) return fail("not_found");
   // The session's flag with the account's (plan 12p).
@@ -393,7 +400,12 @@ export async function passkeyRegistrationOptions(
   const existing = await config.storage.findMany("passkey", [
     { field: "userId", op: "eq", value: user.id },
   ]);
-  const { bytes } = await issueChallenge(config, user.id, "registration");
+  const { bytes } = await issueChallenge(
+    config,
+    user.id,
+    "registration",
+    rule === undefined ? {} : { proved: rule.proved },
+  );
   const options = await config.webauthn.registrationOptions({
     rpID: config.passkey.rpID,
     rpName: config.passkey.rpName,
@@ -422,9 +434,17 @@ function base64UrlBytes(text: string): number {
   return Math.floor((text.length * 3) / 4);
 }
 
+/**
+ * The verify of a passkey registration. `rule`: only the route `POST /passkey/register/verify`
+ * gives `{ ruleB: true }`. Then rule B applies again after the spend of the challenge (ruling
+ * P34): in mode "passkey", a challenge with no `data.proved` true ends no registration of an
+ * account that now has an admitted passkey. That costs one read of the passkeys, and none for a
+ * proved challenge or in another mode. The in-process call gives no `rule` (ruling P33).
+ */
 export async function verifyPasskeyRegistration(
   config: ResolvedConfig,
   input: PasskeyRegistrationInput,
+  rule?: { ruleB: true },
 ): Promise<Result<PasskeySummary>> {
   if (!config.passkey) return fail("not_found");
   // First: no read, store, or log sees a PRF output or a large blob (plan 12i).
@@ -436,6 +456,15 @@ export async function verifyPasskeyRegistration(
   if (!challenge) return fail("invalid_token");
   const consumed = await consumeChallenge(config, challenge, user.id, "registration");
   if (!consumed.ok) return consumed;
+  // Rule B again: an agent that got the options while the account had no passkey cannot end
+  // the registration after the person adds the first one. The challenge stays spent.
+  if (
+    rule?.ruleB === true &&
+    ruleBOn(config) &&
+    (consumed.value.data as { proved?: unknown } | null)?.proved !== true &&
+    (await ruleBPasskeys(config, user.id)).length > 0
+  )
+    return fail("passkey_proof_required");
   const verified = await verifiedRegistration(config, {
     response,
     challenge,
@@ -909,10 +938,15 @@ export async function reauthPasskeyChallenge(
  * check and the counter rule are 12c's `checkAssertion`, one copy for every
  * ceremony. Core asks for user verification (spec 8.4), so a passkey is two
  * factors.
+ *
+ * `checkFlags` (the extension of plan 14d, ruling P32): true makes core read the UP and UV bits
+ * of the assertion itself (`userPresentAndVerified`, ruling P3), after the spend and before
+ * `checkAssertion` (the order of ruling D-R2). A refused flag moves no counter. Rule B
+ * (`requirePasskeyProof`) sets it. `POST /reauth` does not, so it trusts the seam for the flags.
  */
 export async function provePasskeyOf(
   config: ResolvedConfig,
-  input: { userId: string; response: unknown },
+  input: { userId: string; response: unknown; checkFlags?: boolean },
 ): Promise<Result<true>> {
   if (!config.passkey) return fail("not_found");
   const response = withoutSecretOutputs(input.response);
@@ -920,6 +954,7 @@ export async function provePasskeyOf(
   if (!challenge) return fail("invalid_token");
   const consumed = await consumeChallenge(config, challenge, input.userId, "reauth");
   if (!consumed.ok) return consumed;
+  if (input.checkFlags === true && !userPresentAndVerified(response)) return fail("passkey_failed");
   const checked = await checkAssertion(config, response, challenge, input.userId);
   return checked.ok ? ok(true) : fail("passkey_failed");
 }
@@ -1155,6 +1190,59 @@ export async function checkSignInAssertionOf(
   const consumed = await consumeChallenge(config, challenge, SIGN_IN, "authentication");
   if (!consumed.ok) return false;
   return (await checkAssertion(config, response, challenge, input.userId)).ok;
+}
+
+/** True when rule B is on: the passkey feature, and `agents.approval.presence` "passkey" (P23). */
+function ruleBOn(config: ResolvedConfig): boolean {
+  return !!config.passkey && config.agents?.approval?.presence === "passkey";
+}
+
+/**
+ * The passkeys of the user that count for rule B: each admitted one (`admittedPasskeys`, ruling
+ * P31), of any age (ruling P30). Rule B does not call `passkeyOldEnough`. One storage read.
+ */
+async function ruleBPasskeys(config: ResolvedConfig, userId: string): Promise<PasskeyRow[]> {
+  const rows = await config.storage.findMany("passkey", [
+    { field: "userId", op: "eq", value: userId },
+  ]);
+  return admittedPasskeys(config, rows);
+}
+
+/**
+ * Rule B (the extension of plan 14d, contract a3d 11.2, rulings P29 to P36): while
+ * `agents.approval.presence` is "passkey", a session adds or deletes a passkey of an account that
+ * has an admitted passkey only with the proof of one of them. `passkey` is the body field of
+ * `POST /passkey/register/options` and `POST /passkeys/delete`: an assertion over the options of
+ * `POST /reauth/passkey/options`. The routes call it after the session, the fresh rule, and the
+ * body (ruling E-R1). The in-process calls do not (ruling P33). The steps:
+ *
+ * 1. Rule B off: ok, with no read. The field is not read.
+ * 2. One read of the passkeys of the user. None that counts (`ruleBPasskeys`): ok. The field is
+ *    not read: no limiter count, no spend.
+ * 3. No field: `passkey_proof_required`.
+ * 4. The per-IP limit of the passkey verify, before the spend (ruling P11).
+ * 5. `provePasskeyOf` with `checkFlags`: the spend of a `reauth` challenge of this user, the UP
+ *    and UV bits, then the seam and the counter compare-and-set.
+ *
+ * Each failure of steps 4 and 5 is `passkey_proof_failed` (ruling E-R3). `proved` is true only
+ * when the proof passed. The registration options write it on the challenge row (ruling P34).
+ * The proof does not mark the session fresh.
+ */
+export async function requirePasskeyProof(
+  config: ResolvedConfig,
+  input: { userId: string; passkey: unknown; ip: string | null },
+): Promise<Result<{ proved: boolean }>> {
+  if (!ruleBOn(config)) return ok({ proved: false });
+  if ((await ruleBPasskeys(config, input.userId)).length === 0) return ok({ proved: false });
+  if (input.passkey === undefined) return fail("passkey_proof_required");
+  if (!(await limit(config, "passkey-verify:ip", ipKey(input.ip), VERIFY_LIMIT)))
+    return fail("passkey_proof_failed");
+  const proved = await provePasskeyOf(config, {
+    userId: input.userId,
+    response: input.passkey,
+    checkFlags: true,
+  });
+  return proved.ok ? ok({ proved: true }) : fail("passkey_proof_failed");
 }
 
 /**

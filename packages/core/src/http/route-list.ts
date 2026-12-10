@@ -597,6 +597,7 @@ export const ROUTES = Object.freeze([
       "email_unverified",
       "invalid_token",
       "token_expired",
+      "passkey_proof_required",
       "passkey_failed",
       "passkey_algorithm",
       "impersonation_session",

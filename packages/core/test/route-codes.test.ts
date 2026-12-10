@@ -1787,6 +1787,17 @@ async function addPasskey(w: World, user: UserRow) {
   return { id: added.id, soft };
 }
 
+/**
+ * The proof of rule B (the extension of plan 14d, Task 11): the assertion of `soft` over the
+ * options of `POST /reauth/passkey/options`. The world sets `presence: "passkey"`, so a session
+ * adds or deletes a passkey of an account that has one only with it.
+ */
+async function passkeyProof(w: World, cookie: Record<string, string>, soft: SoftAuthenticator) {
+  const res = await w.handle(requestOf("POST /reauth/passkey/options", cookie, {}));
+  const { challenge } = (await res.json()) as { challenge: string };
+  return soft.authenticate(challenge);
+}
+
 describe("the codes of the provider callbacks (plan 11g)", () => {
   for (const provider of ["google", "apple"] as const) {
     it(`${CALLBACK_OF[provider]} answers each code of completeSocial through the router`, async () => {
@@ -1940,7 +1951,9 @@ describe("the hook codes of a linked identity and a passkey sign-in (plan 11g)",
         response: await soft.authenticate(options.challenge),
       }),
     ).toEqual({ status: 200, code: null });
-    expect(await call(w, "POST /passkeys/delete", cookie, { id })).toEqual({
+    // Rule B: the world sets presence "passkey", so the delete carries the proof.
+    const passkey = await passkeyProof(w, cookie, soft);
+    expect(await call(w, "POST /passkeys/delete", cookie, { id, passkey })).toEqual({
       status: 409,
       code: "second_factor_last_method",
     });
@@ -1970,8 +1983,11 @@ describe("the hook codes of a linked identity and a passkey sign-in (plan 11g)",
     ).toEqual({ status: 200, code: null });
     const descriptors = (answer: Record<string, unknown>, key: string) =>
       answer[key] as { id: string; transports?: string[] }[];
+    // Rule B: the account now has a passkey, so the options carry the proof.
     const again = descriptors(
-      await optionsOf("POST /passkey/register/options"),
+      await optionsOf("POST /passkey/register/options", {
+        passkey: await passkeyProof(w, cookie, soft),
+      }),
       "excludeCredentials",
     );
     expect(again).toEqual([{ id: registration.id, type: "public-key" }]);

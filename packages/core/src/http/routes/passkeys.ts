@@ -9,6 +9,7 @@ import {
   passkeyRegistrationOptions,
   passkeySignUpOptions,
   renamePasskey,
+  requirePasskeyProof,
   signalInputs,
   verifyPasskeyAuthentication,
   verifyPasskeyRegistration,
@@ -92,12 +93,21 @@ export function passkeyRoutes(config: ResolvedConfig): Route[] {
         if (!fresh.ok) return send(respond(fresh), s.renewed);
         const body = await readOptionalJson(ctx.request, optionsBody);
         if (!body.ok) return send(respond(body), s.renewed);
+        // Rule B (the extension of plan 14d): after the fresh rule and the body (ruling E-R1).
+        // The challenge row records whether the proof passed, for the verify (ruling P34).
+        const proof = await requirePasskeyProof(ctx.config, {
+          userId: s.user.id,
+          passkey: body.value.passkey,
+          ip: ctx.ip,
+        });
+        if (!proof.ok) return send(respond(proof), s.renewed);
         return send(
           respond(
-            await passkeyRegistrationOptions(ctx.config, {
-              session: s.resolved,
-              hints: body.value.hints,
-            }),
+            await passkeyRegistrationOptions(
+              ctx.config,
+              { session: s.resolved, hints: body.value.hints },
+              { proved: proof.value.proved },
+            ),
           ),
           s.renewed,
         );
@@ -112,11 +122,13 @@ export function passkeyRoutes(config: ResolvedConfig): Route[] {
         if (!s) return unauthorized();
         const body = await readJson(ctx.request, registerVerifyBody);
         if (!body.ok) return send(respond(body), s.renewed);
-        const r = await verifyPasskeyRegistration(ctx.config, {
-          session: s.resolved,
-          response: body.value.response,
-          name: body.value.name,
-        });
+        // Rule B again after the spend of the challenge (ruling P34): the engine reads the
+        // `proved` mark of the options.
+        const r = await verifyPasskeyRegistration(
+          ctx.config,
+          { session: s.resolved, response: body.value.response, name: body.value.name },
+          { ruleB: true },
+        );
         return send(r.ok ? json({ passkey: r.value }) : respond(r), s.renewed);
       },
     },
@@ -219,6 +231,13 @@ export function passkeyRoutes(config: ResolvedConfig): Route[] {
         if (!fresh.ok) return send(respond(fresh), s.renewed);
         const body = await readJson(ctx.request, deleteBody);
         if (!body.ok) return send(respond(body), s.renewed);
+        // Rule B (the extension of plan 14d): after the fresh rule and the body (ruling E-R1).
+        const proof = await requirePasskeyProof(ctx.config, {
+          userId: s.user.id,
+          passkey: body.value.passkey,
+          ip: ctx.ip,
+        });
+        if (!proof.ok) return send(respond(proof), s.renewed);
         return send(
           respond(await deletePasskey(ctx.config, { user: s.user, id: body.value.id })),
           s.renewed,
