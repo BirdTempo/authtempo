@@ -66,6 +66,8 @@ An adapter can leave these out. Core then takes a fixed worst case.
 - A string with NUL or with a lone surrogate in any `where` value throws `invalid_argument`, also in an `in` list. The rule holds on every op and every store.
 - `update` and `delete` take a `where`, never a bare id. So core can say "spend this token only if it is not spent" in one statement.
 - An empty `in` list matches nothing. An empty `where` on `update` or `delete` is an error.
+- `lt`, `lte`, `gt`, and `gte` never match a row where the field is null. `ne` with a value that is not null never matches null either. The sweep reads the owed trip signals by `tripDueAt` `lte` now. An adapter whose `lte` matches null reads each grant row as an owed signal.
+- A conditional `update` has one winner. Take two updates in a race on one row, whose `where` the first update makes false. One answers 1, and the other answers 0. One approval allows one use by this rule. An adapter that answers 1 to both lets two calls use one approval.
 - An `in` list of up to 1000 values is one statement on every store. On D1 and SQLite a list of more than 50 values binds as one JSON text, which `json_each` reads. No value enters the SQL text.
 - Two null values never conflict on a unique key.
 - Reads inside a transaction see the transaction's own writes.

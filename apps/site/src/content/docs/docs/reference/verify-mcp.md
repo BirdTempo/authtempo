@@ -79,12 +79,15 @@ A caller with `agent` not null holds a token of an agent grant. The rules above 
 - Only `tools/call` asks the use check. A handler that runs a tool under another method name runs it with no check of the `tools` map.
 - The body read has a cap of size and no limit of time. A client that opens a body and sends nothing holds the request until the platform ends it.
 - `tools` is a map of a tool name to `{ effect, units?, source?, summary?, canary?, approval? }`. `effect` is `read` or `write`, and `units` is a whole number from 1 to 2147483647, 1 by default.
-- `approval` is `"never"` or `"always"`. With `"always"`, each call waits for the user's approval of that exact call. With `"never"`, a call needs no approval, also on a marked grant. With no key, core asks for an approval only for a write on a marked grant.
+- `approval` is `"never"` or `"always"`. With `"always"`, each call waits for the user's approval of that exact call. With `"never"`, a call needs no approval, also on a marked grant. With no key, core asks for an approval only for a write on a grant that an untrusted read marked.
+- A write on a grant that a canary trip marked gets 403 `grant_tainted` with each value of `approval`. Only the clear of the mark by the user opens it.
+- A decoy (`canary: true`) takes no `approval` key. An entry with both throws at construction, for each value of `approval`. A decoy call must always reach the canary rule of core, also with arguments that cannot bind.
 - `source` is `"trusted"` (the default) or `"untrusted"`. Give `"untrusted"` to a tool that reads content from outside, such as a web page or a mail. The first allowed use of such a tool marks the grant. A marked grant refuses each write with `grant_tainted` until the user clears the mark.
 - `summary` is a text for the receipt of the call: 1 to 200 UTF-16 code units with no control or format character. An emoji such as 🙂 counts 2. It can also be a function of the arguments that answers such a text (see [The summary of a call](#the-summary-of-a-call)).
 - `canary: true` makes a decoy: a tool that no real code serves. An agent that calls it trips the grant, and gets the answer of a tool that is not listed. Only `true` is a value; leave the key out for a real tool. The answer of a decoy takes one use check longer than the answer of a name that is not listed. With `onTrip: "report"`, an agent can tell them apart by time.
 - The guard sends the `params.arguments` of the call as `details` when they can bind. Their canonical JSON (RFC 8785) then has at most 8192 UTF-8 bytes, and they hold no integer outside the safe range of a double. Other arguments go with no `details`, and the use goes on: its receipt then has no `detailsHash`. A call with no `arguments` sends `{}` as `details`, for each tool: "no arguments" is an exact action that an approval can bind to.
 - `JSON.parse` reads 9007199254740992 and 9007199254740993 as one number, so two such bodies would share one approval. Send an integer above 2^53 as a string.
+- One limit of the bind comes from a fault of `JSON.parse` in V8, found on Node 24.21.0 and 26.10.0 (2026-12-10). First a parse reads an object whose second key is one escaped backslash. A later parse of an object with the same first key can then read a second key of one escaped control character as a backslash. Core parses `details` so at its use route. Two argument objects that differ only in such a key can then get one hash, and an approval of one binds the other. A tool that reads named fields is not affected. No code of this release changes for it.
 - An approval needs the core of this release. Core 0.6.0 ignores `approval` and allows each call, so the guard answers 403 `approval_unsupported` for each tool with `approval: "always"`.
 - Taint, receipts, and canary need core 0.6. Core 0.5.0 reads `token`, `tool`, `effect`, and `units` only and ignores each other field: it marks no grant, writes no receipt, and trips no grant. The guard still never runs a tool with `canary: true` for an agent token with such a core. The guard sends `units` 0 for a decoy, so a decoy call spends no unit there either. There it still counts one use on the `per_minute` of the grant, because that cap counts uses, not units.
 - A wrong name or entry of `tools` throws at construction, with the name of the entry in the message. So does `tools` with a `Verifier` that has no `agentUse`, or with core's `auth` while `agents` is off.
@@ -99,14 +102,37 @@ A wait of the use check means that the user must approve the call on the approve
 | The request | The answer |
 | --- | --- |
 | Revision 2026-07-28 in the header and in `_meta`, and `_meta["io.modelcontextprotocol/clientCapabilities"].elicitation.url` is an object | 200 with the JSON-RPC result `{ "resultType": "input_required", "inputRequests": { "authtempo-approval": { "method": "elicitation/create", "params": { "mode": "url", "url", "message" } } } }` and the `id` of the request |
+| Revision 2026-07-28 in the header and in `_meta`, and no `elicitation.url` in the client capabilities of `_meta` | 400 with the JSON-RPC error `-32021` and the `id` of the request. The error is the one of the specification for a capability that the client did not declare. Its `data` also holds the four fields of the 403 form below |
 | Revision 2025-11-25 in the header, and the option `urlElicitation2025` is `true` | 200 with the JSON-RPC error `-32042` and `data.elicitations` `[{ "mode": "url", "elicitationId": <approval id>, "url", "message" }]` |
-| Each other request: no revision, another revision, or no URL capability. Also a `_meta` revision that differs from the header, or no `id` of a string or a whole number | 403 `{"error":"agent_denied","reason":"approval_required","approval_id","approval_url","interval","expires_in"}` |
+| Each other request: no revision, or another revision. Also a `_meta` revision that differs from the header, or no `id` of a string or a whole number | 403 `{"error":"agent_denied","reason":"approval_required","approval_id","approval_url","interval","expires_in"}` |
+
+The error `-32021` has this form:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "error": {
+    "code": -32021,
+    "message": "Server requires the elicitation capability with URL mode for this request",
+    "data": {
+      "requiredCapabilities": { "elicitation": { "url": {} } },
+      "approval_id": "aa_01JF8Z7Q3K9V2M5N8P4R6T0W1X",
+      "approval_url": "https://auth.example.com/auth/oauth/approve?id=aa_01JF8Z7Q3K9V2M5N8P4R6T0W1X",
+      "interval": 5,
+      "expires_in": 600
+    }
+  }
+}
+```
+
+A client that reads only the 403 form must read this error too. Its `data` holds the same `approval_url`.
 
 - `url` is the approve page of core. The guard reads a wait only when its `approval_url` has the origin of the issuer: the issuer of a `Verifier`, or `auth.baseURL` of core. Another origin, user info, or a URL that does not parse reads as 403 `invalid_token`. `message` holds only the tool name and the summary that the resource server computed for this call.
 - So a `Verifier` whose issuer origin differs from the `baseURL` of core, such as behind a proxy, gets no wait. Each wait then reads as 403 `invalid_token`.
 - The MCP client of the agent opens the URL for the person, and then sends the same call again. [Protect your MCP server](/docs/guides/mcp-server/#approvals) tells the steps of the client.
-- The guard sends no `requestState` and reads none. Core finds the approval by the grant, the tool, and the arguments, so a retry needs no id.
-- A client can send the approval id of the wait in `params._meta["com.authtempo/approval-id"]`. The guard sends it to core when it is a string of 1 to 64 characters.
+- The guard sends no `requestState` and reads none. Core finds the approval by the grant, the tool, the arguments, and the summary, so a retry needs no id.
+- A client can send the approval id of the wait in `params._meta["com.authtempo/approval-id"]`. The guard sends it to core only in the form of an approval id: `aa_` and 26 characters of Crockford base 32 in upper case. It ignores each other value, and the call goes on as a call with no id.
 - After the user decides, the client sends the same call again. A retry of revision 2026-07-28 with `params.inputResponses["authtempo-approval"].action` `"decline"` or `"cancel"` gets 403 `{"error":"agent_denied","reason":"approval_required"}`, with no use check. With `"accept"`, the guard asks the use check again.
 - On an allow the handler gets the same body. A retry of revision 2026-07-28 holds `params.inputResponses` with the key `authtempo-approval`. A tool that did not ask for it can ignore it. The MCP TypeScript SDK 2.3.1 moves it to `ctx.mcpReq.inputResponses` and does not refuse it.
 - One approval allows one call. A tool with an approval that itself answers `input_required` needs a new approval at each retry.
@@ -118,7 +144,7 @@ The approve page of core does not show the arguments of a call: core stores only
 - The function gets the parsed `params.arguments` of the call, or `{}` for a call with no `arguments`.
 - The parameter has the type `unknown`. A function with a typed parameter, such as `(a: { to: string }) => …`, does not compile. The function narrows each value itself.
 - The guard calls it one time for each `tools/call` that goes to the use check. A token of no grant and a declined retry do not call it.
-- The guard calls it again at each retry, and it does not keep the result. So make the function pure: the same arguments give the same text.
+- The guard calls it again at each retry, and it does not keep the result. So make the function pure: the same arguments must give the same text. Core binds an approval to the summary, so another text at a retry asks the person again.
 - The function must be synchronous. A native async function throws when the guard is built. A result that is a Promise is a wrong result.
 - A throw gives 503, and the handler does not run. A result that breaks the text rule of `summary` gives the same 503.
 - The guard does not cut a long result. A cut text can hide the part that the person must check.
