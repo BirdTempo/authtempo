@@ -24,22 +24,23 @@ it("reads a connection of compat 13 as no draft at version 1 after 0014 on Postg
     await pg.sql.unsafe(
       `INSERT INTO ta_scim_token (id, created_at, updated_at, organization_id, name, token_hash, hint, scopes, expires_at, last_used_at) VALUES ('t16', now(), now(), 'o1', 'Okta', 'h-t16', 'abcd', '["users"]', NULL, NULL)`,
     );
-    // The runner applies 0014, 0015 of plan 13b, 0016 of plan 14a, 0017 of plan 16a, then 0018
-    // of plan 14b.
+    // The runner applies 0014, 0015 of plan 13b, 0016 of plan 14a, 0017 of plan 16a, 0018 of
+    // plan 14b, then 0019 of plan 14c.
     expect(await s.migrate()).toEqual([
       "0014_compat_schema_v17",
       "0015_compat_schema_v18",
       "0016_compat_schema_v19",
       "0017_compat_schema_v20",
       "0018_compat_schema_v21",
+      "0019_compat_schema_v22",
     ]);
-    expect(COMPAT_MIGRATION_NAMES.at(-5)).toBe("0014_compat_schema_v17");
+    expect(COMPAT_MIGRATION_NAMES.at(-6)).toBe("0014_compat_schema_v17");
     const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
       "SELECT key, value FROM ta_meta ORDER BY key",
     );
     expect([...meta]).toEqual([
-      { key: "compat_better_auth", value: "18" },
-      { key: "schema_version", value: "21" },
+      { key: "compat_better_auth", value: "19" },
+      { key: "schema_version", value: "22" },
     ]);
     expect(
       await s.storage.findOne("ssoConnection", [{ field: "id", op: "eq", value: "c16" }]),
@@ -87,22 +88,23 @@ it("adds the columns of core 18 to a store of compat 14 on Postgres, and changes
       );
     const before = [...(await betterAuth())];
     expect(before.length).toBeGreaterThan(0);
-    // The runner applies 0015, then 0016 of plan 14a, 0017 of plan 16a, and 0018 of plan 14b.
-    // They change none of these rows. 0017 adds taClient to Better Auth's session, so the
-    // compare leaves it out.
+    // The runner applies 0015, then 0016 of plan 14a, 0017 of plan 16a, 0018 of plan 14b, and
+    // 0019 of plan 14c. They change none of these rows. 0017 adds taClient to Better Auth's
+    // session, so the compare leaves it out.
     expect(await s.migrate()).toEqual([
       "0015_compat_schema_v18",
       "0016_compat_schema_v19",
       "0017_compat_schema_v20",
       "0018_compat_schema_v21",
+      "0019_compat_schema_v22",
     ]);
     expect([...(await betterAuth())].filter((r) => r.c !== "taClient")).toEqual(before);
     const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
       "SELECT key, value FROM ta_meta ORDER BY key",
     );
     expect([...meta]).toEqual([
-      { key: "compat_better_auth", value: "18" },
-      { key: "schema_version", value: "21" },
+      { key: "compat_better_auth", value: "19" },
+      { key: "schema_version", value: "22" },
     ]);
     expect(
       await s.storage.findOne("operatorAudit", [{ field: "id", op: "eq", value: "a17" }]),

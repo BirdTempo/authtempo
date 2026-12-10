@@ -28,6 +28,7 @@ import shipped0015 from "../migrations/d1/0015_compat_schema_v18.sql?raw";
 import shipped0016 from "../migrations/d1/0016_compat_schema_v19.sql?raw";
 import shipped0017 from "../migrations/d1/0017_compat_schema_v20.sql?raw";
 import shipped0018 from "../migrations/d1/0018_compat_schema_v21.sql?raw";
+import shipped0019 from "../migrations/d1/0019_compat_schema_v22.sql?raw";
 import shippedBefore17 from "../migrations/d1-before-1.7/0001_compat_better_auth.sql?raw";
 import shipped0002Before17 from "../migrations/d1-before-1.7/0002_compat_schema_v5.sql?raw";
 import shipped0003Before17 from "../migrations/d1-before-1.7/0003_compat_schema_v6.sql?raw";
@@ -46,6 +47,7 @@ import shipped0015Before17 from "../migrations/d1-before-1.7/0015_compat_schema_
 import shipped0016Before17 from "../migrations/d1-before-1.7/0016_compat_schema_v19.sql?raw";
 import shipped0017Before17 from "../migrations/d1-before-1.7/0017_compat_schema_v20.sql?raw";
 import shipped0018Before17 from "../migrations/d1-before-1.7/0018_compat_schema_v21.sql?raw";
+import shipped0019Before17 from "../migrations/d1-before-1.7/0019_compat_schema_v22.sql?raw";
 import {
   COMPAT_MIGRATION_0002_SQL,
   COMPAT_MIGRATION_0003_SQL,
@@ -65,6 +67,7 @@ import {
   compatMigration0016Sql,
   compatMigration0017Sql,
   compatMigration0018Sql,
+  compatMigration0019Sql,
   compatMigrationSql,
   MIGRATION_0007_NAME,
   MIGRATION_0008_NAME,
@@ -78,6 +81,7 @@ import {
   MIGRATION_0016_NAME,
   MIGRATION_0017_NAME,
   MIGRATION_0018_NAME,
+  MIGRATION_0019_NAME,
 } from "../src/storage/migration.js";
 import { resolveNames } from "../src/storage/names.js";
 import { compatStatements } from "../src/storage/statements.js";
@@ -178,7 +182,17 @@ const ADDED_IN_21: Readonly<Partial<Record<Parameters<typeof columnsOf>[0], read
   agentGrant: ["seq", "tainted_at", "tainted_by"],
 };
 const columnsBefore21 = (model: Parameters<typeof columnsOf>[0]) =>
-  columnsOf(model).filter((c) => !(ADDED_IN_21[model] ?? []).includes(c));
+  columnsBefore22(model).filter((c) => !(ADDED_IN_21[model] ?? []).includes(c));
+
+/**
+ * The columns of a model before schema version 22. Migration 0019 (plan 14c)
+ * adds trip_due_at and trip_owed last to ta_agent_grant.
+ */
+const ADDED_IN_22: Readonly<Partial<Record<Parameters<typeof columnsOf>[0], readonly string[]>>> = {
+  agentGrant: ["trip_due_at", "trip_owed"],
+};
+const columnsBefore22 = (model: Parameters<typeof columnsOf>[0]) =>
+  columnsOf(model).filter((c) => !(ADDED_IN_22[model] ?? []).includes(c));
 
 /** The ta tables in the database, by name. */
 const taTables = (db: DatabaseSync) =>
@@ -1831,7 +1845,8 @@ describe("migration 0018 (plan 14b)", () => {
         const cols = (
           db.prepare(`PRAGMA table_info(${TABLES[model]})`).all() as { name: string }[]
         ).map((c) => c.name);
-        expect({ model, cols }).toEqual({ model, cols: columnsOf(model) });
+        // Migration 0019 (plan 14c) adds two columns last to ta_agent_grant.
+        expect({ model, cols }).toEqual({ model, cols: columnsBefore22(model) });
       }
       const indexes = (table: string) =>
         (db.prepare(`PRAGMA index_list(${table})`).all() as { name: string; unique: number }[])
@@ -1863,6 +1878,200 @@ describe("migration 0018 (plan 14b)", () => {
       expect(meta()).toEqual([
         { key: "compat_better_auth", value: "18" },
         { key: "schema_version", value: "21" },
+      ]);
+    });
+});
+
+describe("migration 0019 (plan 14c)", () => {
+  /** The statements of a text, without comments, blank space, and the ta_meta version writes. */
+  const statementsOf = (text: string) =>
+    normalize(text)
+      .split(";")
+      .map((st) => st.trim())
+      .filter((st) => st !== "" && !st.startsWith("UPDATE ta_meta"));
+  /** The Postgres date type as the shipped migrations write it. */
+  const shortDates = (text: string) => text.replaceAll("timestamp with time zone", "timestamptz");
+  /** Core's DDL of one table, from core's schema: its CREATE TABLE, then its keys and indexes. */
+  const coreTable = (d: typeof SQLITE, table: string) =>
+    schemaDdl(d)
+      .filter(
+        (st) =>
+          st.startsWith(`CREATE TABLE ${table} (`) ||
+          new RegExp(`^CREATE (UNIQUE )?INDEX \\S+ ON ${table} \\(`).test(st),
+      )
+      .map((st) => shortDates(normalize(st)));
+  /** Core's index of one table on exactly these columns. */
+  const coreIndex = (d: typeof SQLITE, table: string, columns: string) =>
+    schemaDdl(d)
+      .filter((st) => new RegExp(`^CREATE INDEX \\S+ ON ${table} \\(${columns}\\)$`).test(st))
+      .map((st) => normalize(st));
+
+  it("ships both D1 files as the SQLite text of compatMigration0019Sql", () => {
+    const text = compatMigration0019Sql("sqlite");
+    expect(normalize(shipped0019)).toBe(normalize(text));
+    expect(normalize(shipped0019Before17)).toBe(normalize(text));
+  });
+
+  it("is the runner's step after 0018, and the step writes '19' and '22'", () => {
+    const names = [...COMPAT_MIGRATION_NAMES];
+    expect(names.indexOf(MIGRATION_0019_NAME)).toBe(names.indexOf(MIGRATION_0018_NAME) + 1);
+    expect(MIGRATION_0019_NAME).toBe("0019_compat_schema_v22");
+    for (const dialect of ["postgres", "sqlite"] as const) {
+      const text = compatMigration0019Sql(dialect);
+      expect(text).toContain("UPDATE ta_meta SET value = '19' WHERE key = 'compat_better_auth';");
+      expect(text).toContain("UPDATE ta_meta SET value = '22' WHERE key = 'schema_version';");
+    }
+  });
+
+  it("holds core's DDL of version 22 on Postgres and on D1: two columns and one index of ta_agent_grant, and ta_agent_approval with its two indexes (ruling A22)", () => {
+    for (const [dialect, d] of [
+      ["postgres", POSTGRES],
+      ["sqlite", SQLITE],
+    ] as const) {
+      const type = (field: string) => shortDates(columnType(d, "agentGrant", field));
+      const grantIndex = coreIndex(d, "ta_agent_grant", "trip_due_at");
+      expect(grantIndex).toHaveLength(1);
+      const approval = coreTable(d, "ta_agent_approval");
+      // The table, then the two indexes of ruling A22, and no other index.
+      expect(approval.slice(1)).toEqual([
+        "CREATE INDEX ix_ta_agent_approval__grant_id__expires_at ON ta_agent_approval (grant_id, expires_at)",
+        "CREATE INDEX ix_ta_agent_approval__user_id__expires_at ON ta_agent_approval (user_id, expires_at)",
+      ]);
+      expect({ dialect, statements: statementsOf(compatMigration0019Sql(dialect)) }).toEqual({
+        dialect,
+        statements: [
+          // Nullable with no default: a grant of compat 18 owes no trip signal.
+          `ALTER TABLE ta_agent_grant ADD COLUMN trip_due_at ${type("tripDueAt")}`,
+          `ALTER TABLE ta_agent_grant ADD COLUMN trip_owed ${type("tripOwed")}`,
+          ...grantIndex,
+          ...approval,
+        ],
+      });
+    }
+  });
+
+  /** The two D1 chains of the package: the files of Better Auth 1.7, and the files of tables from before 1.7. */
+  const CHAINS = [
+    {
+      title: "d1",
+      tables: BETTER_AUTH_SQLITE,
+      files: [
+        shipped,
+        shipped0002,
+        shipped0003,
+        shipped0004,
+        shipped0005,
+        shipped0006,
+        shipped0007,
+        shipped0008,
+        shipped0009,
+        shipped0010,
+        shipped0011,
+        shipped0012,
+        shipped0013,
+        shipped0014,
+        shipped0015,
+        shipped0016,
+        shipped0017,
+        shipped0018,
+      ],
+      file: shipped0019,
+    },
+    {
+      title: "d1-before-1.7",
+      tables: before17(BETTER_AUTH_SQLITE),
+      files: [
+        shippedBefore17,
+        shipped0002Before17,
+        shipped0003Before17,
+        shipped0004Before17,
+        shipped0005Before17,
+        shipped0006Before17,
+        shipped0007Before17,
+        shipped0008Before17,
+        shipped0009Before17,
+        shipped0010Before17,
+        shipped0011Before17,
+        shipped0012Before17,
+        shipped0013Before17,
+        shipped0014Before17,
+        shipped0015Before17,
+        shipped0016Before17,
+        shipped0017Before17,
+        shipped0018Before17,
+      ],
+      file: shipped0019Before17,
+    },
+  ];
+
+  for (const chain of CHAINS)
+    it(`moves a store of compat 18 with one agent grant to version 22 on ${chain.title}: the grant keeps each value, and the approval table has the indexes of ruling A22`, () => {
+      const db = sqlite(chain.tables);
+      for (const text of chain.files) db.exec(text);
+      const meta = () => db.prepare("SELECT key, value FROM ta_meta ORDER BY key").all();
+      expect(meta()).toEqual([
+        { key: "compat_better_auth", value: "18" },
+        { key: "schema_version", value: "21" },
+      ]);
+      // A tainted root grant with two receipts, as core 21 writes it.
+      db.exec(
+        `INSERT INTO ta_agent_grant (id, created_at, updated_at, root_id, parent_id, path, depth, user_id, client_id, root_client_id, agent_name, purpose, scopes, resource, expires_at, ended_at, end_reason, ended_by, dpop_jkt, units_total, units_left, per_minute, children, seq, tainted_at, tainted_by) VALUES ('ag_21', 1, 2, 'ag_21', NULL, 'ag_21/', 1, 'u1', 'cl_x', 'cl_x', 'Mail agent', 'Sort the mail', '["mail:read"]', 'https://api.example.com/mcp', 9, NULL, NULL, NULL, 'jkt', 100, 40, 10, 0, 2, 5, 'canary')`,
+      );
+      const grant = () =>
+        db.prepare("SELECT * FROM ta_agent_grant WHERE id = 'ag_21'").get() as Record<
+          string,
+          unknown
+        >;
+      const old = grant();
+      /** The SQL of each table and index that is not a ta_ table, by name. */
+      const betterAuth = () =>
+        db
+          .prepare(
+            `SELECT type, name, sql FROM sqlite_master WHERE tbl_name NOT LIKE 'ta\\_%' ESCAPE '\\' ORDER BY type, name`,
+          )
+          .all();
+      const before = betterAuth();
+      expect(before.length).toBeGreaterThan(0);
+      db.exec(chain.file);
+      expect(grant()).toEqual({ ...old, trip_due_at: null, trip_owed: null });
+      for (const model of ["agentGrant", "agentApproval"] as const) {
+        const cols = (
+          db.prepare(`PRAGMA table_info(${TABLES[model]})`).all() as { name: string }[]
+        ).map((c) => c.name);
+        expect({ model, cols }).toEqual({ model, cols: columnsOf(model) });
+      }
+      // No column of 0019 has a default.
+      expect(
+        (
+          db.prepare("PRAGMA table_info(ta_agent_approval)").all() as { dflt_value: unknown }[]
+        ).filter((c) => c.dflt_value !== null),
+      ).toEqual([]);
+      const indexes = (table: string) =>
+        (db.prepare(`PRAGMA index_list(${table})`).all() as { name: string; unique: number }[])
+          .filter((i) => !i.name.startsWith("sqlite_"))
+          .map((i) => {
+            const cols = (
+              db.prepare(`PRAGMA index_info(${i.name})`).all() as { name: string }[]
+            ).map((c) => c.name);
+            return `${i.name}${i.unique ? " unique" : ""} (${cols.join(", ")})`;
+          })
+          .sort();
+      expect(indexes("ta_agent_approval")).toEqual([
+        "ix_ta_agent_approval__grant_id__expires_at (grant_id, expires_at)",
+        "ix_ta_agent_approval__user_id__expires_at (user_id, expires_at)",
+      ]);
+      expect(indexes("ta_agent_grant")).toContain("ix_ta_agent_grant__trip_due_at (trip_due_at)");
+      expect(indexes("ta_agent_grant")).toHaveLength(9);
+      // No foreign key: a user delete on the Better Auth tables does not cascade to these rows.
+      for (const table of ["ta_agent_grant", "ta_agent_approval"])
+        expect({ table, keys: db.prepare(`PRAGMA foreign_key_list(${table})`).all() }).toEqual({
+          table,
+          keys: [],
+        });
+      expect(betterAuth()).toEqual(before);
+      expect(meta()).toEqual([
+        { key: "compat_better_auth", value: "19" },
+        { key: "schema_version", value: "22" },
       ]);
     });
 });

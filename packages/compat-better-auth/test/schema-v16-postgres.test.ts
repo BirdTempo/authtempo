@@ -47,22 +47,23 @@ for (const { title, tables, casing } of CASES) {
           [id, `h-${id}`, userId],
         );
       // The runner applies every compat migration: 0013, 0014 of plan 13a, 0015 of plan 13b,
-      // 0016 of plan 14a, 0017 of plan 16a, then 0018 of plan 14b last.
+      // 0016 of plan 14a, 0017 of plan 16a, 0018 of plan 14b, then 0019 of plan 14c last.
       expect(await s.migrate()).toEqual([...COMPAT_MIGRATION_NAMES]);
-      expect(COMPAT_MIGRATION_NAMES.slice(-6)).toEqual([
+      expect(COMPAT_MIGRATION_NAMES.slice(-7)).toEqual([
         "0013_compat_schema_v16",
         "0014_compat_schema_v17",
         "0015_compat_schema_v18",
         "0016_compat_schema_v19",
         "0017_compat_schema_v20",
         "0018_compat_schema_v21",
+        "0019_compat_schema_v22",
       ]);
       const meta = await pg.sql.unsafe<{ key: string; value: string }[]>(
         "SELECT key, value FROM ta_meta ORDER BY key",
       );
       expect([...meta]).toEqual([
-        { key: "compat_better_auth", value: "18" },
-        { key: "schema_version", value: "21" },
+        { key: "compat_better_auth", value: "19" },
+        { key: "schema_version", value: "22" },
       ]);
       const column = await pg.sql.unsafe<
         { is_nullable: string; data_type: string; column_default: string | null }[]
@@ -100,7 +101,7 @@ it("migrates a compat store with no session on Postgres (plan 12p)", async () =>
     const i0013 = steps.findIndex((step) => step.name === "0013_compat_schema_v16");
     for (const step of steps.slice(0, i0013)) await pg.sql.begin((tx) => tx.unsafe(step.text));
     // The runner applies 0013, 0014 of plan 13a, 0015 of plan 13b, 0016 of plan 14a, 0017 of
-    // plan 16a, then 0018 of plan 14b.
+    // plan 16a, 0018 of plan 14b, then 0019 of plan 14c.
     expect(await s.migrate()).toEqual([
       "0013_compat_schema_v16",
       "0014_compat_schema_v17",
@@ -108,6 +109,7 @@ it("migrates a compat store with no session on Postgres (plan 12p)", async () =>
       "0016_compat_schema_v19",
       "0017_compat_schema_v20",
       "0018_compat_schema_v21",
+      "0019_compat_schema_v22",
     ]);
     expect(await s.storage.findMany("session", [])).toEqual([]);
   } finally {
