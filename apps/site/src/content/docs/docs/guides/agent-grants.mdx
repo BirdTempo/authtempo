@@ -280,9 +280,12 @@ A `notify` that is not an object with a function `send` makes `createAuth` throw
 | `denied` | `denied` | A call of the action before the end. | The call gets `approval_denied`, and core asks the person nothing. |
 | `used`, or past its end | unchanged | A call that names this approval. | The call gets `approval_expired`. |
 | past its end | unchanged | The person opens the page, or the app decides. | The page shows "This approval is not open", and `decideApproval` answers `not_found`. |
+| past its end | deleted | A new approval of the same grant. | The new ask removes it. |
 | any | deleted | The grant row goes, or the user is gone. | The sweep or the delete of the grant removes it. |
 
 - No writer sets a state "expired". A row past its end keeps its state, and each read takes it as ended.
+- Each new ask removes the approvals of its grant that are past their end. A call that names a removed approval counts as a call with no id. With no live approval of the action, it gets a new wait.
+- A call that names an approval past its end that no ask removed yet gets `approval_expired`.
 - A live approval is an approval of the action that is not `used` and not past its end.
 - Two parallel asks of one action can make two live approvals. Core then takes the first of these:
   - the approval that `approvalId` names;
@@ -312,6 +315,8 @@ A hijacked agent can ask in a loop, and each ask is a row, a receipt, and a noti
 - The limiter `agents-approval:user` (`AGENT_APPROVAL_NOTICES`) bounds the calls of the notify port for one person. Past it, the approval exists and no notice goes.
 
 [Limits](/docs/reference/limits/) gives each value. An agent that needs many approvals in one window waits for the next window.
+
+Each new ask also removes the approvals of its grant that are past their end. With a shared limiter, one grant so holds only the approvals of about its last `ttlMinutes` at the cap of `agents-approval:grant`. The default limiter counts for each isolate, so each isolate adds its own window.
 
 ### The notify port
 
@@ -696,7 +701,8 @@ The bind and the life of an approval:
 - A use that the budget already refuses asks the person nothing: `budget_exhausted` comes before `approval_denied`, `approval_expired`, and a wait.
 - An ask on a grant that ends at the same moment answers deny `grant_ended` and leaves no approval.
 - Two parallel asks of one action make two rows; core takes the named row, then a denied, the oldest approved, or the newest pending.
-- A row past its end stays in the table until its grant row goes; each read of live rows uses the end time.
+- A row past its end stays until a new ask of its grant or until its grant row goes; each live read skips it.
+- An ask whose removal of the old rows fails emits no event, and the next ask removes them.
 
 The bounds and the notice:
 
