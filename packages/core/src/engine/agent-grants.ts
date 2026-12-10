@@ -15,9 +15,10 @@ export type { AgentEndReason };
 /**
  * The most rows of one page of `deleteTreesPage` and of one read of
  * `endGrantsOfClient`: 50, as `IN_CHUNK`. A page of 50 ids is one `in` list
- * on each store, and a page of a tree costs 4 D1 statements (3 before the
- * canary delete of plan 14b), so one D1 call deletes 50 rows for each 4
- * statements that stay after the fixed steps of a client delete.
+ * on each store, and a page of a tree costs 5 D1 statements (3 before the
+ * canary delete of plan 14b, 4 before the approval delete of plan 14c), so
+ * one D1 call deletes 50 rows for each 5 statements that stay after the
+ * fixed steps of a client delete.
  */
 export const AGENT_DELETE_PAGE = IN_CHUNK;
 
@@ -273,6 +274,17 @@ function outerTops(tops: readonly AgentGrantRow[]): AgentGrantRow[] {
  * and a call that D1 stops at its 51st query keeps the pages that committed. A
  * later call goes on from there. Answers the count of rows that it deleted.
  * Do not call it inside a transaction.
+ *
+ * Each page first reads its ids with no transaction (`treePageOf`), then
+ * deletes the approvals of those grants with no transaction, then runs its
+ * transaction (rulings A27 and A29 (1) of plan 14c). On D1 a delete in a
+ * transaction reads each row back for the undo, and one grant can hold
+ * thousands of approvals. No transaction deletes an approval, so the lock
+ * order of ruling P-R10 does not change. An empty page ends the loop with no
+ * delete. When a transaction fails, the grants of its page stay for a later
+ * call, and their approvals are gone: each grant of the page has an end, so
+ * no person could decide them. A row that commits between the read and the
+ * transaction waits for the next page, as before.
  */
 export async function deleteTreesOf(
   storage: StorageAdapter,
@@ -280,19 +292,16 @@ export async function deleteTreesOf(
 ): Promise<number> {
   let n = 0;
   for (;;) {
-    const page = await storage.transaction((tx) => deleteTreesPage(tx, where));
-    if (page === 0) return n;
-    n += page;
+    const ids = await treePageOf(storage, where);
+    if (ids.length === 0) return n;
+    await storage.delete("agentApproval", [{ field: "grantId", op: "in", value: ids }]);
+    n += await storage.transaction((tx) => deleteTreesPage(tx, ids));
   }
 }
 
 /**
- * One page of `deleteTreesOf`, in the caller's transaction: at most
- * `AGENT_DELETE_PAGE` rows. The refresh rows of the page go first, then its
- * grants, then the canaries of its grants (plan 14b, ruling C14): the lock
- * order of ruling P-R10 is `oauthToken`, `agentGrant`, `agentCanary`,
- * `agentReceipt` in each transaction. The receipts stay for the user to
- * `retainDays` (ruling C4). Answers the count of grant rows, 0 when none is left.
+ * The ids of one page of `deleteTreesOf`, with no transaction: at most
+ * `AGENT_DELETE_PAGE` rows, none when no row of the client is left.
  *
  * First the rows of the trees of the consent of the client, by the index
  * `[rootClientId]`: each row of such a tree has it, also a root that another
@@ -300,44 +309,55 @@ export async function deleteTreesOf(
  * client holds in a tree of another root client (the prefix `clientId` of
  * the index `[clientId, userId]`): its
  * rows by `rootId` and `path`, the deepest first, so the top goes last and a
- * later page still finds it. The D1 statements: 4 for a page of a tree (the
- * read and 3 deletes), 6 for a page of a subtree (the empty read by
- * `rootClientId`, the top read, the subtree read, and 3 deletes), and 2 at
- * the end. So N rows of trees cost 4 * ceil(N / 50) + 2 in all.
+ * later page still finds it. The D1 statements of a page: 5 for a page of a
+ * tree (the read, the approval delete, and 3 deletes in the transaction), 7
+ * for a page of a subtree (the empty read by `rootClientId`, the top read,
+ * the subtree read, the approval delete, and 3 deletes), and 2 at the end. So
+ * N rows of trees cost 5 * ceil(N / 50) + 2 in all.
  */
-export async function deleteTreesPage(
-  tx: StorageAdapter,
+export async function treePageOf(
+  storage: StorageAdapter,
   where: { clientId: string },
-): Promise<number> {
+): Promise<string[]> {
   // No order on the two reads by client: each row of a page goes in it, so the next read never
   // finds it again, and a sort would read each row of the client (final review M2).
-  let rows: AgentGrantRow[] = await tx.findMany(
+  const rows: AgentGrantRow[] = await storage.findMany(
     "agentGrant",
     [{ field: "rootClientId", op: "eq", value: where.clientId }],
     { limit: AGENT_DELETE_PAGE },
   );
-  if (rows.length === 0) {
-    const [top] = await tx.findMany(
-      "agentGrant",
-      [
-        { field: "clientId", op: "eq", value: where.clientId },
-        { field: "rootClientId", op: "ne", value: where.clientId },
-      ],
-      { limit: 1 },
-    );
-    if (top === undefined) return 0;
-    rows = await tx.findMany(
-      "agentGrant",
-      [
-        { field: "rootId", op: "eq", value: top.rootId },
-        { field: "path", op: "startsWith", value: top.path },
-      ],
-      { sort: { field: "depth", dir: "desc" }, limit: AGENT_DELETE_PAGE },
-    );
-  }
-  const ids = rows.map((r) => r.id);
+  if (rows.length > 0) return rows.map((r) => r.id);
+  const [top] = await storage.findMany(
+    "agentGrant",
+    [
+      { field: "clientId", op: "eq", value: where.clientId },
+      { field: "rootClientId", op: "ne", value: where.clientId },
+    ],
+    { limit: 1 },
+  );
+  if (top === undefined) return [];
+  const subtree = await storage.findMany(
+    "agentGrant",
+    [
+      { field: "rootId", op: "eq", value: top.rootId },
+      { field: "path", op: "startsWith", value: top.path },
+    ],
+    { sort: { field: "depth", dir: "desc" }, limit: AGENT_DELETE_PAGE },
+  );
+  return subtree.map((r) => r.id);
+}
+
+/**
+ * One page of `deleteTreesOf`, in the caller's transaction: the grants
+ * `ids` of `treePageOf`. The refresh rows of the page go first, then its
+ * grants, then the canaries of its grants (plan 14b, ruling C14): the lock
+ * order of ruling P-R10 is `oauthToken`, `agentGrant`, `agentCanary`,
+ * `agentReceipt` in each transaction. The receipts stay for the user to
+ * `retainDays` (ruling C4). Answers the count of grant rows that it deleted.
+ */
+export async function deleteTreesPage(tx: StorageAdapter, ids: string[]): Promise<number> {
   await tx.delete("oauthToken", [{ field: "grantId", op: "in", value: ids }]);
-  await tx.delete("agentGrant", [{ field: "id", op: "in", value: ids }]);
+  const n = await tx.delete("agentGrant", [{ field: "id", op: "in", value: ids }]);
   await tx.delete("agentCanary", [{ field: "grantId", op: "in", value: ids }]);
-  return rows.length;
+  return n;
 }

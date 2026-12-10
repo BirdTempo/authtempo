@@ -304,17 +304,20 @@ export async function updateClient(
  * loop (1 for each read, the last one empty, and 2 for each held top); 9 in
  * the transaction (6 deletes, the read of `deleteFamilies`, and the tree
  * update with its undo read); 1 + 2F of `endFamilies` for F families; 1
- * delete; 1 held read; and P of `deleteTreesPage` (4 for each 50 rows of
- * trees, 6 for each page of a held subtree, 2 at the end; plan 14b added the
- * canary delete). So 14 + 2F + H + P, and 17 + 2F with no grant (9 + 2F
- * before plan 14a). A call for an id with no client row: 1 + 1 + 1 + H + P,
- * so 6 with no grant. Measured on D1 2026-12-09 (plan 14b Task 12, head
- * 70bac441a with the fix round of the task, Apple M5 Max, 18 cores, load
- * 9.22; adapter-d1/test/agent-sweep-budget.test.ts) for 300 one-row trees
- * with a refresh family each: the first call meets query 51 in `endFamilies`
- * (its last statement deletes the refresh rows of one family) and deletes no
- * grant row; the second call finds no client and deletes the 300 rows in 31
- * queries (30 and the schema check).
+ * delete; 1 held read; and P of `deleteTreesOf` (5 for each 50 rows of
+ * trees, 7 for each page of a held subtree, 2 at the end; plan 14b added the
+ * canary delete, and plan 14c the approval delete before the transaction of
+ * each page, rulings A27 and A29 (1)). So 14 + 2F + H + P, and 17 + 2F with
+ * no grant (9 + 2F before plan 14a). A call for an id with no client row:
+ * 1 + 1 + 1 + H + P, so 6 with no grant. Measured on D1 2026-12-09 (plan 14b
+ * Task 12, head 70bac441a with the fix round of the task, Apple M5 Max, 18
+ * cores, load 9.22; adapter-d1/test/agent-sweep-budget.test.ts) for 300
+ * one-row trees with a refresh family each: the first call meets query 51 in
+ * `endFamilies` (its last statement deletes the refresh rows of one family)
+ * and deletes no grant row; the second call finds no client and deletes the
+ * 300 rows in 31 queries (30 and the schema check). With the approval delete
+ * of plan 14c the second call sends 37 by count (6 pages of 5, 2 at the end,
+ * 4 of the start, and the schema check); Task 12 measures it.
  */
 export async function deleteClient(
   config: ResolvedConfig,

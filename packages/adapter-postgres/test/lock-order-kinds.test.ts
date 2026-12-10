@@ -1697,9 +1697,14 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
 
   function agentWorld() {
     const txs: string[][] = [];
+    // Plan 14c Task 10 (rulings A18 and A27): each approval delete with no transaction, and each
+    // transaction, in order; and each approval delete in a transaction, which must not exist.
+    const outside: string[] = [];
+    const approvalsInTx: string[] = [];
     const adapter = createPostgresAdapter(db.sql);
     const note = (steps: string[], model: ModelName, verb: string) => {
       if ((ORDER as readonly string[]).includes(model)) steps.push(`${verb} ${model}`);
+      if (model === "agentApproval") approvalsInTx.push(`${verb} ${model}`);
     };
     const wrap = (tx: StorageAdapter, steps: string[]): StorageAdapter => ({
       ...tx,
@@ -1720,10 +1725,15 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
     });
     const storage: StorageAdapter = {
       ...adapter,
+      delete: ((model: ModelName, where: never) => {
+        if (model === "agentApproval") outside.push("delete agentApproval");
+        return adapter.delete(model, where);
+      }) as typeof adapter.delete,
       transaction: ((fn: (tx: StorageAdapter) => Promise<unknown>) =>
         adapter.transaction((tx) => {
           const steps: string[] = [];
           txs.push(steps);
+          outside.push("transaction");
           return fn(wrap(tx, steps));
         })) as typeof adapter.transaction,
     };
@@ -1750,8 +1760,51 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
         }
         return found;
       });
-    return { auth, store: adapter, storage, txs, agentTxs, outOfOrder };
+    /**
+     * The approval deletes and the transactions with an agent row write, in order: each approval
+     * delete comes before the transaction of its grant rows.
+     */
+    const approvalOrder = () => {
+      let t = 0;
+      return outside.flatMap((step) => {
+        if (step !== "transaction") return [step];
+        return (txs[t++]?.length ?? 0) > 0 ? [step] : [];
+      });
+    };
+    return {
+      auth,
+      store: adapter,
+      storage,
+      txs,
+      agentTxs,
+      outOfOrder,
+      approvalsInTx,
+      approvalOrder,
+    };
   }
+
+  /** A pending approval of the grant `grantId`, as the ask of the use check writes it (plan 14c). */
+  async function approvalRow(store: StorageAdapter, grantId: string, userId: string) {
+    const at = new Date();
+    await store.create("agentApproval", {
+      id: `aa_${grantId}`,
+      grantId,
+      userId,
+      clientId: "cl_C",
+      tool: "send_mail",
+      summary: null,
+      detailsHash: grantId.padEnd(64, "0"),
+      state: "pending",
+      expiresAt: new Date(at.getTime() + 10 * 60_000),
+      decidedAt: null,
+      notifyDueAt: null,
+      createdAt: at,
+      updatedAt: at,
+    });
+  }
+
+  const approvals = async (store: StorageAdapter) =>
+    (await store.findMany("agentApproval", [])).length;
 
   /** A root grant of `userId` under `clientId`, its refresh row, a canary, and a receipt. */
   async function agentRows(
@@ -1864,16 +1917,22 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
     const w = agentWorld();
     await userRow(w.store, "u1");
     await agentRows(w.store, "ag_old", "u1", "cl_C", new Date(Date.now() - 31 * DAY));
+    await approvalRow(w.store, "ag_old", "u1");
     expect(await w.auth.api.sweepExpired()).toMatchObject({ agentGrants: 1 });
     expect(w.agentTxs()).toEqual([
       ["delete oauthToken", "delete agentGrant", "delete agentCanary"],
     ]);
     expect(w.outOfOrder()).toEqual([]);
+    // Plan 14c Task 10: the approval delete comes before the transaction, with no transaction.
+    expect(w.approvalsInTx).toEqual([]);
+    expect(w.approvalOrder()).toEqual(["delete agentApproval", "transaction"]);
+    expect(await approvals(w.store)).toBe(0);
   });
 
   it("the sweep of the gone users: the refresh rows, then the grants; the canaries and the receipts with no transaction", async () => {
     const w = agentWorld();
     await agentRows(w.store, "ag_gone", "u_gone", "cl_C", new Date(Date.now() + DAY));
+    await approvalRow(w.store, "ag_gone", "u_gone");
     // Ruling C40: the receipt step deletes the receipt outside each transaction. Ruling C47
     // (c): the grant step deletes the canaries before its transaction.
     expect(await w.auth.api.sweepExpired()).toMatchObject({
@@ -1882,6 +1941,15 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
     });
     expect(w.agentTxs()).toEqual([["delete oauthToken", "delete agentGrant"]]);
     expect(w.outOfOrder()).toEqual([]);
+    // Plan 14c Task 10: the grant step deletes the approvals before its transaction, and the
+    // receipt step deletes them again (none is left) after it, each with no transaction.
+    expect(w.approvalsInTx).toEqual([]);
+    expect(w.approvalOrder()).toEqual([
+      "delete agentApproval",
+      "transaction",
+      "delete agentApproval",
+    ]);
+    expect(await approvals(w.store)).toBe(0);
   });
 
   it("the client delete: each page deletes the refresh rows, the grants, then the canaries", async () => {
@@ -1895,7 +1963,7 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
     if (!made?.ok) throw new Error("the client create failed");
     const clientId = made.value.client.id;
     await agentRows(w.store, "ag_c", "u1", clientId, new Date(Date.now() + DAY));
-    w.txs.length = 0;
+    await approvalRow(w.store, "ag_c", "u1");
     expect((await w.auth.api.oauth?.clients.delete({ clientId }))?.ok).toBe(true);
     expect(w.agentTxs()).toContainEqual([
       "delete oauthToken",
@@ -1903,6 +1971,15 @@ describe("the lock order of the agent rows (ruling P-R10 of plan 14b)", () => {
       "delete agentCanary",
     ]);
     expect(w.outOfOrder()).toEqual([]);
+    // Plan 14c Task 10 (ruling A29 (1)): the page deletes its approvals right before its
+    // transaction, with no transaction.
+    expect(w.approvalsInTx).toEqual([]);
+    const order = w.approvalOrder();
+    const at = order.indexOf("delete agentApproval");
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(order[at + 1]).toBe("transaction");
+    expect(order.filter((s) => s === "delete agentApproval")).toHaveLength(1);
+    expect(await approvals(w.store)).toBe(0);
   });
 
   it("names each step out of order", async () => {

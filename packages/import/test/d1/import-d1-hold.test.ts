@@ -1416,6 +1416,8 @@ async function deletedWithRows(
     seq: opts.receipts,
     taintedAt: null,
     taintedBy: null,
+    tripDueAt: null,
+    tripOwed: null,
     createdAt: at,
     updatedAt: at,
   });

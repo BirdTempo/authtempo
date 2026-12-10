@@ -18,8 +18,14 @@ import { createSession, resolveSession } from "../src/engine/sessions.js";
 import { sweepClients, sweepExpired } from "../src/engine/sweep.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { randomBase64Url, sha256Hex } from "../src/primitives/crypto.js";
+import { newId } from "../src/primitives/ids.js";
 import { decodeJws } from "../src/primitives/jwk.js";
-import { AGENT_CHILDREN_MAX, AGENT_ROOTS_MAX, type AgentGrantRow } from "../src/schema.js";
+import {
+  AGENT_APPROVAL_PREFIX,
+  AGENT_CHILDREN_MAX,
+  AGENT_ROOTS_MAX,
+  type AgentGrantRow,
+} from "../src/schema.js";
 import { meterOf } from "../src/storage/meter.js";
 import { type StorageAdapter, StorageError } from "../src/storage/port.js";
 import { USER_CHILD_MODELS } from "../src/storage/sql.js";
@@ -1052,6 +1058,51 @@ describe("a delete removes the grant rows (plan 14a Task 10, R23)", () => {
       ).toEqual([]);
     }
     expect(s.h.meter.txs.some((steps) => steps.includes("delete:agentCanary"))).toBe(true);
+  });
+
+  it("client delete (A18, A27): a client with 2 trees and 3 approvals, another client with 1; the 3 go, the 1 stays; each approval delete comes before the transaction of its page", async () => {
+    const s = await scene();
+    const g = s.g as Grants;
+    // A pending approval as the ask of the use check writes it (plan 14c). No engine of this
+    // lane writes one yet (Task 4 adds the ask), so the row goes in by hand in that form.
+    const approval = async (grantId: string) => {
+      const row = await grantOf(s.h.storage, grantId);
+      const now = s.h.clock.now();
+      await s.h.storage.create("agentApproval", {
+        id: `${AGENT_APPROVAL_PREFIX}${newId(now)}`,
+        grantId,
+        userId: row.userId,
+        clientId: row.clientId,
+        tool: "send_mail",
+        summary: null,
+        detailsHash: await sha256Hex(randomBase64Url(32)),
+        state: "pending",
+        expiresAt: new Date(now.getTime() + 10 * 60_000),
+        decidedAt: null,
+        notifyDueAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      s.h.clock.advance(1);
+    };
+    // The trees of C: the tree of U (a root and a child) and the root of V. The root of D.
+    for (const t of [g.cRoot, g.cKid, g.vRoot]) await approval(gidOf(t));
+    await approval(gidOf(g.dRoot));
+    s.h.meter.calls = [];
+    await FLOWS["client delete"]?.(s.h, s);
+    const calls = s.h.meter.calls;
+    s.h.meter.calls = null;
+    expect((await s.h.storage.findMany("agentApproval", [])).map((r) => r.grantId)).toEqual([
+      gidOf(g.dRoot),
+    ]);
+    // No transaction deletes an approval (ruling A27), and each page deletes its approvals right
+    // before its own transaction: the trees of C, then the subtree that C holds.
+    expect(s.h.meter.txs.some((steps) => steps.some((x) => x.endsWith(":agentApproval")))).toBe(
+      false,
+    );
+    const at = calls.flatMap((c, i) => (c === "delete:agentApproval" ? [i] : []));
+    expect(at).toHaveLength(2);
+    for (const i of at) expect(calls[i + 1]).toBe("transaction");
   });
 
   it("client delete (C14): a canary of the subtree that C holds below the D root goes with it", async () => {
@@ -2187,7 +2238,10 @@ describe("a client delete that D1 stops goes on at each later call (review I2)",
     // page: it removes no row. The second and the third call remove 150 rows each, and the
     // fourth finds no client and no row. Before, three calls removed rows and finished. No call
     // leaves a live grant of the client (T10-R1), and each later call goes on.
-    expect(counts).toEqual([300, 300, 150, 0, 0]);
+    // Plan 14c Task 10 (ruling A29 (1)) adds the approval delete before each page: 5 calls, was
+    // 4. The 13 calls after the 4 of the start fit 2 pages: the second, the third, and the
+    // fourth call remove 100 rows each, and the fourth finds the end and answers.
+    expect(counts).toEqual([300, 300, 200, 100, 0]);
   });
 
   it("T10-R6: a client that holds more subtrees than one call can end: each call ends or removes rows, and later calls finish", async () => {

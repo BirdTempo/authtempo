@@ -516,12 +516,13 @@ async function sweepLinks(
 export const AGENT_SWEEP_MAX = 100;
 
 /**
- * The most calls of `sweepAgentGrants`: the read, the delete of the refresh rows, the delete of
- * the grants, and the delete of their canaries (plan 14b, ruling C14). At most `AGENT_SWEEP_MAX`
- * ids make one list of `listChunks`. An idle step sends 1 call. Measured on D1 in
+ * The most calls of `sweepAgentGrants`: the read, the delete of the approvals of the grants
+ * (plan 14c, rulings A18 and A27), the delete of the refresh rows, the delete of the grants, and
+ * the delete of their canaries (plan 14b, ruling C14). At most `AGENT_SWEEP_MAX` ids make one
+ * list of `listChunks`. An idle step sends 1 call. Measured on D1 in
  * packages/adapter-d1/test/agent-sweep-budget.test.ts.
  */
-export const AGENT_SWEEP_CALLS = 4;
+export const AGENT_SWEEP_CALLS = 5;
 
 const AGENT_KEEP_MS = AGENT_GRANT_KEEP_DAYS * 24 * 60 * 60 * 1000;
 
@@ -553,6 +554,13 @@ const OLDEST_DEEPEST = [
  * grant row, and the retention step removes it after `retainDays` (ruling C4). The `in` lists
  * come from `listChunks`, as in `deleteTreesOf` (port.ts, the list rule). `full` is true for a
  * full page: rows can wait.
+ *
+ * The approvals of the grants go first, by `grantId` (the prefix of the index `[grantId,
+ * expiresAt]`, ruling A22), with no transaction (rulings A18 and A27 of plan 14c). On D1 a
+ * delete in a transaction reads each row back for the undo, and one grant can hold thousands of
+ * approvals. No transaction deletes an approval, so the lock order of ruling P-R10 does not
+ * change. When the transaction then fails, the grants stay for the next run, and their
+ * approvals are gone. No person could decide them: each grant is past its expiry.
  */
 export async function sweepAgentGrants(
   storage: StorageAdapter,
@@ -569,6 +577,8 @@ export async function sweepAgentGrants(
   const full = old.length >= AGENT_SWEEP_MAX;
   const lists = listChunks(old.map((r) => r.id));
   if (lists.length === 0) return { deleted: 0, full };
+  for (const list of lists)
+    await storage.delete("agentApproval", [{ field: "grantId", op: "in", value: list }]);
   const deleted = await storage.transaction(async (tx) => {
     // The lock order of ruling P-R10 (CR16 of plan 14a): the refresh rows, the grants, then
     // the canaries.
@@ -581,7 +591,7 @@ export async function sweepAgentGrants(
       await tx.delete("agentCanary", [{ field: "grantId", op: "in", value: list }]);
     return n;
   });
-  meter.step(3 * lists.length);
+  meter.step(4 * lists.length);
   return { deleted, full };
 }
 
@@ -673,15 +683,17 @@ export const GONE_USER_CURSOR = "agent-user-cursor";
 
 /**
  * The most calls of `sweepGoneUserGrants`: the cursor read, the page read, the user read, the
- * delete of the canaries, of the refresh rows, and of the grants (plan 14b, rulings C14, C40, and
- * C47), and the cursor write. An idle step sends 2: the cursor read and an empty page. Measured
- * on D1 2026-11-29 with a page of 1000 (packages/adapter-d1/test/agent-sweep-budget.test.ts): a
- * full page 6, the last row 6, idle 2. Measured again 2026-12-09 with the canary delete of plan
- * 14b (ruling C40 took the receipt delete out): a full page 7, the last row 7, idle 2. Measured
- * again 2026-12-09 by lane FB of the final fix wave (ruling C47 (c), the canary delete before
- * the transaction): a full page 7, and one gone user with 100 grants and 10 canaries each 7.
+ * delete of the canaries, of the approvals (plan 14c, ruling A18), of the refresh rows, and of the
+ * grants (plan 14b, rulings C14, C40, and C47), and the cursor write. An idle step sends 2: the
+ * cursor read and an empty page. Measured on D1 2026-11-29 with a page of 1000
+ * (packages/adapter-d1/test/agent-sweep-budget.test.ts): a full page 6, the last row 6, idle 2.
+ * Measured again 2026-12-09 with the canary delete of plan 14b (ruling C40 took the receipt
+ * delete out): a full page 7, the last row 7, idle 2. Measured again 2026-12-09 by lane FB of the
+ * final fix wave (ruling C47 (c), the canary delete before the transaction): a full page 7, and
+ * one gone user with 100 grants and 10 canaries each 7. Plan 14c Task 10 adds the approval
+ * delete: 8. Task 12 measures it on D1.
  */
-export const GONE_USER_CALLS = 7;
+export const GONE_USER_CALLS = 8;
 
 /**
  * Deletes the agent grants of the users that are gone, with their refresh rows (ruling O-R7
@@ -698,7 +710,9 @@ export const GONE_USER_CALLS = 7;
  * A cursor walks the rows by `userId`, one page for each sweep, by the index `[userId, id]`.
  * The page reads up to `GONE_USER_PAGE` rows with a `userId` after the cursor, and one read
  * takes their user rows. For each user that is gone, one delete takes each canary of the user
- * by `userId`, with no transaction (ruling C47 (c)). Then one transaction deletes each refresh
+ * by `userId`, with no transaction (ruling C47 (c)), and one delete takes each approval of the
+ * user by `userId`, the prefix of the index `[userId, expiresAt]`, with no transaction (rulings
+ * A18, A22, and A27 of plan 14c). Then one transaction deletes each refresh
  * row and each grant row of the user by `userId`, also rows past the page. A user can hold 10
  * canaries for each grant row (`AGENT_CANARIES_MAX`), and on D1 a delete in a transaction sends
  * each row back for the undo. A failed delete then stopped this page at each later sweep (the
@@ -714,7 +728,7 @@ export const GONE_USER_CALLS = 7;
  * that user, and each run moves the cursor past at least one page of rows. A page that is not
  * full reached the end: the cursor goes back to the start, the round ends, and `full` is false.
  * The step reads 1000 grant rows in each run. With R grant rows, the rows of a deleted user go
- * within at most R / 1000 + 1 runs of the step. A sweep with fewer than 7 free calls does not
+ * within at most R / 1000 + 1 runs of the step. A sweep with fewer than 8 free calls does not
  * run the step, and that sweep does not count as a run. The bound holds while the user ids of
  * a page fit one list (64 characters each); a run with a cut list moves the cursor less far.
  *
@@ -744,11 +758,13 @@ export function sweepGoneUserGrants(
         ],
         limit: GONE_USER_PAGE,
       }),
-    removeCalls: 3,
+    removeCalls: 4,
     pageRowsOnly: false,
     remove: async (gone) => {
       // Ruling C47 (c): before the transaction, with no transaction, so no undo log holds them.
       await storage.delete("agentCanary", [{ field: "userId", op: "in", value: gone }]);
+      // Rulings A18 and A27 of plan 14c: the approvals by the same key, with no transaction.
+      await storage.delete("agentApproval", [{ field: "userId", op: "in", value: gone }]);
       return {
         deleted: await storage.transaction(async (tx) => {
           await tx.delete("oauthToken", [{ field: "userId", op: "in", value: gone }]);
@@ -780,21 +796,23 @@ export const GONE_RECEIPT_CURSOR = "agent-receipt-user-cursor";
 
 /**
  * The most calls of the first page of `sweepGoneUserReceipts`: the cursor read, the page read,
- * the user read, the delete of the canaries, the delete of the receipts, and the cursor write
- * (ruling C40). The step starts only while these fit. An idle step sends 2: the cursor read and
- * an empty page. Measured on D1 2026-12-09
+ * the user read, the delete of the canaries, the delete of the approvals (plan 14c, ruling A18),
+ * the delete of the receipts, and the cursor write (ruling C40). The step starts only while these
+ * fit. An idle step sends 2: the cursor read and an empty page. Measured on D1 2026-12-09
  * (packages/adapter-d1/test/agent-sweep-budget.test.ts): a full page 6, the last row 6, idle 2.
+ * Plan 14c Task 10 adds the approval delete: 7. Task 12 measures it on D1.
  */
-export const GONE_RECEIPT_CALLS = 6;
+export const GONE_RECEIPT_CALLS = 7;
 
 /**
  * The most calls of each later page of `sweepGoneUserReceipts` in one run (ruling C47 (a)): the
- * page read, the user read, the delete of the canaries, and the delete of the receipts. The
- * cursor read and the cursor write come one time in a run, in `GONE_RECEIPT_CALLS`. So with F
- * free calls at the start of the step, one run reads at most 1 + floor((F - 6) / 4) pages of
- * `GONE_RECEIPT_PAGE` rows. Measured on D1 in packages/adapter-d1/test/agent-sweep-budget.test.ts.
+ * page read, the user read, the delete of the canaries, the delete of the approvals (plan 14c),
+ * and the delete of the receipts. The cursor read and the cursor write come one time in a run,
+ * in `GONE_RECEIPT_CALLS`. So with F free calls at the start of the step, one run reads at most
+ * 1 + floor((F - 7) / 5) pages of `GONE_RECEIPT_PAGE` rows. Measured on D1 in
+ * packages/adapter-d1/test/agent-sweep-budget.test.ts.
  */
-export const GONE_RECEIPT_MORE_CALLS = 4;
+export const GONE_RECEIPT_MORE_CALLS = 5;
 
 /**
  * Deletes the agent receipts and the canaries of the users that are gone (rulings C15 and C40
@@ -806,7 +824,8 @@ export const GONE_RECEIPT_MORE_CALLS = 4;
  *
  * The walk of `sweepGoneUserGrants` over the receipt rows, by the index `[userId, id]`, with a
  * cursor row of its own (`GONE_RECEIPT_CURSOR`): neither step moves the cursor of the other.
- * For the users that are gone, one delete by `userId` takes their canaries, and one delete by
+ * For the users that are gone, one delete by `userId` takes their canaries, one delete by
+ * `userId` takes their approvals (rulings A18 and A22 of plan 14c), and one delete by
  * `id` takes the receipts of the page: at most `GONE_RECEIPT_PAGE` rows for each page. No
  * transaction, so D1 sends no row back for an undo. A user who exists never loses a row here:
  * each delete names only the users that the user read did not find.
@@ -822,7 +841,9 @@ export const GONE_RECEIPT_MORE_CALLS = 4;
  * row and no receipt, stays: no step reads it. `dropOwn` (agent-delegate.ts) of a failed
  * delegation, or a mint that races a client delete, can leave such a canary. It never trips: a
  * reader that finds it (`canaryOf`, by its hash) finds no grant and answers as for an unknown
- * value (final review 4, M3).
+ * value (final review 4, M3). An approval of such a user stays too (plan 14c): an ask that races
+ * the delete of its grant can write one. No use and no decide acts on it: each needs a live
+ * grant, and its `expiresAt` passes within `ttlMinutes`.
  */
 export function sweepGoneUserReceipts(
   config: ResolvedConfig,
@@ -842,7 +863,7 @@ export function sweepGoneUserReceipts(
         ],
         limit: GONE_RECEIPT_PAGE,
       }),
-    removeCalls: 2,
+    removeCalls: 3,
     pageRowsOnly: true,
     remove: async (gone, page) => {
       const goneSet = new Set(gone);
@@ -850,6 +871,9 @@ export function sweepGoneUserReceipts(
       // Ids past one list wait for the next run: `complete` false keeps the cursor.
       const lists = listChunks(page.filter((r) => goneSet.has(r.userId)).map((r) => r.id));
       await storage.delete("agentCanary", [{ field: "userId", op: "in", value: gone }]);
+      // Ruling A18 of plan 14c: the approvals by the same key as the canaries. An approval whose
+      // grant row went first stays to here: an ask that raced the delete of its grant wrote it.
+      await storage.delete("agentApproval", [{ field: "userId", op: "in", value: gone }]);
       const ids = lists[0] ?? [];
       const deleted =
         ids.length > 0
@@ -890,9 +914,9 @@ export function sweepGoneUserReceipts(
  * One limit stays (M2 of the review of Task 9). On D1 and SQLite a transaction has no
  * isolation. An account delete deletes the user row first in its transaction. When the act then
  * fails and its undo puts the user row back, a sweep of another invocation that read the users in
- * that window found the user gone. It deletes the grants, the canaries, and the receipts of a
- * user who stays. Plan 14a accepted this window for the grant rows (ruling O-R7); the canaries
- * and the receipts share it.
+ * that window found the user gone. It deletes the grants, the canaries, the approvals, and the
+ * receipts of a user who stays. Plan 14a accepted this window for the grant rows (ruling O-R7);
+ * the canaries, the approvals, and the receipts share it.
  */
 async function walkGoneUsers<R extends { id: string; userId: string }>(
   config: ResolvedConfig,
