@@ -684,6 +684,8 @@ export const AGENT_APPROVAL_INTERVAL_SECONDS = 5;
  * Apple M5 Max, 18 cores, load 16.36; adapter-d1 agent-approval-budget.test.ts): the count comes
  * from the live read and costs no query. Past it the worst use sends 13 subrequests and writes no
  * row. With 864 old rows and 3 live ones the live read reads 3 rows. No number asks for a change.
+ * Plan 14c Task 12b (ruling A40): a new ask deletes the dead rows of its grant, so a grant holds
+ * at most 2 x `AGENT_APPROVAL_ASKS.max` - 1 = 11 rows with the defaults and a shared limiter.
  */
 export const AGENT_APPROVALS_PENDING_MAX = 3;
 /**
@@ -692,7 +694,8 @@ export const AGENT_APPROVALS_PENDING_MAX = 3;
  * Keep (Task 12, the conditions of `AGENT_APPROVALS_PENDING_MAX`): a user with 100 pending rows
  * and 864 old rows gets `GET /oauth/grants` in 9 queries, under 50. The approval read uses the
  * index `[userId, expiresAt]` and reads 200 rows, 2 for each live row (the index and the sort by
- * id), and no old row.
+ * id), and no old row. Since ruling A40 (Task 12b) no grant holds 864 old rows: each new ask
+ * deletes the dead rows of its grant.
  */
 export const AGENT_APPROVALS_VIEW_MAX = 100;
 /**

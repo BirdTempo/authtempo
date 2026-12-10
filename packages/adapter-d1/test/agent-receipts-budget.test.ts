@@ -1164,20 +1164,46 @@ const NO_ROW = `aa_${"0".repeat(26)}`;
 const APPROVAL_HEAD = [...WORST_HEAD, APPROVAL, APPROVAL];
 const CONSUME = "UPDATE ta_agent_approval";
 const MEASURED_APPROVAL = {
-  // A new ask: 2 approval reads, the two limiters, the insert, the read of the grant (A36),
-  // actorsOf, the receipt wait at its 9th try, the user read, the port, and the clear. At the
-  // bound of 49.
+  // Plan 14c Task 12b (ruling A40) moved this row: a new ask with 2 approval reads, the two
+  // limiters, the insert, the read of the grant (A36), the delete of the dead rows of the grant
+  // (A40), actorsOf, the receipt wait at its 8th try (floor((34 - 2 - 6) / 3) = 8), the user
+  // read, the port, and the clear. Before A40: 47 queries and 49 subrequests with 9 tries.
+  // Measured 2026-12-10 13:53 (UTC+8) on Miniflare, head 03a90882e with this file, Apple M5 Max,
+  // 18 cores, one-minute load 11.80; the first run had the pin at 0 and failed.
   wait: {
-    queries: 47,
+    queries: 45,
     fetches: 1,
     port: 1,
-    subrequests: 49,
+    subrequests: 47,
     list: [
       ...APPROVAL_HEAD,
       LIMIT,
       LIMIT,
       "INSERT ta_agent_approval",
       GRANT,
+      "DELETE ta_agent_approval",
+      GRANT,
+      ...LOST(7),
+      ...WON,
+      USER,
+      "UPDATE ta_agent_approval",
+    ],
+  },
+  // Plan 14c Task 12b: the same with 1 approval read (no `approval_id`), so the receipt gets 9
+  // tries (floor((34 - 1 - 6) / 3) = 9): the worst wait, at the bound of 49. The same run.
+  waitOneRead: {
+    queries: 47,
+    fetches: 1,
+    port: 1,
+    subrequests: 49,
+    list: [
+      ...WORST_HEAD,
+      APPROVAL,
+      LIMIT,
+      LIMIT,
+      "INSERT ta_agent_approval",
+      GRANT,
+      "DELETE ta_agent_approval",
       GRANT,
       ...LOST(8),
       ...WON,
@@ -1270,11 +1296,22 @@ describe("the worst use route calls with an approval on D1 (plan 14c Task 4)", (
       const r = await call(
         w,
         { ...APPROVE_FORM, approval_id: NO_ROW },
-        onUpdate((n) => (n < 8 ? rivalNumber(w.gid) : undefined)),
+        onUpdate((n) => (n < 7 ? rivalNumber(w.gid) : undefined)),
       );
       expect(r.body.decision).toBe("wait");
       expect((await receiptsOf(w.gid)).at(-1)?.decision).toBe("wait");
       out.wait = row(r, r.calls);
+    }
+    {
+      const w = await worstWorld(1000, opts);
+      const r = await call(
+        w,
+        APPROVE_FORM,
+        onUpdate((n) => (n < 8 ? rivalNumber(w.gid) : undefined)),
+      );
+      expect(r.body.decision).toBe("wait");
+      expect((await receiptsOf(w.gid)).at(-1)?.decision).toBe("wait");
+      out.waitOneRead = row(r, r.calls);
     }
     {
       const w = await worstWorld(1000, opts);

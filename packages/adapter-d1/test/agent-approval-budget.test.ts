@@ -290,13 +290,21 @@ describe("the use rows of an approval on D1 (plan 14c Task 12)", () => {
 /**
  * The pins of the live read and the tree view (rulings A22 and A12), in the conditions of
  * MEASURED_ROWS; the first run had the pin at 0 and failed. The live read reads the 3 live rows
- * only: the range `expires_at > ?` of the index `[grant_id, expires_at]` skips the 864 old rows.
- * The tree view sends 9 queries (Task 7 pinned 8 and 9 with fewer rows) and shows the 100 rows.
- * Its approval read reads 200 rows: 2 for each of the 100 live rows, the range of the index
- * `[user_id, expires_at]` and the sort of the temp B-tree for `ORDER BY id`. No old row is read:
- * the 864 would make at least 964.
+ * only: the range `expires_at > ?` of the index `[grant_id, expires_at]`. The tree view sends 9
+ * queries (Task 7 pinned 8 and 9 with fewer rows) and shows the 100 rows. Its approval read reads
+ * 200 rows: 2 for each of the 100 live rows, the range of the index `[user_id, expires_at]` and
+ * the sort of the temp B-tree for `ORDER BY id`.
+ *
+ * Plan 14c Task 12b (ruling A40): the day of asks no longer leaves 864 old rows. Each ask deletes
+ * the dead rows of its grant, so the old rows are those of the last window only (`rows`). The
+ * live read skips dead rows by its range in each case (Task 12 measured it with 864 of them).
  */
 const MEASURED_READS = {
+  // Plan 14c Task 12b (ruling A40): the rows of the grant after the day, before and after the 3
+  // new asks: [rows, rows past expiresAt]. Before A40 the grant held 867 rows, 864 of them dead.
+  // Measured 2026-12-10 13:53 (UTC+8) on Miniflare, head 03a90882e with this file, Apple M5 Max,
+  // 18 cores, one-minute load 11.80; the first run had the pin at 0 and failed.
+  rows: { stopped: [6, 6], afterAsks: [3, 0] },
   live: {
     rowsRead: 3,
     plan: [
@@ -315,7 +323,7 @@ const MEASURED_READS = {
 };
 
 describe("the live read and the tree view with a day of old approvals on D1 (plan 14c Task 12, ruling A22)", () => {
-  it("one grant with 864 rows past expiresAt and 3 live rows; a user with 100 pending rows: the rows read and the query plans", async () => {
+  it("one grant after a day of asks at the cap, then 3 live rows; a user with 100 pending rows: the rows of the grant, the rows read, and the query plans", async () => {
     // A grant of 48 hours, so a day of asks fits its life. Each row of the day comes from the
     // product: 6 asks of new actions in each 10 minutes (AGENT_APPROVAL_ASKS), the first 3 denied
     // by the user so the next 3 pass AGENT_APPROVALS_PENDING_MAX. The test clock moves 601 s for
@@ -373,11 +381,14 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
     }
     const at = new Date(START.getTime() + WINDOWS * 601_000);
     clock.set(at);
+    // Ruling A40: each ask deleted the dead rows of the windows before it. So the grant that
+    // stopped asking after the day holds only the 6 rows of its last window, each dead now.
+    const stopped = await approvalsOf(gid);
     g = await refresh(g);
     const live = [k, k + 1, k + 2];
     for (const a of live) await ask(g.access_token, a);
     const rows = await approvalsOf(gid);
-    expect([rows.length, rows.filter((r) => r.expiresAt <= at).length]).toEqual([867, 864]);
+    const dead = (list: { expiresAt: Date }[]) => list.filter((r) => r.expiresAt <= at).length;
     // The live read of one poll of a live action: the statement of `liveApproval`.
     const poll = await useForm(rs, g.access_token, askForm(live[0] ?? 0));
     const polled = await invocation((auth) => auth.handle(poll), opts);
@@ -412,6 +423,10 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
     );
     if (viewRead === undefined) throw new Error("no view read");
     const out = {
+      rows: {
+        stopped: [stopped.length, dead(stopped)],
+        afterAsks: [rows.length, dead(rows)],
+      },
       live: { rowsRead: liveRead.rows, plan: await planOf(liveRead) },
       view: {
         queries: view.count.queries,
@@ -424,4 +439,78 @@ describe("the live read and the tree view with a day of old approvals on D1 (pla
     expect(out.view.queries).toBeLessThanOrEqual(50);
     expect(out).toEqual(MEASURED_READS);
   }, 600_000);
+
+  /**
+   * Plan 14c Task 12b (ruling A40): the most rows that one grant can hold at one time through the
+   * product, with the shared D1 limiter. The window of `agents-approval:grant` starts at its first
+   * call, and a row ends `ttlMinutes` (10) after its ask. One ask at t, 5 asks at t + 599 s (the
+   * window is full), then 6 asks at t + 600 s (a new window): the ask at t + 600 s deleted the row
+   * of t, which ended then. So 11 rows, 2 x AGENT_APPROVAL_ASKS.max - 1, live at one time, and all
+   * dead from t + 1199 s on. A grant that stops asking keeps these rows until its grant row goes:
+   * agent-sweep-budget.test.ts deletes that many for each grant of a page. The user denies each
+   * row, so AGENT_APPROVALS_PENDING_MAX does not refuse an ask.
+   */
+  it("the most rows of one grant through the product: 2 x AGENT_APPROVAL_ASKS.max - 1 = 11 at one time", async () => {
+    const setup = engineOn(env.DB, {});
+    const c = await clientOf(setup, {
+      name: "Mail app",
+      authMethod: "client_secret_basic",
+      redirectUris: [REDIRECT],
+      grantTypes: FULL,
+    });
+    const rs = await clientOf(setup, {
+      name: "Mail server",
+      authMethod: "client_secret_basic",
+      grantTypes: ["client_credentials"],
+      credentialsScopes: ["read"],
+      introspect: true,
+    });
+    const u = await userToken(setup, c, await signIn(setup));
+    let g = await tokens(await setup.handle(await delegation(c, u.access_token)));
+    const gid = gidOf(g.access_token);
+    const userId = (await grantOf(gid)).userId;
+    // The agent token lives at most 15 minutes, so each time step starts with a refresh.
+    const refresh = async () => {
+      g = await tokens(
+        await setup.handle(
+          await clientPost(c, "/oauth/token", {
+            grant_type: "refresh_token",
+            refresh_token: g.refresh_token ?? "",
+            resource: RESOURCE,
+          }),
+        ),
+      );
+    };
+    let k = 0;
+    const askDeny = async () => {
+      const res = await setup.handle(await useForm(rs, g.access_token, askForm(k++)));
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body.decision).toBe("wait");
+      const approvalId = String(body.approval_id);
+      const r = await setup.api.oauth?.decideApproval?.({ userId, approvalId, decision: "deny" });
+      expect(r?.ok).toBe(true);
+    };
+    const most = { rows: 0 };
+    const count = async () => {
+      most.rows = Math.max(most.rows, (await approvalsOf(gid)).length);
+    };
+    await askDeny();
+    clock.set(new Date(START.getTime() + 599_000));
+    await refresh();
+    for (let i = 0; i < 5; i++) await askDeny();
+    // The window of the limiter is full: a 7th ask in it is refused, with no row.
+    const refused = await setup.handle(await useForm(rs, g.access_token, askForm(k++)));
+    expect(((await refused.json()) as Record<string, unknown>).reason).toBe("rate_limited");
+    clock.set(new Date(START.getTime() + 600_000));
+    await refresh();
+    for (let i = 0; i < 6; i++) {
+      await askDeny();
+      await count();
+    }
+    const rows = await approvalsOf(gid);
+    const end = new Date(START.getTime() + 1_199_000);
+    console.log(`MEASURED mostRows ${JSON.stringify({ most: most.rows, rows: rows.length })}`);
+    expect([most.rows, rows.length]).toEqual([11, 11]);
+    expect(rows.every((r) => r.expiresAt.getTime() <= end.getTime() + 1000)).toBe(true);
+  });
 });

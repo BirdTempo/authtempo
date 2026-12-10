@@ -708,34 +708,40 @@ const MEASURED_RECEIPT_PAGE = {
 const MEASURED_CANARY_PAGE = [5, 100, true];
 
 /**
- * The approvals of one grant of the default life of 24 hours at the ask limit of ruling A11 (2):
- * 864 rows, deleted by one statement with no transaction and no RETURNING (plan 14c Task 10,
- * review M1). Measured 2026-12-10 12:22 (UTC+8) on the local binding (miniflare, Apple M5 Max,
- * 18 cores, one-minute load 11.19) with a scratch run: the one statement `DELETE FROM
- * ta_agent_approval WHERE grant_id IN (?)` took 2.0 ms for 864 rows, and 36 ms for 25 920 rows
- * (720 hours, the most `maxLifeHours`). A local time is not the time of the D1 service. The D1
- * limits page (read 2026-11-04, adapter-d1 README) says that a query that changes hundreds of
- * thousands of rows passes the limits; one list of 100 grants at 25 920 rows each is 2 592 000,
- * a worst case that no default reaches.
+ * The most approval rows of one grant that stopped asking (plan 14c Task 12b, ruling A40): each
+ * new ask deletes the dead rows of its grant, so a grant holds only the rows of its last window.
+ * With the shared D1 limiter that is 2 x AGENT_APPROVAL_ASKS.max - 1 = 11 rows (`ttlMinutes` 10,
+ * the window of 600 s): agent-approval-budget.test.ts makes them through the product ("the most
+ * rows of one grant through the product"). With a `ttlMinutes` of T minutes it is
+ * (ceil(60 T / 600) + 1) x 6 - 1 at most, 41 for T = 60. The default limiter counts for each
+ * isolate, so with it each isolate can add its own window. These rows stay until the grant row
+ * goes, and the deletes of the sweep and of the client delete take them.
+ *
+ * Before A40 (plan 14c Task 10, review M1; Task 12) this was 864, the rows of a day at the ask
+ * cap, and up to 25 920 for 720 hours: one delete of a page of 100 such grants reached 2 592 000
+ * rows. The product can no longer hold them, so no scene here seeds them.
  */
-const MEASURED_APPROVAL_ROWS = 864;
+const MEASURED_APPROVAL_ROWS = 11;
 
 /**
  * `MEASURED_APPROVAL_ROWS` approvals of grant `gid` (the `i`th grant of a seed), of the user
- * `userId`, one each 100 s from `from`, each with its end 10 minutes later (`ttlMinutes`), a
- * tool of 128 characters and a summary of 200: the widest row that the ask writes. Plan 14c
+ * `userId`, in the shape that the product makes (plan 14c Task 12b): 5 asks at `from` + 599 s
+ * and 6 at `from` + 600 s, each denied by the user at once, each with its end 10 minutes later
+ * (`ttlMinutes`), a tool of 128 characters and a summary of 200: the widest row that the ask
+ * writes. Plan 14c
  * Task 12: the rows go in by one SQL insert for each grant, with the columns of migration 0022
- * (dates as epoch milliseconds). A day of asks for each of 100 grants is 86 400 asks through the
- * route, too slow for the gate. The product reaches this state: agent-approval-budget.test.ts
- * makes the 864 rows of one grant through the route.
+ * (dates as epoch milliseconds), for speed. The product reaches this state: the test "the most
+ * rows of one grant through the product" of agent-approval-budget.test.ts makes the 11 rows of
+ * one grant through the route (plan 14c Task 12b).
  */
 async function seedApprovals(gid: string, i: number, userId: string, from: Date) {
   await env.DB.prepare(
     `INSERT INTO ta_agent_approval (id, created_at, updated_at, grant_id, user_id, client_id, tool,
        summary, details_hash, state, expires_at, decided_at, notify_due_at)
-     WITH RECURSIVE k(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM k WHERE n < ?1 - 1)
-     SELECT ?2 || printf('%04d', n), ?3 + n * 100000, ?3 + n * 100000, ?4, ?5, 'cl_C', ?6, ?7,
-       printf('%064d', n), 'pending', ?3 + n * 100000 + 600000, NULL, NULL FROM k`,
+     WITH RECURSIVE k(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM k WHERE n < ?1 - 1),
+       t(n, at) AS (SELECT n, ?3 + 599000 + (CASE WHEN n >= 5 THEN 1000 ELSE 0 END) FROM k)
+     SELECT ?2 || printf('%04d', n), at, at, ?4, ?5, 'cl_C', ?6, ?7,
+       printf('%064d', n), 'denied', at + 600000, at, NULL FROM t`,
   )
     .bind(
       MEASURED_APPROVAL_ROWS,
@@ -806,9 +812,16 @@ const LIST_DELETES = { approvals: 80, tokens: 227, grants: 370, canaries: 165 };
  * about 1.2 GB of row text. The D1 limits page (read 2026-12-10) says that a query that changes
  * hundreds of thousands of rows or hundreds of MB passes the execution limits: plan 14c Task 12
  * gives the choice of a fix to the controller.
+ *
+ * Plan 14c Task 12b (ruling A40, the fix): each grant holds at most MEASURED_APPROVAL_ROWS (11)
+ * rows, so the approval delete of a full page is at most 1100 rows. Measured again with that
+ * seed on 2026-12-10 13:53 (UTC+8), Miniflare, head 03a90882e with this file, Apple M5 Max, 18
+ * cores, one-minute load 11.80; the first run had the moved pins at 0 and failed: 1100 rows
+ * written, 2499 read, 508 200 bytes of row text, 1 ms. Before A40: 86 400 rows written, 173 099
+ * read, 40 003 200 bytes of row text.
  */
 const MEASURED_OLD_PAGE = {
-  textBytes: 40_003_200,
+  textBytes: 508_200,
   statements: [
     {
       statement: "SELECT ta_agent_grant",
@@ -820,8 +833,8 @@ const MEASURED_OLD_PAGE = {
     },
     {
       statement: "DELETE ta_agent_approval",
-      rowsRead: 173_099,
-      rowsWritten: 86_400,
+      rowsRead: 2499,
+      rowsWritten: 1100,
       sqlBytes: LIST_DELETES.approvals,
       params: 1,
       paramBytes: 1205,
@@ -861,15 +874,20 @@ const MEASURED_OLD_PAGE = {
  * written, 43 299 read, 21 988 800 bytes of row text; 313 ms at load 18.06 and 129 ms at load
  * 17.37 on Miniflare (a record only). The worst of one page: 50 grants of 720 hours, 1 296 000
  * rows.
+ *
+ * Plan 14c Task 12b (ruling A40): each grant holds at most MEASURED_APPROVAL_ROWS (11) rows, so a
+ * page deletes at most 550. Measured again with that seed in the run of MEASURED_OLD_PAGE (first
+ * run at 0, failed): 550 rows written, 649 read, 279 400 bytes, 1 ms. Before A40: 43 200 rows
+ * written, 43 299 read, 21 988 800 bytes.
  */
 const MEASURED_CLIENT_PAGE = {
   queries: 23,
-  textBytes: 21_988_800,
+  textBytes: 279_400,
   page: [
     {
       statement: "DELETE ta_agent_approval",
-      rowsRead: 43_299,
-      rowsWritten: 43_200,
+      rowsRead: 649,
+      rowsWritten: 550,
       sqlBytes: 198,
       params: 50,
       paramBytes: 1601,
@@ -1599,29 +1617,33 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(s.queries).toBeLessThanOrEqual(50);
   });
 
-  it("plan 14c Task 10 (review M1): one old grant with the 864 approvals of its default life goes in one approval delete, and the step stays at 5 queries", async () => {
-    // A grant of 24 hours (the default `maxLifeHours`) asks at most 6 approvals in 10 minutes
-    // (`AGENT_APPROVAL_ASKS`, ruling A11 (2)): 6 * 6 * 24 = 864 rows, each with a summary of 200
-    // characters. The rows are pending, as the ask writes them.
+  it("plan 14c Task 10 (review M1): one old grant with the most approvals that it can hold goes in one approval delete, and the step stays at 5 queries", async () => {
+    // Plan 14c Task 12b (ruling A40): a grant that stopped asking holds at most the rows of its
+    // last window, MEASURED_APPROVAL_ROWS (11), in the shape that the product makes (5 asks at
+    // t + 599 s and 6 at t + 600 s, each denied), each with a summary of 200 characters. Before
+    // A40 this scene seeded the 864 rows of a day.
     await seedTree("ag_m");
     const at = new Date(NOW.getTime() - 32 * DAY);
     await createD1Adapter(env.DB).createMany(
       "agentApproval",
-      Array.from({ length: MEASURED_APPROVAL_ROWS }, (_, i) => ({
-        id: `aa_m${String(i).padStart(4, "0")}`,
-        grantId: "ag_m_c",
-        userId: "u1",
-        clientId: "cl_C",
-        tool: "t".repeat(128),
-        summary: "s".repeat(200),
-        detailsHash: String(i).padEnd(64, "d"),
-        state: "pending" as const,
-        expiresAt: new Date(at.getTime() + i * 100_000 + 600_000),
-        decidedAt: null,
-        notifyDueAt: null,
-        createdAt: new Date(at.getTime() + i * 100_000),
-        updatedAt: new Date(at.getTime() + i * 100_000),
-      })),
+      Array.from({ length: MEASURED_APPROVAL_ROWS }, (_, i) => {
+        const asked = new Date(at.getTime() + 599_000 + (i >= 5 ? 1000 : 0));
+        return {
+          id: `aa_m${String(i).padStart(4, "0")}`,
+          grantId: "ag_m_c",
+          userId: "u1",
+          clientId: "cl_C",
+          tool: "t".repeat(128),
+          summary: "s".repeat(200),
+          detailsHash: String(i).padEnd(64, "d"),
+          state: "denied" as const,
+          expiresAt: new Date(asked.getTime() + 600_000),
+          decidedAt: asked,
+          notifyDueAt: null,
+          createdAt: asked,
+          updatedAt: asked,
+        };
+      }),
     );
     expect(await rows("ta_agent_approval")).toBe(MEASURED_APPROVAL_ROWS);
     const s = await sweep(true);
@@ -1631,7 +1653,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(await rows("ta_agent_approval")).toBe(0);
   });
 
-  it("plan 14c Task 12 (A27): a full page of old grants with 864 approvals each: the statements, the rows read and written, and the bytes of each", async () => {
+  it("plan 14c Task 12 (A27): a full page of old grants, each with the most approvals that it can hold (A40): the statements, the rows read and written, and the bytes of each", async () => {
     // 50 trees of 2 rows: AGENT_SWEEP_MAX (100) old grants, with refresh rows on the children.
     for (let t = 0; t < 50; t++) await seedTree(`ag_p${String(t).padStart(2, "0")}`);
     const grants = (await createD1Adapter(env.DB).findMany("agentGrant", [])).map((g) => g.id);
@@ -1651,7 +1673,7 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(out).toEqual(MEASURED_OLD_PAGE);
   }, 300_000);
 
-  it("plan 14c Task 12 (A27): one page of the client delete, 50 grants with 864 approvals each: the statements, the rows read and written, and the bytes of each", async () => {
+  it("plan 14c Task 12 (A27): one page of the client delete, 50 grants, each with the most approvals that it can hold (A40): the statements, the rows read and written, and the bytes of each", async () => {
     // One user with the consent of C, which the product writes, and 50 roots of C with no refresh
     // row: so the end of the trees sends few statements, and the call reaches its page.
     const product = productEngine(env.DB);
