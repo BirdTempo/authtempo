@@ -6,7 +6,7 @@ import type {
   AuthConfig,
   ResolvedAgents,
 } from "../src/config.js";
-import { ConfigError, resolveConfig } from "../src/config.js";
+import { APPROVAL_URL_MAX_BYTES, ConfigError, resolveConfig } from "../src/config.js";
 import { DELETE_KEEP } from "../src/engine/account-delete.js";
 import deleteSource from "../src/engine/account-delete.ts?raw";
 import {
@@ -433,6 +433,59 @@ describe("schema version 22 (plan 14c)", () => {
   it("url: approvalUrl joins baseURL, basePath, the page path, and the id", () => {
     const config = resolveConfig({ ...base, baseURL: "https://a.test", basePath: "/api/auth" });
     expect(approvalUrl(config, "aa_X")).toBe("https://a.test/api/auth/oauth/approve?id=aa_X");
+  });
+
+  describe("the start bound of the approval URL (final review, item 6)", () => {
+    // The approval URL of an id of 29 characters adds "/oauth/approve?id=" and the id to
+    // baseURL and basePath: 47 bytes.
+    const TAIL = "/oauth/approve?id=".length + 29;
+    /** An origin of `n` characters. */
+    const origin = (n: number) => `https://${"a".repeat(n - "https://.test".length)}.test`;
+    /** A basePath of `n` characters. */
+    const path = (n: number) => `/${"p".repeat(n - 1)}`;
+    const MESSAGE = "baseURL and basePath";
+    // The default appName is the host of baseURL, which has at most 80 characters, and the
+    // default audience of a session JWT is baseURL, which has at most 2048.
+    const cfg = (extra: Record<string, unknown>) =>
+      configOf({
+        appName: "Example",
+        jwtMint: { audience: ["https://api.example.com"] },
+        ...extra,
+      });
+
+    it("is 3072 bytes: the longest wait answer then fits USE_ANSWER_MAX_BYTES of verify (4096) with room", () => {
+      expect(APPROVAL_URL_MAX_BYTES).toBe(3072);
+      // 114 bytes of the wait answer are not the URL (2214 - 2100, the measure of A26).
+      expect(4096 - (APPROVAL_URL_MAX_BYTES + 114)).toBeGreaterThanOrEqual(900);
+    });
+
+    it("baseURL: an approval URL of APPROVAL_URL_MAX_BYTES bytes resolves; one byte more throws a ConfigError that names baseURL and basePath", () => {
+      const at = APPROVAL_URL_MAX_BYTES - "/auth".length - TAIL;
+      expect(cfg({ baseURL: origin(at) }).agents?.approval).not.toBeNull();
+      const make = () => cfg({ baseURL: origin(at + 1) });
+      expect(make).toThrow(ConfigError);
+      expect(make).toThrow(MESSAGE);
+    });
+
+    it("basePath: the same bound holds for a long basePath, and a character of 2 UTF-8 bytes counts 2", () => {
+      const at = APPROVAL_URL_MAX_BYTES - "https://api.example.com".length - TAIL;
+      expect(cfg({ basePath: path(at) }).basePath).toHaveLength(at);
+      expect(() => cfg({ basePath: path(at + 1) })).toThrow(MESSAGE);
+      // The same count of characters with one "é": one byte more.
+      expect(() => cfg({ basePath: `${path(at - 1)}é` })).toThrow(MESSAGE);
+    });
+
+    it("list: each entry of a baseURL list counts, so a long second entry throws", () => {
+      const at = APPROVAL_URL_MAX_BYTES - "/auth".length - TAIL;
+      const make = () => cfg({ baseURL: ["https://api.example.com", origin(at + 1)] });
+      expect(make).toThrow(MESSAGE);
+    });
+
+    it("off: with agents.approval false, or agents false, the long URL resolves", () => {
+      const long = origin(APPROVAL_URL_MAX_BYTES);
+      expect(cfg({ baseURL: long, agents: { approval: false } }).baseURL).toBe(long);
+      expect(cfg({ baseURL: long, agents: false }).baseURL).toBe(long);
+    });
   });
 
   it("id form: APPROVAL_ID_RE takes aa_ and 26 characters of the alphabet only", () => {

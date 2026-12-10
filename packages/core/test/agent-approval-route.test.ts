@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AuthConfig, MailMessage } from "../src/config.js";
+import { APPROVAL_URL_MAX_BYTES, type AuthConfig, type MailMessage } from "../src/config.js";
 import { approvalUrl } from "../src/engine/agent-approval.js";
 import { ANONYMOUS_REFUSED } from "../src/engine/anonymous.js";
 import { approvePagePath } from "../src/engine/oauth-authorize.js";
@@ -401,6 +401,45 @@ describe("GET /oauth/approve (plan 14c Task 6)", () => {
     const { h, r } = await approveWorld();
     expect(approvalUrl(h.config, r.id)).toBe(`${BASE_URL}${approvePagePath(h.config, r.id)}`);
     expect(approvePagePath(h.config, null)).toBe("/auth/oauth/approve");
+  });
+
+  it("longest wait (final review, item 6): a use on an entry of baseURL at the start bound answers a wait of at most APPROVAL_URL_MAX_BYTES + 114 bytes, under the 4096 of verify", async () => {
+    // An entry whose approval URL has exactly APPROVAL_URL_MAX_BYTES bytes with the default
+    // basePath: the URL adds "/auth/oauth/approve?id=" and an id of 29 characters to it.
+    const host = "a".repeat(
+      APPROVAL_URL_MAX_BYTES - "https://.test/auth/oauth/approve?id=".length - 29,
+    );
+    const long = `https://${host}.test`;
+    const w = await grantWorld(null, { baseURL: [BASE_URL, long] });
+    const res = await w.h.auth.handle(
+      new Request(`${long}/auth/oauth/agents/use`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded",
+          "cf-connecting-ip": IP,
+          authorization: w.rs.auth,
+        },
+        body: new URLSearchParams({
+          token: w.t.access_token,
+          tool: "save",
+          effect: "write",
+          approval: "always",
+          details: JSON.stringify(DETAILS),
+        }).toString(),
+      }),
+    );
+    const text = await res.text();
+    const body = JSON.parse(text) as Record<string, unknown>;
+    expect(body.decision).toBe("wait");
+    expect(body.approval_url).toBe(`${long}/auth/oauth/approve?id=${String(body.approval_id)}`);
+    expect(new TextEncoder().encode(String(body.approval_url)).length).toBe(APPROVAL_URL_MAX_BYTES);
+    // The rest of the longest wait: the keys, the id, the two quotes of the URL, an interval of
+    // one digit, and an expires_in of 4 digits (ttlMinutes 60). This one has expires_in 600.
+    const bytes = new TextEncoder().encode(text).length;
+    expect(bytes).toBe(APPROVAL_URL_MAX_BYTES + 113);
+    // USE_ANSWER_MAX_BYTES of @authtempo/verify (packages/verify/src/agent-use.ts): core does
+    // not import verify, so the value stands here.
+    expect(APPROVAL_URL_MAX_BYTES + 114).toBeLessThan(4096);
   });
 });
 
