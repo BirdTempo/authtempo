@@ -346,6 +346,27 @@ describe("the rule approval: the ask and the poll (plan 14c Task 4)", () => {
     expect((await rowsOf(w)).map((x) => x.id)).toEqual([id]);
   });
 
+  it("the end of the grant comes between the rule live and the ask (re-review N-1): deny grant_ended with its receipt; no insert, no row, no asked, no call of P", async () => {
+    const w = await approvalWorld();
+    const end = await beforeGrantEnd(w, 2);
+    // A store double: the read of the live rows answers, then the clock reaches the end of G.
+    w.h.meter.before = async (call) => {
+      if (call !== "findMany:agentApproval") return;
+      w.h.meter.before = undefined;
+      w.h.clock.advance(end.getTime() - w.h.clock.now().getTime());
+    };
+    const r = await callsOf(w.h, () => use(w, save()));
+    expect(r.value).toStrictEqual(deny("grant_ended"));
+    expect(w.h.clock.now()).toEqual(end);
+    expect(r.calls.filter((c) => c.endsWith(":agentApproval"))).toEqual(["findMany:agentApproval"]);
+    expect(await rowsOf(w)).toEqual([]);
+    expect((await receiptsOf(w.h, w.gid)).map((x) => [x.decision, x.reason])).toEqual([
+      ["deny", "grant_ended"],
+    ]);
+    expect(w.p.calls).toEqual([]);
+    expect(await named(w, "agents.approval")).toEqual([]);
+  });
+
   it("the end of ttlMinutes still holds: an ask 11 minutes before G ends gets now plus 10 minutes", async () => {
     const w = await approvalWorld();
     await beforeGrantEnd(w, 660_000);

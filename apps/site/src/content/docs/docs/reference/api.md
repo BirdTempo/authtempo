@@ -130,6 +130,7 @@ Each call answers a `Result`: `{ ok: true, value }` or `{ ok: false, code, statu
 | `ANONYMOUS_REFUSED` | The route keys that answer 403 `anonymous_refused` to an anonymous session, before the handler. |
 | `CORE_STATEMENTS` | The resources and actions of core: `organization`, `member`, `invitation`, `team`, `ac`, and `apiToken`. |
 | `DELETE_CONFIRM_TTL_MINUTES` | The bounds and the default of `account.deleteConfirm.ttlMinutes`: 5, 1440, and 60. |
+| `APPROVAL_URL_MAX_BYTES` | 3072, the most UTF-8 bytes of the approval URL (`baseURL`, `basePath`, the page path, and an id) while `agents.approval` is on. A longer one is a `ConfigError` at start. So the longest wait answer has 3186 bytes, under the 4096 that `@authtempo/verify` reads. |
 | `DEFAULT_SESSION_COOKIE` | `__Host-tempo_session`, the default name of the session cookie. |
 | `SIGN_UP_PROOF_COOKIE` | `__Host-tempo_signup`, the sign-up proof cookie. A confirm that carries it keeps the sign-up's password. |
 | `DERIVE_GATE_MAX` | 2, the derives that the gate lets run at once. |

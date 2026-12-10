@@ -694,13 +694,14 @@ export const AGENT_APPROVALS_PENDING_MAX = 3;
  * The most pending approvals of one user in the tree view. A start value: Task 12 measures it.
  *
  * Keep (Task 12, the conditions of `AGENT_APPROVALS_PENDING_MAX`): a user with 100 pending rows
- * and 864 old rows gets `GET /oauth/grants` in 9 queries, under 50. The approval read uses the
- * index `[userId, expiresAt]` and reads 2 rows for each live row of the user (the index and the
- * sort by id), and no old row. The sort comes before the limit of 101, so the rows read grow
- * with the live rows of the user, not with this cap: 200 rows at 100 live rows, and 300 at 150
- * (adapter-d1 MEASURED_VIEW_PAST_CAP, review M1 of Task 12: 2026-12-10 14:09 UTC+8 on D1
- * (Miniflare), base 455235233 with the change of this commit, Apple M5 Max, 18 cores, load 9.92;
- * 9 queries, 100 shown, `approvalsTruncated` true). The asks of ruling A11 (2) in `ttlMinutes`
+ * and 864 old rows gets `GET /oauth/grants` in 9 queries, under 50. The approval read orders by
+ * the index `[userId, expiresAt]`, latest end first, with no sort step in the store (core orders
+ * rows of one end by id after the read), and reads no old row. So the LIMIT of 101 bounds the
+ * rows read: 100 at 100 live rows, and 101 at 150 (adapter-d1 MEASURED_READS and
+ * MEASURED_VIEW_PAST_CAP: 2026-12-10 15:16 UTC+8 on D1 (Miniflare), base 2648a523c with the
+ * change, Apple M5 Max, 18 cores, load 19.10; 9 queries, 100 shown, `approvalsTruncated` true at
+ * 150). Before the ordered read the sort came before the limit, and the read took 200 rows at
+ * 100 live rows and 300 at 150. The asks of ruling A11 (2) in `ttlMinutes`
  * bound the live rows of one grant. Since ruling A40 (Task 12b) no grant holds 864 old rows: each
  * new ask deletes the dead rows of its grant.
  */

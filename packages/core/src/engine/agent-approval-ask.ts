@@ -169,8 +169,10 @@ export async function liveApproval(
  *
  * `"bounded"`: past A11 (1) or (2). Then no row and no receipt; the use denies `rate_limited`.
  * Past A11 (3) the row exists, and no notice goes: the tree view shows it (ruling A12).
- * `"ended"`: step 4a found the grant gone or ended; the use denies `grant_ended`. That path sends
- * at most `ASK_ENDED_QUERIES` queries in the ask, and the caller counts them in its budget.
+ * `"ended"`: step 4a found the grant gone or ended, or the end of the approval (step 4) is at or
+ * before now because the grant reached its `expiresAt` after the rule `live` (then after step 2,
+ * with no insert); the use denies `grant_ended`. That path sends at most `ASK_ENDED_QUERIES`
+ * queries in the ask, and the caller counts them in its budget.
  */
 export async function askApproval(
   config: ResolvedConfig,
@@ -185,9 +187,12 @@ export async function askApproval(
     return "bounded";
   const now = config.clock.now();
   // An approval ends no later than its grant: after the grant ends, no person can decide it and
-  // no use can run it, so a later end would give the person a false time. The rule `live` ran
-  // first, so the end of the grant is after now.
+  // no use can run it, so a later end would give the person a false time. The rule `live` read
+  // an earlier clock, so the grant can reach its end before this read. An approval that ends at
+  // or before now can never be decided, and the delete of the dead rows would remove it after
+  // its insert. So the ask answers "ended" with no insert, and the use denies `grant_ended`.
   const end = Math.min(now.getTime() + approval.ttlMinutes * 60_000, row.expiresAt.getTime());
+  if (end <= now.getTime()) return "ended";
   const draft: AgentApprovalRow = {
     id: AGENT_APPROVAL_PREFIX + newId(now),
     grantId: row.id,
@@ -249,8 +254,9 @@ const WAIT_FIXED_QUERIES = 6;
 /**
  * Ruling A40: deletes each approval row of the grant `grantId` whose `expiresAt` is at or before
  * `now`, the time of the insert, in one statement with no transaction, by the index
- * `[grantId, expiresAt]`. The row that the ask just inserted ends after `now`, so it stays, also
- * when the clock moves past its end before this delete. So one grant holds only the rows of
+ * `[grantId, expiresAt]`. The row that the ask just inserted ends after `now` (an ask whose end
+ * is at or before `now` inserts no row), so it stays, also when the clock moves past its end
+ * before this delete. So one grant holds only the rows of
  * about the last `ttlMinutes` at the ask cap, and each delete of the approvals of a page of
  * grants stays small. A throw does not change the answer, and it emits no event: no event of core
  * fits this fault (`agents.approval_notify_failed` names the notice, and `agents.receipt_failed`

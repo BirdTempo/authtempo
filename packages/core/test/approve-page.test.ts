@@ -307,7 +307,7 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
     }
   });
 
-  it("done (final review, item 21): the allow gives the end time of the one run, and the deny says that the call is denied until the end time; neither has a form", () => {
+  it("done (final review, item 21; re-review N2): the allow gives the end time of the one run, and the deny says that the app does not ask again for this call before the end time; neither has a form", () => {
     const at = ASK.expiresAt;
     const allow = defaultApprovalPage({
       step: "done",
@@ -324,8 +324,11 @@ describe("defaultApprovalPage (plan 14c Task 6)", () => {
     expect(allow).toContain("<h1>You allowed the action.</h1>");
     expect(allow).toContain(`<p>The agent can run this call one time, before ${END}.</p>`);
     expect(deny).toContain("<h1>You denied the action.</h1>");
-    expect(deny).toContain(`<p>This call is denied until ${END}.</p>`);
-    // A deny holds to its end only, and a clear of the taint opens the write: no line says more.
+    expect(deny).toContain(`<p>Example does not ask you again for this call before ${END}.</p>`);
+    // A deny holds to its end only. A clear of the taint, `approval: "never"`, or a call with no
+    // details needs no approval and never reads the denied row: no line says that the call is
+    // denied or cannot run.
+    expect(deny).not.toContain("is denied");
     expect(deny).not.toContain("cannot run");
     expect(allow).not.toContain("cannot run");
     for (const html of [allow, deny])

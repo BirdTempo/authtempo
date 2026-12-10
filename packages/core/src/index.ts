@@ -55,6 +55,7 @@ export type {
   VerifyCodeConfig,
 } from "./config.js";
 export {
+  APPROVAL_URL_MAX_BYTES,
   ConfigError,
   DEFAULT_RESERVED_SLUGS,
   DELETE_CONFIRM_TTL_MINUTES,

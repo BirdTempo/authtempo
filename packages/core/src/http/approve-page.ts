@@ -85,8 +85,10 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
     );
   if (input.step === "done") {
     const end = escapeHtml(input.expiresAt.toUTCString());
-    // A deny holds only to the end of the approval, and a clear of the taint of the grant
-    // can open the same write with no approval. So the page says no more than this.
+    // A deny holds only to the end of the approval: until then a use that needs an approval of
+    // this call gets the deny, and no new request goes to the person. A use that needs no
+    // approval never reads the row: after a clear of the taint, with `approval: "never"`, or
+    // with no `details`. So the page says only that no new request comes.
     return page(
       input.decision === "allow" ? "Action allowed" : "Action denied",
       `${
@@ -94,7 +96,7 @@ export function defaultApprovalPage(input: ApprovalPageInput): string {
           ? `<h1>You allowed the action.</h1>
 <p>The agent can run this call one time, before ${end}.</p>`
           : `<h1>You denied the action.</h1>
-<p>This call is denied until ${end}.</p>`
+<p>${appName} does not ask you again for this call before ${end}.</p>`
       }
 <p>You can close this page and go back to the agent.</p>`,
     );
