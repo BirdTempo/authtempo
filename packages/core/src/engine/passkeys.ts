@@ -457,12 +457,13 @@ export async function verifyPasskeyRegistration(
   const consumed = await consumeChallenge(config, challenge, user.id, "registration");
   if (!consumed.ok) return consumed;
   // Rule B again: an agent that got the options while the account had no passkey cannot end
-  // the registration after the person adds the first one. The challenge stays spent.
+  // the registration after the person adds the first one. The challenge stays spent. Rule B
+  // counts each admitted passkey of any age (rulings P30, P31): no `passkeyOldEnough` here.
   if (
     rule?.ruleB === true &&
     ruleBOn(config) &&
     (consumed.value.data as { proved?: unknown } | null)?.proved !== true &&
-    (await ruleBPasskeys(config, user.id)).length > 0
+    (await admittedPasskeysOf(config, user.id)).length > 0
   )
     return fail("passkey_proof_required");
   const verified = await verifiedRegistration(config, {
@@ -961,8 +962,9 @@ export async function provePasskeyOf(
 
 /**
  * The admitted passkeys of the user (`admittedPasskeys`, plan 16a ruling F-R1), of any age.
- * `checkAssertion` refuses a passkey of a removed algorithm in each ceremony, so no approval
- * counts it. One storage read.
+ * `checkAssertion` refuses a passkey of a removed algorithm in each ceremony, so no rule counts
+ * it. One storage read. The one source of the read for both passkey rules: rule A filters the
+ * result by age (`approvalPasskeys`); rule B counts each row of any age (rulings P30, P31).
  */
 async function admittedPasskeysOf(config: ResolvedConfig, userId: string): Promise<PasskeyRow[]> {
   const rows = await config.storage.findMany("passkey", [
@@ -1198,17 +1200,6 @@ function ruleBOn(config: ResolvedConfig): boolean {
 }
 
 /**
- * The passkeys of the user that count for rule B: each admitted one (`admittedPasskeys`, ruling
- * P31), of any age (ruling P30). Rule B does not call `passkeyOldEnough`. One storage read.
- */
-async function ruleBPasskeys(config: ResolvedConfig, userId: string): Promise<PasskeyRow[]> {
-  const rows = await config.storage.findMany("passkey", [
-    { field: "userId", op: "eq", value: userId },
-  ]);
-  return admittedPasskeys(config, rows);
-}
-
-/**
  * Rule B (the extension of plan 14d, contract a3d 11.2, rulings P29 to P36): while
  * `agents.approval.presence` is "passkey", a session adds or deletes a passkey of an account that
  * has an admitted passkey only with the proof of one of them. `passkey` is the body field of
@@ -1217,8 +1208,8 @@ async function ruleBPasskeys(config: ResolvedConfig, userId: string): Promise<Pa
  * body (ruling E-R1). The in-process calls do not (ruling P33). The steps:
  *
  * 1. Rule B off: ok, with no read. The field is not read.
- * 2. One read of the passkeys of the user. None that counts (`ruleBPasskeys`): ok. The field is
- *    not read: no limiter count, no spend.
+ * 2. One read of the passkeys of the user (`admittedPasskeysOf`). None that counts: ok. The field
+ *    is not read: no limiter count, no spend.
  * 3. No field: `passkey_proof_required`.
  * 4. The per-IP limit of the passkey verify, before the spend (ruling P11).
  * 5. `provePasskeyOf` with `checkFlags`: the spend of a `reauth` challenge of this user, the UP
@@ -1233,7 +1224,9 @@ export async function requirePasskeyProof(
   input: { userId: string; passkey: unknown; ip: string | null },
 ): Promise<Result<{ proved: boolean }>> {
   if (!ruleBOn(config)) return ok({ proved: false });
-  if ((await ruleBPasskeys(config, input.userId)).length === 0) return ok({ proved: false });
+  // The passkeys that count for rule B: each admitted one (ruling P31), of any age (ruling P30).
+  // Rule B does not call `passkeyOldEnough`.
+  if ((await admittedPasskeysOf(config, input.userId)).length === 0) return ok({ proved: false });
   if (input.passkey === undefined) return fail("passkey_proof_required");
   if (!(await limit(config, "passkey-verify:ip", ipKey(input.ip), VERIFY_LIMIT)))
     return fail("passkey_proof_failed");
