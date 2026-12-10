@@ -47,8 +47,11 @@ export interface Count {
   rowsRead: number;
   rowsWritten: number;
   fetches: string[];
-  /** The rows that D1 read for each statement that returned, with its SQL. */
-  reads: { sql: string; rows: number }[];
+  /**
+   * The rows that D1 read for each statement that returned, with its SQL. Plan 14c Task 12: also
+   * the bound values of a prepared statement (none for a statement of a batch), for a query plan.
+   */
+  reads: { sql: string; rows: number; values: unknown[] }[];
 }
 
 interface Meta {
@@ -70,22 +73,23 @@ export function counting(db: D1Database): { db: D1Database; count: Count } {
     fetches: [],
     reads: [],
   };
-  const add = (r: Meta, sql = "(batch)") => {
+  const add = (r: Meta, sql = "(batch)", values: unknown[] = []) => {
     count.rowsRead += r.meta?.rows_read ?? 0;
     count.rowsWritten += r.meta?.rows_written ?? 0;
-    count.reads.push({ sql, rows: r.meta?.rows_read ?? 0 });
+    count.reads.push({ sql, rows: r.meta?.rows_read ?? 0, values });
   };
-  const wrap = (s: D1PreparedStatement, sql: string): D1PreparedStatement =>
+  const wrap = (s: D1PreparedStatement, sql: string, values: unknown[] = []): D1PreparedStatement =>
     new Proxy(s, {
       get(target, key) {
         if (key === RAW) return target;
-        if (key === "bind") return (...values: unknown[]) => wrap(target.bind(...values), sql);
+        if (key === "bind")
+          return (...next: unknown[]) => wrap(target.bind(...next), sql, [...values, ...next]);
         if (key === "run" || key === "all")
           return async () => {
             count.queries++;
             count.sql.push(sql);
             const r = await target[key]();
-            add(r, sql);
+            add(r, sql, values);
             return r;
           };
         if (key === "first")
@@ -93,7 +97,7 @@ export function counting(db: D1Database): { db: D1Database; count: Count } {
             count.queries++;
             count.sql.push(sql);
             const r = await target.all<Record<string, unknown>>();
-            add(r, sql);
+            add(r, sql, values);
             const row = r.results[0] ?? null;
             return column === undefined ? row : (row?.[column] ?? null);
           };
@@ -124,14 +128,19 @@ export function counting(db: D1Database): { db: D1Database; count: Count } {
 
 /** Hooks of a storage wrapper. Each writes through `raw`, so it adds no counted statement. */
 export interface Hooks {
-  beforeUpdate?: (model: string) => Promise<void>;
+  /**
+   * Runs before each `update`, with the data that the update writes. Plan 14c Task 12: a trip
+   * test reads the data, so that the clear of the owed fields (`tripDueAt` null) is not counted
+   * as a receipt try.
+   */
+  beforeUpdate?: (model: string, data: Record<string, unknown>) => Promise<void>;
   /** Runs before each `create`, with the row that the create writes. */
   beforeCreate?: (model: string, data: Record<string, unknown>) => Promise<void>;
   afterCreate?: (model: string) => Promise<void>;
 }
 
 /** `s` with `hooks` around each `update` and `create`, inside a transaction too. */
-function hooked(s: StorageAdapter, hooks: Hooks): StorageAdapter {
+export function hooked(s: StorageAdapter, hooks: Hooks): StorageAdapter {
   return new Proxy(s, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver) as unknown;
@@ -141,7 +150,8 @@ function hooked(s: StorageAdapter, hooks: Hooks): StorageAdapter {
           (value as (f: typeof fn) => Promise<unknown>).call(target, (tx) => fn(hooked(tx, hooks)));
       return async (...args: unknown[]) => {
         const model = typeof args[0] === "string" ? args[0] : "";
-        if (key === "update") await hooks.beforeUpdate?.(model);
+        if (key === "update")
+          await hooks.beforeUpdate?.(model, (args[2] ?? {}) as Record<string, unknown>);
         if (key === "create") await hooks.beforeCreate?.(model, args[1] as Record<string, unknown>);
         const out = await (value as (...a: unknown[]) => Promise<unknown>).apply(target, args);
         if (key === "create") await hooks.afterCreate?.(model);

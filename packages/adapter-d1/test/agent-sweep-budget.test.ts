@@ -5,12 +5,14 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createD1Adapter, createD1Limiter } from "../src/index.js";
 import {
   grantOf,
+  type Hooks,
+  hooked,
   clientOf as productClient,
   engineOn as productEngine,
   signIn,
   userToken,
 } from "./agent-grants-world.js";
-import { countingD1 } from "./d1-counter.js";
+import { countingD1, type Read } from "./d1-counter.js";
 
 // The queries of the agent grant step of the sweep on D1 (plan 14a Task 13, finding M3 of the
 // review). D1 Free allows 50 queries per invocation (D1 limits page updated 21 April 2026,
@@ -47,19 +49,31 @@ const NOW = new Date("2026-11-27T00:00:00.000Z");
 /** A view of `db` that counts each statement and keeps its SQL. Query 51 throws. */
 const counting = (db: D1Database) => countingD1(db, 50);
 
+/** The mails that the engines of this file sent: on Workers each is one `fetch` of a mail API. */
+const mails = { sent: 0 };
+
 /**
  * `owned`: the D1 limiter of the product on the same view, so its sweep sends one statement.
  * `canary` false: `agents.canary: false`, so the sweep has no step of the owed trip signals.
+ * `hooks`: rival writes around the storage calls (plan 14c Task 12, the worst resend).
  */
-function engine(db: D1Database, agents: boolean, owned = false, canary = true) {
+function engine(db: D1Database, agents: boolean, owned = false, canary = true, hooks: Hooks = {}) {
   return createAuth({
     baseURL: BASE,
     secret: "0123456789abcdef0123456789abcdef",
     trustedOrigins: [],
-    storage: createD1Adapter(db),
+    // The wrapper only with hooks: it makes each method async, also the sync `statementsSent` that
+    // the meter of the sweep reads, so the walk of the gone receipts reads other pages under it.
+    // The resend row measures the trip step only, which the wrapper does not change.
+    storage:
+      Object.keys(hooks).length > 0 ? hooked(createD1Adapter(db), hooks) : createD1Adapter(db),
     clock: { now: () => NOW },
     limiter: owned ? createD1Limiter(db) : { allow: async () => true },
-    mail: { send: async () => {} },
+    mail: {
+      send: async () => {
+        mails.sent += 1;
+      },
+    },
     oauth: { resources: [`${BASE}/mcp`], scopes: { read: "Read" }, registration: { cimd: false } },
     ...(agents ? (canary ? {} : { agents: { canary: false } }) : { agents: false }),
   });
@@ -73,9 +87,15 @@ function engine(db: D1Database, agents: boolean, owned = false, canary = true) {
  * step to the first statement of the next step that ran, or to the end. A gone-user step starts
  * with its cursor read, the statement before its page read.
  */
-async function sweep(agents: boolean, callBudget = 50, owned = false, canary = true) {
+async function sweep(
+  agents: boolean,
+  callBudget = 50,
+  owned = false,
+  canary = true,
+  hooks: Hooks = {},
+) {
   const { db, count } = countingD1(env.DB, callBudget);
-  const swept = await engine(db, agents, owned, canary).api.sweepExpired({ callBudget });
+  const swept = await engine(db, agents, owned, canary, hooks).api.sweepExpired({ callBudget });
   const at = (re: RegExp, back = 0) => {
     const i = count.sql.findIndex((s) => re.test(s));
     return i < 0 ? -1 : i - back;
@@ -554,6 +574,47 @@ const MEASURED_TRIP_PAGE: [number, number, number, boolean][] = [
 ];
 
 /**
+ * The value of `AGENT_TRIP_RESEND_CALLS` (engine/sweep.ts), which core does not export: the most
+ * calls of one resend. `AGENT_TRIP_SIGNAL_CALLS` is this plus the read.
+ */
+const AGENT_TRIP_RESEND_CALLS_PIN = 16;
+
+/**
+ * The worst resend of plan 14c Task 12, in a sweep with the owned D1 limiter: a credential trip
+ * of a child grant with "end", its first receipt try lost to a rival number, and its second
+ * insert refused. Measured 2026-12-10 13:14 (UTC+8), head da4973c0a with the files of the task,
+ * Apple M5 Max, 18 cores, one-minute load 7.33; the first run had the pin at 0 and failed. The
+ * step sends the read and 15 statements: the lease, the action, the mark, the second run,
+ * `actorsOf`, the lost try (3), the failed try (3), the undo (1), the limiter, the user read, and
+ * the clear. With the mail `fetch` the resend is 16 calls: `AGENT_TRIP_RESEND_CALLS` 16 holds, as
+ * the review of Task 9 counted (14 storage statements, the limiter, and the `fetch`), and
+ * `AGENT_TRIP_SIGNAL_CALLS` 17 is the read and the resend.
+ */
+const MEASURED_RESEND = {
+  statements: 16,
+  mails: 1,
+  list: [
+    "SELECT ta_agent_grant",
+    "UPDATE ta_agent_grant",
+    "UPDATE ta_agent_grant",
+    "UPDATE ta_agent_canary",
+    "UPDATE ta_agent_grant",
+    "SELECT ta_agent_grant",
+    "(batch)",
+    "(batch)",
+    "SELECT ta_agent_grant",
+    "(batch)",
+    "(batch)",
+    "INSERT ta_agent_receipt",
+    "UPDATE ta_agent_grant",
+    "INSERT ta_limit",
+    "SELECT ta_user",
+    "UPDATE ta_agent_grant",
+  ],
+  signals: [1, false],
+};
+
+/**
  * The query plan of the read of the owed trip signals on the binding (plan 14c Task 9, read
  * 2026-12-10): a range of the index `[tripDueAt]`, and a temp B-tree for the order of the due rows.
  */
@@ -621,6 +682,7 @@ const MEASURED_DEFAULT_PAGES: [number, boolean, number, number][] = [
  * Measured again 2026-12-10 11:21 (UTC+8) at schema version 22 (plan 14c Task 1, base
  * ddcf0c19d, load 19.12): 1 007 001 bytes, 36 more for each row (trip_due_at and trip_owed
  * null). The comment of `GONE_USER_PAGE` still names 971 001: plan 14c Task 12 moves it.
+ * Plan 14c Task 12 (2026-12-10) added the numbers of version 22 to that comment.
  */
 const MEASURED_TAINTED_PAGE = [1_007_001, 1000];
 
@@ -657,6 +719,187 @@ const MEASURED_CANARY_PAGE = [5, 100, true];
  * a worst case that no default reaches.
  */
 const MEASURED_APPROVAL_ROWS = 864;
+
+/**
+ * `MEASURED_APPROVAL_ROWS` approvals of grant `gid` (the `i`th grant of a seed), of the user
+ * `userId`, one each 100 s from `from`, each with its end 10 minutes later (`ttlMinutes`), a
+ * tool of 128 characters and a summary of 200: the widest row that the ask writes. Plan 14c
+ * Task 12: the rows go in by one SQL insert for each grant, with the columns of migration 0022
+ * (dates as epoch milliseconds). A day of asks for each of 100 grants is 86 400 asks through the
+ * route, too slow for the gate. The product reaches this state: agent-approval-budget.test.ts
+ * makes the 864 rows of one grant through the route.
+ */
+async function seedApprovals(gid: string, i: number, userId: string, from: Date) {
+  await env.DB.prepare(
+    `INSERT INTO ta_agent_approval (id, created_at, updated_at, grant_id, user_id, client_id, tool,
+       summary, details_hash, state, expires_at, decided_at, notify_due_at)
+     WITH RECURSIVE k(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM k WHERE n < ?1 - 1)
+     SELECT ?2 || printf('%04d', n), ?3 + n * 100000, ?3 + n * 100000, ?4, ?5, 'cl_C', ?6, ?7,
+       printf('%064d', n), 'pending', ?3 + n * 100000 + 600000, NULL, NULL FROM k`,
+  )
+    .bind(
+      MEASURED_APPROVAL_ROWS,
+      `aa_${String(i).padStart(3, "0")}_`,
+      from.getTime(),
+      gid,
+      userId,
+      "t".repeat(128),
+      "s".repeat(200),
+    )
+    .run();
+}
+
+/**
+ * Each statement of `sql`, in order, with what D1 reported for it: the rows read and written,
+ * the bytes of its SQL, its bound parameters, and the bytes of their JSON.
+ */
+function statementsOf(sql: string[], reads: Read[]) {
+  let at = 0;
+  return sql.map((q) => {
+    const i = reads.findIndex((r, k) => k >= at && r.sql === q);
+    const r = reads[i];
+    at = i + 1;
+    return {
+      statement: /^\s*(\w+)[\s\S]*?\b(ta_\w+)/.exec(q)?.slice(1).join(" ") ?? q,
+      rowsRead: r?.rows,
+      rowsWritten: r?.written,
+      sqlBytes: new TextEncoder().encode(q).length,
+      params: r?.values.length,
+      paramBytes: new TextEncoder().encode(JSON.stringify(r?.values ?? [])).length,
+    };
+  });
+}
+
+/** The bytes of the text columns of each approval row, and 8 for each of its 5 integer columns. */
+async function textBytes(): Promise<number> {
+  const r = await env.DB.prepare(
+    `SELECT sum(length(id) + length(grant_id) + length(user_id) + length(client_id) + length(tool)
+       + length(summary) + length(details_hash) + length(state) + 40) AS n FROM ta_agent_approval`,
+  ).first<{ n: number }>();
+  return r?.n ?? 0;
+}
+
+/** The wall time in milliseconds of each statement of `sql`: a record only, never a pin. */
+function timesOf(sql: string[], reads: Read[]) {
+  let at = 0;
+  return sql.map((q) => {
+    const i = reads.findIndex((r, k) => k >= at && r.sql === q);
+    at = i + 1;
+    return reads[i]?.ms;
+  });
+}
+
+/** The bytes of the SQL of the four deletes of a page by one JSON list of ids (`json_each`). */
+const LIST_DELETES = { approvals: 80, tokens: 227, grants: 370, canaries: 165 };
+
+/**
+ * Plan 14c Task 12 (A27): the step of old grants with a full page of 100 grants, each with the
+ * 864 approvals of a day at the ask cap (`AGENT_APPROVAL_ASKS`). Measured 2026-12-10 13:22
+ * (UTC+8) on Miniflare, head da4973c0a with the files of the task, Apple M5 Max, 18 cores,
+ * one-minute load 17.37; the first run had the pin at 0 and failed. The approval delete is one
+ * statement with no transaction: 86 400 rows written, 173 099 rows read (2 for each row: the
+ * index of `grant_id` and the table, and the 100 ids of the list), 40 003 200 bytes of row text,
+ * 1 bound parameter (one JSON list of 1205 bytes). Its time on Miniflare was 331 ms at load 18.06
+ * and 243 ms at load 17.37 (a record only; the D1 service writes each row durably, so it is no
+ * bound). The transaction after it reads 201 + 500 + 201 rows. The worst row count of this one
+ * statement is 100 grants of the longest life (720 hours) at the ask cap: 2 592 000 rows and
+ * about 1.2 GB of row text. The D1 limits page (read 2026-12-10) says that a query that changes
+ * hundreds of thousands of rows or hundreds of MB passes the execution limits: plan 14c Task 12
+ * gives the choice of a fix to the controller.
+ */
+const MEASURED_OLD_PAGE = {
+  textBytes: 40_003_200,
+  statements: [
+    {
+      statement: "SELECT ta_agent_grant",
+      rowsRead: 200,
+      rowsWritten: 0,
+      sqlBytes: 380,
+      params: 2,
+      paramBytes: 19,
+    },
+    {
+      statement: "DELETE ta_agent_approval",
+      rowsRead: 173_099,
+      rowsWritten: 86_400,
+      sqlBytes: LIST_DELETES.approvals,
+      params: 1,
+      paramBytes: 1205,
+    },
+    {
+      statement: "DELETE ta_oauth_token",
+      rowsRead: 201,
+      rowsWritten: 0,
+      sqlBytes: LIST_DELETES.tokens,
+      params: 1,
+      paramBytes: 1205,
+    },
+    {
+      statement: "DELETE ta_agent_grant",
+      rowsRead: 500,
+      rowsWritten: 100,
+      sqlBytes: LIST_DELETES.grants,
+      params: 1,
+      paramBytes: 1205,
+    },
+    {
+      statement: "DELETE ta_agent_canary",
+      rowsRead: 201,
+      rowsWritten: 0,
+      sqlBytes: LIST_DELETES.canaries,
+      params: 1,
+      paramBytes: 1205,
+    },
+  ],
+};
+
+/**
+ * Plan 14c Task 12 (A27): one page of the client delete (`deleteTreesOf`, AGENT_DELETE_PAGE 50)
+ * with 864 approvals for each grant, in the conditions of MEASURED_OLD_PAGE; the first run had
+ * the pin at 0 and failed. The call sends 23 queries in all. The page binds the 50 ids as 50
+ * parameters (`IN (?, ...)`), under the 100 of a D1 query. The approval delete: 43 200 rows
+ * written, 43 299 read, 21 988 800 bytes of row text; 313 ms at load 18.06 and 129 ms at load
+ * 17.37 on Miniflare (a record only). The worst of one page: 50 grants of 720 hours, 1 296 000
+ * rows.
+ */
+const MEASURED_CLIENT_PAGE = {
+  queries: 23,
+  textBytes: 21_988_800,
+  page: [
+    {
+      statement: "DELETE ta_agent_approval",
+      rowsRead: 43_299,
+      rowsWritten: 43_200,
+      sqlBytes: 198,
+      params: 50,
+      paramBytes: 1601,
+    },
+    {
+      statement: "DELETE ta_oauth_token",
+      rowsRead: 51,
+      rowsWritten: 0,
+      sqlBytes: 345,
+      params: 50,
+      paramBytes: 1601,
+    },
+    {
+      statement: "DELETE ta_agent_grant",
+      rowsRead: 200,
+      rowsWritten: 50,
+      sqlBytes: 488,
+      params: 50,
+      paramBytes: 1601,
+    },
+    {
+      statement: "DELETE ta_agent_canary",
+      rowsRead: 51,
+      rowsWritten: 0,
+      sqlBytes: 283,
+      params: 50,
+      paramBytes: 1601,
+    },
+  ],
+};
 
 /**
  * For each client delete call: its queries, the grant rows and canaries left, its answer, and
@@ -1121,6 +1364,58 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
       expect(await grantOf(`ag_t${i}_c`)).toMatchObject({ endReason: "canary", tripDueAt: null });
   });
 
+  it("plan 14c Task 12: the worst resend in a sweep, with a lost receipt try and the undo of a failed insert, fits AGENT_TRIP_RESEND_CALLS", async () => {
+    await owedTrip(0);
+    const gid = "ag_t0_c";
+    let rival = false;
+    const hooks: Hooks = {
+      // A rival deny receipt of another call takes the number first: the first try loses.
+      beforeUpdate: async (model, data) => {
+        if (model !== "agentGrant" || !("seq" in data) || rival) return;
+        rival = true;
+        const row = await grantOf(gid);
+        await createD1Adapter(env.DB).update(
+          "agentGrant",
+          [{ field: "id", op: "eq", value: gid }],
+          {
+            seq: row.seq + 1,
+          },
+        );
+        await createD1Adapter(env.DB).createMany("agentReceipt", [
+          { ...receiptRow("ar_rival1", "uz", NOW, row.seq + 1, gid), decision: "deny" as const },
+        ]);
+      },
+      // The second try: D1 refuses the insert by the unique key [grantId, seq], after the update
+      // of `seq` ran, so the adapter undoes it. The fault of agent-receipt-undo.test.ts: a
+      // restore of `ta_agent_grant` alone leaves a receipt with the number that the row gives.
+      beforeCreate: async (model, data) => {
+        if (model !== "agentReceipt") return;
+        await createD1Adapter(env.DB).create("agentReceipt", {
+          ...data,
+          id: "ar_restored",
+        } as never);
+      },
+    };
+    mails.sent = 0;
+    const s = await sweep(true, 50, true, true, hooks);
+    const verbs = s.trip.map((q) => /^\s*(\w+)[\s\S]*?\b(ta_\w+)/.exec(q)?.slice(1).join(" ") ?? q);
+    const out = {
+      statements: s.trip.length,
+      mails: mails.sent,
+      list: verbs,
+      signals: [s.swept.agentTripSignals, s.swept.agentTripSignalsLeft],
+    };
+    console.log(`MEASURED resend ${JSON.stringify(out)}`);
+    expect(await grantOf(gid)).toMatchObject({ endReason: "canary", tripDueAt: null });
+    const receipts = await createD1Adapter(env.DB).findMany("agentReceipt", [
+      { field: "grantId", op: "eq", value: gid },
+    ]);
+    expect(receipts.map((r) => r.id).sort()).toEqual(["ar_restored", "ar_rival1"]);
+    // The read and one resend: the storage statements and the limiter (owned D1), and the mail.
+    expect(out.statements - 1 + out.mails).toBeLessThanOrEqual(AGENT_TRIP_RESEND_CALLS_PIN);
+    expect(out).toEqual(MEASURED_RESEND);
+  });
+
   it("plan 14c Task 9: the read of the owed trip signals uses the index on trip_due_at; a null never matches", async () => {
     const on = await sweep(true);
     const [read] = on.trip;
@@ -1335,6 +1630,66 @@ describe("the agent grant step of the sweep on D1 (plan 14a Task 13)", () => {
     expect(s.swept).toMatchObject({ agentGrants: 2, agentGrantsLeft: false });
     expect(await rows("ta_agent_approval")).toBe(0);
   });
+
+  it("plan 14c Task 12 (A27): a full page of old grants with 864 approvals each: the statements, the rows read and written, and the bytes of each", async () => {
+    // 50 trees of 2 rows: AGENT_SWEEP_MAX (100) old grants, with refresh rows on the children.
+    for (let t = 0; t < 50; t++) await seedTree(`ag_p${String(t).padStart(2, "0")}`);
+    const grants = (await createD1Adapter(env.DB).findMany("agentGrant", [])).map((g) => g.id);
+    expect(grants).toHaveLength(100);
+    for (const [i, g] of grants.entries())
+      await seedApprovals(g, i, "u1", new Date(NOW.getTime() - 32 * DAY));
+    expect(await rows("ta_agent_approval")).toBe(100 * MEASURED_APPROVAL_ROWS);
+    const text = await textBytes();
+    const s = await sweep(true);
+    // A full page: the flag tells that more old grants can wait.
+    expect(s.swept).toMatchObject({ agentGrants: 100, agentGrantsLeft: true });
+    expect(await rows("ta_agent_approval")).toBe(0);
+    const out = { textBytes: text, statements: statementsOf(s.step, s.reads) };
+    console.log(`MEASURED oldGrantsPage ${JSON.stringify(out)}`);
+    console.log(`MEASURED oldGrantsPage ms ${JSON.stringify(timesOf(s.step, s.reads))}`);
+    expect(s.queries).toBeLessThanOrEqual(50);
+    expect(out).toEqual(MEASURED_OLD_PAGE);
+  }, 300_000);
+
+  it("plan 14c Task 12 (A27): one page of the client delete, 50 grants with 864 approvals each: the statements, the rows read and written, and the bytes of each", async () => {
+    // One user with the consent of C, which the product writes, and 50 roots of C with no refresh
+    // row: so the end of the trees sends few statements, and the call reaches its page.
+    const product = productEngine(env.DB);
+    const client = await productClient(product, {
+      name: "Mail app",
+      authMethod: "none",
+      redirectUris: ["https://client.example.com/callback"],
+      grantTypes: ["authorization_code", "refresh_token"],
+    });
+    const c = client.id;
+    await userToken(product, client, await signIn(product), "read");
+    const [consented] = await createD1Adapter(env.DB).findMany("oauthConsent", [
+      { field: "clientId", op: "eq", value: c },
+    ]);
+    const user = consented?.userId ?? "";
+    for (let i = 0; i < 50; i++) {
+      const id = `ag_q${String(i).padStart(3, "0")}`.padEnd(29, "x");
+      await goneGrant(id, user);
+      await createD1Adapter(env.DB).update("agentGrant", [{ field: "id", op: "eq", value: id }], {
+        clientId: c,
+        rootClientId: c,
+      });
+      await seedApprovals(id, i, user, new Date(NOW.getTime() - DAY));
+    }
+    expect(await rows("ta_agent_approval")).toBe(50 * MEASURED_APPROVAL_ROWS);
+    const text = await textBytes();
+    const { db, count } = counting(env.DB);
+    const r = await engine(db, true).api.oauth?.clients.delete({ clientId: c });
+    expect(r?.ok).toBe(true);
+    expect([await rows("ta_agent_grant"), await rows("ta_agent_approval")]).toEqual([0, 0]);
+    // The page: from the approval delete to the end of its transaction.
+    const from = count.sql.findIndex((q) => /^DELETE FROM ta_agent_approval/.test(q));
+    const page = count.sql.slice(from, from + 4);
+    const out = { queries: count.queries, textBytes: text, page: statementsOf(page, count.reads) };
+    console.log(`MEASURED clientPage ${JSON.stringify(out)}`);
+    console.log(`MEASURED clientPage ms ${JSON.stringify(timesOf(page, count.reads))}`);
+    expect(out).toEqual(MEASURED_CLIENT_PAGE);
+  }, 300_000);
 
   it("Task 12 of plan 14b: the client delete of 300 one-row trees on D1 Free, call by call", async () => {
     // 300 roots of C, 100 for each of 3 users (the cap of one user under one consent), each with

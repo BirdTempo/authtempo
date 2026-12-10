@@ -4208,6 +4208,76 @@ export function runAdapterConformance(
         );
         expect((await db.findOne("agentGrant", byId("ag_T")))?.tripOwed).toEqual(credential);
       });
+
+      it("uses an approved approval once by eq on the state and expiresAt after now, and at expiresAt changes nothing (plan 14c Task 12)", async () => {
+        // The consume of `consumeApproval` (ruling A8): one winner, and no use at the end.
+        const approved: AgentApprovalRow = {
+          ...pending,
+          state: "approved",
+          decidedAt: new Date(at.getTime() + 60_000),
+          notifyDueAt: null,
+        };
+        await db.create("agentApproval", approved);
+        await db.create("agentApproval", { ...approved, id: "aa_4" });
+        const consume = (id: string, now: Date) =>
+          db.update(
+            "agentApproval",
+            [
+              ...byId(id),
+              { field: "state", op: "eq", value: "approved" },
+              { field: "expiresAt", op: "gt", value: now },
+            ],
+            { state: "used", updatedAt: now },
+          );
+        const minute = new Date(at.getTime() + 120_000);
+        expect(await consume("aa_1", minute)).toBe(1);
+        expect(await consume("aa_1", minute)).toBe(0);
+        expect((await db.findOne("agentApproval", byId("aa_1")))?.state).toBe("used");
+        // At `expiresAt` exactly the row is past its end (ruling A9): it stays approved.
+        expect(await consume("aa_4", end)).toBe(0);
+        expect((await db.findOne("agentApproval", byId("aa_4")))?.state).toBe("approved");
+      });
+
+      it("reads the owed grants by tripDueAt lte now, oldest first: a null tripDueAt never matches (plan 14c Task 12)", async () => {
+        // The read of the sweep step of the owed trip signals (`sweepTripSignals`).
+        const due = new Date(at.getTime() + 300_000);
+        const owed: AgentGrantRow["tripOwed"] = {
+          at: at.toISOString(),
+          action: "end",
+          via: "credential",
+          reader: "token",
+          shape: "access-token",
+          canaryId: "ac_1",
+        };
+        await db.create("agentGrant", grant);
+        await db.create("agentGrant", {
+          ...grant,
+          id: "ag_U",
+          rootId: "ag_U",
+          path: "ag_U/",
+          tripDueAt: due,
+          tripOwed: owed,
+        });
+        await db.create("agentGrant", {
+          ...grant,
+          id: "ag_V",
+          rootId: "ag_V",
+          path: "ag_V/",
+          tripDueAt: new Date(due.getTime() - 1000),
+          tripOwed: owed,
+        });
+        const dueAt = async (now: Date) =>
+          (
+            await db.findMany("agentGrant", [{ field: "tripDueAt", op: "lte", value: now }], {
+              sort: [{ field: "tripDueAt", dir: "asc" }],
+              limit: 5,
+            })
+          ).map((r) => r.id);
+        expect(await dueAt(new Date(due.getTime() - 1001))).toEqual([]);
+        // The bound is inclusive: a row due at `now` is due.
+        expect(await dueAt(due)).toEqual(["ag_V", "ag_U"]);
+        expect(await dueAt(new Date(due.getTime() + 24 * 3_600_000))).toEqual(["ag_V", "ag_U"]);
+      });
     });
   });
 }

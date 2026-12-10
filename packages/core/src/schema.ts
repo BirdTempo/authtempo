@@ -679,13 +679,37 @@ export const AGENT_APPROVAL_INTERVAL_SECONDS = 5;
 /**
  * The most pending approvals of one grant (ruling A11 (1)). A start value: Task 12 measures the
  * live read on D1. Past it a use that needs a new approval denies `rate_limited`.
+ *
+ * Keep (plan 14c Task 12, measured 2026-12-10 13:18 UTC+8 on D1 (Miniflare), head da4973c0a,
+ * Apple M5 Max, 18 cores, load 16.36; adapter-d1 agent-approval-budget.test.ts): the count comes
+ * from the live read and costs no query. Past it the worst use sends 13 subrequests and writes no
+ * row. With 864 old rows and 3 live ones the live read reads 3 rows. No number asks for a change.
  */
 export const AGENT_APPROVALS_PENDING_MAX = 3;
-/** The most pending approvals of one user in the tree view. A start value: Task 12 measures it. */
+/**
+ * The most pending approvals of one user in the tree view. A start value: Task 12 measures it.
+ *
+ * Keep (Task 12, the conditions of `AGENT_APPROVALS_PENDING_MAX`): a user with 100 pending rows
+ * and 864 old rows gets `GET /oauth/grants` in 9 queries, under 50. The approval read uses the
+ * index `[userId, expiresAt]` and reads 200 rows, 2 for each live row (the index and the sort by
+ * id), and no old row.
+ */
 export const AGENT_APPROVALS_VIEW_MAX = 100;
-/** The seconds from an ask to the time when a poll may send the notice again (ruling A13). */
+/**
+ * The seconds from an ask to the time when a poll may send the notice again (ruling A13).
+ *
+ * Keep (Task 12, the conditions of `AGENT_APPROVALS_PENDING_MAX`): a poll that takes the lease
+ * sends 18 subrequests in the worst world, with the port call, under 49. An agent polls each 5 s
+ * (`AGENT_APPROVAL_INTERVAL_SECONDS`), so at most one poll in 6 pays it.
+ */
 export const AGENT_APPROVAL_RENOTIFY_SECONDS = 30;
-/** The seconds from a trip to the time when the sweep may send its owed signal (ruling A14). */
+/**
+ * The seconds from a trip to the time when the sweep may send its owed signal (ruling A14).
+ *
+ * Keep (Task 12, measured 2026-12-10 13:14 UTC+8, head da4973c0a, Apple M5 Max, 18 cores, load
+ * 7.33): no count depends on it, and the worst resend fits its 16 calls. A trip sends its own
+ * signal in the same call (the worst trip is 47 subrequests), so the sweep needs no shorter wait.
+ */
 export const AGENT_TRIP_RESEND_SECONDS = 300;
 
 /** The prefix of a receipt id: `ar_` and the id of `newId` (plan 14b). */

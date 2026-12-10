@@ -684,10 +684,16 @@ export async function sweepAgentReceipts(
  *   bytes of JSON and 1000 rows read (adapter-d1 agent-sweep-budget.test.ts). Measured again
  *   2026-12-09 at schema version 21 (plan 14b Task 12, head 16cd88421, Apple M5 Max, 18 cores,
  *   load 17.42; again at head 70bac441a with the fix round, load 9.22): 836 001 bytes for clean
- *   rows, and 971 001 bytes for tainted rows with a mark (`taintedBy`) of 128 characters. Those
+ *   rows, and 971 001 bytes for tainted rows with a mark (`taintedBy`) of 128 characters.
+ *   Measured again 2026-12-10 at schema version 22 (plan 14c Task 1, base ddcf0c19d, load
+ *   19.12; the pins hold at head da4973c0a, plan 14c Task 12): 872 001 and 1 007 001 bytes, 36
+ *   more for each row (`trip_due_at` and `trip_owed` null; MEASURED_PAGE and
+ *   MEASURED_TAINTED_PAGE). Those
  *   seeds have short client ids; a CIMD URL of up to 2048 characters in `clientId` and in
  *   `rootClientId` makes a page longer. The D1 limits page (read 2026-12-09) names no limit of
- *   the result size; the limit of one row is 2 MB. `LIST_MAX`
+ *   the result size; the limit of one row is 2 MB. Read again 2026-12-10 (last updated
+ *   2026-11-30): a query result has a limit of 50 MB from 2026-11-04, and 1 007 001 bytes is
+ *   about 2% of it. `LIST_MAX`
  *   would allow 2000 rows, but each run reads the whole page also when no user is gone, so
  *   1000 keeps the rows read of one run at 1000.
  */
@@ -1066,6 +1072,11 @@ async function walkPage<R extends { id: string; userId: string }>(
  * The most owed rows of one run of `sweepTripSignals` (plan 14c, plan ruling P-R10). A full page
  * sets `agentTripSignalsLeft`. A row is due only when its trip stopped between the owed write and
  * the clear, so few rows wait.
+ *
+ * Keep (plan 14c Task 12, 2026-12-10, head da4973c0a, Apple M5 Max, 18 cores; MEASURED_TRIP_PAGE
+ * of adapter-d1 agent-sweep-budget.test.ts, measured by Task 9): at the call budget of 50 the
+ * step sends one resend and sets the flag, and at 1000 the page of 5 sends 41 queries. The page
+ * bounds the read only; the call budget bounds the resends.
  */
 export const AGENT_TRIP_SIGNALS_MAX = 5;
 
@@ -1079,10 +1090,18 @@ export const AGENT_TRIP_SIGNALS_MAX = 5;
  * a trip does not. Derived 2026-12-10 from `resendTrip`. Measured 2026-12-10 on D1 with no rival
  * (adapter-d1 agent-sweep-budget.test.ts, MEASURED_WORST_TRIPS): 10 queries for a child grant with
  * a receipt at its first try. Plan 14c Task 12 measures the worst case with a rival.
+ * Measured 2026-12-10 13:14 UTC+8 by plan 14c Task 12 on D1 (Miniflare), head da4973c0a, Apple M5
+ * Max, 18 cores, load 7.33 (MEASURED_RESEND): a lost receipt try and a failed insert with its
+ * undo. The resend sends 14 storage statements, the limiter (a D1 query with the owned limiter),
+ * and the mail of the notice: 16. Keep.
  */
 export const AGENT_TRIP_RESEND_CALLS = 16;
 
-/** The calls that the step needs to start: the read and one resend (`AGENT_TRIP_RESEND_CALLS`). */
+/**
+ * The calls that the step needs to start: the read and one resend (`AGENT_TRIP_RESEND_CALLS`).
+ * Measured by plan 14c Task 12 (the conditions of `AGENT_TRIP_RESEND_CALLS`): the step of the
+ * worst resend sends the read and 15 statements, and the mail: 17. Keep.
+ */
 export const AGENT_TRIP_SIGNAL_CALLS = 17;
 
 /**

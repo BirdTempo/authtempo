@@ -107,6 +107,14 @@ const WORST_HEAD = [
 const DECOY_END = [UPDATE, UPDATE, GRANT, ...WON];
 /** The mark of a canary, with no transaction (ruling C45). */
 const MARK = "UPDATE ta_agent_canary";
+/**
+ * Plan 14c, ruling A14: a trip that owes its signal writes `tripDueAt` and `tripOwed` on its grant
+ * row before the action, and clears them after its last signal step. Each is one update with no
+ * transaction, so 1 statement (measured 2026-12-10 13:09 (UTC+8), head da4973c0a with the files
+ * of plan 14c Task 12, Apple M5 Max, 18 cores, one-minute load 7.80).
+ */
+const OWE = UPDATE;
+const CLEAR = UPDATE;
 
 /**
  * The pins, measured 2026-12-09 17:13 (UTC+8) on Miniflare, head 16cd88421 with the files of
@@ -147,19 +155,22 @@ const MEASURED = {
    * the limiter `agents-deny:grant` first, and no mail (ruling C28). Ruling C45: "end" and
    * "read-only" send 1 fewer, the action with no transaction (17 and 18 before; measured
    * 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of lane FA, load 15.10).
+   * Plan 14c Task 12 (ruling A14, the conditions of OWE): "end" and "read-only" send 2 more, the
+   * owed write before the action and the clear after the notice (16 to 18, 17 to 19). "report"
+   * owes no signal (plan ruling P-R9), so it does not change.
    */
   decoy: {
     end: {
-      queries: 16,
+      queries: 18,
       fetches: [MAIL_API],
-      list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
-      subrequests: 17,
+      list: [...ROUTE_HEAD, OWE, ...DECOY_END, LIMIT, USER, CLEAR],
+      subrequests: 19,
     },
     "read-only": {
-      queries: 16,
+      queries: 18,
       fetches: [MAIL_API],
-      list: [...ROUTE_HEAD, ...DECOY_END, LIMIT, USER],
-      subrequests: 17,
+      list: [...ROUTE_HEAD, OWE, ...DECOY_END, LIMIT, USER, CLEAR],
+      subrequests: 19,
     },
     report: {
       queries: 13,
@@ -211,26 +222,28 @@ const MEASURED = {
    * Each is 1 more than at Task 12: the limiter `agents-trip:user` before the user read (ruling
    * C44, measured 2026-12-09 in lane 14b-fix). Ruling C45: each is 2 fewer, the end and the mark
    * with no transaction (measured 2026-12-09 19:03 (UTC+8), head 7fc445c22 with the change of
-   * lane FA, load 15.10).
+   * lane FA, load 15.10). Plan 14c Task 12 (ruling A14, the conditions of OWE): each is 2 more,
+   * the owed write and the clear.
    */
   trips: {
-    "api-token caller": [14, 15],
-    "api-token tokensCurrent": [14, 15],
-    "api-token token": [15, 16],
-    "api-token introspect": [16, 17],
-    "api-token use": [16, 17],
-    "api-token userinfo": [13, 14],
-    "access-token caller": [14, 15],
-    "access-token token": [16, 17],
-    "access-token introspect": [17, 18],
-    "access-token use": [17, 18],
-    "access-token userinfo": [14, 15],
+    "api-token caller": [16, 17],
+    "api-token tokensCurrent": [16, 17],
+    "api-token token": [17, 18],
+    "api-token introspect": [18, 19],
+    "api-token use": [18, 19],
+    "api-token userinfo": [15, 16],
+    "access-token caller": [16, 17],
+    "access-token token": [18, 19],
+    "access-token introspect": [19, 20],
+    "access-token use": [19, 20],
+    "access-token userinfo": [16, 17],
   },
   /**
    * The trip of an access token canary at introspection: the head of introspection, the key,
    * the canary by its hash, its grant, the canary again by id (`tripGrant`, P-R1), the end and
    * the mark as two writes with no transaction (C45), the second end (R18), `actorsOf`, the
-   * receipt, the limiter of the trip mails (C44), the user.
+   * receipt, the limiter of the trip mails (C44), the user. Plan 14c (ruling A14): the owed write
+   * before the end, and the clear after the user read.
    */
   tripList: [
     LIMIT,
@@ -241,6 +254,7 @@ const MEASURED = {
     CANARY,
     GRANT,
     CANARY,
+    OWE,
     UPDATE,
     MARK,
     UPDATE,
@@ -248,6 +262,7 @@ const MEASURED = {
     ...WON,
     LIMIT,
     USER,
+    CLEAR,
   ],
   /**
    * A repeat trip at introspection: before (4 and 5, BEFORE) plus 3 reads, the canary by its
@@ -584,15 +599,27 @@ async function worstWorld(units: number, opts: Options = {}) {
 }
 type Worst = Awaited<ReturnType<typeof worstWorld>>;
 
-/** Runs `act(n)` before the n-th update of a grant row (from 0). Each act writes through `raw`. */
-const onUpdate = (act: (n: number) => Promise<void> | undefined): Hooks => {
+/**
+ * Runs `act(n)` before the n-th update of a grant row (from 0) whose data `counted` accepts. Each
+ * act writes through `raw`.
+ */
+const onUpdate = (
+  act: (n: number) => Promise<void> | undefined,
+  counted: (data: Record<string, unknown>) => boolean = () => true,
+): Hooks => {
   let n = 0;
   return {
-    beforeUpdate: async (model) => {
-      if (model === "agentGrant") await act(n++);
+    beforeUpdate: async (model, data) => {
+      if (model === "agentGrant" && counted(data)) await act(n++);
     },
   };
 };
+/**
+ * Plan 14c Task 12: the clear of the owed fields of a trip (ruling A14) writes `tripDueAt` null
+ * after the last signal step. It is no receipt try, so a trip test does not count it.
+ */
+const notClear = (data: Record<string, unknown>) =>
+  !("tripDueAt" in data && data.tripDueAt === null);
 const byId = (gid: string) => [{ field: "id" as const, op: "eq" as const, value: gid }];
 /** A rival use spends one unit: the try loses. */
 const rivalSpend = async (gid: string) => {
@@ -730,14 +757,16 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
   /**
    * One worst trip of `kind` in a new worst world: the decoy tool with "end" on the grant at
    * depth 5, or an access token canary of that grant at a reader with a `private_key_jwt` caller
-   * by `jwks_uri` (and a DPoP proof at the token endpoint). The updates of a grant row: the end
-   * (0), its second run (1), then the number tries of the receipt; a rival
+   * by `jwks_uri` (and a DPoP proof at the token endpoint). The updates of a grant row: the owed
+   * write (0, plan 14c), the end (1), its second run (2), then the number tries of the receipt,
+   * and the clear, which is not counted; a rival
    * number makes try n lose while `lose(n)` answers true. `tries.n` counts the number tries.
    */
   async function worstTrip(
     kind: "decoy" | "introspect" | "use" | "token",
     lose: (n: number) => boolean,
     tries: { n: number },
+    fail = false,
   ) {
     const w = await worstWorld(1000, { mailFetch: true });
     let req: Request;
@@ -769,15 +798,27 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
             ? await useForm(w.rs, value)
             : await delegation(kc, value, {}, await proofKey.proof(TOKEN_URL));
     }
-    const r = await invocation(
-      (auth) => auth.handle(req),
-      w.opts,
-      onUpdate((n) => {
-        if (n < 2) return undefined;
+    const r = await invocation((auth) => auth.handle(req), w.opts, {
+      // Plan 14c Task 12: the owed write (0, ruling A14) comes before the end (1) and its
+      // second run (2); the receipt tries follow. The clear after the notice is not counted.
+      ...onUpdate((n) => {
+        if (n < 3) return undefined;
         const k = tries.n++;
         return lose(k) ? rivalNumber(w.gid) : undefined;
-      }),
-    );
+      }, notClear),
+      // `fail`: D1 refuses the receipt insert by the unique key [grantId, seq], after the update
+      // of `seq` ran, so the adapter undoes it. The fault of agent-receipt-undo.test.ts: a
+      // restore of `ta_agent_grant` alone leaves a receipt with the number that the row gives.
+      ...(fail
+        ? {
+            beforeCreate: async (model: string, data: Record<string, unknown>) => {
+              if (model !== "agentReceipt") return;
+              const id = `ar_restored${crypto.randomUUID().replaceAll("-", "").slice(0, 18)}`;
+              await raw().create("agentReceipt", { ...data, id } as never);
+            },
+          }
+        : {}),
+    });
     expect((await grantOf(w.gid)).endReason).toBe("canary");
     expect(r.count.fetches.at(-1)).toBe(MAIL_API);
     return { gid: w.gid, count: r.count };
@@ -816,6 +857,32 @@ describe("the worst use route calls with receipts on D1 (plan 14b Task 12, rulin
       console.log(`MEASURED tripWorst ${name} ${JSON.stringify(v)}`);
     expect(out).toEqual(MEASURED_TRIP_WORST);
   });
+
+  it("C41 (plan 14c Task 12): each worst trip whose receipt insert fails at its last try: the undo, the notice, and the clear fit in 50", async () => {
+    const out: Record<string, unknown> = {};
+    for (const kind of ["decoy", "introspect", "use", "token"] as const) {
+      const all = { n: 0 };
+      await worstTrip(kind, () => true, all);
+      const r = await worstTrip(kind, (n) => n < all.n - 1, { n: 0 }, true);
+      // No trip receipt of the product: the insert failed, and the undo took the number back.
+      const rows = await receiptsOf(r.gid);
+      expect(rows.filter((x) => x.decision === "trip").map((x) => x.id.slice(0, 11))).toEqual([
+        "ar_restored",
+      ]);
+      expect((await grantOf(r.gid)).seq).toBe((rows.at(-1)?.seq ?? 0) - 1);
+      const grant = await grantOf(r.gid);
+      expect([grant.endReason, grant.tripDueAt, grant.tripOwed]).toEqual(["canary", null, null]);
+      const list = listOf(r.count);
+      const insertAt = list.indexOf(RECEIPT) + 1 + 1;
+      expect(insertAt).toBeLessThanOrEqual(47);
+      // The insert, then the undo, the limiter, the user read, and the clear.
+      out[kind] = { subrequests: subrequests(r.count), insertAt, tail: list.slice(-5) };
+    }
+    console.log(`MEASURED tripFailed ${JSON.stringify(out)}`);
+    for (const v of Object.values(out))
+      expect((v as { subrequests: number }).subrequests).toBeLessThanOrEqual(50);
+    expect(out).toEqual(MEASURED_TRIP_FAILED);
+  });
 });
 
 /** The head of a worst credential reader: the limit, the schema check, the client auth, a jti. */
@@ -825,6 +892,7 @@ const tripWorstList = (head: string[]) => [
   CANARY,
   GRANT,
   CANARY,
+  OWE,
   UPDATE,
   MARK,
   UPDATE,
@@ -833,6 +901,7 @@ const tripWorstList = (head: string[]) => [
   ...WON,
   LIMIT,
   USER,
+  CLEAR,
 ];
 const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_client"];
 
@@ -861,45 +930,68 @@ const KEY_AUTH = [LIMIT, SCHEMA, "SELECT ta_oauth_client", "UPDATE ta_oauth_clie
  * transaction. The decoy trip sends 1 fewer (46 to 45 subrequests, the insert at 42) and each
  * credential trip 2 fewer (47 to 45, the insert at 42). `TRIP_RECEIPT_TRIES` stays 9 in this
  * round. `d1Count` stays 36: a batch was one query by D1's own count.
+ *
+ * Plan 14c Task 12, ruling A14 (measured 2026-12-10 13:09 (UTC+8), head da4973c0a with the files
+ * of the task, Apple M5 Max, 18 cores, one-minute load 7.80): the owed write before the action
+ * and the clear after the notice are one update each with no transaction. Each worst trip sends
+ * 2 more (45 to 47), and the insert moves by the owed write only (42 to 43). The hand count of
+ * Task 8 (47, the insert at 43) holds. `d1Count` 36 to 38. `TRIP_RECEIPT_TRIES` stays 9: with 10
+ * each worst trip sends 50.
  */
 const MEASURED_TRIP_WORST = {
   decoy: {
     tries: 9,
-    lost: { queries: 43, subrequests: 45 },
-    d1Count: 36,
-    queries: 43,
-    subrequests: 45,
-    insertAt: 42,
-    list: [...WORST_HEAD, UPDATE, UPDATE, GRANT, ...LOST(8), ...WON, LIMIT, USER],
+    lost: { queries: 45, subrequests: 47 },
+    d1Count: 38,
+    queries: 45,
+    subrequests: 47,
+    insertAt: 43,
+    list: [...WORST_HEAD, OWE, UPDATE, UPDATE, GRANT, ...LOST(8), ...WON, LIMIT, USER, CLEAR],
   },
   introspect: {
     tries: 9,
-    lost: { queries: 43, subrequests: 45 },
-    d1Count: 36,
-    queries: 43,
-    subrequests: 45,
-    insertAt: 42,
+    lost: { queries: 45, subrequests: 47 },
+    d1Count: 38,
+    queries: 45,
+    subrequests: 47,
+    insertAt: 43,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
   },
   use: {
     tries: 9,
-    lost: { queries: 43, subrequests: 45 },
-    d1Count: 36,
-    queries: 43,
-    subrequests: 45,
-    insertAt: 42,
+    lost: { queries: 45, subrequests: 47 },
+    d1Count: 38,
+    queries: 45,
+    subrequests: 47,
+    insertAt: 43,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", LIMIT]),
   },
   // The proof jti of DPoP takes the place of the client limit.
   token: {
     tries: 9,
-    lost: { queries: 43, subrequests: 45 },
-    d1Count: 36,
-    queries: 43,
-    subrequests: 45,
-    insertAt: 42,
+    lost: { queries: 45, subrequests: 47 },
+    d1Count: 38,
+    queries: 45,
+    subrequests: 47,
+    insertAt: 43,
     list: tripWorstList([...KEY_AUTH, "INSERT ta_verification", "INSERT ta_verification"]),
   },
+};
+
+/**
+ * Plan 14c Task 12: each worst trip of MEASURED_TRIP_WORST whose receipt insert fails at its last
+ * try. The hand count of Task 8: the undo at 44, then the limiter, the user read, the notice
+ * `fetch`, and the clear: 48. Measured 2026-12-10 13:12 (UTC+8), head da4973c0a with the files of
+ * the task, Apple M5 Max, 18 cores, one-minute load 7.66; the first run had each pin at 0 and
+ * failed: 48 for each, as the hand count. The undo of the update of `seq` is 1 statement.
+ */
+const FAILED_TAIL = [RECEIPT, UPDATE, LIMIT, USER, CLEAR];
+const failedTrip = { subrequests: 48, insertAt: 43, tail: FAILED_TAIL };
+const MEASURED_TRIP_FAILED = {
+  decoy: failedTrip,
+  introspect: failedTrip,
+  use: failedTrip,
+  token: failedTrip,
 };
 
 describe("the credential trips at the five readers on D1 (plan 14b Task 12, rulings C27, C36, C37)", () => {

@@ -37,6 +37,10 @@ import { appendOrReport, type ReceiptDraft } from "./agent-receipts.js";
  * port (a `fetch` of the app counts), and the clear: 3. So 12 + 2 + 5 + 3 + 3k <= 49 gives
  * k = 9: 49 subrequests, at the bound. The cap of the use
  * (`floor((USE_TRY_QUERIES - used - 3) / 3)`) also gives 9 with 2 reads.
+ *
+ * Keep: measured on D1 (Miniflare) by Task 4 (2026-12-10 12:38 UTC+8, head ef341d3c1, load 19.71)
+ * at 49 subrequests, as derived, and again by Task 12 (head da4973c0a, the pin of
+ * agent-receipts-budget.test.ts, MEASURED_APPROVAL.wait, holds).
  */
 export const WAIT_RECEIPT_TRIES = 9;
 

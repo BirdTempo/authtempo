@@ -23,6 +23,17 @@ export function approvalUrl(config: ResolvedConfig, id: string): string {
  * measures it. Past it a use that needs a new approval denies `rate_limited` and writes no row.
  * Without it a hijacked agent could ask in a loop, and each ask is a row, a receipt, and a
  * notice to a person.
+ *
+ * Keep (plan 14c Task 12, measured 2026-12-10 13:18 to 13:24 UTC+8 on D1 (Miniflare), head
+ * da4973c0a, Apple M5 Max, 18 cores, load 16 to 18; adapter-d1 agent-approval-budget.test.ts and
+ * agent-sweep-budget.test.ts): at the cap one grant makes 864 rows in a day. The live read then
+ * reads the 3 live rows only. Past the cap a use sends 14 subrequests and writes no row. A page
+ * of 100 old grants deletes 86 400 approvals in one statement (243 to 331 ms on Miniflare). A
+ * larger `max` makes that statement larger in step. The worst grant of 720 hours makes 25 920
+ * rows: the controller rules on the size of that delete (Task 12 report). An approved write takes
+ * p50 4 ms and p95 8 ms on D1 (Miniflare) and p50 5.26 ms and p95 7.33 ms on Postgres
+ * (test-servers.mjs), against 3 and 7 ms and 4.26 and 6.10 ms for a plain write (200 each; load
+ * 13 to 26; a record only).
  */
 export const AGENT_APPROVAL_ASKS = { seconds: 600, max: 6 };
 
@@ -30,6 +41,10 @@ export const AGENT_APPROVAL_ASKS = { seconds: 600, max: 6 };
  * The window of the limiter family `agents-approval:user`, keyed by the user id (ruling
  * A11 (3)): at most 10 calls of the notify port for one user in one hour. A start value: Task
  * 12 measures it. Past it the approval exists, and no notice goes; the tree view shows it.
+ *
+ * Keep (Task 12, the conditions of `AGENT_APPROVAL_ASKS`): the limiter is one query of an ask
+ * and of a renotice (18 subrequests in the worst world with the port call). No count depends on
+ * `max`. 10 notices in one hour is the bound of one person's mail, not of a storage limit.
  */
 export const AGENT_APPROVAL_NOTICES = { seconds: 3600, max: 10 };
 
@@ -40,6 +55,11 @@ export const AGENT_APPROVAL_NOTICES = { seconds: 3600, max: 10 };
  * `agents.approval_notify_failed`, and `notifyDueAt` stays, so the next poll after the due time
  * sends again. A port slower than 5 s can so get one approval two times; it keys its send on
  * `approvalId`.
+ *
+ * Keep (plan 14c Task 12, 2026-12-10, head da4973c0a): the bound is on code of the app, so no
+ * measurement of core decides it. An approved write takes p50 4 ms on D1 (Miniflare) with no
+ * port; the bound is above a normal mail or push send and under the 30 s that a Worker keeps a
+ * `waitUntil`.
  */
 export const AGENT_APPROVAL_NOTIFY_MS = 5000;
 
