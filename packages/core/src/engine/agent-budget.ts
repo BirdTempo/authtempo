@@ -1,5 +1,5 @@
 import type { ResolvedConfig } from "../config.js";
-import { AGENT_CHILDREN_MAX, type AgentGrantRow } from "../schema.js";
+import { AGENT_CANARY_MARK, AGENT_CHILDREN_MAX, type AgentGrantRow } from "../schema.js";
 import type { StorageAdapter, Where } from "../storage/port.js";
 import { actorsOf, insertReceipt, type ReceiptDraft } from "./agent-receipts.js";
 import { COUNT_MAX } from "./token-use.js";
@@ -392,6 +392,14 @@ export interface SpendStep {
    * after the read lets an approval allow on an ended grant while `agents.receipts` is off.
    */
   approved?: true;
+  /**
+   * A write that holds an approved row while `agents.taint` is on. An approval covers a grant
+   * that an untrusted read tainted, but never a grant with the canary mark. So the update has the
+   * term `taintedAt` equal to the value as read: a taint that comes after the read makes the try
+   * lose, with no extra query on the path that wins. The read again then answers `"tainted"` for
+   * the canary mark, and tries again with the new row for a taint by a use.
+   */
+  noCanary?: true;
 }
 
 /** One try of a step, the update and, with a receipt, the insert. Null: the try won. */
@@ -454,15 +462,17 @@ export async function spendOfUse(
  * Else it sends one update. The `where`: `id`; `endedAt` null; `expiresAt`
  * after now; `unitsLeft` as read (a spend); `seq` as read (a receipt);
  * `taintedAt` null (a clean step, or a step that sets the taint, so the
- * first mark stays). The write: `unitsLeft - units`; `seq + 1`; `taintedAt`
+ * first mark stays); else `taintedAt` as read (a step with `noCanary`). The
+ * write: `unitsLeft - units`; `seq + 1`; `taintedAt`
  * now and `taintedBy` `step.taint` (a clean row only). With a receipt, the
  * update and `insertReceipt` run in one transaction, so a failed insert
  * undoes the spend and the number, and the error goes to the caller. The
  * read of `actorsOf` goes before the first transaction (ruling P-R11).
  *
  * Zero rows: read the row again (in the transaction, with a receipt). Gone,
- * ended, or expired answers `"ended"`; tainted with a clean step answers
- * `"tainted"`; a row with no change of a `where` term answers `"busy"`; else
+ * ended, or expired answers `"ended"`; tainted with a clean step, or the
+ * canary mark with a `noCanary` step, answers `"tainted"`; a row with no
+ * change of a `where` term answers `"busy"`; else
  * the next try checks the new row. At most `RECEIPT_TRIES` tries with a
  * receipt, else `BUDGET_TRIES` (ruling C23). So a lost update never allows a
  * use, never takes a number with no row, and never sets a second mark.
@@ -514,6 +524,9 @@ async function spendStep(
     // that sets the taint writes it only on a clean row, so a rival's first mark stays.
     const taintTerm = step.clean || mark;
     if (taintTerm) where.push({ field: "taintedAt", op: "eq", value: null });
+    // An approved write: the taint as read, so a canary trip after the read makes the try lose.
+    const seenTerm = step.noCanary === true && !taintTerm;
+    if (seenTerm) where.push({ field: "taintedAt", op: "eq", value: current.taintedAt });
     if (mark) {
       data.taintedAt = now;
       data.taintedBy = step.taint;
@@ -545,11 +558,14 @@ async function spendStep(
     if (again.endedAt !== null) return done("ended");
     if (again.expiresAt.getTime() <= now.getTime()) return done("ended");
     if (step.clean && again.taintedAt !== null) return done("tainted");
+    // The rule `taint` denied a row as read with the mark, so only a read again can find it.
+    if (step.noCanary === true && again.taintedBy === AGENT_CANARY_MARK) return done("tainted");
     // A loss with no change of a `where` term is no rival write, so a new try would lose again.
     if (
       (!spend || again.unitsLeft === left) &&
       (receipt === null || again.seq === seen.seq) &&
-      (!taintTerm || again.taintedAt === null)
+      (!taintTerm || again.taintedAt === null) &&
+      (!seenTerm || again.taintedAt?.getTime() === seen.taintedAt?.getTime())
     )
       return done("busy");
   }

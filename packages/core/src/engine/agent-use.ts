@@ -266,8 +266,10 @@ function needsApproval(config: ResolvedConfig, row: AgentGrantRow, use: CheckedU
  *
  * Plan 14c: a use that holds an approved row has a receipt under each record
  * mode, with the id (ruling A24), and no clean check: the approved write runs
- * on a tainted grant, and the grant stays tainted (spec 6.7 item 4). Its
- * step has `approved`, so the spend always checks the end in the store.
+ * on a grant that an untrusted read tainted, and the grant stays tainted
+ * (spec 6.7 item 4). Its step has `approved`, so the spend always checks the
+ * end in the store. An approved write while the taint is on also has
+ * `noCanary`: a canary trip after the read denies it with `grant_tainted`.
  */
 function stepOf(
   config: ResolvedConfig,
@@ -285,6 +287,7 @@ function stepOf(
     taint: taint && use.source === "untrusted" && row.taintedAt === null ? use.tool : null,
     clean: taint && use.effect === "write" && !approved,
     ...(approved ? { approved: true as const } : {}),
+    ...(approved && taint && use.effect === "write" ? { noCanary: true as const } : {}),
   };
 }
 

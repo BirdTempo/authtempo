@@ -394,16 +394,22 @@ describe("tripGrant (plan 14b Task 4)", () => {
     expect((await receiptsOf(w, g.id)).map((r) => r.reason)).toEqual(["read-only"]);
   });
 
-  it("read-only keeps the first mark: a child that its own use tainted keeps that mark", async () => {
+  it("read-only marks over a taint of a use (ruling A49): a child that its own use tainted gets the canary mark and the time of the trip", async () => {
     const w = tripWorld({ agents: { canary: { onTrip: "read-only" } } });
     const { g, c, k } = await scene(w);
     const first = w.clock.now();
     // C reads content from an untrusted source: the one update of its use sets the mark.
     const step = { receipt: null, taint: "mail", clean: false };
     expect(await spendUnits(w.config, c, 0, step)).toBe("spent");
+    expect(await grantRow(w, c.id)).toMatchObject({ taintedBy: "mail", taintedAt: first });
     w.clock.advance(60_000);
     expect(await tripGrant(w.config, g, viaCaller(k))).toMatchObject({ signal: true });
-    expect(await grantRow(w, c.id)).toMatchObject({ taintedBy: "mail", taintedAt: first });
+    // Ruling A49 changes the first-mark rule for a trip: the canary mark replaces the tool name,
+    // so a write on C is denied and is not open to an approval.
+    expect(await grantRow(w, c.id)).toMatchObject({
+      taintedBy: "canary",
+      taintedAt: w.clock.now(),
+    });
     expect(await grantRow(w, g.id)).toMatchObject({
       taintedBy: "canary",
       taintedAt: w.clock.now(),

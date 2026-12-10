@@ -428,11 +428,13 @@ describe("a decoy flood (plan 14b Task 14, C28)", () => {
       expect(w.hooks).toEqual([
         expect.objectContaining({ grantId: gid, via: "tool", reader: "use", action: onTrip }),
       ]);
-      // The action changed no row (the grant was tainted by its use), so no mail goes (C28).
-      expect(w.mail.filter((m) => m.text.includes(NOTICE))).toEqual([]);
+      // "report" changes no row, so no mail goes (C28). Ruling A49: "read-only" writes the
+      // canary mark over the taint of the read, so that trip changed a row and sends the mail.
+      const marks = onTrip === "read-only";
+      expect(w.mail.filter((m) => m.text.includes(NOTICE))).toHaveLength(marks ? 1 : 0);
       expect(await eventsOf(h, "agents.canary_tripped", from)).toHaveLength(1);
       expect(await eventsOf(h, "limit.hit", from)).toEqual([]);
-      expect(await taintOf(h, gid)).toMatchObject({ taintedBy: "fetch" });
+      expect(await taintOf(h, gid)).toMatchObject({ taintedBy: marks ? "canary" : "fetch" });
     });
 });
 

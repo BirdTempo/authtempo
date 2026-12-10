@@ -1,7 +1,12 @@
 import { newId } from "../primitives/ids.js";
-import { AGENT_GRANT_PREFIX, type AgentEndReason, type AgentGrantRow } from "../schema.js";
+import {
+  AGENT_CANARY_MARK,
+  AGENT_GRANT_PREFIX,
+  type AgentEndReason,
+  type AgentGrantRow,
+} from "../schema.js";
 import { IN_CHUNK } from "../storage/batch.js";
-import type { StorageAdapter } from "../storage/port.js";
+import type { StorageAdapter, Where } from "../storage/port.js";
 
 /**
  * The rows of the agent grants and the end of a subtree (plan 14a). No
@@ -65,30 +70,50 @@ export function endGrants(
 }
 
 /**
- * Taints the grant at `at.path` and each live grant below it, in one update,
- * as `endGrants` ends them (plan 14b). The term `taintedAt` eq null keeps the
- * first mark of each row (spec 6.7 item 1). The term `endedAt` eq null skips
- * an ended row, as `endGrants` does: a trip of a grant that ended changes no
- * grant (final review 3, M2). Answers the count of rows that this call
- * marked. A trip with `onTrip: "read-only"` calls it with the mark
- * `AGENT_CANARY_MARK`. Each caller runs it again after its action (ruling
- * R18).
+ * Taints the grant at `at.path` and each live grant below it, as `endGrants`
+ * ends them (plan 14b). The term `endedAt` eq null skips an ended row, as
+ * `endGrants` does: a trip of a grant that ended changes no grant. Answers
+ * the count of rows that this call marked. Each caller runs it again after
+ * its action (ruling R18).
+ *
+ * The first update marks the clean rows. Its term `taintedAt` eq null keeps
+ * the first mark of each row (spec 6.7 item 1).
+ *
+ * With the mark `AGENT_CANARY_MARK` (a trip with `onTrip: "read-only"`), a
+ * second update also marks each live row whose `taintedBy` is set and is not
+ * that mark: a row that an untrusted read tainted with a tool name. It writes
+ * the mark and the time of the trip. An untrusted read and then a decoy call
+ * is the usual order of a prompt injection. With the tool name kept, a write
+ * still got an approval request after the trip, and the page said nothing of
+ * the trip. The port has no "is null or not equal" in one term (`ne` does not
+ * match null), so the mark of a trip is two statements. The clean rows go
+ * first: a use that taints a row between the two statements is caught by the
+ * second. A row that has the mark does not change, so a repeat of a trip
+ * answers 0, and the trip code tells a first trip from a repeat by that count.
  */
-export function taintGrants(
+export async function taintGrants(
   storage: StorageAdapter,
   at: { rootId: string; path: string },
   mark: { at: Date; by: string },
 ): Promise<number> {
-  return storage.update(
+  const tree: Where<"agentGrant">[] = [
+    { field: "rootId", op: "eq", value: at.rootId },
+    { field: "path", op: "startsWith", value: at.path },
+    { field: "endedAt", op: "eq", value: null },
+  ];
+  const data = { taintedAt: mark.at, taintedBy: mark.by, updatedAt: mark.at };
+  const clean = await storage.update(
     "agentGrant",
-    [
-      { field: "rootId", op: "eq", value: at.rootId },
-      { field: "path", op: "startsWith", value: at.path },
-      { field: "taintedAt", op: "eq", value: null },
-      { field: "endedAt", op: "eq", value: null },
-    ],
-    { taintedAt: mark.at, taintedBy: mark.by, updatedAt: mark.at },
+    [...tree, { field: "taintedAt", op: "eq", value: null }],
+    data,
   );
+  if (mark.by !== AGENT_CANARY_MARK) return clean;
+  const tainted = await storage.update(
+    "agentGrant",
+    [...tree, { field: "taintedBy", op: "ne", value: AGENT_CANARY_MARK }],
+    data,
+  );
+  return clean + tainted;
 }
 
 /**

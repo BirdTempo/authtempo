@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentsConfig, AuthConfig, ResolvedConfig } from "../src/config.js";
+import { spendUnits } from "../src/engine/agent-budget.js";
 import { insertReceipt, type ReceiptDraft } from "../src/engine/agent-receipts.js";
 import {
   AGENT_TOOL_TRIPS,
@@ -385,10 +386,16 @@ describe("the owed write and the clear of tripGrant (plan 14c Task 8, ruling A14
       const hooks = w.hooks.length;
       const mails = w.mail.length;
       expect(await tripGrant(w.config, before, viaTool(use))).toEqual({ signal: true, action });
-      // The action runs and changes no row; no owed write and no clear.
+      // The action runs and changes no row; no owed write and no clear. Ruling A49: each run of
+      // "read-only" is two updates (the clean rows, then the rows that a use tainted).
       expect({ action, steps: w.probe.steps() }).toEqual({
         action,
-        steps: action === "report" ? ["seq"] : ["act", "act", "seq"],
+        steps:
+          action === "report"
+            ? ["seq"]
+            : action === "read-only"
+              ? ["act", "act", "act", "act", "seq"]
+              : ["act", "act", "seq"],
       });
       expect(await read(w, g.id)).toEqual({ ...before, seq: before.seq + 1 });
       expect(w.hooks).toHaveLength(hooks + 1);
@@ -499,6 +506,24 @@ describe("resendTrip (plan 14c Task 8, rulings A20 and A21, plan rulings P-R8 an
     ]);
     expect(w.mail).toHaveLength(1);
     expect(w.mail[0]?.to).toBe("ada@example.com");
+  });
+
+  it("resend read-only (ruling A49): an untrusted read taints G after the stop; the resend writes the canary mark and its own time over that taint, on G and on C", async () => {
+    const { w, g, c } = await owedByStop({ agents: { canary: { onTrip: "read-only" } } });
+    // G reads content from an untrusted source: the one update of its use writes the tool name.
+    const step = { receipt: null, taint: "mail", clean: false };
+    expect(await spendUnits(w.config, await read(w, g.id), 0, step)).toBe("spent");
+    expect(await read(w, g.id)).toMatchObject({ taintedBy: "mail" });
+    w.clock.advance(RESEND_MS);
+    const t1 = w.clock.now();
+    expect(await resendTrip(w.config, await read(w, g.id))).toBe("sent");
+    for (const id of [g.id, c.id])
+      expect({ id, row: await read(w, id) }).toMatchObject({
+        id,
+        row: { taintedBy: "canary", taintedAt: t1 },
+      });
+    expect(await read(w, g.id)).toMatchObject({ tripDueAt: null, tripOwed: null });
+    expect(w.mail).toHaveLength(1);
   });
 
   it("resend marked: K marked at t0 by a trip that stopped before its signal; the mark of the resend changes no row, K keeps the mark of the trip, and the resend signals one time", async () => {

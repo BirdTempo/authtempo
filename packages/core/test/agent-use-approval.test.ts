@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ApprovalNotice, ApprovalNotifyPort, AuthConfig } from "../src/config.js";
+import type { ApprovalNotice, ApprovalNotifyPort, AuthConfig, MailMessage } from "../src/config.js";
 import {
   AGENT_APPROVAL_ASKS,
   APPROVAL_ID_RE,
@@ -7,6 +7,7 @@ import {
   decideApproval,
 } from "../src/engine/agent-approval.js";
 import { WAIT_RECEIPT_TRIES } from "../src/engine/agent-approval-ask.js";
+import { taintGrants } from "../src/engine/agent-grants.js";
 import { type UseAnswer, type UseInput, useGrant } from "../src/engine/agent-use.js";
 import { createMemoryLimiter } from "../src/limiter/memory.js";
 import { detailsHashOf } from "../src/primitives/canonical-json.js";
@@ -78,6 +79,8 @@ async function approvalWorld(
     port?: boolean;
     approval?: false;
     agents?: Partial<Agents>;
+    /** Each mail of the world goes to this list (a trip notice, for one). */
+    mail?: MailMessage[];
   } = {},
 ) {
   const p = portDouble();
@@ -85,6 +88,7 @@ async function approvalWorld(
     opts.approval === false
       ? false
       : { ttlMinutes: opts.ttl ?? 10, ...(opts.port === false ? {} : { notify: p.port }) };
+  const mail = opts.mail;
   const w = await grantWorld(opts.budget ?? null, {
     oauth: {
       resources: [RESOURCE],
@@ -93,6 +97,7 @@ async function approvalWorld(
       accessTtlMinutes: 60,
     },
     agents: { approval, ...opts.agents },
+    ...(mail === undefined ? {} : { mail: { send: async (m) => void mail.push(m) } }),
   });
   const H = await detailsHashOf(D);
   if (H === null) throw new Error("no hash");
@@ -1121,7 +1126,11 @@ describe("the rule approval on a tainted grant (plan 14c Task 4, spec 6.7 item 4
 
 describe("a taint by a canary trip is not open to an approval (ruling A41)", () => {
   /** A world with `onTrip` "read-only", so a trip taints the tree of the grant. */
-  const readOnlyWorld = () => approvalWorld({ agents: { canary: { onTrip: "read-only" } } });
+  const readOnlyWorld = (mail?: MailMessage[]) =>
+    approvalWorld({
+      agents: { canary: { onTrip: "read-only" } },
+      ...(mail === undefined ? {} : { mail }),
+    });
 
   /** A credential trip: the canary of G at `auth.caller`, as a stolen value reaches a resource. */
   async function credentialTrip(w: ApprovalWorld) {
@@ -1198,6 +1207,235 @@ describe("a taint by a canary trip is not open to an approval (ruling A41)", () 
     await taint(w);
     idOf(await use(w, { tool: "save", effect: "write", details: D }));
     expect(w.p.calls).toHaveLength(1);
+  });
+
+  describe("a trip on a tree that an untrusted read tainted (ruling A49)", () => {
+    /** `n` new child grants of G, each from a real delegation of the token of G. */
+    async function children(w: ApprovalWorld, n: number): Promise<string[]> {
+      const ids: string[] = [];
+      for (let i = 0; i < n; i++)
+        ids.push(gidOf((await delegated(w.h, w.c, w.t.access_token)).access_token));
+      return ids;
+    }
+
+    /** An untrusted read of 0 units of the tool "fetch" on the grant `gid`: it taints a clean grant. */
+    async function untrusted(w: ApprovalWorld, gid: string) {
+      expect(
+        await use(w, { tool: "fetch", effect: "read", source: "untrusted", units: 0 }, gid),
+      ).toStrictEqual({ decision: "allow" });
+      expect((await grantOf(w.h, gid)).taintedBy).toBe("fetch");
+    }
+
+    /** The two taint fields of the grant `gid`. */
+    async function markOf(w: ApprovalWorld, gid: string) {
+      const row = await grantOf(w.h, gid);
+      return { taintedAt: row.taintedAt, taintedBy: row.taintedBy };
+    }
+
+    const trips = [
+      ["a credential trip", credentialTrip],
+      ["a decoy tool trip", toolTrip],
+    ] as const;
+
+    for (const [name, trip] of trips)
+      it(`${name} after the read: G and each live grant below it get the canary mark and the time of the trip; each write then denies grant_tainted with 0 approval rows and 0 port calls`, async () => {
+        const w = await readOnlyWorld();
+        const [clean] = await children(w, 1);
+        await untrusted(w, w.gid);
+        // A child made after the read copies the taint of G, with the tool name.
+        const [copied] = await children(w, 1);
+        expect((await markOf(w, copied ?? "")).taintedBy).toBe("fetch");
+        w.h.clock.advance(1_000);
+        const at = w.h.clock.now();
+        await trip(w);
+        for (const gid of [w.gid, clean ?? "", copied ?? ""])
+          expect({ gid, mark: await markOf(w, gid) }).toEqual({
+            gid,
+            mark: { taintedAt: at, taintedBy: AGENT_CANARY_MARK },
+          });
+        for (const input of writes) {
+          const r = await callsOf(w.h, () => use(w, input));
+          expect(r.value, JSON.stringify(input)).toStrictEqual(deny("grant_tainted"));
+          expect(approvalReads(r.calls)).toEqual([]);
+        }
+        expect(await rowsOf(w)).toEqual([]);
+        expect(w.p.calls).toEqual([]);
+      });
+
+    it("repeat: a second decoy call on the marked tree changes no row and takes the path of a trip that changed nothing: the limiter agents-trip:grant, no second trip mail, no second agents.taint", async () => {
+      const mail: MailMessage[] = [];
+      const w = await readOnlyWorld(mail);
+      await untrusted(w, w.gid);
+      await toolTrip(w);
+      // The first trip changed rows, so it sent the trip mail.
+      expect(mail).toHaveLength(1);
+      const taints = (await named(w, "agents.taint")).length;
+      const before = await grantOf(w.h, w.gid);
+      w.h.meter.limits = true;
+      const r = await callsOf(w.h, () => toolTrip(w));
+      // Only the number of the trip receipt moves.
+      expect(await grantOf(w.h, w.gid)).toEqual({ ...before, seq: before.seq + 1 });
+      expect(r.calls).toContain("limit:agents-trip:grant");
+      expect(r.calls).not.toContain("limit:agents-trip:user");
+      expect(mail).toHaveLength(1);
+      expect(await named(w, "agents.taint")).toHaveLength(taints);
+    });
+
+    it("an ended grant of the tree keeps its taint fields: an ended clean child, and an ended child that copied the taint of the read", async () => {
+      const w = await readOnlyWorld();
+      const [clean] = await children(w, 1);
+      await ended(w.h, clean ?? "");
+      await untrusted(w, w.gid);
+      const [copied] = await children(w, 1);
+      await ended(w.h, copied ?? "");
+      const before = [await grantOf(w.h, clean ?? ""), await grantOf(w.h, copied ?? "")];
+      expect(before.map((r) => r.taintedBy)).toEqual([null, "fetch"]);
+      w.h.clock.advance(1_000);
+      await toolTrip(w);
+      expect([await grantOf(w.h, clean ?? ""), await grantOf(w.h, copied ?? "")]).toEqual(before);
+      expect((await markOf(w, w.gid)).taintedBy).toBe(AGENT_CANARY_MARK);
+    });
+
+    for (const [name, trip] of trips)
+      it(`${name} of a clean G: a child that an untrusted read tainted and its clean sibling both get the mark`, async () => {
+        const w = await readOnlyWorld();
+        const [read, sibling] = await children(w, 2);
+        await untrusted(w, read ?? "");
+        expect((await markOf(w, sibling ?? "")).taintedBy).toBeNull();
+        w.h.clock.advance(1_000);
+        const at = w.h.clock.now();
+        await trip(w);
+        for (const gid of [w.gid, read ?? "", sibling ?? ""])
+          expect({ gid, mark: await markOf(w, gid) }).toEqual({
+            gid,
+            mark: { taintedAt: at, taintedBy: AGENT_CANARY_MARK },
+          });
+      });
+
+    it("the clear of the user after such a trip opens the write again with no approval", async () => {
+      const w = await readOnlyWorld();
+      await untrusted(w, w.gid);
+      await toolTrip(w);
+      const write: UseInput = { tool: "save", effect: "write", details: D };
+      expect(await use(w, write)).toStrictEqual(deny("grant_tainted"));
+      const cleared = await w.h.auth.api.oauth?.clearTaint?.({
+        userId: w.s.user.id,
+        grantId: w.gid,
+      });
+      expect(cleared).toEqual({ ok: true, value: { ok: true } });
+      expect(await use(w, write)).toStrictEqual({ decision: "allow" });
+      expect(await rowsOf(w)).toEqual([]);
+    });
+
+    it("taintGrants with a mark other than the canary mark sends one update and keeps the first mark of each row", async () => {
+      // The trip code is the one caller in core, always with the canary mark. This pins the rule
+      // of the function for each other mark.
+      const w = await readOnlyWorld();
+      await untrusted(w, w.gid);
+      const before = await grantOf(w.h, w.gid);
+      w.h.clock.advance(1_000);
+      const r = await callsOf(w.h, () =>
+        taintGrants(
+          w.h.config.storage,
+          { rootId: before.rootId, path: before.path },
+          { at: w.h.clock.now(), by: "search" },
+        ),
+      );
+      expect(r).toEqual({ value: 0, calls: ["update:agentGrant"] });
+      expect(await grantOf(w.h, w.gid)).toEqual(before);
+    });
+  });
+
+  describe("the spend of an approved write sees a taint after the read (ruling A50)", () => {
+    /**
+     * An approved row of `save()` on the clean G, and a store double: before the consume, so
+     * after the rule `live` read G clean, `taint` runs once. The use of the case then sends the
+     * consume and the spend. The calls of `taint` are not counted.
+     */
+    async function racedTaint(w: ApprovalWorld, taint: () => Promise<void>) {
+      const id = idOf(await use(w, save()));
+      await decide(w, id, "allow");
+      w.h.meter.before = async (call) => {
+        if (call !== "update:agentApproval") return;
+        w.h.meter.before = undefined;
+        const calls = w.h.meter.calls;
+        w.h.meter.calls = null;
+        await taint();
+        w.h.meter.calls = calls;
+      };
+      return id;
+    }
+
+    /** The spend updates of a call list: each try of the spend sends one. */
+    const spendTries = (calls: string[]) => calls.filter((c) => c === "update:agentGrant");
+
+    it("a canary trip in the race: the spend update changes no row, the read again finds the mark, and the use denies grant_tainted; the approval row is used", async () => {
+      const w = await readOnlyWorld();
+      const made = await w.h.auth.api.agents?.canaries?.create({
+        grantId: w.gid,
+        shape: "access-token",
+      });
+      if (!made?.ok) throw new Error("no canary");
+      const value = made.value.value;
+      const id = await racedTaint(w, async () => {
+        expect(await w.h.auth.caller(atResource(recordCredential(value)))).toBeNull();
+      });
+      const r = await callsOf(w.h, () => use(w, save()));
+      expect(r.value).toStrictEqual(deny("grant_tainted"));
+      // One spend try that loses and reads G again, then the deny receipt.
+      expect(r.calls).toEqual([
+        "findOne:agentGrant",
+        "findMany:agentApproval",
+        "update:agentApproval",
+        "transaction",
+        "update:agentGrant",
+        "findOne:agentGrant",
+        "transaction",
+        "update:agentGrant",
+        "create:agentReceipt",
+      ]);
+      expect((await grantOf(w.h, w.gid)).taintedBy).toBe(AGENT_CANARY_MARK);
+      // Ruling A7: the consume ran before the spend, so the row is used. The user must approve
+      // again after the clear of the taint.
+      expect((await rowOf(w, id)).state).toBe("used");
+      expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+        decision: "deny",
+        reason: "grant_tainted",
+        approvalId: id,
+      });
+    });
+
+    it("the same race with receipts off: no seq term, so only the term on taintedAt makes the spend lose; deny grant_tainted, and the row is used", async () => {
+      const w = await approvalWorld({
+        agents: { canary: { onTrip: "read-only" }, receipts: false },
+      });
+      const id = await racedTaint(w, () => toolTrip(w));
+      const r = await callsOf(w.h, () => use(w, save()));
+      expect(r.value).toStrictEqual(deny("grant_tainted"));
+      expect(r.calls).toEqual([
+        "findOne:agentGrant",
+        "findMany:agentApproval",
+        "update:agentApproval",
+        "update:agentGrant",
+        "findOne:agentGrant",
+      ]);
+      expect((await grantOf(w.h, w.gid)).taintedBy).toBe(AGENT_CANARY_MARK);
+      expect((await rowOf(w, id)).state).toBe("used");
+    });
+
+    it("a taint by an untrusted read in the race: the spend tries again with the new taint and allows; the grant keeps the taint of the read", async () => {
+      const w = await readOnlyWorld();
+      const id = await racedTaint(w, () => taint(w));
+      const r = await callsOf(w.h, () => use(w, save()));
+      expect(r.value).toStrictEqual({ decision: "allow", approval_id: id });
+      expect(spendTries(r.calls)).toHaveLength(2);
+      expect((await grantOf(w.h, w.gid)).taintedBy).toBe("fetch");
+      expect((await rowOf(w, id)).state).toBe("used");
+      expect((await receiptsOf(w.h, w.gid)).at(-1)).toMatchObject({
+        decision: "allow",
+        approvalId: id,
+      });
+    });
   });
 });
 
