@@ -1,6 +1,6 @@
 ---
 title: Post-quantum cryptography
-description: What a quantum computer can do to an authtempo deployment, what it cannot do, and the checks that read the key agreement of your host and of its outbound hosts.
+description: What a quantum computer can do to an authtempo deployment, and the checks that read the key agreement of your host and its outbound hosts.
 type: explanation
 sources:
   - packages/cli/src/checks.ts
