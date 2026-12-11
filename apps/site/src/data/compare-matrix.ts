@@ -851,7 +851,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
     group: "post-quantum",
     capability: `Hosted host chooses ${POST_QUANTUM_GROUP} (our probe)`,
     authtempo: {
-      text: `Your host chooses the group. authtempo check offers ${POST_QUANTUM_GROUP} first and reads the group of the host.`,
+      text: `Your host chooses the group. authtempo check offers ${POST_QUANTUM_GROUP} before three classical groups and reads the group of the host.`,
       holds: { command: "check" },
       guide: "/docs/reference/cli/check/#key_agreement",
     },
@@ -1061,7 +1061,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
     cells: {
       auth0: cell(
         "announced",
-        "Agent as Principal, planned for a developer preview in June 2026, lets agent actions be audited apart from users.",
+        "Agent as Principal, announced for a developer preview in June 2026, would audit agent actions apart from users. No later Auth0 page confirms it.",
         "K20",
       ),
       okta: cell("yes", "Agent Gateway audits the connections of agents, GA on 2026-10-08.", "K22"),

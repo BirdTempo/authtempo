@@ -361,7 +361,7 @@ describe("check-compare", () => {
     expect(checkCompare({ rows: [], ...code }).failures).toEqual(["read 0 rows"]);
   });
 
-  // The matrix of /compare/agents-and-post-quantum/ (site update of 2026-12-11):
+  // The matrices of /compare/post-quantum/ and /compare/agents/ (site update of 2026-12-11):
   // each authtempo cell names where the code holds it, and the code must hold it.
   it("holds each authtempo cell of the matrix to the code", () => {
     expect(matrixClaims().map((c) => [c.id, c.holds])).toEqual([

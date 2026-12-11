@@ -166,7 +166,7 @@ Turn on `oauth` in core, and wrap the handler of the MCP route in `requireMcpAut
 
 ### Can my coding agent read the authtempo docs?
 
-Yes: in a clone of the authtempo repo, build the server and its docs index. Then run `authtempo mcp --claude-code`, or the flag of your editor, and the agent searches the docs and runs the CLI through tools. An agent with no MCP reads `llms.txt`, which lists every page with a link to its markdown copy. [Set up an agent](/docs/guides/agents/) gives the steps.
+Yes: give the agent the URL of `llms.txt`, which lists each docs page with a link to its markdown copy. `llms-full.txt` holds the text of each docs page in one file. [Set up an agent](/docs/guides/agents/) gives the other ways.
 
 ### Do passkeys work with ML-DSA-44?
 

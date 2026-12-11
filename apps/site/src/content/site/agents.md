@@ -14,7 +14,7 @@ A client changes an access token of its own into an agent grant by the token exc
 
 ## Core checks each tool call.
 
-A resource asks core about each tool call of an agent token. Core answers allow, deny, or wait, and a wait holds the call for the person. The rules run in the order `live`, `canary`, `taint`, `approval`, `rate`, `budget`, and the first deny decides. [The use check](/docs/guides/agent-grants/#the-use-check) lists each reason.
+A resource asks core about each tool call of an agent token. Core answers allow, deny, or wait, and a wait holds the call for the person. The rules run in the order `live`, `canary`, `taint`, `approval`, `rate`, `budget`, and a deny ends the check at that rule. [The use check](/docs/guides/agent-grants/#the-use-check) lists each reason.
 
 ## Untrusted text holds the writes for the person.
 
