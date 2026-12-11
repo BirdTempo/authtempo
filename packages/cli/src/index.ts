@@ -13,7 +13,13 @@ export {
   type CheckReport,
   type CheckResult,
   type CheckStatus,
+  type DatabaseKeyAgreement,
   type KeyAgreement,
+  // The outbound input of runChecks (plan q1, contract H22 (4)).
+  OUTBOUND_CHECK_ID,
+  OUTBOUND_PROBE_LIMIT,
+  OUTBOUND_STRICT_KEEPS,
+  type OutboundTarget,
   POST_QUANTUM_GROUP,
   POST_QUANTUM_PROTOCOL,
   runChecks,

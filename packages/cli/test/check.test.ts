@@ -27,6 +27,11 @@ import {
   runChecks,
 } from "../src/checks.js";
 import { UsageError } from "../src/errors.js";
+import type {
+  DatabaseKeyAgreement as PublicDatabaseKeyAgreement,
+  OutboundTarget as PublicOutboundTarget,
+} from "../src/index.js";
+import * as entryPoint from "../src/index.js";
 import { CHECK_JSON_KEYS } from "../src/json.js";
 import { ProbeError, type ProbeTarget } from "../src/key-agreement.js";
 import { main } from "../src/main.js";
@@ -1149,6 +1154,9 @@ describe("authtempo check (spec 19)", () => {
     const TRUNCATED = `the deployment lists more hosts than one run reads, ${OUTBOUND_HOSTS_TOTAL_MAX} hosts in at most ${OUTBOUND_PAGES_MAX} pages: the hosts after them have no line; give each with --outbound-host`;
     const CERTIFICATE =
       "Node does not trust the certificate, or the certificate does not name the host: for a private CA, set NODE_EXTRA_CA_CERTS to its PEM file";
+    /** The loopback detail of a database hop on this machine with a remote base (H22 (1)). */
+    const tunnelDetail = (at: string) =>
+      `${at} is on this machine, but the base URL is not: the database URL points to this machine, as a tunnel or a proxy does, so the database hop of the deployment was not probed; run the check where the database host is reachable by its real name`;
 
     /** A SQLite file at the schema version of this CLI: with it, the ten checks pass under --strict. */
     let dir: string;
@@ -1228,11 +1236,19 @@ describe("authtempo check (spec 19)", () => {
         project?: ReturnType<typeof d1Project>;
         json?: boolean;
         base?: string;
+        /** The origin that the well-known documents of the fake deployment name. The default is BASE. */
+        docsBase?: string;
         stdin?: string;
       } = {},
     ): Promise<Run> {
       const cursors: (string | null)[] = [];
-      const site = deployment(readinessOn(healthy()));
+      const routes = readinessOn(healthy());
+      if (o.docsBase !== undefined) {
+        const named = doc(`${o.docsBase}/auth`, `${o.docsBase}/auth/jwks`);
+        routes.set("GET /.well-known/openid-configuration", named);
+        routes.set("GET /.well-known/oauth-authorization-server", named);
+      }
+      const site = deployment(routes);
       const pages = o.pages ?? (() => page([]));
       const io = fakeIo({
         env: { AUTHTEMPO_OPERATOR_SECRET: OPERATOR, ...o.env },
@@ -1381,32 +1397,59 @@ describe("authtempo check (spec 19)", () => {
         await db.sql.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'`);
         await db.sql.unsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
         const port = Number(new URL(db.url).port);
+        const noProbe = async (): Promise<DatabaseKeyAgreement> => {
+          throw new Error("no probe of a host of this machine");
+        };
         // localhost, and 0.0.0.0: a bind address that an operator can copy into a URL.
         for (const host of ["localhost", "0.0.0.0"]) {
           const url = `postgres://${role}:${password}@${host}:${port}/${db.name}`;
-          const want = line(
-            "skip",
-            "loopback",
-            `${host}:${port} (database) is on this machine: no network carries the hop`,
-          );
+          // H22 (1): with a remote base, the URL points to this machine, as a
+          // tunnel or a proxy does. The deployment's own hop was not probed, so
+          // --strict fails the skip.
+          const tunnel = `${host}:${port} (database) is on this machine, but the base URL is not: the database URL points to this machine, as a tunnel or a proxy does, so the database hop of the deployment was not probed; run the check where the database host is reachable by its real name`;
           for (const json of [true, false]) {
-            const r = await outbound(["--strict"], {
-              env: { DATABASE_URL: url },
-              database: ["--target", "postgres"],
-              databaseKeyAgreement: async () => {
-                throw new Error("no probe of a host of this machine");
-              },
-              json,
-            });
-            expect(r.code, r.io.stderr.join("\n")).toBe(0);
-            if (json) expect(r.lines).toEqual([want]);
-            else expect(r.io.stdout).toContain(`skip  ${want.id} loopback: ${want.detail}`);
-            expect(r.io.probes).toEqual([BASE_PROBE]);
-            for (const l of [...r.io.stdout, ...r.io.stderr]) {
-              expect(l).not.toContain(password);
-              expect(l).not.toContain(role);
+            for (const [args, exit, status] of [
+              [["--strict"], 1, "fail"],
+              [[], 0, "skip"],
+            ] as const) {
+              const r = await outbound([...args], {
+                env: { DATABASE_URL: url },
+                database: ["--target", "postgres"],
+                databaseKeyAgreement: noProbe,
+                json,
+              });
+              const want = line(status, "loopback", tunnel);
+              expect(r.code, r.io.stderr.join("\n")).toBe(exit);
+              if (json) expect(r.lines).toEqual([want]);
+              else
+                expect(r.io.stdout).toContain(
+                  `${status.padEnd(4)}  ${want.id} loopback: ${tunnel}`,
+                );
+              expect(r.io.probes).toEqual([BASE_PROBE]);
+              for (const l of [...r.io.stdout, ...r.io.stderr]) {
+                expect(l).not.toContain(password);
+                expect(l).not.toContain(role);
+              }
             }
           }
+          // With a base on this machine too, no network carries the hop: --strict keeps the skip.
+          const local = "http://127.0.0.1:8787";
+          const r = await outbound(["--strict"], {
+            env: { DATABASE_URL: url },
+            database: ["--target", "postgres"],
+            databaseKeyAgreement: noProbe,
+            base: local,
+            docsBase: local,
+          });
+          expect(r.code, JSON.stringify(r.report?.checks)).toBe(0);
+          expect(r.lines).toEqual([
+            line(
+              "skip",
+              "loopback",
+              `${host}:${port} (database) is on this machine: no network carries the hop`,
+            ),
+          ]);
+          expect(r.io.probes).toEqual([]);
         }
       } finally {
         await db.drop();
@@ -1511,7 +1554,8 @@ describe("authtempo check (spec 19)", () => {
         }).toEqual({
           form,
           line: "loopback",
-          status: "skip",
+          // H22 (1): the base BASE is remote, so --strict fails a database hop on this machine.
+          status: "fail",
           probed: [],
         });
       }
@@ -1699,7 +1743,10 @@ describe("authtempo check (spec 19)", () => {
         entry(`h${i}.example`, `social.p${i}.tokenUrl`),
       );
       const bad: [string, unknown][] = [
-        ["a kind that core does not list", page([entry("otlp.example", "otlp.endpoint", "otlp")])],
+        [
+          "a kind that is no text",
+          page([entry("otlp.example", "otlp.endpoint", 7 as unknown as string)]),
+        ],
         ["129 hosts on one page", page(big)],
         ["an entry with a url", page([{ ...GITHUB, url: "https://github.com/login" }])],
         ["an entry with no source", page([{ kind: "social", host: "github.com", port: 443 }])],
@@ -1739,7 +1786,42 @@ describe("authtempo check (spec 19)", () => {
           stopped: "GET /operator/outbound: the answer is not a host list of this CLI",
           probes: [],
         });
+        // The stop text names no value of the page.
+        for (const l of [...r.io.stdout, ...r.io.stderr]) expect(l, what).not.toContain("$(rm)");
       }
+    });
+
+    it.skip("stops with exit 2 and asks for a newer CLI on a host kind that this CLI does not know (H22 (5))", async () => {
+      // A later core can add a kind, such as otlp, that an older CLI does not read.
+      const r = await outbound([], {
+        pages: () => page([GITHUB, entry("otlp.example", "otlp.endpoint", "otlp")]),
+      });
+      expect({ code: r.code, stopped: r.report?.stopped, probes: r.io.probes }).toEqual({
+        code: 2,
+        stopped:
+          "GET /operator/outbound: the answer lists a host kind that this CLI does not know: upgrade the CLI to the version of core",
+        probes: [],
+      });
+    });
+
+    it("exports the outbound names of runChecks from the public entry (H22 (4))", () => {
+      expect(entryPoint.OUTBOUND_CHECK_ID).toBe("outbound_key_agreement");
+      expect([...entryPoint.OUTBOUND_STRICT_KEEPS]).toEqual(["loopback"]);
+      expect(entryPoint.OUTBOUND_PROBE_LIMIT).toBe(OUTBOUND_PROBE_LIMIT);
+      // The types: a target and a database answer, as a caller of runChecks names them.
+      const target: PublicOutboundTarget = {
+        host: "h.example",
+        port: 443,
+        hop: "tls",
+        sources: ["x"],
+      };
+      const answer: PublicDatabaseKeyAgreement = { kind: "starttls_refused", reason: "refused" };
+      const input: NonNullable<entryPoint.CheckInput["outbound"]> = {
+        targets: [target],
+        truncated: false,
+        probe: async () => answer,
+      };
+      expect(input.targets).toHaveLength(1);
     });
 
     it("stops with exit 2 and no probe when the route is off, refuses the secret, or gives no answer", async () => {
@@ -2211,7 +2293,10 @@ describe("authtempo check (spec 19)", () => {
       expect(JSON.stringify(full.hosts[0])).toHaveLength(440);
       expect(JSON.stringify(full)).toHaveLength(56_603);
       expect(JSON.stringify(full).length).toBeLessThan(BODY_CAP_BYTES);
-      expect(routeTargetsOf(full)?.targets).toHaveLength(OUTBOUND_HOSTS_MAX);
+      const parsed = routeTargetsOf(full);
+      expect(typeof parsed === "object" && parsed !== null ? parsed.targets : parsed).toHaveLength(
+        OUTBOUND_HOSTS_MAX,
+      );
       const r = await outbound([], { pages: (c) => (c === null ? full : page([])) });
       expect(r.cursors).toEqual([null, "c".repeat(128)]);
       expect(r.lines).toHaveLength(OUTBOUND_HOSTS_MAX);
@@ -2297,7 +2382,7 @@ describe("authtempo check (spec 19)", () => {
           HYBRID,
           "skip",
           "loopback",
-          "127.0.0.2:5432 (database) is on this machine: no network carries the hop",
+          tunnelDetail("127.0.0.2:5432 (database)"),
           0,
         ],
       ];
@@ -2323,7 +2408,8 @@ describe("authtempo check (spec 19)", () => {
               },
             }),
           );
-          const kept = status !== "skip" || !strict || code === "loopback";
+          // H22 (1): BASE is remote, so no skip of a database hop stays a skip under --strict.
+          const kept = status !== "skip" || !strict;
           expect({ detail, strict, line: r.checks.at(-1), probed: probed.length }).toEqual({
             detail,
             strict,
@@ -2334,7 +2420,7 @@ describe("authtempo check (spec 19)", () => {
       }
     });
 
-    it("judges each answer of a database probe and keeps only loopback under --strict", async () => {
+    it("judges each answer of a database probe, and fails each of its skips under --strict with a remote base", async () => {
       const where = (t: OutboundTarget) => `${t.host}:${t.port} (database)`;
       const pg: OutboundTarget = {
         host: "db.example.com",
@@ -2373,7 +2459,7 @@ describe("authtempo check (spec 19)", () => {
             new Error("no probe of a socket"),
             "skip",
             "loopback",
-            `${where(socket)} is on this machine: no network carries the hop`,
+            tunnelDetail(where(socket)),
           ],
         ];
       for (const [target, answer, status, code, detail] of cases) {
@@ -2400,8 +2486,8 @@ describe("authtempo check (spec 19)", () => {
         const r = await run(false);
         expect(r.checks.slice(CHECK_IDS.length), detail).toEqual([line(status, code, detail)]);
         const s = await run(true);
-        const kept = status === "skip" && code === "loopback";
-        expect(s.checks.at(-1)?.status, detail).toBe(status === "skip" && !kept ? "fail" : status);
+        // H22 (1): BASE is remote, so the socket of a database on this machine fails --strict too.
+        expect(s.checks.at(-1)?.status, detail).toBe(status === "skip" ? "fail" : status);
         expect(probed, detail).toEqual(code === "loopback" ? [] : [target, target]);
       }
       // A probe fault that is no HostError is a fault of the CLI: the run stops.

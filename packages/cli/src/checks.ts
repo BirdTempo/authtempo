@@ -396,6 +396,11 @@ function onThisMachine(host: string): boolean {
   return host.startsWith("/") || isLocalHost(host);
 }
 
+/** True for the source of the database of `--target` (`databaseTargetOf` of src/outbound.ts). */
+function isDatabaseSource(source: string): boolean {
+  return source === "database" || source.startsWith("database from ");
+}
+
 /**
  * The line of one outbound target (plan q1). A binding, a host of this
  * machine, an http hop, and a database URL that turns TLS off get their skip
@@ -408,7 +413,8 @@ function onThisMachine(host: string): boolean {
 async function judgeOutbound(
   t: OutboundTarget,
   probe: (t: OutboundTarget) => Promise<DatabaseKeyAgreement>,
-): Promise<{ status: CheckStatus; code: string | null; detail: string }> {
+  baseOnThisMachine: boolean,
+): Promise<{ status: CheckStatus; code: string | null; detail: string; strictFails?: true }> {
   const at = outboundWhere(t);
   const skip = (code: string, detail: string) => ({ status: "skip" as const, code, detail });
   if (t.hop === "binding")
@@ -416,8 +422,22 @@ async function judgeOutbound(
       "binding",
       `${at}: a D1 binding runs inside Cloudflare, and no probe from this machine reaches it`,
     );
-  if (onThisMachine(t.host))
+  if (onThisMachine(t.host)) {
+    // Contract H22 (1): the database of a remote deployment is not on this
+    // machine. A URL that points here goes through a tunnel or a proxy, and
+    // the deployment's own hop got no probe. The skip stays loopback, but
+    // --strict fails it: the operator can run the check where the real host
+    // is reachable.
+    if (!baseOnThisMachine && t.sources.some(isDatabaseSource))
+      return {
+        ...skip(
+          "loopback",
+          `${at} is on this machine, but the base URL is not: the database URL points to this machine, as a tunnel or a proxy does, so the database hop of the deployment was not probed; run the check where the database host is reachable by its real name`,
+        ),
+        strictFails: true,
+      };
     return skip("loopback", `${at} is on this machine: no network carries the hop`);
+  }
   if (t.hop === "plain") return skip("no_tls", `${at} uses http: the hop has no TLS`);
   // Contract H20 (2): the connection string of the deployment states its own TLS rule.
   if (t.urlTls?.rule === "off")
@@ -499,6 +519,8 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
   const { base, basePath } = input;
   const auth = `${base}${basePath}`;
   const results: CheckResult[] = [];
+  /** The skips that --strict fails, though their code is kept (H22 (1)). */
+  const strictFails = new Set<CheckResult>();
   const warnings: string[] = [];
   const add = (id: CheckId, status: CheckStatus, code: string | null, detail: string) => {
     results.push({ id, status, code, detail });
@@ -883,8 +905,15 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
   if (input.outbound) {
     const { targets, truncated, probe } = input.outbound;
     for (const t of targets) {
-      const r = await judgeOutbound(t, probe);
-      add(OUTBOUND_CHECK_ID, r.status, r.code, r.detail);
+      const r = await judgeOutbound(t, probe, isLocalHost(host.hostname));
+      const line: CheckResult = {
+        id: OUTBOUND_CHECK_ID,
+        status: r.status,
+        code: r.code,
+        detail: r.detail,
+      };
+      results.push(line);
+      if (r.strictFails) strictFails.add(line);
     }
     // Contract H8 and H19 (2): a strict run must not pass with hosts that it did not read.
     if (truncated)
@@ -911,7 +940,9 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
   // no operator action clears the skip. A pass would claim a compare that did not run.
   // STRICT_KEEPS holds the list and the reason of each entry. The outbound
   // lines have their own set, OUTBOUND_STRICT_KEEPS (spec 8.3).
+  // A loopback line of a database on this machine with a remote base is not kept (H22 (1)).
   const keeps = (r: CheckResult) =>
+    !strictFails.has(r) &&
     (r.id === OUTBOUND_CHECK_ID ? OUTBOUND_STRICT_KEEPS : STRICT_KEEPS).has(r.code ?? "");
   const checks =
     input.strict === true
