@@ -13,6 +13,13 @@ import { CHECK_HELP } from "../help/check.js";
 import type { CheckJson } from "../json.js";
 import { probeTargetOf } from "../key-agreement.js";
 import { baseOf, basePathOf, timeoutOf } from "../net.js";
+import { readOperatorSecret } from "../operator-client.js";
+import {
+  databaseTargetOf,
+  mergeTargets,
+  parseOutboundHost,
+  readRouteTargets,
+} from "../outbound.js";
 import { describeUrl, printJson } from "../output.js";
 import { readableVersion, readD1Version } from "../schema-version.js";
 import {
@@ -48,7 +55,14 @@ const OPTIONS = {
   database: { type: "string" },
   config: { type: "string" },
   remote: { type: "boolean" },
+  outbound: { type: "boolean" },
+  "outbound-host": { type: "string", multiple: true },
+  "token-env": { type: "string" },
+  "token-file": { type: "string" },
 } as const;
+
+/** The flags that only `--outbound` reads (plan q1). */
+const OUTBOUND_FLAGS = ["outbound-host", "token-env", "token-file"] as const;
 
 /**
  * A database holds the compat tables when its `compat_better_auth` row has a
@@ -111,7 +125,10 @@ function seamInputs<S extends ReadSeam>(
 /**
  * `authtempo check <base url>` (spec 19). It runs `runChecks` over the
  * network, with the two schema checks on the database that `--target` names.
- * Exit 0 when no check fails, 1 when one fails, 2 when a host or the
+ * With `--outbound` (plan q1), it reads the host list of the operator route
+ * first, then adds one line for each outbound host. The route calls are the
+ * only operator calls of the command: at most `OUTBOUND_PAGES_MAX`. Exit 0
+ * when no check fails, 1 when one fails, 2 when a host, the route, or the
  * database gives no answer.
  */
 export const checkCommand: Command = {
@@ -123,8 +140,14 @@ export const checkCommand: Command = {
       Object.keys(OPTIONS),
     );
     if (positionals.length > 1) throw new UsageError(`unexpected argument ${positionals[1]}`);
-    // check sends no secret: a remote http base is the failure base_not_https, not a usage error.
-    const base = baseOf(positionals[0], { allowHttp: true });
+    const outbound = v.outbound === true;
+    for (const flag of OUTBOUND_FLAGS)
+      if (v[flag] !== undefined && !outbound) throw new UsageError(`--${flag} needs --outbound`);
+    // check sends no secret: a remote http base is the failure base_not_https,
+    // not a usage error. --outbound sends the operator secret, so its base is
+    // https, or http on this machine only, as for each operator command.
+    const base = baseOf(positionals[0], { allowHttp: !outbound });
+    const flagTargets = (v["outbound-host"] ?? []).map(parseOutboundHost);
     const basePath = basePathOf(v["base-path"]);
     const timeoutMs = timeoutOf(v.timeout);
     const target = oneOf("target", v.target, ["d1", "postgres", "sqlite", "mysql"] as const);
@@ -139,6 +162,8 @@ export const checkCommand: Command = {
         throw new UsageError(`--${flag} needs --target sqlite`);
     let readSchema: (() => Promise<number | null>) | undefined;
     let shape: CheckInput["shape"];
+    /** The connection string, the libSQL URL, or the D1 name: `databaseTargetOf` reads its host. */
+    let databaseWhere: string | null = null;
     if (target === "postgres") {
       const url = readSecret(ctx, {
         envFlag: "url-env",
@@ -148,6 +173,7 @@ export const checkCommand: Command = {
         defaultEnv: DEFAULT_URL_ENV,
         what: "the connection string",
       });
+      databaseWhere = url;
       readSchema = async () => {
         ctx.err(`connecting to ${describeUrl(url)}`);
         // The open is inside the try: a string that is no URL throws there (ERR_INVALID_URL).
@@ -186,6 +212,7 @@ export const checkCommand: Command = {
       };
     } else if (target === "sqlite") {
       const source = sqliteSourceOf(ctx, v);
+      databaseWhere = "url" in source ? source.url : null;
       const where =
         "file" in source ? `opening ${source.file}` : `connecting to ${describeUrl(source.url)}`;
       ({ readSchema, shape } = seamInputs(
@@ -196,6 +223,7 @@ export const checkCommand: Command = {
       ));
     } else if (target === "mysql") {
       const url = readUrl(ctx, v);
+      databaseWhere = url;
       ({ readSchema, shape } = seamInputs(
         async () => openMysql(url, (s) => ctx.addSecret(s)),
         () => ctx.err(`connecting to ${describeUrl(url)}`),
@@ -210,6 +238,7 @@ export const checkCommand: Command = {
           `no wrangler in ${join(project.cwd, "node_modules")}: install the packages of the project first`,
         );
       const t = { ...project, remote: v.remote === true };
+      databaseWhere = project.database;
       readSchema = async () => {
         ctx.err(`reading the ${t.remote ? "remote" : "local"} D1 database ${t.database}`);
         return (await readD1Version(ctx, t)).version;
@@ -218,6 +247,29 @@ export const checkCommand: Command = {
         expected: expectedD1Shape(),
         read: () => readD1Shape(ctx, t),
         compat: async () => compatRow(await readD1CompatText(ctx, t)),
+      };
+    }
+    let outboundInput: CheckInput["outbound"];
+    if (outbound) {
+      // Contract H13: the database first, then the route, then the flags; mergeTargets keeps that order.
+      const database =
+        target === undefined ? null : databaseTargetOf(target, databaseWhere, ctx.env);
+      // The secret after each usage check: a missing secret costs no connection,
+      // and the value is in the scrub list before the first request.
+      const secret = readOperatorSecret(ctx, v);
+      ctx.err(`reading the outbound hosts of ${base}${basePath}`);
+      const route = await readRouteTargets(ctx, { base, basePath, secret, ms: timeoutMs });
+      outboundInput = {
+        targets: mergeTargets([...(database ? [database] : []), ...route.targets, ...flagTargets]),
+        truncated: route.truncated,
+        probe: (t) => {
+          const at = { host: t.host, port: t.port, timeoutMs };
+          if (t.hop === "tls") return ctx.keyAgreement(at);
+          if (t.hop === "postgres" || t.hop === "mysql")
+            return ctx.databaseKeyAgreement({ ...at, protocol: t.hop });
+          // runChecks probes no plain hop and no binding.
+          throw new Error(`authtempo: no probe of a ${t.hop} hop`);
+        },
       };
     }
     ctx.err(`reading ${base}${basePath} and ${base}/.well-known/`);
@@ -233,6 +285,7 @@ export const checkCommand: Command = {
       keyAgreement: () => ctx.keyAgreement(probeTargetOf(base, timeoutMs)),
       ...(readSchema ? { readSchema } : {}),
       ...(shape ? { shape } : {}),
+      ...(outboundInput ? { outbound: outboundInput } : {}),
     });
     for (const w of report.warnings) ctx.err(`warning: ${w}`);
     const exit = report.summary.fail > 0 ? 1 : 0;

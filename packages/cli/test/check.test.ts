@@ -1,20 +1,42 @@
-import { readdirSync } from "node:fs";
+import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { expectedD1Shape } from "@authtempo/adapter-d1";
 import { expectedPostgresShape } from "@authtempo/adapter-postgres";
 import { JWS_ALGS } from "@authtempo/core/credentials";
+import {
+  OUTBOUND_HOSTS_MAX,
+  OUTBOUND_HOSTS_TOTAL_MAX,
+  OUTBOUND_PAGES_MAX,
+} from "@authtempo/core/operator-secret";
 import type { LiveShape, LiveTable } from "@authtempo/core/sql";
-import { afterAll, describe, expect, it } from "vitest";
+import postgres from "postgres";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
   ALL_CHECK_CODES,
+  BODY_CAP_BYTES,
   CHECK_IDS,
   type CheckId,
   type CheckReport,
+  type CheckResult,
+  type DatabaseKeyAgreement,
   type KeyAgreement,
+  OUTBOUND_CHECK_ID,
+  OUTBOUND_PROBE_LIMIT,
+  type OutboundTarget,
   runChecks,
 } from "../src/checks.js";
+import { UsageError } from "../src/errors.js";
 import { CHECK_JSON_KEYS } from "../src/json.js";
+import { ProbeError, type ProbeTarget } from "../src/key-agreement.js";
 import { main } from "../src/main.js";
 import { HostError } from "../src/net.js";
+import {
+  databaseTargetOf,
+  mergeTargets,
+  parseOutboundHost,
+  routeTargetsOf,
+} from "../src/outbound.js";
 import { describeUrl } from "../src/output.js";
 import { adapterD1Dir } from "../src/seams/d1.js";
 import { SCHEMA_VERSION } from "../src/version.js";
@@ -33,7 +55,7 @@ import {
   signOut,
 } from "./support/deployment.js";
 import { type FakeIo, fakeIo } from "./support/fake-io.js";
-import { ADMIN_URL, freshDatabase } from "./support/pg.js";
+import { ADMIN_URL, freshDatabase, testId } from "./support/pg.js";
 
 /** Every code that a test of this file saw: the last test holds the set to ALL_CHECK_CODES. */
 const seen = new Set<string>();
@@ -1084,6 +1106,896 @@ describe("authtempo check (spec 19)", () => {
       expect(io.stdout).toEqual([]);
       expect(io.stderr.at(-1)).toBe("stopped: TLS handshake with api.example.com:443: no answer");
       expect(io.requests).toEqual([]);
+    });
+  });
+
+  describe("outbound_key_agreement (plan q1)", () => {
+    /** An operator secret of core's form (32 to 512 visible ASCII characters), built at run time. */
+    const OPERATOR = `op-${"k".repeat(40)}`;
+    const ROUTE = "/auth/operator/outbound";
+    const MS = 10_000;
+    interface Entry {
+      kind: string;
+      host: string;
+      port: number;
+      source: string;
+    }
+    const entry = (host: string, source: string, kind = "social", port = 443): Entry => ({
+      kind,
+      host,
+      port,
+      source,
+    });
+    const page = (hosts: unknown[], nextCursor: string | null = null) => ({ hosts, nextCursor });
+    const GITHUB = entry("github.com", "social.github.tokenUrl");
+    const GITHUB_AT = "github.com:443 (social.github.tokenUrl)";
+    const BASE_PROBE = { host: "api.example.com", port: 443, timeoutMs: MS };
+    const negotiated = (protocol: string | null, group: string | null): KeyAgreement => ({
+      kind: "negotiated",
+      protocol,
+      group,
+    });
+    const passDetail = (at: string) =>
+      `${at} negotiates X25519MLKEM768 with TLSv1.3; the limit: ${OUTBOUND_PROBE_LIMIT}`;
+    const line = (status: string, code: string | null, detail: string) => ({
+      id: OUTBOUND_CHECK_ID,
+      status,
+      code,
+      detail,
+    });
+    const NO_HOST =
+      "the run has no outbound host to probe: the route lists none, and no --target or --outbound-host names one";
+    const TRUNCATED = `the deployment lists more hosts than one run reads, ${OUTBOUND_HOSTS_TOTAL_MAX} hosts in at most ${OUTBOUND_PAGES_MAX} pages: the hosts after them have no line; give each with --outbound-host`;
+    const CERTIFICATE =
+      "Node does not trust the certificate, or the certificate does not name the host: for a private CA, set NODE_EXTRA_CA_CERTS to its PEM file";
+
+    /** A SQLite file at the schema version of this CLI: with it, the ten checks pass under --strict. */
+    let dir: string;
+    let file: string;
+    beforeAll(async () => {
+      dir = mkdtempSync(join(tmpdir(), "authtempo-cli-outbound-"));
+      file = join(dir, "app.db");
+      const io = fakeIo();
+      expect(
+        await main(["migrate", "--target", "sqlite", "--file", file], io),
+        io.stderr.join("\n"),
+      ).toBe(0);
+    });
+    afterAll(() => {
+      rmSync(dir, { recursive: true, force: true });
+    });
+
+    /** The files and the fake wrangler of a D1 project at the schema version of this CLI. */
+    function d1Project(): {
+      files: Record<string, string>;
+      run: NonNullable<NonNullable<Parameters<typeof fakeIo>[0]>["run"]>;
+    } {
+      const own = readdirSync(adapterD1Dir()).filter((f) => f.endsWith(".sql"));
+      const files: Record<string, string> = {
+        "/work/wrangler.jsonc": JSON.stringify({
+          d1_databases: [{ binding: "DB", database_name: "cli-d1" }],
+        }),
+        "/work/node_modules/.bin/wrangler": "",
+      };
+      for (const f of own) files[`${adapterD1Dir()}/${f}`] = "";
+      return {
+        files,
+        run: async (_command, args) => {
+          const sql = args[args.indexOf("--command") + 1] ?? "";
+          const rows = sql.includes("d1_migrations")
+            ? own.map((name) => ({ name }))
+            : sql.includes("pragma_table_info")
+              ? D1_COLUMN_ROWS
+              : sql.includes("pragma_index_list")
+                ? D1_INDEX_ROWS
+                : sql.includes("compat_better_auth")
+                  ? []
+                  : [{ value: String(SCHEMA_VERSION) }];
+          return {
+            status: 0,
+            stdout: JSON.stringify([{ results: rows, success: true }]),
+            stderr: "",
+          };
+        },
+      };
+    }
+
+    interface Run {
+      code: number;
+      io: FakeIo;
+      report: (CheckReport & { stopped?: string | null }) | null;
+      /** The lines after the ten. */
+      lines: CheckResult[];
+      /** The cursor of each call of the route, in order; null for the first page. */
+      cursors: (string | null)[];
+    }
+
+    /**
+     * `authtempo check --outbound` against a deployment whose ten checks pass
+     * under --strict: the readiness route is on, and `database` names a
+     * current database (a SQLite file by default). So the exit code comes
+     * from the outbound lines alone. `pages` answers the route for each cursor.
+     */
+    async function outbound(
+      args: string[],
+      o: {
+        pages?: (cursor: string | null) => unknown;
+        keyAgreement?: (target: ProbeTarget) => Promise<KeyAgreement>;
+        databaseKeyAgreement?: (target: ProbeTarget) => Promise<DatabaseKeyAgreement>;
+        env?: Record<string, string>;
+        database?: string[];
+        project?: ReturnType<typeof d1Project>;
+        json?: boolean;
+        base?: string;
+      } = {},
+    ): Promise<Run> {
+      const cursors: (string | null)[] = [];
+      const site = deployment(readinessOn(healthy()));
+      const pages = o.pages ?? (() => page([]));
+      const io = fakeIo({
+        env: { AUTHTEMPO_OPERATOR_SECRET: OPERATOR, ...o.env },
+        fetch: async (url, init) => {
+          const u = new URL(url);
+          if (u.pathname !== ROUTE) return site(url, init);
+          const cursor = u.searchParams.get("cursor");
+          cursors.push(cursor);
+          const answer = pages(cursor);
+          return answer instanceof Response ? answer : Response.json(answer);
+        },
+        ...(o.keyAgreement ? { keyAgreement: o.keyAgreement } : {}),
+        ...(o.databaseKeyAgreement ? { databaseKeyAgreement: o.databaseKeyAgreement } : {}),
+        ...(o.project ?? {}),
+      });
+      const database = o.database ?? ["--target", "sqlite", "--file", file];
+      const json = o.json ?? true;
+      const code = await main(
+        ["check", o.base ?? BASE, ...(json ? ["--json"] : []), "--outbound", ...database, ...args],
+        io,
+      );
+      const report =
+        json && io.stdout.length === 1
+          ? observe(JSON.parse(io.stdout[0] ?? "") as CheckReport & { stopped?: string | null })
+          : null;
+      return { code, io, report, lines: report?.checks.slice(CHECK_IDS.length) ?? [], cursors };
+    }
+
+    /** The answer of the TLS probe: HYBRID for the base, `answer` for each other host. */
+    const outboundAnswer =
+      (answer: KeyAgreement | Error | ((host: string) => KeyAgreement | Error)) =>
+      async (t: ProbeTarget): Promise<KeyAgreement> => {
+        if (t.host === "api.example.com") return HYBRID;
+        const a = typeof answer === "function" ? answer(t.host) : answer;
+        if (a instanceof Error) throw a;
+        return a;
+      };
+
+    it("reads no route and adds no line without --outbound", async () => {
+      // Review Focus 6: the run of 0.8.0. The other tests of this file hold each line and exit of it.
+      const io = fakeIo({
+        env: { AUTHTEMPO_OPERATOR_SECRET: OPERATOR },
+        fetch: deployment(healthy()),
+      });
+      expect(await main(["check", BASE, "--json"], io)).toBe(0);
+      const report = JSON.parse(io.stdout[0] ?? "") as CheckReport;
+      expect(report.checks.map((c) => c.id)).toEqual([...CHECK_IDS]);
+      expect(report.summary.run).toBe(10);
+      expect(io.requests.map((r) => new URL(r.url).pathname)).not.toContain(ROUTE);
+      expectNoCredential(io);
+      expect(io.probes).toEqual([BASE_PROBE]);
+    });
+
+    it("passes a host with the hybrid group, and states the limit of one probe beside the pass", async () => {
+      const r = await outbound([], { pages: () => page([GITHUB]) });
+      expect(r.code).toBe(0);
+      expect(r.lines).toEqual([line("pass", null, passDetail(GITHUB_AT))]);
+      expect(r.lines[0]?.detail.endsWith(OUTBOUND_PROBE_LIMIT)).toBe(true);
+      expect(r.report?.summary).toEqual({ run: 11, pass: 11, fail: 0, skip: 0 });
+      expect(r.io.probes).toEqual([BASE_PROBE, { host: "github.com", port: 443, timeoutMs: MS }]);
+      // The call of the route alone carries the operator secret.
+      expect(
+        r.io.requests
+          .filter((q) => q.headers.has("authorization"))
+          .map((q) => [new URL(q.url).pathname, q.headers.get("authorization")]),
+      ).toEqual([[ROUTE, `Operator ${OPERATOR}`]]);
+      // The human output prints the same detail.
+      const human = await outbound([], { pages: () => page([GITHUB]), json: false });
+      expect(human.code).toBe(0);
+      expect(human.io.stdout).toContain(`pass  outbound_key_agreement: ${passDetail(GITHUB_AT)}`);
+      expect(human.io.stdout.at(-1)).toBe("checks: 11 run, 11 pass, 0 fail, 0 skip");
+    });
+
+    it("reads each page by its cursor, and probes a host of three pages once", async () => {
+      const pages = new Map<string | null, unknown>([
+        [null, page([entry("acme.okta.example", "sso.01A.issuer", "sso")], "sso:01A")],
+        ["sso:01A", page([entry("acme.okta.example", "sso.01B.issuer", "sso")], "sso:01B")],
+        ["sso:01B", page([entry("acme.okta.example", "sso.01C.issuer", "sso")])],
+      ]);
+      const r = await outbound([], { pages: (c) => pages.get(c) });
+      expect(r.cursors).toEqual([null, "sso:01A", "sso:01B"]);
+      expect(r.lines).toEqual([
+        line("pass", null, passDetail("acme.okta.example:443 (sso.01A.issuer, and 2 more)")),
+      ]);
+      expect(r.io.probes).toEqual([
+        BASE_PROBE,
+        { host: "acme.okta.example", port: 443, timeoutMs: MS },
+      ]);
+    });
+
+    it("skips each answer that is not the hybrid group with TLS 1.3, and --strict fails it", async () => {
+      const cases: [KeyAgreement, string, string][] = [
+        [
+          negotiated("TLSv1.3", "X25519"),
+          "post_quantum_off",
+          `${GITHUB_AT} negotiates X25519, not X25519MLKEM768: a later quantum computer opens a recorded session of this hop`,
+        ],
+        [
+          negotiated("TLSv1.2", "X25519MLKEM768"),
+          "post_quantum_off",
+          `${GITHUB_AT} negotiates TLSv1.2; X25519MLKEM768 needs TLSv1.3`,
+        ],
+        [
+          negotiated(null, "X25519MLKEM768"),
+          "post_quantum_off",
+          `${GITHUB_AT} negotiates an unknown protocol; X25519MLKEM768 needs TLSv1.3`,
+        ],
+        [
+          negotiated("TLSv1.3", null),
+          "group_not_named",
+          `${GITHUB_AT}: this Node does not name the group of the handshake: use Node 24 or newer`,
+        ],
+        [
+          { kind: "no_ml_kem" },
+          "runtime_no_ml_kem",
+          `${GITHUB_AT}: this Node cannot offer X25519MLKEM768: use Node 24 or newer`,
+        ],
+      ];
+      for (const [answer, code, detail] of cases) {
+        const o = { pages: () => page([GITHUB]), keyAgreement: outboundAnswer(answer) };
+        const r = await outbound([], o);
+        expect({ code: r.code, lines: r.lines }, code).toEqual({
+          code: 0,
+          lines: [line("skip", code, detail)],
+        });
+        const strict = await outbound(["--strict"], o);
+        expect({ code: strict.code, lines: strict.lines }, code).toEqual({
+          code: 1,
+          lines: [line("fail", code, detail)],
+        });
+      }
+    });
+
+    it("probes the database of --target postgres, fails starttls_refused, and names the host and the port only", async () => {
+      const db = await freshDatabase();
+      const role = `cli_out_${testId()}`;
+      // A password of the URL, built at run time: no line may print it.
+      const password = ["p4ss", "word", "7xq"].join("-");
+      try {
+        const m = fakeIo({ env: { DATABASE_URL: db.url } });
+        expect(await main(["migrate", "--target", "postgres"], m), m.stderr.join("\n")).toBe(0);
+        await db.sql.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'`);
+        await db.sql.unsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
+        const port = Number(new URL(db.url).port);
+        // 0.0.0.0 reaches the server of this machine, and isLocalHost does not
+        // name it, so the check probes the hop. The fake io answers the probe.
+        const url = `postgres://${role}:${password}@0.0.0.0:${port}/${db.name}`;
+        const at = `0.0.0.0:${port} (database)`;
+        const cases: [DatabaseKeyAgreement, number, ReturnType<typeof line>][] = [
+          [
+            { kind: "starttls_refused", reason: "refused" },
+            1,
+            line("fail", "starttls_refused", `${at}: the database refuses TLS: the hop has no TLS`),
+          ],
+          [HYBRID, 0, line("pass", null, passDetail(at))],
+        ];
+        for (const [answer, exit, want] of cases) {
+          for (const json of [true, false]) {
+            const r = await outbound([], {
+              env: { DATABASE_URL: url },
+              database: ["--target", "postgres"],
+              databaseKeyAgreement: async () => answer,
+              json,
+            });
+            expect(r.code, r.io.stderr.join("\n")).toBe(exit);
+            if (json) expect(r.lines).toEqual([want]);
+            else
+              expect(r.io.stdout).toContain(
+                `${want.status.padEnd(4)}  ${want.id}${want.code ? ` ${want.code}` : ""}: ${want.detail}`,
+              );
+            expect(r.io.probes).toEqual([
+              BASE_PROBE,
+              { protocol: "postgres", host: "0.0.0.0", port, timeoutMs: MS },
+            ]);
+            for (const l of [...r.io.stdout, ...r.io.stderr]) {
+              expect(l).not.toContain(password);
+              expect(l).not.toContain(role);
+            }
+          }
+        }
+      } finally {
+        await db.drop();
+        const admin = postgres(ADMIN_URL, { max: 1, onnotice: () => {} });
+        try {
+          await admin.unsafe(`DROP ROLE IF EXISTS ${role}`);
+        } finally {
+          await admin.end({ timeout: 5 });
+        }
+      }
+    });
+
+    it("fails a strict run that has no host to probe with no_outbound_host", async () => {
+      // A SQLite file is no hop (H13), and the route lists no host.
+      const strict = await outbound(["--strict"]);
+      expect(strict.code).toBe(1);
+      expect(strict.lines).toEqual([line("fail", "no_outbound_host", NO_HOST)]);
+      expect(strict.cursors).toEqual([null]);
+      const plain = await outbound([]);
+      expect(plain.code).toBe(0);
+      expect(plain.lines).toEqual([line("skip", "no_outbound_host", NO_HOST)]);
+      expect(plain.io.probes).toEqual([BASE_PROBE]);
+    });
+
+    it("keeps loopback under --strict, gives no no_outbound_host line for it, and probes no host of this machine", async () => {
+      const hosts = ["localhost:4318", "127.0.0.1", "[::1]:8443", "http://localhost:4318"];
+      const r = await outbound(["--strict", ...hosts.flatMap((h) => ["--outbound-host", h])]);
+      expect(r.code).toBe(0);
+      expect(r.lines).toEqual([
+        line(
+          "skip",
+          "loopback",
+          "localhost:4318 (--outbound-host) is on this machine: no network carries the hop",
+        ),
+        line(
+          "skip",
+          "loopback",
+          "127.0.0.1:443 (--outbound-host) is on this machine: no network carries the hop",
+        ),
+        line(
+          "skip",
+          "loopback",
+          "[::1]:8443 (--outbound-host) is on this machine: no network carries the hop",
+        ),
+        line(
+          "skip",
+          "loopback",
+          "localhost:4318 (--outbound-host) is on this machine: no network carries the hop",
+        ),
+      ]);
+      expect(r.io.probes).toEqual([BASE_PROBE]);
+    });
+
+    it("gives no_tls for an http hop with no probe, and --strict fails it", async () => {
+      const args = [
+        "--outbound-host",
+        "http://collector.example:4318",
+        "--outbound-host",
+        "http://mail.example",
+      ];
+      const want = (status: string) => [
+        line(
+          status,
+          "no_tls",
+          "collector.example:4318 (--outbound-host) uses http: the hop has no TLS",
+        ),
+        line(status, "no_tls", "mail.example:80 (--outbound-host) uses http: the hop has no TLS"),
+      ];
+      const r = await outbound(args);
+      expect({ code: r.code, lines: r.lines }).toEqual({ code: 0, lines: want("skip") });
+      const strict = await outbound(["--strict", ...args]);
+      expect({ code: strict.code, lines: strict.lines }).toEqual({ code: 1, lines: want("fail") });
+      expect(strict.io.probes).toEqual([BASE_PROBE]);
+    });
+
+    it("gives binding for --target d1 with no probe, and --strict fails it", async () => {
+      const detail =
+        "cli-d1 (database): a D1 binding runs inside Cloudflare, and no probe from this machine reaches it";
+      for (const [args, exit, status] of [
+        [[], 0, "skip"],
+        [["--strict"], 1, "fail"],
+      ] as const) {
+        const r = await outbound([...args], { database: ["--target", "d1"], project: d1Project() });
+        expect({ code: r.code, lines: r.lines }, r.io.stderr.join("\n")).toEqual({
+          code: exit,
+          lines: [line(status, "binding", detail)],
+        });
+        expect(r.io.probes).toEqual([BASE_PROBE]);
+      }
+    });
+
+    it("gives unreachable_here for a host with no answer or a time limit, and goes on to the next host", async () => {
+      const route = page([
+        entry("down.example", "social.down.tokenUrl"),
+        entry("slow.example", "social.slow.tokenUrl"),
+        GITHUB,
+      ]);
+      const keyAgreement = outboundAnswer((host) =>
+        host === "down.example"
+          ? new ProbeError("TLS handshake with down.example:443: no answer", "no_answer")
+          : host === "slow.example"
+            ? new ProbeError("TLS handshake with slow.example:443: no answer in 10 s", "timeout")
+            : HYBRID,
+      );
+      const want = (status: string) => [
+        line(
+          status,
+          "unreachable_here",
+          "down.example:443 (social.down.tokenUrl): no answer from this machine: run the check from a machine that reaches the host",
+        ),
+        line(
+          status,
+          "unreachable_here",
+          "slow.example:443 (social.slow.tokenUrl): no answer in 10 s from this machine: run the check from a machine that reaches the host",
+        ),
+        line("pass", null, passDetail(GITHUB_AT)),
+      ];
+      const r = await outbound([], { pages: () => route, keyAgreement });
+      expect({ code: r.code, lines: r.lines }).toEqual({ code: 0, lines: want("skip") });
+      const strict = await outbound(["--strict"], { pages: () => route, keyAgreement });
+      expect({ code: strict.code, lines: strict.lines }).toEqual({ code: 1, lines: want("fail") });
+    });
+
+    it("gives certificate_untrusted for a certificate that Node does not trust, names NODE_EXTRA_CA_CERTS, and --strict fails it", async () => {
+      const o = {
+        pages: () => page([GITHUB]),
+        keyAgreement: outboundAnswer(
+          new ProbeError("TLS handshake with github.com:443: no answer", "certificate"),
+        ),
+      };
+      const r = await outbound([], o);
+      expect({ code: r.code, lines: r.lines }).toEqual({
+        code: 0,
+        lines: [line("skip", "certificate_untrusted", `${GITHUB_AT}: ${CERTIFICATE}`)],
+      });
+      expect(r.lines[0]?.detail).toContain("NODE_EXTRA_CA_CERTS");
+      const strict = await outbound(["--strict"], o);
+      expect(strict.code).toBe(1);
+      expect(strict.lines[0]).toMatchObject({ status: "fail", code: "certificate_untrusted" });
+    });
+
+    it("reads at most OUTBOUND_PAGES_MAX pages, then gives outbound_truncated, which fails --strict", async () => {
+      // Each page holds one host and names a next page: a list of one IdP for many organizations.
+      const pages = (c: string | null) => {
+        const n = c === null ? 0 : Number(c.slice("sso:".length));
+        return page([entry(`h${n}.example`, `sso.${n}.issuer`, "sso")], `sso:${n + 1}`);
+      };
+      const r = await outbound([], { pages });
+      expect(r.code).toBe(0);
+      expect(r.cursors).toHaveLength(OUTBOUND_PAGES_MAX);
+      expect(r.lines).toHaveLength(OUTBOUND_PAGES_MAX + 1);
+      expect(r.lines.at(-1)).toEqual(line("skip", "outbound_truncated", TRUNCATED));
+      expect(r.lines.at(-1)?.detail).toContain("--outbound-host");
+      const strict = await outbound(["--strict"], { pages });
+      expect(strict.code).toBe(1);
+      expect(strict.lines.at(-1)).toEqual(line("fail", "outbound_truncated", TRUNCATED));
+      expect(strict.report?.summary).toEqual({
+        run: 10 + OUTBOUND_PAGES_MAX + 1,
+        pass: 10 + OUTBOUND_PAGES_MAX,
+        fail: 1,
+        skip: 0,
+      });
+    });
+
+    it("reads at most OUTBOUND_HOSTS_TOTAL_MAX hosts, then gives outbound_truncated", async () => {
+      /** Pages of `size` distinct hosts; the last page is `last`, and pages go on after it when `more`. */
+      const paged = (size: number, last: number, more: boolean) => (c: string | null) => {
+        const n = c === null ? 0 : Number(c.slice("social:".length));
+        const hosts = Array.from({ length: size }, (_, i) =>
+          entry(`h${n * size + i}.example`, `social.p${n * size + i}.tokenUrl`),
+        );
+        return page(hosts, n + 1 < last || more ? `social:${n + 1}` : null);
+      };
+      const full = OUTBOUND_HOSTS_TOTAL_MAX / OUTBOUND_HOSTS_MAX;
+      // Exactly the total in full pages, and no page after them: no truncation.
+      const exact = await outbound([], { pages: paged(OUTBOUND_HOSTS_MAX, full, false) });
+      expect(exact.cursors).toHaveLength(full);
+      expect(exact.lines).toHaveLength(OUTBOUND_HOSTS_TOTAL_MAX);
+      expect(exact.lines.every((l) => l.status === "pass")).toBe(true);
+      // The total, and a page after it: the CLI does not read that page.
+      const more = await outbound([], { pages: paged(OUTBOUND_HOSTS_MAX, full, true) });
+      expect(more.cursors).toHaveLength(full);
+      expect(more.lines).toHaveLength(OUTBOUND_HOSTS_TOTAL_MAX + 1);
+      expect(more.lines.at(-1)).toEqual(line("skip", "outbound_truncated", TRUNCATED));
+      // Pages of 100 hosts: the eleventh page passes the total, and the CLI keeps the first 1024.
+      const over = await outbound([], { pages: paged(100, 11, false) });
+      expect(over.cursors).toHaveLength(11);
+      expect(over.lines).toHaveLength(OUTBOUND_HOSTS_TOTAL_MAX + 1);
+      expect(over.lines.at(-2)?.detail).toMatch(/^h1023\.example:443 /);
+      expect(over.lines.at(-1)).toEqual(line("skip", "outbound_truncated", TRUNCATED));
+    });
+
+    it("stops with exit 2 and no probe on an answer that is not a host list of this CLI", async () => {
+      const big = Array.from({ length: OUTBOUND_HOSTS_MAX + 1 }, (_, i) =>
+        entry(`h${i}.example`, `social.p${i}.tokenUrl`),
+      );
+      const bad: [string, unknown][] = [
+        ["a kind that core does not list", page([entry("otlp.example", "otlp.endpoint", "otlp")])],
+        ["129 hosts on one page", page(big)],
+        ["an entry with a url", page([{ ...GITHUB, url: "https://github.com/login" }])],
+        ["an entry with no source", page([{ kind: "social", host: "github.com", port: 443 }])],
+        ["a host with a quote", page([entry("git'hub.com", "social.github.tokenUrl")])],
+        ["a host in upper case", page([entry("GitHub.com", "social.github.tokenUrl")])],
+        [
+          "a host of 254 characters",
+          page([
+            entry(
+              `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(62)}`,
+              "social.x.tokenUrl",
+            ),
+          ]),
+        ],
+        ["port 0", page([entry("github.com", "social.github.tokenUrl", "social", 0)])],
+        ["port 65536", page([entry("github.com", "social.github.tokenUrl", "social", 65_536)])],
+        [
+          "a port that is no whole number",
+          page([entry("github.com", "social.github.tokenUrl", "social", 443.5)]),
+        ],
+        ["a source with a space", page([entry("github.com", "social.git hub.tokenUrl")])],
+        [
+          "a source of 129 characters",
+          page([entry("github.com", `client.${"x".repeat(101)}.backchannelLogoutUri`)]),
+        ],
+        ["a cursor of 129 characters", page([GITHUB], "c".repeat(129))],
+        ["an empty cursor", page([GITHUB], "")],
+        ["the form before paging", { hosts: [GITHUB], truncated: false }],
+        ["no nextCursor", { hosts: [GITHUB] }],
+        ["a list", [GITHUB]],
+      ];
+      for (const [what, answer] of bad) {
+        const r = await outbound([], { pages: () => answer });
+        expect({ what, code: r.code, stopped: r.report?.stopped, probes: r.io.probes }).toEqual({
+          what,
+          code: 2,
+          stopped: "GET /operator/outbound: the answer is not a host list of this CLI",
+          probes: [],
+        });
+      }
+    });
+
+    it("stops with exit 2 and no probe when the route is off, refuses the secret, or gives no answer", async () => {
+      const answers: [Response | (() => never), string][] = [
+        [
+          Response.json({ error: "not_found" }, { status: 404 }),
+          "GET /operator/outbound answered 404: the operator routes are off, or the core of the deployment has no outbound host list: set operator.secretHash, or update core",
+        ],
+        [
+          Response.json({ error: "unauthorized" }, { status: 401 }),
+          "GET /operator/outbound answered 401: the deployment refused the operator secret",
+        ],
+        [
+          Response.json({ error: "rate_limited" }, { status: 429 }),
+          "GET /operator/outbound answered 429: the operator routes allow 120 calls per IP per hour; wait, then run it again",
+        ],
+        [
+          () => {
+            throw new TypeError("fetch failed");
+          },
+          "GET /operator/outbound: no answer",
+        ],
+      ];
+      for (const [answer, stopped] of answers) {
+        const r = await outbound([], {
+          pages: () => (answer instanceof Response ? answer.clone() : answer()),
+        });
+        expect({ code: r.code, stopped: r.report?.stopped, probes: r.io.probes }).toEqual({
+          code: 2,
+          stopped,
+          probes: [],
+        });
+      }
+    });
+
+    it("reads the operator secret by --token-env or --token-file, and stops before any request without one", async () => {
+      const none = await outbound([], { env: { AUTHTEMPO_OPERATOR_SECRET: "" } });
+      expect(none.code).toBe(2);
+      expect(none.io.requests).toEqual([]);
+      expect(none.io.stderr[0]).toBe(
+        "set AUTHTEMPO_OPERATOR_SECRET to the operator secret, or give --token-env or --token-file",
+      );
+      const named = await outbound(["--token-env", "MY_OPERATOR"], {
+        env: { AUTHTEMPO_OPERATOR_SECRET: "", MY_OPERATOR: OPERATOR },
+        pages: () => page([GITHUB]),
+      });
+      expect(named.code).toBe(0);
+      expect(named.lines).toEqual([line("pass", null, passDetail(GITHUB_AT))]);
+    });
+
+    it("refuses an http base off this machine with --outbound before any request", async () => {
+      const r = await outbound([], { base: "http://api.example.com" });
+      expect(r.code).toBe(2);
+      expect(r.io.stderr[0]).toBe(
+        "http://api.example.com must use https: http is for localhost, 127.0.0.1, or [::1] only",
+      );
+      expect(r.io.requests).toEqual([]);
+    });
+
+    it("refuses the outbound flags without --outbound, and each --outbound-host that is not a host and a port", async () => {
+      for (const flag of [
+        ["--outbound-host", "h.example"],
+        ["--token-env", "X"],
+        ["--token-file", "x"],
+      ]) {
+        const io = fakeIo({ fetch: deployment(healthy()) });
+        expect(await main(["check", BASE, ...flag], io)).toBe(2);
+        expect(io.stderr[0]).toBe(`${flag[0]} needs --outbound`);
+        expect(io.requests).toEqual([]);
+      }
+      const usage =
+        "--outbound-host takes host[:port], https://host[:port], or http://host[:port], with a port from 1 to 65535";
+      for (const value of [
+        "a b",
+        "h:0",
+        "h:65536",
+        "https://h/p",
+        "h/p",
+        "h?x=1",
+        "https://u:pw@h",
+        "ftp://h",
+        "a_b.example",
+        "-h.example",
+        "h\u0007.example",
+        "",
+      ]) {
+        // The = form: parseArgs takes a value that starts with a dash only so.
+        const r = await outbound([`--outbound-host=${value}`]);
+        expect({ value, code: r.code, stderr: r.io.stderr[0], requests: r.io.requests }).toEqual({
+          value,
+          code: 2,
+          stderr: usage,
+          requests: [],
+        });
+      }
+    });
+
+    it("reads each form of --outbound-host", () => {
+      const forms: [string, OutboundTarget][] = [
+        ["h.example", { host: "h.example", port: 443, hop: "tls", sources: ["--outbound-host"] }],
+        [
+          "H.Example:8443",
+          { host: "h.example", port: 8443, hop: "tls", sources: ["--outbound-host"] },
+        ],
+        ["h.example.", { host: "h.example", port: 443, hop: "tls", sources: ["--outbound-host"] }],
+        [
+          "https://h.example",
+          { host: "h.example", port: 443, hop: "tls", sources: ["--outbound-host"] },
+        ],
+        [
+          "https://h.example:444/",
+          { host: "h.example", port: 444, hop: "tls", sources: ["--outbound-host"] },
+        ],
+        [
+          "http://h.example",
+          { host: "h.example", port: 80, hop: "plain", sources: ["--outbound-host"] },
+        ],
+        [
+          "http://h.example:443",
+          { host: "h.example", port: 443, hop: "plain", sources: ["--outbound-host"] },
+        ],
+        [
+          "[2001:db8::1]:444",
+          { host: "2001:db8::1", port: 444, hop: "tls", sources: ["--outbound-host"] },
+        ],
+        [
+          "203.0.113.9",
+          { host: "203.0.113.9", port: 443, hop: "tls", sources: ["--outbound-host"] },
+        ],
+      ];
+      for (const [value, want] of forms) expect(parseOutboundHost(value), value).toEqual(want);
+    });
+
+    it("reads the database hop from --target and the connection string, with no part of the URL but the host and the port", () => {
+      const pw = ["p4ss", "word", "7xq"].join("-");
+      const db = (host: string, port: number, hop: OutboundTarget["hop"]): OutboundTarget => ({
+        host,
+        port,
+        hop,
+        sources: ["database"],
+      });
+      const cases: [Parameters<typeof databaseTargetOf>, OutboundTarget | null][] = [
+        [
+          ["postgres", `postgres://u:${pw}@DB.example.com/app?sslmode=require`],
+          db("db.example.com", 5432, "postgres"),
+        ],
+        [
+          ["postgres", `postgresql://u:${pw}@db.example.com:6543/app`],
+          db("db.example.com", 6543, "postgres"),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@[2001:db8::5]:6432/app`],
+          db("2001:db8::5", 6432, "postgres"),
+        ],
+        // postgres.js reads PGHOST and PGPORT for a URL with no host and no port.
+        [
+          ["postgres", "postgres:///app", { PGHOST: "db.example.com", PGPORT: "6000" }],
+          db("db.example.com", 6000, "postgres"),
+        ],
+        [["postgres", "postgres:///app"], db("localhost", 5432, "postgres")],
+        [
+          ["postgres", "postgres:///app", { PGHOST: "/var/run/postgresql" }],
+          db("/var/run/postgresql", 5432, "postgres"),
+        ],
+        [["mysql", `mysql://u:${pw}@db.example.com/app`], db("db.example.com", 3306, "mysql")],
+        [["mysql", `mysql://u:${pw}@db.example.com:3307/app`], db("db.example.com", 3307, "mysql")],
+        [["sqlite", null], null],
+        [["sqlite", "libsql://db.example.turso.io"], db("db.example.turso.io", 443, "tls")],
+        [["sqlite", "https://db.example.com:8443"], db("db.example.com", 8443, "tls")],
+        [["sqlite", "wss://db.example.com"], db("db.example.com", 443, "tls")],
+        [["sqlite", "http://db.example.com:8080"], db("db.example.com", 8080, "plain")],
+        [["sqlite", "ws://db.example.com"], db("db.example.com", 80, "plain")],
+        [["d1", "cli-d1"], { host: "cli-d1", port: 0, hop: "binding", sources: ["database"] }],
+      ];
+      for (const [args, want] of cases)
+        expect(databaseTargetOf(...args), String(args[1])).toEqual(want);
+      for (const url of [
+        `postgres://u:${pw}@h1.example,h2.example/app`,
+        `postgres://u:${pw}@h:99999/app`,
+      ]) {
+        let error: unknown;
+        try {
+          databaseTargetOf("postgres", url);
+        } catch (e) {
+          error = e;
+        }
+        expect(error, url).toBeInstanceOf(UsageError);
+        expect((error as Error).message).not.toContain(pw);
+      }
+    });
+
+    it("merges one host, port, and hop of each source into one target, in first-seen order", () => {
+      const t = (host: string, port: number, hop: OutboundTarget["hop"], ...sources: string[]) => ({
+        host,
+        port,
+        hop,
+        sources,
+      });
+      expect(
+        mergeTargets([
+          t("a.example", 443, "tls", "social.a.tokenUrl"),
+          t("b.example", 443, "tls", "sso.1.issuer"),
+          t("a.example", 443, "tls", "--outbound-host"),
+          t("a.example", 8443, "tls", "client.2.jwksUri"),
+          t("a.example", 443, "plain", "--outbound-host"),
+          t("b.example", 443, "tls", "sso.1.issuer"),
+        ]),
+      ).toEqual([
+        t("a.example", 443, "tls", "social.a.tokenUrl", "--outbound-host"),
+        t("b.example", 443, "tls", "sso.1.issuer"),
+        t("a.example", 8443, "tls", "client.2.jwksUri"),
+        t("a.example", 443, "plain", "--outbound-host"),
+      ]);
+    });
+
+    it("reads a page of 128 entries at each bound under the body cap", async () => {
+      // H16: an entry at the bounds has 440 bytes, and a full page with a cursor of 128 characters has 56,603.
+      const host = (i: number) =>
+        `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(58)}${String(i).padStart(3, "0")}`;
+      const source = `client.${"x".repeat(100)}.backchannelLogoutUri`;
+      const full = page(
+        Array.from({ length: OUTBOUND_HOSTS_MAX }, (_, i) =>
+          entry(host(i), source, "client_logout", 65_535),
+        ),
+        "c".repeat(128),
+      );
+      expect(host(0)).toHaveLength(253);
+      expect(source).toHaveLength(128);
+      expect(JSON.stringify(full.hosts[0])).toHaveLength(440);
+      expect(JSON.stringify(full)).toHaveLength(56_603);
+      expect(JSON.stringify(full).length).toBeLessThan(BODY_CAP_BYTES);
+      expect(routeTargetsOf(full)?.targets).toHaveLength(OUTBOUND_HOSTS_MAX);
+      const r = await outbound([], { pages: (c) => (c === null ? full : page([])) });
+      expect(r.cursors).toEqual([null, "c".repeat(128)]);
+      expect(r.lines).toHaveLength(OUTBOUND_HOSTS_MAX);
+      expect(r.lines.every((l) => l.status === "pass")).toBe(true);
+    });
+
+    it("prints the database, then the route, then the flags, each line with the four members", async () => {
+      const r = await outbound(
+        ["--outbound-host", "api.resend.com", "--outbound-host", "github.com"],
+        {
+          database: ["--target", "d1"],
+          project: d1Project(),
+          pages: () => page([GITHUB]),
+        },
+      );
+      expect(r.lines.map((l) => [l.status, l.code, l.detail.split(" ")[0]])).toEqual([
+        ["skip", "binding", "cli-d1"],
+        ["pass", null, "github.com:443"],
+        ["pass", null, "api.resend.com:443"],
+      ]);
+      expect(r.lines[1]?.detail).toBe(
+        passDetail("github.com:443 (social.github.tokenUrl, and 1 more)"),
+      );
+      for (const l of r.report?.checks ?? [])
+        expect(Object.keys(l)).toEqual(["id", "status", "code", "detail"]);
+      expect(Object.keys(r.report ?? {}).sort()).toEqual(Object.keys(CHECK_JSON_KEYS).sort());
+    });
+
+    it("judges each answer of a database probe and keeps only loopback under --strict", async () => {
+      const where = (t: OutboundTarget) => `${t.host}:${t.port} (database)`;
+      const pg: OutboundTarget = {
+        host: "db.example.com",
+        port: 5432,
+        hop: "postgres",
+        sources: ["database"],
+      };
+      const my: OutboundTarget = { ...pg, port: 3306, hop: "mysql" };
+      const socket: OutboundTarget = { ...pg, host: "/var/run/postgresql" };
+      const cases: [OutboundTarget, DatabaseKeyAgreement | Error, string, string | null, string][] =
+        [
+          [
+            pg,
+            { kind: "starttls_refused", reason: "refused" },
+            "fail",
+            "starttls_refused",
+            `${where(pg)}: the database refuses TLS: the hop has no TLS`,
+          ],
+          [
+            my,
+            { kind: "starttls_refused", reason: "cleartext_after_answer" },
+            "fail",
+            "starttls_refused",
+            `${where(my)}: the database sent bytes with its TLS answer, before the handshake: a client must refuse them (CVE-2021-23222)`,
+          ],
+          [
+            my,
+            new ProbeError("TLS handshake with db.example.com:3306: no answer", "certificate"),
+            "skip",
+            "certificate_untrusted",
+            `${where(my)}: ${CERTIFICATE}`,
+          ],
+          [pg, HYBRID, "pass", null, passDetail(where(pg))],
+          [
+            socket,
+            new Error("no probe of a socket"),
+            "skip",
+            "loopback",
+            `${where(socket)} is on this machine: no network carries the hop`,
+          ],
+        ];
+      for (const [target, answer, status, code, detail] of cases) {
+        const probed: OutboundTarget[] = [];
+        const run = (strict: boolean) =>
+          runChecks({
+            base: BASE,
+            basePath: "/auth",
+            fetch: deployment(healthy()),
+            timeoutMs: 1000,
+            schemaVersion: SCHEMA_VERSION,
+            keyAgreement: async () => HYBRID,
+            strict,
+            outbound: {
+              targets: [target],
+              truncated: false,
+              probe: async (t) => {
+                probed.push(t);
+                if (answer instanceof Error) throw answer;
+                return answer;
+              },
+            },
+          }).then(observe);
+        const r = await run(false);
+        expect(r.checks.slice(CHECK_IDS.length), detail).toEqual([line(status, code, detail)]);
+        const s = await run(true);
+        const kept = status === "skip" && code === "loopback";
+        expect(s.checks.at(-1)?.status, detail).toBe(status === "skip" && !kept ? "fail" : status);
+        expect(probed, detail).toEqual(code === "loopback" ? [] : [target, target]);
+      }
+      // A probe fault that is no HostError is a fault of the CLI: the run stops.
+      await expect(
+        runChecks({
+          base: BASE,
+          basePath: "/auth",
+          fetch: deployment(healthy()),
+          timeoutMs: 1000,
+          schemaVersion: SCHEMA_VERSION,
+          keyAgreement: async () => HYBRID,
+          outbound: {
+            targets: [pg],
+            truncated: false,
+            probe: async () => {
+              throw new Error("OpenSSL takes no key agreement group");
+            },
+          },
+        }),
+      ).rejects.toThrow("OpenSSL takes no key agreement group");
     });
   });
 

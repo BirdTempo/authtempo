@@ -273,9 +273,11 @@ describe("check", () => {
   it("names the two exceptions of --strict in the CLI help and in the tool input", async () => {
     // Ruling 12 of plan 11c2: --strict keeps the skip compat_database, so both texts say so.
     // It keeps no_tls too: a base on this machine has no TLS, and no fix clears the skip.
+    // Plan q1: the CLI help also names loopback of --outbound. The tool runs no --outbound,
+    // so its text names the two exceptions of the ten checks only.
     const help = HELP.find((h) => h.command === "check")?.flags.find((f) => f.flag === "--strict");
     expect(help?.says).toBe(
-      "Count each skipped check as a failure, except compat_database and no_tls.",
+      "Count each skipped check as a failure, except compat_database, no_tls of key_agreement, and loopback of outbound_key_agreement.",
     );
     const s = await start();
     const tool = (await s.client.listTools()).tools.find((t) => t.name === "check");

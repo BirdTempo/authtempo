@@ -35,7 +35,11 @@ authtempo check https://api.example.com --target sqlite --file ./auth.db
 | `<base url>` | The origin of the API, with no path. |
 | `--base-path <path>` | The `basePath` of the deployment. The default is `/auth`. |
 | `--timeout <seconds>` | The time limit of each request, from 1 to 120. The default is 10. |
-| `--strict` | Counts each skipped check as a failure, except `compat_database` and `no_tls`. |
+| `--strict` | Counts each skipped check as a failure, except `compat_database`, `no_tls` of `key_agreement`, and `loopback` of `outbound_key_agreement`. |
+| `--outbound` | Also checks the key agreement of each outbound host: the hosts that `GET /operator/outbound` lists, the database of `--target`, and each `--outbound-host`. It needs the operator secret. |
+| `--outbound-host <host[:port]>` | With `--outbound`: one more host to check, such as a mail or SMS API. A bare host or `https://` is a TLS hop on port 443 by default; `http://` is a hop with no TLS. Give the flag once for each host. |
+| `--token-env <NAME>` | With `--outbound`: the variable that holds the operator secret. The default is `AUTHTEMPO_OPERATOR_SECRET`. [Secrets](/docs/reference/cli/#secrets) gives the rule. |
+| `--token-file <path>` | With `--outbound`: the file that holds the operator secret. A dash reads stdin. |
 | `--target postgres`, `--target d1`, `--target sqlite`, `--target mysql` | Read the schema version and the table shape from this kind of database. Without it, the two schema checks skip. |
 | `--url-env <NAME>`, `--url-file <path>` | Postgres and MySQL: the connection string. The default variable is `DATABASE_URL`. SQLite: a libSQL URL. [Secrets](/docs/reference/cli/#secrets) gives the rule. |
 | `--file <path>` | SQLite: the database file. The command opens it read-only and makes no file. |
@@ -50,7 +54,7 @@ authtempo check https://api.example.com --target sqlite --file ./auth.db
 | 1 | A check failed. A person must look. |
 | 2 | A usage error, a host or a database that gives no answer, or a schema version that this CLI cannot read. |
 
-The command runs ten checks. Each check reports `pass`, `fail` with a code, or `skip` with a reason. A skip never counts as a pass. The last line counts the checks, such as `checks: 10 run, 7 pass, 0 fail, 3 skip`.
+The command runs ten checks. With `--outbound`, it adds one line for each outbound host. Each check reports `pass`, `fail` with a code, or `skip` with a reason. A skip never counts as a pass. The last line counts the checks, such as `checks: 10 run, 7 pass, 0 fail, 3 skip`.
 
 The first read of the key set on a new database writes its first signing key. That is the first-use rule of core.
 
@@ -279,6 +283,38 @@ Core gives its store 3 seconds, then answers 503. A `--timeout` of 3 seconds or 
 <h3 id="readiness_off"><code>readiness_off</code></h3>
 
 A skip: `GET <basePath>/ready` answers 404, because the app does not set `observe.readiness: true`. Set it to let a probe read the store. With `--strict`, this skip is a failure.
+
+## outbound_key_agreement
+
+With `--outbound`, the command adds one line for each outbound host after the ten checks. A pass ends with the limit of one probe: one handshake from this machine at this time. The codes `post_quantum_off`, `no_tls`, `runtime_no_ml_kem`, and `group_not_named` have the meaning of the `key_agreement` check. With `--strict`, each skip of this check is a failure, `no_tls` too. Only `loopback` stays a skip.
+
+<h3 id="starttls_refused"><code>starttls_refused</code></h3>
+
+The database refuses TLS: Postgres answers `N` to the TLS request, or the MySQL greeting has no TLS flag. Or the database sends bytes with its TLS answer, before the handshake. Turn on TLS at the database server.
+
+<h3 id="loopback"><code>loopback</code></h3>
+
+A skip: the host is `localhost`, `127.0.0.1`, `[::1]`, or a Postgres socket. No network carries the hop, so the command makes no probe. With `--strict`, this skip stays a skip.
+
+<h3 id="binding"><code>binding</code></h3>
+
+A skip: `--target d1` names a D1 binding. Cloudflare carries the hop, and no probe from this machine reaches it. With `--strict`, this skip is a failure.
+
+<h3 id="unreachable_here"><code>unreachable_here</code></h3>
+
+A skip: the host gives no TLS answer to this machine in the time limit, such as a private database. Run the check from a machine inside the network of the host. With `--strict`, this skip is a failure.
+
+<h3 id="certificate_untrusted"><code>certificate_untrusted</code></h3>
+
+A skip: Node does not trust the certificate of the host, or the certificate does not name the host. For a private CA, set `NODE_EXTRA_CA_CERTS` to its PEM file. With `--strict`, this skip is a failure.
+
+<h3 id="no_outbound_host"><code>no_outbound_host</code></h3>
+
+A skip: the run has no outbound host. The route lists none, and no `--target` or `--outbound-host` names one. With `--strict`, this skip is a failure: a run that probes no host is no pass.
+
+<h3 id="outbound_truncated"><code>outbound_truncated</code></h3>
+
+A skip: the route lists more hosts than one run reads, 1024 hosts in at most 16 pages. The hosts after them have no line. Give each of them with `--outbound-host`. With `--strict`, this skip is a failure.
 
 ## Next
 

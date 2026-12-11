@@ -310,7 +310,7 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | `OUTBOUND_HOSTS_MAX` | The most entries of one page of the outbound host list: 128. A full page stays under the body cap of the CLI. |
 | `OUTBOUND_HOSTS_TOTAL_MAX` | The most entries that the CLI reads over each page: 1024, at least 8 pages. |
 | `OUTBOUND_PAGE_READS_MAX` | The most row reads of one page of the outbound host list: 8. A page can then hold fewer than 128 entries. |
-| `OUTBOUND_PAGES_MAX` | The most pages of the outbound host list that the CLI reads in one check: 16, a small part of the 120 operator calls per IP per hour. |
+| `OUTBOUND_PAGES_MAX` | The most pages of the outbound host list that one check reads: 16, a small part of the 120 operator calls per IP per hour. |
 
 ## The secrets entry
 
