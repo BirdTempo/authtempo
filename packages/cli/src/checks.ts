@@ -158,15 +158,16 @@ export const CHECK_CODES = {
   },
   // plan 12h: the health and readiness routes of core (spec 31 items 12 and 15).
   ready: { fail: ["health_missing", "not_ready"], warn: [], skip: ["no_mount", "readiness_off"] },
-  // Plan q1 (spec 8.3, contract H7, H8, H14). Under --strict each skip fails,
-  // except loopback (OUTBOUND_STRICT_KEEPS). starttls_refused is a failure
-  // with no --strict: the database refuses TLS, so its hop has none.
+  // Plan q1 (spec 8.3, contract H7, H8, H14, H20). Under --strict each skip
+  // fails, except loopback (OUTBOUND_STRICT_KEEPS). starttls_refused is a
+  // failure with no --strict: the database refuses TLS, so its hop has none.
   outbound_key_agreement: {
     fail: ["starttls_refused"],
     warn: [],
     skip: [
       "post_quantum_off",
       "no_tls",
+      "tls_optional",
       "loopback",
       "binding",
       "unreachable_here",
@@ -250,6 +251,15 @@ export interface OutboundTarget {
   port: number;
   hop: "tls" | "postgres" | "mysql" | "plain" | "binding";
   sources: string[];
+  /**
+   * The TLS rule that the connection string of the deployment states
+   * (contract H20 (2), `databaseTargetOf`). `off`: the URL turns TLS off, so
+   * the line is `no_tls` with no probe. `optional`: the URL does not require
+   * TLS, so the probe runs and the line is `tls_optional`. `setting` names
+   * the key and the value, such as `sslmode=disable`, or `no sslmode`.
+   * Absent: the URL requires TLS, or the hop is no database.
+   */
+  urlTls?: { rule: "off" | "optional"; setting: string };
 }
 
 /**
@@ -388,7 +398,9 @@ function onThisMachine(host: string): boolean {
 
 /**
  * The line of one outbound target (plan q1). A binding, a host of this
- * machine, and an http hop get their skip with no probe; the order puts
+ * machine, an http hop, and a database URL that turns TLS off get their skip
+ * with no probe; a database URL that does not require TLS gets
+ * `tls_optional` after the probe (contract H20 (2)). The order puts
  * `loopback` before `no_tls`, so a local http collector is `loopback`. A
  * probe that throws a HostError gives a skip, and the run goes on. Any other
  * throw is a fault of the CLI and leaves the function.
@@ -407,6 +419,12 @@ async function judgeOutbound(
   if (onThisMachine(t.host))
     return skip("loopback", `${at} is on this machine: no network carries the hop`);
   if (t.hop === "plain") return skip("no_tls", `${at} uses http: the hop has no TLS`);
+  // Contract H20 (2): the connection string of the deployment states its own TLS rule.
+  if (t.urlTls?.rule === "off")
+    return skip(
+      "no_tls",
+      `${at}: the connection string turns TLS off (${t.urlTls.setting}): the app connects with no TLS`,
+    );
   let ka: DatabaseKeyAgreement;
   try {
     ka = await probe(t);
@@ -439,6 +457,13 @@ async function judgeOutbound(
     return skip(
       "runtime_no_ml_kem",
       `${at}: this Node cannot offer ${POST_QUANTUM_GROUP}: use Node 24 or newer`,
+    );
+  // Contract H20 (2): the server takes TLS, but the URL lets the app connect
+  // with no TLS. The app's own code can set TLS, so this is a skip, not a fail.
+  if (t.urlTls?.rule === "optional")
+    return skip(
+      "tls_optional",
+      `${at}: the server chooses ${ka.group ?? "a group that this Node does not name"} with ${ka.protocol ?? "an unknown protocol"}, but the connection string does not require TLS (${t.urlTls.setting}): the app can still connect with no TLS; set sslmode=require or verify-full in the URL, or the TLS option of the app's own client`,
     );
   if (ka.protocol !== POST_QUANTUM_PROTOCOL)
     return skip(

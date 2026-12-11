@@ -147,20 +147,38 @@ const bare = (hostname: string) =>
  * decoded URL host, else `localhost`; the URL port, else 3306. A libSQL URL
  * with `libsql:`, `https:`, or `wss:` is a TLS hop, default port 443; with
  * `http:` or `ws:`, a `plain` hop, default port 80. A D1 database is a
- * `binding`. A string with no host to probe, or more than one host, is a
- * usage error, so a strict run cannot pass with a hop that it did not probe.
+ * `binding`. A string with no host to probe, more than one host, or a port
+ * of 0 (contract H20 (4)) is a usage error, so a strict run cannot pass with
+ * a hop that it did not probe.
+ *
+ * When `PGHOST` or `PGPORT` gives the host or the port (a URL with no host
+ * or no port), the source names the variable, such as `database from
+ * PGPORT` (contract H20 (3)): the shell of this machine set it, and the
+ * deployment reads its own environment.
+ *
+ * The TLS rule of the URL (contract H20 (2)) goes in `urlTls`. postgres.js
+ * 3.4.9 (src/index.js:443-476 and src/connection.js:265-286, read
+ * 2026-12-11) reads the last `sslmode`, else the last `ssl`; `disable` and
+ * `false` turn TLS off; with neither key (and no `sslrootcert=system`), the
+ * default `ssl` is false, so the app connects with no TLS unless its code
+ * sets `ssl`; `prefer` falls back to no TLS when the server answers `N`.
+ * `allow` and `prefer` are `optional` (they let a client of libpq connect
+ * with no TLS), each other value requires TLS. mysql2 3.24.5
+ * (lib/connection_config.js:146-149 and :334-359, read 2026-12-11) reads the
+ * last `ssl` as JSON, so `ssl=false` turns TLS off; it reads no `ssl-mode`,
+ * but a `ssl-mode=DISABLED` states the same rule for another client.
  */
 export function databaseTargetOf(
   target: "postgres" | "mysql" | "sqlite" | "d1",
   where: string | null,
   env: Readonly<Record<string, string | undefined>> = {},
 ): OutboundTarget | null {
-  const at = (host: string, port: number, hop: OutboundTarget["hop"]): OutboundTarget => ({
-    host,
-    port,
-    hop,
-    sources: ["database"],
-  });
+  const at = (
+    host: string,
+    port: number,
+    hop: OutboundTarget["hop"],
+    more: Partial<OutboundTarget> = {},
+  ): OutboundTarget => ({ host, port, hop, sources: ["database"], ...more });
   if (target === "d1") return at(where ?? "d1", 0, "binding");
   if (where === null) return null;
   let u: URL;
@@ -169,13 +187,21 @@ export function databaseTargetOf(
   } catch {
     throw new UsageError(NO_DATABASE_HOST);
   }
+  /** A port of the URL or of a variable, or the default: 1 to 65535, else a usage error. */
+  const portOf = (text: string, fallback: number) => {
+    const port = text === "" ? fallback : Number(text);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) throw new UsageError(NO_DATABASE_HOST);
+    return port;
+  };
+  /** The last value of a query key, as postgres.js and mysql2 read it. */
+  const last = (key: string) => u.searchParams.getAll(key).at(-1);
   if (target === "sqlite") {
     const scheme = u.protocol.slice(0, -1);
     const tls = ["libsql", "https", "wss"].includes(scheme);
     if (!tls && scheme !== "http" && scheme !== "ws") throw new UsageError(NO_DATABASE_HOST);
     const host = bare(u.hostname);
     if (host === "") throw new UsageError(NO_DATABASE_HOST);
-    return at(host, u.port === "" ? (tls ? 443 : 80) : Number(u.port), tls ? "tls" : "plain");
+    return at(host, portOf(u.port, tls ? 443 : 80), tls ? "tls" : "plain");
   }
   if (target === "mysql") {
     let host: string;
@@ -184,16 +210,49 @@ export function databaseTargetOf(
     } catch {
       throw new UsageError(NO_DATABASE_HOST);
     }
-    return at(host === "" ? "localhost" : host, u.port === "" ? 3306 : Number(u.port), "mysql");
+    const mode = last("ssl-mode");
+    const urlTls =
+      mode !== undefined && mode.toUpperCase() === "DISABLED"
+        ? { rule: "off" as const, setting: "ssl-mode=DISABLED" }
+        : last("ssl") === "false"
+          ? { rule: "off" as const, setting: "ssl=false" }
+          : undefined;
+    return at(host === "" ? "localhost" : host, portOf(u.port, 3306), "mysql", {
+      ...(urlTls ? { urlTls } : {}),
+    });
   }
   // postgres.js reads a list of hosts from the text between "//" and the first "/" or "?".
   const authority = where.slice(where.indexOf("://") + 3).split(/[?/]/)[0] ?? "";
   const hosts = authority.slice(authority.indexOf("@") + 1);
-  const host = bare(u.hostname) || env.PGHOST || "localhost";
+  const fromEnv: string[] = [];
+  let host = bare(u.hostname);
+  if (host === "" && env.PGHOST) {
+    host = env.PGHOST;
+    fromEnv.push("PGHOST");
+  }
+  if (host === "") host = "localhost";
   if (hosts.includes(",") || host.includes(",")) throw new UsageError(NO_DATABASE_HOST);
-  const port = Number(u.port || env.PGPORT || 5432);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new UsageError(NO_DATABASE_HOST);
-  return at(host, port, "postgres");
+  let port = portOf(u.port, 5432);
+  if (u.port === "" && env.PGPORT) {
+    port = portOf(env.PGPORT, 5432);
+    fromEnv.push("PGPORT");
+  }
+  const sslmode = last("sslmode");
+  const [key, value] = sslmode !== undefined ? ["sslmode", sslmode] : ["ssl", last("ssl")];
+  const urlTls =
+    value === undefined
+      ? last("sslrootcert") === "system"
+        ? undefined
+        : { rule: "optional" as const, setting: "no sslmode" }
+      : value === "disable" || value === "false"
+        ? { rule: "off" as const, setting: `${key}=${value}` }
+        : value === "allow" || value === "prefer"
+          ? { rule: "optional" as const, setting: `${key}=${value}` }
+          : undefined;
+  return at(host, port, "postgres", {
+    ...(fromEnv.length > 0 ? { sources: [`database from ${fromEnv.join(" and ")}`] } : {}),
+    ...(urlTls ? { urlTls } : {}),
+  });
 }
 
 /**

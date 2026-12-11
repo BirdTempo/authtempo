@@ -292,6 +292,10 @@ With `--outbound`, the command adds one line for each outbound host after the te
 
 The database refuses TLS: Postgres answers `N` to the TLS request, or the MySQL greeting has no TLS flag. Or the database sends bytes with its TLS answer, before the handshake. Turn on TLS at the database server.
 
+<h3 id="tls_optional"><code>tls_optional</code></h3>
+
+A skip: the database takes TLS, but its connection string does not require TLS, such as a URL with no `sslmode` or with `sslmode=prefer`. The app can still connect with no TLS. Set `sslmode=require` or `verify-full` in the URL, or set the TLS option of the app's own client. A URL that turns TLS off, such as `sslmode=disable`, gives `no_tls` with no probe. With `--strict`, this skip is a failure.
+
 <h3 id="loopback"><code>loopback</code></h3>
 
 A skip: the host is this machine: `localhost`, an address of `127.0.0.0/8`, `0.0.0.0`, `[::1]`, `[::]`, an IPv4-mapped form of one of them, or a Postgres socket. Short forms such as `127.1` count too. No network carries the hop, so the command makes no probe. With `--strict`, this skip stays a skip.

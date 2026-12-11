@@ -1873,37 +1873,98 @@ describe("authtempo check (spec 19)", () => {
 
     it("reads the database hop from --target and the connection string, with no part of the URL but the host and the port", () => {
       const pw = ["p4ss", "word", "7xq"].join("-");
-      const db = (host: string, port: number, hop: OutboundTarget["hop"]): OutboundTarget => ({
-        host,
-        port,
-        hop,
-        sources: ["database"],
-      });
+      const db = (
+        host: string,
+        port: number,
+        hop: OutboundTarget["hop"],
+        more: Partial<OutboundTarget> = {},
+      ): OutboundTarget => ({ host, port, hop, sources: ["database"], ...more });
+      const required = "?sslmode=require";
+      const optional = (setting: string) => ({ urlTls: { rule: "optional" as const, setting } });
+      const off = (setting: string) => ({ urlTls: { rule: "off" as const, setting } });
       const cases: [Parameters<typeof databaseTargetOf>, OutboundTarget | null][] = [
         [
-          ["postgres", `postgres://u:${pw}@DB.example.com/app?sslmode=require`],
+          ["postgres", `postgres://u:${pw}@DB.example.com/app${required}`],
           db("db.example.com", 5432, "postgres"),
         ],
         [
-          ["postgres", `postgresql://u:${pw}@db.example.com:6543/app`],
+          ["postgres", `postgresql://u:${pw}@db.example.com:6543/app${required}`],
           db("db.example.com", 6543, "postgres"),
         ],
         [
-          ["postgres", `postgres://u:${pw}@[2001:db8::5]:6432/app`],
+          ["postgres", `postgres://u:${pw}@[2001:db8::5]:6432/app${required}`],
           db("2001:db8::5", 6432, "postgres"),
         ],
-        // postgres.js reads PGHOST and PGPORT for a URL with no host and no port.
+        // H20 (2): the TLS rule of the URL, as postgres.js 3.4.9 reads it.
         [
-          ["postgres", "postgres:///app", { PGHOST: "db.example.com", PGPORT: "6000" }],
-          db("db.example.com", 6000, "postgres"),
+          ["postgres", `postgres://u:${pw}@db.example.com/app`],
+          db("db.example.com", 5432, "postgres", optional("no sslmode")),
         ],
-        [["postgres", "postgres:///app"], db("localhost", 5432, "postgres")],
         [
-          ["postgres", "postgres:///app", { PGHOST: "/var/run/postgresql" }],
-          db("/var/run/postgresql", 5432, "postgres"),
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=prefer`],
+          db("db.example.com", 5432, "postgres", optional("sslmode=prefer")),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=allow`],
+          db("db.example.com", 5432, "postgres", optional("sslmode=allow")),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=disable`],
+          db("db.example.com", 5432, "postgres", off("sslmode=disable")),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?ssl=false`],
+          db("db.example.com", 5432, "postgres", off("ssl=false")),
+        ],
+        // postgres.js reads the last value of a key, and sslmode before ssl.
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=require&sslmode=disable`],
+          db("db.example.com", 5432, "postgres", off("sslmode=disable")),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?ssl=false&sslmode=verify-full`],
+          db("db.example.com", 5432, "postgres"),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=verify-ca`],
+          db("db.example.com", 5432, "postgres"),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslrootcert=system`],
+          db("db.example.com", 5432, "postgres"),
+        ],
+        // H20 (3): PGHOST and PGPORT only for a URL with no host or no port, and the line names them.
+        [
+          ["postgres", `postgres:///app${required}`, { PGHOST: "db.example.com", PGPORT: "6000" }],
+          db("db.example.com", 6000, "postgres", { sources: ["database from PGHOST and PGPORT"] }),
+        ],
+        [
+          ["postgres", `postgres://u@db.example.com/app${required}`, { PGPORT: "6543" }],
+          db("db.example.com", 6543, "postgres", { sources: ["database from PGPORT"] }),
+        ],
+        [
+          [
+            "postgres",
+            `postgres://u@db.example.com:5433/app${required}`,
+            { PGHOST: "o.example", PGPORT: "6543" },
+          ],
+          db("db.example.com", 5433, "postgres"),
+        ],
+        [["postgres", `postgres:///app${required}`], db("localhost", 5432, "postgres")],
+        [
+          ["postgres", `postgres:///app${required}`, { PGHOST: "/var/run/postgresql" }],
+          db("/var/run/postgresql", 5432, "postgres", { sources: ["database from PGHOST"] }),
         ],
         [["mysql", `mysql://u:${pw}@db.example.com/app`], db("db.example.com", 3306, "mysql")],
         [["mysql", `mysql://u:${pw}@db.example.com:3307/app`], db("db.example.com", 3307, "mysql")],
+        [
+          ["mysql", `mysql://u:${pw}@db.example.com/app?ssl-mode=DISABLED`],
+          db("db.example.com", 3306, "mysql", off("ssl-mode=DISABLED")),
+        ],
+        [
+          ["mysql", `mysql://u:${pw}@db.example.com/app?ssl=false`],
+          db("db.example.com", 3306, "mysql", off("ssl=false")),
+        ],
         [["sqlite", null], null],
         [["sqlite", "libsql://db.example.turso.io"], db("db.example.turso.io", 443, "tls")],
         [["sqlite", "https://db.example.com:8443"], db("db.example.com", 8443, "tls")],
@@ -1914,13 +1975,17 @@ describe("authtempo check (spec 19)", () => {
       ];
       for (const [args, want] of cases)
         expect(databaseTargetOf(...args), String(args[1])).toEqual(want);
-      for (const url of [
-        `postgres://u:${pw}@h1.example,h2.example/app`,
-        `postgres://u:${pw}@h:99999/app`,
-      ]) {
+      // H20 (4): a port of 0 is a usage error too.
+      for (const [target, url] of [
+        ["postgres", `postgres://u:${pw}@h1.example,h2.example/app`],
+        ["postgres", `postgres://u:${pw}@h:99999/app`],
+        ["postgres", `postgres://u:${pw}@h:0/app`],
+        ["mysql", `mysql://u:${pw}@h:0/app`],
+        ["sqlite", "libsql://h.example:0"],
+      ] as const) {
         let error: unknown;
         try {
-          databaseTargetOf("postgres", url);
+          databaseTargetOf(target, url);
         } catch (e) {
           error = e;
         }
@@ -1996,6 +2061,100 @@ describe("authtempo check (spec 19)", () => {
       for (const l of r.report?.checks ?? [])
         expect(Object.keys(l)).toEqual(["id", "status", "code", "detail"]);
       expect(Object.keys(r.report ?? {}).sort()).toEqual(Object.keys(CHECK_JSON_KEYS).sort());
+    });
+
+    it("judges the TLS rule of the database URL: no_tls with no probe when it turns TLS off, tls_optional when it does not require TLS (H20 (2))", async () => {
+      const pg = (urlTls: OutboundTarget["urlTls"], host = "db.example.com"): OutboundTarget => ({
+        host,
+        port: 5432,
+        hop: "postgres",
+        sources: ["database"],
+        ...(urlTls ? { urlTls } : {}),
+      });
+      const at = "db.example.com:5432 (database)";
+      const optional = (group: string, setting: string) =>
+        `${at}: the server chooses ${group} with TLSv1.3, but the connection string does not require TLS (${setting}): the app can still connect with no TLS; set sslmode=require or verify-full in the URL, or the TLS option of the app's own client`;
+      const cases: [OutboundTarget, DatabaseKeyAgreement, string, string, string, number][] = [
+        [
+          pg({ rule: "off", setting: "sslmode=disable" }),
+          HYBRID,
+          "skip",
+          "no_tls",
+          `${at}: the connection string turns TLS off (sslmode=disable): the app connects with no TLS`,
+          0,
+        ],
+        [
+          pg({ rule: "off", setting: "ssl-mode=DISABLED" }),
+          HYBRID,
+          "skip",
+          "no_tls",
+          `${at}: the connection string turns TLS off (ssl-mode=DISABLED): the app connects with no TLS`,
+          0,
+        ],
+        [
+          pg({ rule: "optional", setting: "no sslmode" }),
+          HYBRID,
+          "skip",
+          "tls_optional",
+          optional("X25519MLKEM768", "no sslmode"),
+          1,
+        ],
+        [
+          pg({ rule: "optional", setting: "sslmode=prefer" }),
+          negotiated("TLSv1.3", "X25519"),
+          "skip",
+          "tls_optional",
+          optional("X25519", "sslmode=prefer"),
+          1,
+        ],
+        [
+          pg({ rule: "optional", setting: "no sslmode" }),
+          { kind: "starttls_refused", reason: "refused" },
+          "fail",
+          "starttls_refused",
+          `${at}: the database refuses TLS: the hop has no TLS`,
+          1,
+        ],
+        [
+          pg({ rule: "off", setting: "sslmode=disable" }, "127.0.0.2"),
+          HYBRID,
+          "skip",
+          "loopback",
+          "127.0.0.2:5432 (database) is on this machine: no network carries the hop",
+          0,
+        ],
+      ];
+      for (const [target, answer, status, code, detail, probes] of cases) {
+        for (const strict of [false, true]) {
+          const probed: OutboundTarget[] = [];
+          const r = observe(
+            await runChecks({
+              base: BASE,
+              basePath: "/auth",
+              fetch: deployment(healthy()),
+              timeoutMs: 1000,
+              schemaVersion: SCHEMA_VERSION,
+              keyAgreement: async () => HYBRID,
+              strict,
+              outbound: {
+                targets: [target],
+                truncated: false,
+                probe: async (t) => {
+                  probed.push(t);
+                  return answer;
+                },
+              },
+            }),
+          );
+          const kept = status !== "skip" || !strict || code === "loopback";
+          expect({ detail, strict, line: r.checks.at(-1), probed: probed.length }).toEqual({
+            detail,
+            strict,
+            line: line(kept ? status : "fail", code, detail),
+            probed: probes,
+          });
+        }
+      }
     });
 
     it("judges each answer of a database probe and keeps only loopback under --strict", async () => {
