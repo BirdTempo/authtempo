@@ -51,7 +51,16 @@ const SECTIONS: readonly { title: string; claim: string; links: readonly string[
     claim: "A9",
     links: ["/docs/guides/mcp-server/#agent-tokens"],
   },
-  { title: "Your coding agent reads the docs.", claim: "A10", links: ["/docs/guides/agents/"] },
+  {
+    title: "Your coding agent reads the docs.",
+    claim: "A10",
+    links: [
+      "/llms.txt",
+      "/llms-full.txt",
+      "/docs/guides/agents/index.md",
+      "/docs/guides/agents/#an-agent-with-no-mcp",
+    ],
+  },
   {
     title: "What the design does not do.",
     claim: "A11",
@@ -111,7 +120,8 @@ describe("the page /agents/", () => {
       const hrefs = hrefsOf(got.find((s) => s.title === want.title)?.html ?? "");
       for (const link of want.links) {
         const [path = "", fragment = ""] = link.split("#");
-        const target = read(`${path.slice(1)}index.html`);
+        // A page link ends with "/"; a file link, such as /llms.txt, names its file.
+        const target = read(path.endsWith("/") ? `${path.slice(1)}index.html` : path.slice(1));
         expect({
           claim: want.claim,
           link,
@@ -184,5 +194,37 @@ describe("the page /agents/", () => {
   it("names no remote MCP URL (ruling Q4)", () => {
     expect(main()).not.toContain("mcp.authtempo.com");
     expect(readFileSync(ENTRY, "utf8")).not.toContain("--remote");
+  });
+
+  // Fix round 1, I2 and ruling S3: the page offers only what a reader can use
+  // from published things. @authtempo/mcp is private, and the repo is not public.
+  it("names no authtempo mcp command and no clone of the repo (ruling S3)", () => {
+    const text = textOf(main());
+    expect(text).not.toContain("authtempo mcp");
+    expect(text).not.toMatch(/\bclone\b/i);
+    expect(sectionText("Your coding agent reads the docs.")).toMatch(
+      /Give a coding agent the URL of llms\.txt\./,
+    );
+  });
+
+  // Fix round 1, I1, M1, and M2: the receipts, as the guide and agent-use.ts state them.
+  it("states which denies get no receipt, and what the signed head proves", () => {
+    const text = sectionText("A signed record of each decision.");
+    expect(text).not.toMatch(/each deny/);
+    expect(text).toMatch(
+      /A deny gets one too, but not a deny rate_limited or invalid_token, and not one past the deny cap of the grant\./,
+    );
+    expect(text).toMatch(/Each page that holds receipts has a head/);
+    expect(text).toMatch(/The head proves the rows of one page, not that the page is the last one/);
+  });
+
+  // Fix round 1, M3 and M4: the conditions of a trip and of a wait.
+  it("states where a canary value trips, and that a tainted write waits by default", () => {
+    expect(sectionText("Set traps for a hijacked agent.")).toMatch(
+      /a canary value at a reader of core, trips the grant/,
+    );
+    expect(sectionText("Untrusted text holds the writes for the person.")).toMatch(
+      /By default, a write on a tainted grant then waits for the approval of the person/,
+    );
   });
 });

@@ -18,7 +18,7 @@ A resource asks core about each tool call of an agent token. Core answers allow,
 
 ## Untrusted text holds the writes for the person.
 
-Give `source: "untrusted"` to each tool that reads text of other people, such as a mail or a web page. A use of such a tool taints the grant. A write on a tainted grant then waits for the approval of the person, and a read still goes through. Only the person clears the taint ([Content from an untrusted source](/docs/guides/agent-grants/#content-from-an-untrusted-source)).
+Give `source: "untrusted"` to each tool that reads text of other people, such as a mail or a web page. A use of such a tool taints the grant. By default, a write on a tainted grant then waits for the approval of the person, and a read still goes through. Only the person clears the taint ([Content from an untrusted source](/docs/guides/agent-grants/#content-from-an-untrusted-source)).
 
 ## The person approves the exact action.
 
@@ -30,11 +30,11 @@ By default an allow needs no proof: `agents.approval.presence` is `"none"`. With
 
 ## A signed record of each decision.
 
-Core writes numbered receipts of the tool calls that it decides: by default each write, each deny, each new approval, and each trip. Each page of receipts has a head that core signs with the key of `jwtMint`. `checkReceiptHead` of `@authtempo/verify` checks the rows of a page against its head ([The signed head](/docs/guides/agent-grants/#the-signed-head)).
+Core writes numbered receipts of the tool calls that it decides: by default each allowed write, each new approval, and each trip. A deny gets one too, but not a deny `rate_limited` or `invalid_token`, and not one past the deny cap of the grant. Each page that holds receipts has a head that core signs, and `checkReceiptHead` of `@authtempo/verify` checks the rows against it. The head proves the rows of one page, not that the page is the last one ([The signed head](/docs/guides/agent-grants/#the-signed-head)).
 
 ## Set traps for a hijacked agent.
 
-A canary is a trap value or a decoy tool that a real task never needs. So a use of it shows a hijacked agent. The use trips the grant, and by default the trip ends the grant and each grant below it ([Canaries and decoy tools](/docs/guides/agent-grants/#canaries-and-decoy-tools)).
+A canary is a trap value or a decoy tool that a real task never needs. So a use of it shows a hijacked agent. A call of a decoy tool through the use check, or a canary value at a reader of core, trips the grant. By default the trip ends the grant and each grant below it ([Canaries and decoy tools](/docs/guides/agent-grants/#canaries-and-decoy-tools)).
 
 ## Guard your MCP server.
 
@@ -42,7 +42,7 @@ A canary is a trap value or a decoy tool that a real task never needs. So a use 
 
 ## Your coding agent reads the docs.
 
-`authtempo mcp` adds the authtempo MCP server to the project config of your editor. The agent then searches the docs, reads pages, and runs the CLI through tools ([Set up an agent](/docs/guides/agents/)).
+Give a coding agent the URL of [llms.txt](/llms.txt). It lists each docs page with a link to its Markdown copy, such as [the copy of the agent guide](/docs/guides/agents/index.md). [llms-full.txt](/llms-full.txt) holds the text of each docs page in one file ([An agent with no MCP](/docs/guides/agents/#an-agent-with-no-mcp)).
 
 ## What the design does not do.
 
