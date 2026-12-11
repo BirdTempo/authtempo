@@ -12,7 +12,7 @@ const DEPTH: readonly { href: "/agents/" | "/post-quantum/"; label: string; line
   {
     href: "/post-quantum/",
     label: "Post-quantum",
-    line: "Sign the JWTs of core with ML-DSA-44, and read the key agreement of your host and of each outbound host.",
+    line: "Sign the JWTs of core with ML-DSA-44, and read the key agreement of your host and of each outbound host that the check can name.",
   },
 ];
 

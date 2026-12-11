@@ -324,6 +324,12 @@ describe("the data of the home page (plan 11b1)", () => {
     ]);
   });
 
+  // Ruling S6 of the site update: the line has the limit of the /post-quantum/ lede.
+  it("limits the outbound hosts of the post-quantum line to the hosts that the check can name", () => {
+    const line = HOME.depth.find((d) => d.href === "/post-quantum/")?.line ?? "";
+    expect(line).toMatch(/ of each outbound host that the check can name\.$/);
+  });
+
   // `pnpm test` runs `astro build` before vitest, so dist is newer than the change.
   it("renders the section In depth right after Features on the built home", () => {
     const html = existsSync(`${DIST}index.html`) ? readFileSync(`${DIST}index.html`, "utf8") : "";
