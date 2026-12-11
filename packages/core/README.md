@@ -89,7 +89,7 @@ The estimate of a secret is its length times log2 of its distinct characters. `c
 | GET | `/operator/secrets/status` | `Authorization: Operator <secret>` | `{ versions }`: for each version, `configured`, `current`, `totpSecrets`, `backupCodes`, `signingKeys`, `emailCodes`, `ssoClientSecrets`, and `stateData`, as `api.secrets.status()`; 401 `unauthorized`; 429 `rate_limited` after 120 calls per IP per hour (`operator-secrets:ip:<ip>`), one count with rewrap and info, right or wrong. Only with `operator` |
 | POST | `/operator/secrets/rewrap` | `Authorization: Operator <secret>`, `{ limit?, after?, callBudget? }` (`limit` 1 to 1000, default 100; `after` the `next` of the last answer; `callBudget` the storage calls of the call, 50 to 1000, default 50); an empty body is `{}` | `{ resealed, failed, skipped, more, next }`, as `api.secrets.rewrap({ limit, after })`; 400 `invalid_body` for another key, a limit outside the range, or a cursor that is not `totp:<id>`, `jwk:<id>`, or `ssoConnection:<id>`; 401 `unauthorized`; 429 `rate_limited` (`operator-secrets:ip:<ip>`). Only with `operator` |
 | GET | `/operator/info` | `Authorization: Operator <secret>` | `{ core, schemaVersion, configKeys }`: the version of core, its schema version, and the sorted key paths of the config, names only, never a value; 401 `unauthorized`; 429 `rate_limited` (`operator-secrets:ip:<ip>`). Only with `operator` |
-| GET | `/operator/outbound` | `Authorization: Operator <secret>`, `?cursor=` (the `nextCursor` of the last page) | `{ hosts, nextCursor }`: the outbound hosts that the config and the rows name, each `{ kind, host, port, source }`, never a path, a query, or a secret; a host is a DNS name of letters, digits, hyphens, and dots, or an IP literal, and a URL with another host gives no entry; the kinds `social`, `sso` (with `sso.oidc`), `client_jwks`, `client_logout`; at most 128 for each page, in a fixed order; one entry for each host and port on a page; at most 8 row reads for each page, so a page can hold fewer entries; a read can scan the whole client or connection table (no index holds its filter); no request to a host; `nextCursor` null on the last page; 400 `invalid_body` for another key or a cursor that is not `social:<index>` or `<kind>:<id>`; 401 `unauthorized`; 429 `rate_limited` (`operator-secrets:ip:<ip>`), one count with status, rewrap, and info. Only with `operator` |
+| GET | `/operator/outbound` | `Authorization: Operator <secret>`, `?cursor=` (the `nextCursor` of the last page) | `{ hosts, nextCursor }`: the outbound hosts that the config and the rows name, each `{ kind, host, port, source }`, never a path, a query, or a secret; a host is a DNS name of letters, digits, hyphens, and dots, or an IP literal, and a URL with another host or a scheme other than `https` gives no entry; the kinds `social`, `sso` (with `sso.oidc`), `client_jwks`, `client_logout`; at most 128 for each page, in a fixed order; one entry for each host and port on a page, but two pages can list one host (the CLI merges them); at most 8 row reads for each page, so a page can hold fewer entries; a read can scan the whole client or connection table (no index holds its filter); no request to a host; `nextCursor` null on the last page; 400 `invalid_body` for another key or a cursor that is not `social:<index>` or `<kind>:<id>`; 401 `unauthorized`; 429 `rate_limited` (`operator-secrets:ip:<ip>`), one count with status, rewrap, and info. Only with `operator` |
 | GET | `/operator/users` | `Authorization: Operator <secret>` with the scope `users`, or a platform operator's session, `?after=&limit=` | `{ users, next }`: the users by id, 1 to 100 per page; 401 `unauthorized`; 403 `operator_required`; 429 `rate_limited`. Only with `operator.users` |
 | GET | `/operator/users/search` | `Authorization: Operator <secret>` with the scope `users`, or a platform operator's session, one of `?email=`, `?emailPrefix=`, `?id=` | `{ users, next }`; a prefix search reads the whole user table. Only with `operator.users` |
 | GET | `/operator/users/get` | `Authorization: Operator <secret>` with the scope `users`, or a platform operator's session, `?userId=` | `{ user }`; 404 `not_found`. Only with `operator.users` |
@@ -1045,8 +1045,8 @@ The limits are per isolate under the memory limiter: on Workers each isolate cou
 - The timer (plan 11c): `jwtMint.rotateEvery` is a whole number of days from 1 to 365, and off by default. The first signature with a key that old retires the key and signs with a new one. A JWKS read never rotates. Two signatures at once make one new key: the retire matches the old row by id and slot, and the unique key on `slot` keeps one new row. The retired key verifies for 24 hours, as after `api.jwt.rotate()`.
 - The operator routes (plans 11c and 11c2): `operator: { secretHash }` turns
   on `POST /operator/keys/rotate`, `GET /operator/secrets/status`, `POST
-  /operator/secrets/rewrap`, and `GET /operator/info`, and it is off by
-  default. `secretHash` is the SHA-256 of the operator secret as 64
+  /operator/secrets/rewrap`, `GET /operator/info`, and `GET
+  /operator/outbound`, and it is off by default. `secretHash` is the SHA-256 of the operator secret as 64
   lowercase hex characters; core stores no secret. Core hashes the presented
   secret and compares the digests in constant time. Make the secret from 32
   random bytes or more (`openssl rand -base64 32`), and hash it with
@@ -1054,7 +1054,8 @@ The limits are per isolate under the memory limiter: on Workers each isolate cou
   visible ASCII characters, and any other secret answers 401 with no reason.
   The secret is not an API token: no user owns it. `authtempo keys rotate`
   calls the rotation. With `jwtMint: false`, `keys/rotate` does not exist,
-  and the three other routes answer.
+  and the four other routes answer. `authtempo check --outbound` reads the
+  host list of `GET /operator/outbound` (plan q1).
 - Two live versions: during a gradual deployment, two versions of the app with different secrets, or with different `jwtMint.alg` values, retire each other's key at each mint. The JWKS then grows by one key per mint for 24 hours (core lists the signing key and at most 100 retired keys, the last retired first), and a mint can throw after five tries (`authtempo: no signing key after five tries`). A JWKS read never retires a key, and it makes a key only when the set would be empty. It lists the key that signs now, also when a newer core made it with an algorithm that this core does not know. It never lists a key with a private member. Finish the deployment: when one version serves every request, one key signs again.
 - The token: header `{ alg, kid, typ: "JWT" }`. The claims are `iss` (`baseURL + basePath`), `sub` (the user id), and `aud` (`jwtMint.audience`, default `baseURL`). Then come `iat`, `exp` (`jwtMint.ttlMinutes`, 1 to 60, default 15), and `sid` (the session id). Then come `email`, `email_verified`, `name`, and `org` (the active organization id or null). The JWT of an impersonation session (plan 12f) adds `act: { sub }` with the operator's user id (RFC 8693 section 4.1). Its `exp` is no later than the session's fixed expiry. `jwtMint.claims(user, session)` adds names and sets none of these, nor `nbf`, `jti`, or `act`.
 - A resource server verifies the signature against `<basePath>/jwks`, `iss`, `aud`, `exp`, and the header `typ`: `JWT` for a session JWT, `at+jwt` for an OAuth access token (with jose, `jwtVerify(token, jwks, { issuer, audience, typ: "JWT" })`). One key signs both kinds with one issuer, so a server that skips `typ` can take one kind for the other. It keeps the key set in a cache. The token is a bearer for its life: a sign-out does not end it. Keep `ttlMinutes` short, and where a sign-out must end access at once, check the `sid` claim with `api.jwt.sessionLive({ sid })`: true while the session exists and is not expired.
@@ -2095,10 +2096,11 @@ writes each value under version 1.
 - The live check of a session JWT is limited to 120 per session per 60 s (`token-live:session:<sessionId>`, plan 11d). The count runs after the JWT check, so a bearer that is not a session JWT spends nothing.
 - The operator route is limited to 5 calls per IP per hour
   (`operator:ip:<ip>`), right or wrong secret, in the same limiter.
-- The secret status, secret rewrap, and info routes are limited to 120
-  calls per IP per hour (`operator-secrets:ip:<ip>`), in the same limiter.
-  The three share one count, right or wrong secret. A rewrap of 100 000
-  rows at 1000 rows per call needs 100 calls.
+- The secret status, secret rewrap, info, and outbound routes are limited
+  to 120 calls per IP per hour (`operator-secrets:ip:<ip>`), in the same
+  limiter. The four share one count, right or wrong secret. A rewrap of
+  100 000 rows at 1000 rows per call needs 100 calls. One `authtempo check
+  --outbound` makes at most 16 calls (`OUTBOUND_PAGES_MAX`).
 - Email codes: a request is limited to 3 per address and 20 per IP, and a
   verify or a reset to 10 per address and 30 per IP, per 15 minutes, in the
   same limiter. The sign-in code and the reset code share each budget. Two

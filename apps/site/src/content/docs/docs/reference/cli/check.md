@@ -5,6 +5,10 @@ type: reference
 sources:
   - packages/cli/README.md "check"
   - packages/cli/src/key-agreement.ts
+  - packages/cli/src/outbound.ts
+  - packages/cli/src/starttls.ts
+  - packages/cli/src/loopback.ts
+  - packages/core/src/engine/operator/outbound.ts
   - packages/core/src/http/routes/sessions.ts
   - packages/core/src/http/cookies.ts
 sidebar:
@@ -17,8 +21,9 @@ sidebar:
 
 ## Before you start
 
-- A deployment that answers on its base URL. [Deploy](/docs/operations/deploy/) tells how. The command reads public documents only, and sends no credential.
+- A deployment that answers on its base URL. [Deploy](/docs/operations/deploy/) tells how. Without `--outbound`, the command reads public documents only, and sends no credential.
 - [The CLI](/docs/reference/cli/) lists the exit codes and the output.
+- For `--outbound`: the operator secret of the deployment, in `AUTHTEMPO_OPERATOR_SECRET` or a file. [Routes](/docs/reference/routes/#get-operator-outbound) tells which config turns on the route.
 
 ## The command
 
@@ -28,6 +33,7 @@ The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D 
 authtempo check https://api.example.com
 authtempo check https://api.example.com --target postgres --url-env DATABASE_URL --strict
 authtempo check https://api.example.com --target sqlite --file ./auth.db
+authtempo check https://api.example.com --outbound --target postgres --url-env DATABASE_URL --outbound-host api.resend.com --strict
 ```
 
 | Flag | What it does |
@@ -64,7 +70,7 @@ With `--file`, the command opens a SQLite file read-only. On a file in WAL mode,
 
 <h3 id="base_not_https"><code>base_not_https</code></h3>
 
-The base URL uses `http` on a host that is not this machine. A browser drops the `Secure` session cookie there. Serve the API on `https`.
+The base URL uses `http` on a host that is not this machine. The rule of [`loopback`](#loopback) tells which hosts are this machine. A browser drops the `Secure` session cookie there. Serve the API on `https`.
 
 ## key_agreement
 
@@ -73,6 +79,8 @@ The check makes one TLS handshake with the host of the base URL, with certificat
 <h3 id="post_quantum_off"><code>post_quantum_off</code></h3>
 
 A skip: the host chooses a classical group, or TLS 1.2. A later quantum computer can open a recorded session of that connection. Turn the group on at the server or the proxy that ends TLS. With `--strict`, this skip is a failure.
+
+For an outbound host, the provider or the database server ends TLS. A stock Postgres has the `ssl_groups` `X25519:prime256v1`, so it chooses `X25519`. On PostgreSQL 18 or newer, linked with OpenSSL 3.5 or newer, set `ssl_groups` to `X25519MLKEM768:X25519:prime256v1`. The PostgreSQL docs give these values (read 2026-12-11).
 
 <h3 id="no_tls"><code>no_tls</code></h3>
 
@@ -286,19 +294,141 @@ A skip: `GET <basePath>/ready` answers 404, because the app does not set `observ
 
 ## outbound_key_agreement
 
-With `--outbound`, the command adds one line for each outbound host after the ten checks. A pass ends with the limit of one probe: one handshake from this machine at this time. The codes `post_quantum_off`, `no_tls`, `runtime_no_ml_kem`, and `group_not_named` have the meaning of the `key_agreement` check. With `--strict`, each skip of this check is a failure, `no_tls` too. Only `loopback` stays a skip.
+With `--outbound`, the command adds one line for each outbound host after the ten checks. Without `--outbound`, the command makes the ten checks only.
+
+Each line starts with the host, the port, and the first source, such as `acme.okta.example:443 (sso.<id>.issuer, and 2 more)`. No line names a URL. The probe offers `X25519MLKEM768` first and three classical groups after it, as the `key_agreement` check does. The line passes when the host chooses that group with TLS 1.3. The command probes one host at a time, each within `--timeout`.
+
+With `--outbound`, the command sends the operator secret to the base URL. So the base URL must use `https`, or `http` on this machine only. Another base URL is a usage error, exit 2.
+
+| Result | Code | With `--strict` |
+| --- | --- | --- |
+| pass | none | pass |
+| skip | [`post_quantum_off`](#post_quantum_off): the host chooses a classical group, or TLS 1.2 | fail |
+| skip | [`no_tls`](#no_tls): an `http://` hop, or a database URL that turns TLS off | fail |
+| skip | [`tls_optional`](#tls_optional) | fail |
+| skip | [`loopback`](#loopback) | skip |
+| skip | [`binding`](#binding) | fail |
+| skip | [`unreachable_here`](#unreachable_here) | fail |
+| skip | [`certificate_untrusted`](#certificate_untrusted) | fail |
+| skip | [`runtime_no_ml_kem`](#runtime_no_ml_kem), [`group_not_named`](#group_not_named): as for `key_agreement` | fail |
+| skip | [`no_outbound_host`](#no_outbound_host) | fail |
+| skip | [`outbound_truncated`](#outbound_truncated) | fail |
+| fail | [`starttls_refused`](#starttls_refused) | fail |
+
+A skip that `--strict` keeps must be one that no operator action can clear. Only `loopback` meets that rule. So `no_tls` fails here, unlike the `no_tls` of `key_agreement`: an outbound hop with no TLS is worse than a classical one.
+
+### The three sources
+
+The command reads the hosts from three sources, in this order. It probes each host, port, and hop one time, and the line keeps each source.
+
+- **The database of `--target`**, from `--url-env` or `--url-file`. [The database hop](#the-database-hop) tells how the command reads it.
+- **The route `GET /operator/outbound`** of the deployment, called with the operator secret. It lists the hosts that the config and the rows name.
+- **Each `--outbound-host`.** A bare host or `https://` is a TLS hop on port 443 by default. `http://` is a hop with no TLS on port 80 by default.
+
+An `--outbound-host` value takes `host[:port]`, `[v6]:port`, `https://host[:port]`, or `http://host[:port]`, with a port from 1 to 65535. A path, a query, a user part, another scheme, or a host that the route would not list is a usage error.
+
+### The hosts that the route lists
+
+The route lists four kinds of host. It sends no request to a host: it reads the config and the rows only. Its answer holds no path, no query, and no secret.
+
+| Kind | The hosts |
+| --- | --- |
+| `social` | The token and key set hosts of each social provider. A provider with discovery gives its issuer. The authorize host is out, because the browser goes there, not core |
+| `sso` | The issuer, token, and key set hosts of each OIDC connection of each organization, while `sso.oidc` is on. A SAML connection makes no outbound call |
+| `client_jwks` | The `jwks_uri` host of each registered client and each API client |
+| `client_logout` | The host of the `backchannel_logout_uri` of each registered client and each API client |
+
+The route lists an `https` URL only. Its host must be a DNS name or an IP literal. A DNS name has labels of letters, digits, and hyphens, joined by dots. Each label has 1 to 63 characters, and starts and ends with a letter or a digit. The name has at most 253 characters, and an international name comes out as punycode. The route lists no entry for any other stored host. Give such a host with `--outbound-host`. A client of the kind `cimd` is out: [The limit of one probe](#the-limit-of-one-probe) tells why.
+
+The route answers at most 128 hosts on each page, and `nextCursor` names the next page. A page reads the database at most 8 times, so a page can hold fewer hosts. The command reads at most 16 pages and at most 1024 hosts. Past that, it adds the skip `outbound_truncated`.
+
+The route merges a repeated host and port on one page. Two pages can still list one host. The command merges the hosts of all pages, the database, and the flags, so it probes each host and port one time.
+
+Each page is one call on the limit `operator-secrets:ip`, 120 calls for each IP in one hour. The status, rewrap, info, and outbound routes share that count. One run makes at most 16 calls, so more than 100 calls stay for other operator calls. [Limits](/docs/reference/limits/) lists the count.
+
+A route that answers an error stops the command with exit 2, and the stop names the route path, never the URL. A 404 means that the operator routes are off, or that the core of the deployment is older than the route.
+
+### The hosts that you give
+
+Core holds a function or a port for these hops, and no host. So the route cannot list them. Give each one with `--outbound-host`. The hosts are those of 2026-12-11.
+
+| Hop | The host |
+| --- | --- |
+| The breach check of `@authtempo/breach-check` | `api.pwnedpasswords.com` |
+| The captcha of `@authtempo/captcha-turnstile` | `challenges.cloudflare.com`, the host of its siteverify call |
+| The OTLP sink of `@authtempo/observe` | The host of its `endpoint`. An `http://` endpoint on this machine gives `loopback` |
+| The mail port and the SMS port of your app | Each API host that they call, such as `api.resend.com` |
+| The user info call of an `oauth2` provider | `api.github.com` of GitHub, and `api.linkedin.com` of LinkedIn. The preset or your `userinfo` function keeps the host in code |
+| A social provider or an OIDC connection with discovery | The token and key set hosts that the discovery document names. The route lists the issuer only |
+| The DNS resolvers of `sso.dns` | `cloudflare-dns.com` of `dohCloudflare`, and `dns.google` of `dohGoogle` |
+| A hook, a port, or an event sink of your app | Each host that it calls |
+
+### The database hop
+
+The probe sends no user, no password, and no startup message. The two schema checks of `--target` still connect with the connection string, as without `--outbound`. They run before the outbound lines.
+
+- **Postgres.** The probe sends the TLS request of the Postgres protocol, 8 bytes. It reads the answer of one byte, and then makes the TLS handshake.
+- **The Postgres host and port.** The command reads them as postgres.js does: the URL host, else `PGHOST`, else `localhost`. The port is the URL port, else `PGPORT`, else 5432. When a variable gives the host or the port, the source names it, such as `database from PGPORT`. A host with a slash is a socket, which gives `loopback`.
+- **MySQL.** The probe reads the greeting of the server, sends the TLS request packet of 36 bytes, and then makes the TLS handshake. The host is the URL host, else `localhost`. The port is the URL port, else 3306.
+- **SQLite with a libSQL URL.** `libsql:`, `https:`, and `wss:` give a TLS hop, port 443 by default. `http:` and `ws:` give a hop with no TLS, port 80 by default.
+- **SQLite with `--file`.** No hop, so no line.
+- **D1.** The skip `binding`.
+
+A connection string that is no URL, that names more than one host, or that has the port 0 is a usage error, exit 2. So is a libSQL URL with no host. The probe checks the certificate against the host of the URL, with the CAs that Node trusts.
+
+For MySQL and libSQL, the schema checks apply the transport rule of [`authtempo migrate`](/docs/reference/cli/migrate/) first. A URL to another machine with no TLS stops the run with exit 2 before the outbound lines. A MySQL URL to another machine then needs `ssl={"rejectUnauthorized":true,"verifyIdentity":true}`, so its line gives the result of the probe.
+
+### The TLS rule of the database URL
+
+The probe shows what the server chooses. The connection string decides whether the app asks for TLS. So the command reads the TLS keys of a Postgres URL as postgres.js 3.4.9 reads them (read 2026-12-11).
+
+| `sslmode`, else `ssl` | The line |
+| --- | --- |
+| `disable` or `false` | `no_tls`, with no probe |
+| No value, `allow`, or `prefer` | `tls_optional`, after the probe |
+| `require`, `verify-ca`, `verify-full`, or another value | The result of the probe |
+
+- `sslmode` counts in place of `ssl` when it has a value. An empty value, such as `sslmode=`, counts as no value.
+- When the URL gives a key two times, the last value counts, also when it is empty.
+- `sslrootcert=system` gives the result of the probe, whatever `sslmode` says. postgres.js then checks the certificate as `verify-full`.
+- The command reads a MySQL URL by the same rule. `ssl-mode=DISABLED` and `ssl=false` turn TLS off, and a URL with neither `ssl` nor `ssl-mode` is optional. The transport rule above stops each such URL to another machine first.
+
+To clear `tls_optional`, put `sslmode=verify-full` or `sslmode=require` in the URL that the app uses. `verify-full` also checks the certificate and the host name. The code of the app can set TLS by itself, such as the `ssl` option of `postgres()`, and the command cannot see it. The skip then stays, and `--strict` fails it. Put the rule in the URL.
+
+### The local rule
+
+A host is this machine when it is `localhost`, an address of `127.0.0.0/8`, `0.0.0.0`, `::1`, or `::`. An IPv4-mapped form of one of these counts too, such as `::ffff:127.0.0.1`. A Postgres socket path counts too.
+
+- The command reads the host in lower case, with no brackets, and in the dotted form of the URL parser. So `127.1` and `2130706433` count.
+- `localhost.` with a trailing dot counts. No other name counts, such as `a.localhost`.
+- A Postgres, MySQL, or `libsql:` URL keeps the text of its host. There a numeric form with a trailing dot, such as `127.0.0.1.`, does not count: it is a DNS name.
+- In such a URL, a part with a leading zero, such as `127.0.0.010`, or a hex part, such as `0x7f.0.0.1`, does not count either. A resolver can read such text in another way.
+- An `http` or `https` base URL and an `--outbound-host` value get the dotted form of the URL parser first. So `127.0.0.1.` and `0x7f.0.0.1` count there.
+
+A host of this machine gives `loopback`, with no probe, on each hop, the database too. The same rule tells where an `http` base URL is allowed, for `check` and for each operator command. It also tells where `authtempo upgrade --registry` takes `http`, and where a MySQL or libSQL URL needs no TLS.
+
+### The limit of one probe
+
+Each pass ends with the limit: one handshake from this machine at this time. Another region, runtime, or time can get another group. A pass shows what the host chooses when this machine offers the group. It does not show these hops:
+
+- What the deployment offers. Another runtime, or an `ecdhCurve` that the app sets, can offer no hybrid group.
+- The hops of a Worker. A Worker's `fetch` leaves from Cloudflare's edge, not from this machine.
+- The answer to another region. A CDN can answer each edge with another group.
+- The CIMD hosts. An agent gives the URL of its client metadata at run time, so no list names them.
+
+[Post-quantum cryptography](/docs/concepts/post-quantum/#the-key-agreement-of-each-connection) tells who sets the group of each connection.
 
 <h3 id="starttls_refused"><code>starttls_refused</code></h3>
 
-The database refuses TLS: Postgres answers `N` to the TLS request, or the MySQL greeting has no TLS flag. Or the database sends bytes with its TLS answer, before the handshake. Turn on TLS at the database server.
+A failure, also without `--strict`: the database refuses TLS, so the hop has no TLS. Postgres answers `N` to the TLS request, or the MySQL greeting has no TLS flag. The line also fails when the database sends bytes with its TLS answer, before the handshake. A client must refuse such bytes (CVE-2021-23222). Turn on TLS at the database server.
 
 <h3 id="tls_optional"><code>tls_optional</code></h3>
 
-A skip: the database takes TLS, but its connection string does not require TLS, such as a URL with no `sslmode` or with `sslmode=prefer`. The app can still connect with no TLS. Set `sslmode=require` or `verify-full` in the URL, or set the TLS option of the app's own client. A URL that turns TLS off, such as `sslmode=disable`, gives `no_tls` with no probe. With `--strict`, this skip is a failure.
+A skip: the database takes TLS, but its connection string does not require TLS, such as a URL with no `sslmode` or with `sslmode=prefer`. The detail gives the group that the server chose. The app can still connect with no TLS. Set `sslmode=verify-full` or `sslmode=require` in the URL. [The TLS rule of the database URL](#the-tls-rule-of-the-database-url) gives each case. With `--strict`, this skip is a failure.
 
 <h3 id="loopback"><code>loopback</code></h3>
 
-A skip: the host is this machine. That is `localhost`, an address of `127.0.0.0/8`, `0.0.0.0`, `[::1]`, `[::]`, or a Postgres socket. An IPv4-mapped form and a short form such as `127.1` count too. No network carries the hop, so the command makes no probe. With `--strict`, this skip stays a skip.
+A skip: the host is this machine, by [the local rule](#the-local-rule). No network carries the hop, so the command makes no probe. A local collector on `http://localhost:4318` gives this skip. With `--strict`, this skip stays a skip.
 
 <h3 id="binding"><code>binding</code></h3>
 
@@ -306,19 +436,19 @@ A skip: `--target d1` names a D1 binding. Cloudflare carries the hop, and no pro
 
 <h3 id="unreachable_here"><code>unreachable_here</code></h3>
 
-A skip: the host gives no TLS answer to this machine in the time limit, such as a private database. Run the check from a machine inside the network of the host. With `--strict`, this skip is a failure.
+A skip: the host gives no answer or no TLS handshake to this machine within the time limit, such as a private database. A MySQL server that answers with an error packet gives this skip too. Run the check from a machine inside the network of the host. With `--strict`, this skip is a failure.
 
 <h3 id="certificate_untrusted"><code>certificate_untrusted</code></h3>
 
-A skip: Node does not trust the certificate of the host, or the certificate does not name the host. For a private CA, set `NODE_EXTRA_CA_CERTS` to its PEM file. With `--strict`, this skip is a failure.
+A skip: Node does not trust the certificate of the host, or the certificate does not name the host. The probe keeps the certificate check. For a private CA, such as the CA of a managed database, set `NODE_EXTRA_CA_CERTS` to its PEM file. For a name that the certificate does not carry, give the name that it carries. With `--strict`, this skip is a failure.
 
 <h3 id="no_outbound_host"><code>no_outbound_host</code></h3>
 
-A skip: the run has no outbound host. The route lists none, and no `--target` or `--outbound-host` names one. With `--strict`, this skip is a failure: a run that probes no host is no pass.
+A skip: the run has no outbound host. The route lists none, and no `--target` or `--outbound-host` names a hop. `--target sqlite --file` names no hop. With `--strict`, this skip is a failure: a run that probes no host is no pass. A run with only `loopback` lines has hosts, so it does not get this skip.
 
 <h3 id="outbound_truncated"><code>outbound_truncated</code></h3>
 
-A skip: the route lists more hosts than one run reads, 1024 hosts in at most 16 pages. The hosts after them have no line. Give each of them with `--outbound-host`. With `--strict`, this skip is a failure.
+A skip after the host lines: the route lists more hosts than one run reads, 1024 hosts in at most 16 pages. The hosts after them have no line. Give each of them with `--outbound-host`. A list of exactly 1024 hosts with a next page gives this skip too. With `--strict`, this skip is a failure.
 
 ## Next
 

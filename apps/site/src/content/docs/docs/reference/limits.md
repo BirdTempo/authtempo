@@ -94,7 +94,7 @@ The first two parts of a key are its family, such as `magic-link:email`. A refus
 | `user-delete-confirm:ip:<ip>` | 15 minutes | 20 | Account delete link confirm. A malformed token counts no try |
 | `token-live:session:<sessionId>` | 1 minute | 120 | The live check of a session JWT |
 | `operator:ip:<ip>` | 1 hour | 5 | Operator key rotation, right or wrong secret |
-| `operator-secrets:ip:<ip>` | 1 hour | 120 | Operator secret status, secret rewrap, and info, one count for the three, right or wrong secret. A rewrap of 100 000 rows at 1000 rows per call needs 100 calls |
+| `operator-secrets:ip:<ip>` | 1 hour | 120 | Operator secret status, secret rewrap, info, and the outbound host list, one count for the four, right or wrong secret. A rewrap of 100 000 rows at 1000 rows per call needs 100 calls. One `authtempo check --outbound` makes at most 16 calls |
 | `operator-users:ip:<ip>` | 1 hour | 600 | Every secret call to the user, session, and audit routes, right or wrong secret. `OPERATOR_USERS_PER_IP` |
 | `operator-users:secret:<name>` | 1 hour | 600 | Every call of one operator secret to the user, session, and audit routes, after the secret matches, from any IP. `OPERATOR_USERS_PER_SECRET` |
 | `operator:user:<userId>` | 1 hour | 600 | Every call of a platform operator, after the operator user guard passes. A `/sso/register` of the compatibility package counts three times, one per core write |
@@ -247,6 +247,10 @@ These counts live in their rows, so they hold under every limiter.
 | Members of a group that one SCIM request takes away | 1000 | SCIM 400 `invalidValue` |
 | Members whose role one rename or delete of a mapped SCIM group computes | 1000 | SCIM 400 `invalidValue` |
 | Results of one SCIM list page | 100 | The page ends there |
+| Hosts of one page of `GET /operator/outbound` | 128. An entry has at most 440 bytes of JSON. So a full page with its cursor has at most 56,603 bytes, under the 65,536 bytes of one read of the CLI. `OUTBOUND_HOSTS_MAX` | The page ends there; `nextCursor` names the rest |
+| Row reads of one page of `GET /operator/outbound` | 8. A read takes at most 129 rows, so a page reads at most 1032 rows. With the limiter call, a page sends at most 9 storage calls, under the 50 queries of one D1 request on Workers Free. Many rows with one host then fill a page of few entries, not many pages. `OUTBOUND_PAGE_READS_MAX` | The page ends with `nextCursor`, and can hold fewer than 128 hosts |
+| Pages of the host list that one `authtempo check --outbound` reads | 16. Each page is one call on `operator-secrets:ip`. So a run leaves more than 100 of the 120 calls of the hour for other operator calls. `OUTBOUND_PAGES_MAX` | The skip `outbound_truncated`, which fails `--strict` |
+| Hosts of the route that one `authtempo check --outbound` reads | 1024, at least 8 full pages. At the default time limit of 10 seconds, 1024 handshakes in series end within 171 minutes. `OUTBOUND_HOSTS_TOTAL_MAX` | The skip `outbound_truncated`, which fails `--strict` |
 | Delegations that one agent grant makes in its life | 20. The count is in the grant row, so the cap costs no query. At the default depth 3 one root holds at most 421 grants | `invalid_request` |
 | Live root agent grants of one user for one client | 100. A root reads the live roots two times. On D1 the root at 99 live roots sends 16 queries. Each read takes only the roots of the user and the client that are not expired. These are the live roots and the roots that ended before their expiry. It reads no child grant and no expired root. On D1 a read takes 101 rows at the cap, and 301 rows with 200 ended roots that are not expired (measured 2026-11-28) | `invalid_request` |
 | Tries of one reserve of units at a delegation | 9. A try loses only when another call wrote the parent grant first. So the worst delegation stays inside 50 subrequests. `RESERVE_TRIES` | 429 `rate_limited` |

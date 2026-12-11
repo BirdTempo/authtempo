@@ -1259,7 +1259,7 @@ These routes exist when the config sets `operator.secretHash` or `operator.secre
 | --- | --- |
 | Needs | The operator secret. `Authorization: Operator <secret>`, as `POST /operator/keys/rotate`. The secret needs the scope `secrets` |
 | Input | None |
-| Answer | `{ versions }`: for each version, `configured`, `current`, `totpSecrets`, `backupCodes`, `signingKeys`, `emailCodes`, `ssoClientSecrets`, and `stateData`, the answer of `api.secrets.status()`. It counts on `operator-secrets:ip:<ip>`, 120 per hour with rewrap and info, right or wrong secret ([Limits](/docs/reference/limits/)) |
+| Answer | `{ versions }`: for each version, `configured`, `current`, `totpSecrets`, `backupCodes`, `signingKeys`, `emailCodes`, `ssoClientSecrets`, and `stateData`, the answer of `api.secrets.status()`. It counts on `operator-secrets:ip:<ip>`, 120 per hour with rewrap, info, and the outbound host list, right or wrong secret ([Limits](/docs/reference/limits/)) |
 | Errors | [`unauthorized`](/docs/reference/errors/#unauthorized), [`operator_required`](/docs/reference/errors/#operator_required), [`rate_limited`](/docs/reference/errors/#rate_limited), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
 <h3 id="post-operator-secrets-rewrap"><code>POST /operator/secrets/rewrap</code></h3>
@@ -1286,7 +1286,7 @@ These routes exist when the config sets `operator.secretHash` or `operator.secre
 | --- | --- |
 | Needs | The operator secret. `Authorization: Operator <secret>`, as `POST /operator/keys/rotate`. The route gives no value, so a secret with any scope opens it |
 | Input | Query { cursor? }. `cursor` is the `nextCursor` of the last answer, 1 to 128 characters. No cursor gives the first page. Another key or another cursor answers `invalid_body` |
-| Answer | `{ hosts, nextCursor }`: one page of the outbound hosts that the config and the rows name, at most 128 entries. Each entry has `kind` (`social`, `sso`, `client_jwks`, or `client_logout`), `host`, `port`, and `source`, for example `client.<id>.jwksUri`. An entry holds no path, no query, and no secret. The route sends no request to a host. `nextCursor` is null on the last page. It counts on `operator-secrets:ip:<ip>` |
+| Answer | `{ hosts, nextCursor }`: one page of the outbound hosts that the config and the rows name, at most 128 entries. Each entry has `kind` (`social`, `sso`, `client_jwks`, or `client_logout`), `host`, `port`, and `source`, for example `client.<id>.jwksUri`. An entry holds no path, no query, and no secret. The route sends no request to a host. `nextCursor` is null on the last page. A host is a DNS name of letters, digits, hyphens, and dots, or an IP literal, from an `https` URL. Any other stored host gives no entry. A page reads the database at most 8 times, so it can hold fewer entries. A page lists a host and port one time, but two pages can list one host. `authtempo check --outbound` merges them, and reads at most 16 pages. It counts on `operator-secrets:ip:<ip>` |
 | Errors | [`invalid_body`](/docs/reference/errors/#invalid_body), [`unauthorized`](/docs/reference/errors/#unauthorized), [`rate_limited`](/docs/reference/errors/#rate_limited), [`impersonation_session`](/docs/reference/errors/#impersonation_session) |
 
 ## Impersonation

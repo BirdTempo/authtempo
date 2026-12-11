@@ -26,6 +26,8 @@ metadata:
 6. The tool skips the two schema checks. Run them in the shell, with the origin as the first argument.
 7. On D1, run `authtempo check --target d1 --database <name>` with the database name of the wrangler config.
 8. On Postgres, run `authtempo check --target postgres`. It reads the connection string from `DATABASE_URL`.
+9. The tool does not check the outbound hosts. Run `authtempo check --outbound` in the shell for them.
+10. `--outbound` needs the operator secret in `AUTHTEMPO_OPERATOR_SECRET`. Give each mail and SMS host with `--outbound-host`.
 
 ## If it fails
 

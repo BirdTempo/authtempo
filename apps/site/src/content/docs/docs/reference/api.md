@@ -291,7 +291,7 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | `OPERATOR_SECRET` | The form of the operator secret: 32 to 512 visible ASCII characters. |
 | `isOperatorSecret` | True when a value has the form of an operator secret. |
 | `OPERATOR_PER_IP` | The limit of `POST /operator/keys/rotate`: 5 calls per IP per hour. |
-| `OPERATOR_SECRETS_PER_IP` | The shared limit of the secret routes and the info route: 120 calls per IP per hour. |
+| `OPERATOR_SECRETS_PER_IP` | The shared limit of the secret routes, the info route, and the outbound route: 120 calls per IP per hour. |
 | `OPERATOR_USERS_PER_IP` | The limit of every secret call to the user, session, and audit routes of plan 12f: 600 calls per IP per hour. |
 | `OPERATOR_USERS_PER_SECRET` | The limit of each operator secret on the same routes after the secret matches: 600 calls per hour from any IP. |
 | `OPERATOR_DELETE_PER_ACTOR` | The limit of the operator delete route of each actor: 100 calls per hour, before the body and the scope check. |

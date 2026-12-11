@@ -1,10 +1,12 @@
 ---
 title: Post-quantum cryptography
-description: What a quantum computer can do to an authtempo deployment, what it cannot do, and the check that reads the key agreement of your host.
+description: What a quantum computer can do to an authtempo deployment, what it cannot do, and the checks that read the key agreement of your host and of its outbound hosts.
 type: explanation
 sources:
   - packages/cli/src/checks.ts
   - packages/cli/src/key-agreement.ts
+  - packages/cli/src/outbound.ts
+  - packages/cli/src/starttls.ts
   - packages/core/src/primitives/aead.ts
   - packages/core/src/primitives/jwk.ts
   - packages/core/src/primitives/cose-algorithms.ts
@@ -41,14 +43,28 @@ Core does not end TLS. The host, the runtime, or the driver sets the group of ea
 | Connection | Who sets the group | Who checks it |
 | --- | --- | --- |
 | A browser to the API | The server or the proxy that ends TLS | `authtempo check` |
-| The API to a provider | The runtime and the provider | No check of authtempo |
-| The API to its database | The runtime, the driver, and the database | No check of authtempo |
+| Core `fetch` on Node: the social and SSO providers, the client key sets, the back-channel sign-out, the breach check, the captcha, and OTLP | undici and the OpenSSL of Node, and the far host | `authtempo check --outbound`, for the far host |
+| The database driver on Node (`postgres`, `mysql2`) | The driver, the TLS of Node, and the database server | `authtempo check --outbound` with `--target`, for the server |
+| Core `fetch` on Workers | The edge of Cloudflare, by the zone setting | `authtempo check --outbound`, for the far host only. No API of Workers shows the group of a `fetch` |
+| Workers TCP `connect()`, Hyperdrive, D1, KV, and R2 | Cloudflare | No check. A D1 database gives the skip `binding` |
+| Mail, SMS, and the approval notice | The code of your app and its supplier | `authtempo check --outbound` with `--outbound-host` |
+| Local `wrangler dev` (workerd) | workerd | No check. It offers classical groups only, while workerd pull request 9009 is open (2026-12-11) |
 
 A connection has the group only when the two sides offer it. A browser of 2025 or later offers it first. An older client gets a classical group, and no setting of the host changes that.
 
+The far side decides as often as the near side. A stock Postgres has the `ssl_groups` `X25519:prime256v1`, so it chooses `X25519` when the client offers the hybrid group. PostgreSQL 18 or newer can list `X25519MLKEM768` in `ssl_groups`, with OpenSSL 3.5 or newer.
+
+Node 26 offers `X25519MLKEM768` by default, because `tls.DEFAULT_ECDH_CURVE` is `'auto'`. A Homebrew build of Node 26.10.0 with OpenSSL 3.6.5 showed this on 2026-12-11. The official binary was not tested. An app that sets `ecdhCurve` can take the group away.
+
 Cloudflare states that each zone offers the group with TLS 1.3 by default. A default of a supplier can change, so do not take the statement as proof. Run the check.
 
-## The check
+## Workers
+
+Cloudflare states that the `fetch` of a Worker uses `X25519MLKEM768` to an origin that supports it. The zone setting "Automatic key exchange" does this (Cloudflare docs, read 2026-12-11). That statement is a claim of a supplier, not evidence. No API of Workers shows the group of a `fetch`, so authtempo gives no signal for that hop. `authtempo check --outbound` proves what the far host chooses, from your machine.
+
+The zone setting "Post-quantum hybrid" makes Cloudflare refuse an origin that cannot agree on the group, with the status 525. Cloudflare states that it applies to the `fetch` of a Worker of the zone too. It is a control of the operator, not of authtempo.
+
+## The checks
 
 `authtempo check` makes one TLS handshake with the host of the base URL. It offers `X25519MLKEM768` first and three classical groups after it, as a browser does. The check `key_agreement` passes when the host chooses that group with TLS 1.3. A host with a classical group gives the skip `post_quantum_off`.
 
@@ -57,6 +73,14 @@ authtempo check https://api.example.com --strict
 ```
 
 With `--strict`, that skip is a failure, and the command exits 1. Run it after each deploy when you promise the group to your users. [authtempo check](/docs/reference/cli/check/#key_agreement) lists each code of the check.
+
+`authtempo check --outbound` makes the same handshake with each outbound host. It reads the hosts that the config and the rows name from the operator route, the database of `--target`, and each `--outbound-host`. It gives one line `outbound_key_agreement` for each host. A database hop gets the TLS request of its protocol first, and the probe sends no user and no password.
+
+```sh
+authtempo check https://api.example.com --outbound --target postgres --url-env DATABASE_URL --outbound-host api.resend.com --strict
+```
+
+With `--strict`, each skip of the outbound check is a failure, except `loopback`. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists the hosts that you must give by hand, and each code.
 
 ## The signatures
 
@@ -68,8 +92,13 @@ With `--strict`, that skip is a failure, and the command exits 1. Run it after e
 
 - With a classical `jwtMint.alg`, a forged JWT is possible from the day that a quantum computer exists. A recorded JWT gives the attacker no key before that day. An app with `oauth` cannot set `ML-DSA-44`, so this point stays open for it.
 - With `ML-DSA-44`, a JWT has one signature and no classical one beside it. A defect in ML-DSA has no second signature behind it.
-- No check of authtempo reads the connection to a provider or to the database.
-- The check reads one handshake from one machine. A host that serves another group to another region passes the check.
+- `authtempo check --outbound` probes the far host of each outbound hop that it can name. It does not read the connection that the app makes. Another runtime, or an `ecdhCurve` that the app sets, can offer no hybrid group.
+- No list names some hops: the CIMD hosts that agents give at run time, and the endpoints that a discovery finds. A hop that you do not give with `--outbound-host` has no line either.
+- On Workers, the TLS of `fetch` has no product signal. TCP `connect()`, Hyperdrive, D1, and the other internal hops of Cloudflare are not confirmed as post-quantum. Local workerd is classical.
+- No report gives the group of each real connection of a Node process yet.
+- Each check reads one handshake from one machine at one time. A host that serves another group to another region passes the check.
+- Some parts are classical, and core cannot change them. They are the certificate of the host, and the ID tokens of social and SSO providers (`RS256`, `ES256`). SAML signatures, the client secret of Apple (`ES256`), and most passkey authenticators are classical too.
+- TLS alone protects the answers that core does not sign, such as user info and introspection.
 
 ## Next
 
