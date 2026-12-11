@@ -1,5 +1,13 @@
 # @authtempo/react
 
+## 0.8.0
+
+### Patch Changes
+
+- Updated dependencies [5a93c79]
+- Updated dependencies [906c25c]
+  - @authtempo/client@0.8.0
+
 ## 0.7.0
 
 ### Patch Changes
