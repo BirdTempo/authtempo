@@ -14,7 +14,7 @@ An attacker can record the TLS traffic of today and keep it. A later quantum com
 
 Set `jwtMint.alg` to `"ML-DSA-44"`, and core signs each JWT with the post-quantum signature of FIPS 204 and RFC 9964. The default stays `EdDSA`. The server that signs needs Node 24.7 or newer, or Workers with the flag `webcrypto_modern_algorithms`. Each server that checks the tokens needs ML-DSA-44 in its runtime too. ML-DSA-44 does not work with `oauth`: `createAuth` throws. [Switch to ML-DSA-44](/docs/operations/key-rotation/#switch-to-ml-dsa-44) gives the steps in their order.
 
-`passkey.algorithms` takes `{COSE_ML_DSA_44}`, the COSE id of ML-DSA-44, when the Web Crypto of the runtime has that algorithm. The authenticator makes the key of a passkey, and many authenticators make classical keys. So a user needs an authenticator that makes an ML-DSA-44 key. [Passkeys](/docs/reference/config/#passkeys) gives the rule.
+`passkey.algorithms` takes `{COSE_ML_DSA_44}`, the COSE id of ML-DSA-44, when the Web Crypto of the runtime has that algorithm. The authenticator makes the key of a passkey, and most authenticators make classical keys. So a user needs an authenticator that makes an ML-DSA-44 key. [Passkeys](/docs/reference/config/#passkeys) gives the rule.
 
 ## Check the key agreement of your host.
 

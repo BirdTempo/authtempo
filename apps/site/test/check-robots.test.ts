@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkRobots } from "../scripts/check-robots.ts";
+import { factChecks } from "../scripts/lib/fact-checks.ts";
 import { distFiles, distPages } from "../scripts/lib/load.ts";
 import { DIST } from "../scripts/lib/paths.ts";
 import { prosePages } from "../scripts/lib/prose.ts";
@@ -277,6 +278,22 @@ describe("the robots.txt of the build", () => {
     expect(r.failures).toEqual([]);
     expect(r.counts.crawlers).toBe(AI_CRAWLERS.length);
     expect(r.counts.groups).toBe(AI_CRAWLERS.length + 1);
+  });
+});
+
+describe("the weekly run of facts-age.yml (final review M4)", () => {
+  // The read days of the crawlers age with the build day, like the facts of the matrix.
+  // The weekly run must warn 30 days ahead, so check-robots is one of factChecks.
+  it("runs check-robots, and fails a crawler read 181 days before the day it gets", () => {
+    const robots = factChecks(() => TODAY).find((c) => c.name === "check-robots");
+    expect(robots).toBeDefined();
+    const old = new Date("2026-12-11T12:00:00Z");
+    old.setUTCDate(old.getUTCDate() + 181);
+    const later = factChecks(() => old)
+      .find((c) => c.name === "check-robots")
+      ?.run();
+    expect(later?.failures.length).toBe(AI_CRAWLERS.length);
+    expect(robots?.run().failures).toEqual([]);
   });
 });
 

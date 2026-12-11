@@ -24,7 +24,6 @@ import { readChangelogFiles } from "../src/data/changelogs.ts";
 import { COMPARE_ROWS, otherNames } from "../src/data/compare.ts";
 import { CLERK_ROWS } from "../src/data/compare-clerk.ts";
 import { matrixClaims } from "../src/data/compare-matrix.ts";
-import { AI_CRAWLERS } from "../src/data/crawlers.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
 import { expectedJsonLd } from "../src/data/json-ld.ts";
@@ -87,7 +86,6 @@ import {
 import { checkPolicyPages, readPolicyPagesInput } from "./check-policy-pages.ts";
 import { checkPreRelease } from "./check-pre-release.ts";
 import { checkResources } from "./check-resources.ts";
-import { checkRobots } from "./check-robots.ts";
 import { checkRoutes } from "./check-routes.ts";
 import { checkSchema } from "./check-schema.ts";
 import { checkScript } from "./check-script.ts";
@@ -498,20 +496,7 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
       });
     },
   },
-  {
-    name: "check-robots",
-    run: () =>
-      checkRobots({
-        robots: existsSync(`${DIST}robots.txt`) ? distText("robots.txt") : null,
-        crawlers: AI_CRAWLERS,
-        origin: SITE.origin,
-        files: distFiles(),
-        read: (file) => (existsSync(`${DIST}${file}`) ? distText(file) : null),
-        pages: [...distPages().keys()],
-        // The build time, so a name grows old with no change of the tree.
-        today: new Date(),
-      }),
-  },
+  // check-robots runs through factChecks below: its read days age like the facts (final review M4).
   // Plan 11b Task 4: each route feature and each package folder has its section on /features/.
   {
     name: "check-features",
@@ -555,9 +540,9 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         claims: matrixClaims(),
       }),
   },
-  // check-facts, check-facts-clerk, and check-matrix (lib/fact-checks.ts). `today`
-  // is the build time, so a fact grows old with no change of the tree. The weekly
-  // workflow facts-age.yml runs the same three with the day 30 days ahead.
+  // check-facts, check-facts-clerk, check-matrix, and check-robots (lib/fact-checks.ts).
+  // `today` is the build time, so a fact grows old with no change of the tree. The
+  // weekly workflow facts-age.yml runs the same four with the day 30 days ahead.
   ...factChecks(() => new Date()),
   // Plan 11b Task 7: the feed of dist is valid Atom, with one entry per version
   // heading and one row of RELEASE_DATES each. The root comes from repo.ts (ruling 24).

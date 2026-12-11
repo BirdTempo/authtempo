@@ -40,7 +40,7 @@ const SECTIONS: readonly { title: string; claim: string; links: readonly string[
     claim: "A6",
     links: [`${GRANTS}#the-proof-of-presence`],
   },
-  { title: "A signed record of each decision.", claim: "A7", links: [`${GRANTS}#the-signed-head`] },
+  { title: "A signed record of the decisions.", claim: "A7", links: [`${GRANTS}#the-signed-head`] },
   {
     title: "Set traps for a hijacked agent.",
     claim: "A8",
@@ -57,7 +57,7 @@ const SECTIONS: readonly { title: string; claim: string; links: readonly string[
     links: [
       "/llms.txt",
       "/llms-full.txt",
-      "/docs/guides/agents/index.md",
+      "/docs/guides/agent-grants/index.md",
       "/docs/guides/agents/#an-agent-with-no-mcp",
     ],
   },
@@ -209,13 +209,26 @@ describe("the page /agents/", () => {
 
   // Fix round 1, I1, M1, and M2: the receipts, as the guide and agent-use.ts state them.
   it("states which denies get no receipt, and what the signed head proves", () => {
-    const text = sectionText("A signed record of each decision.");
+    const text = sectionText("A signed record of the decisions.");
     expect(text).not.toMatch(/each deny/);
     expect(text).toMatch(
       /A deny gets one too, but not a deny rate_limited or invalid_token, and not one past the deny cap of the grant\./,
     );
     expect(text).toMatch(/Each page that holds receipts has a head/);
     expect(text).toMatch(/The head proves the rows of one page, not that the page is the last one/);
+  });
+
+  // Final review M2, M3, M8: a receipt has no signature, the head does; no link to the guide
+  // whose steps need the private repo; each label names a heading of the guide.
+  it("says that the head is signed, not each receipt, and keeps its labels true", () => {
+    const description = /^description: (.*)$/m.exec(readFileSync(ENTRY, "utf8"))?.[1] ?? "";
+    expect(description).toContain("keep receipts under a signed head");
+    expect(description).not.toContain("signed receipts");
+    expect(description.length).toBeLessThan(160);
+    expect(readFileSync(ENTRY, "utf8")).not.toContain("[The limits of each mode]");
+    const faq = readFileSync(`${SITE_CONTENT}../docs/docs/faq.md`, "utf8");
+    expect(faq).not.toContain("](/docs/guides/agents/)");
+    expect(faq).toContain("](/docs/guides/agents/#an-agent-with-no-mcp)");
   });
 
   // Fix round 1, M3 and M4: the conditions of a trip and of a wait.

@@ -435,6 +435,24 @@ describe("the fact checks ahead", () => {
   });
 });
 
+// Final review I2 and M1: the authtempo cells keep the limits that the root pages state.
+describe("the authtempo cells that carry a limit", () => {
+  const cell = (id: string) => MATRIX_ROWS.find((r) => r.id === id)?.authtempo.text ?? "";
+  const outbound = NO_EVIDENCE_ROWS.find((r) => r.id === "outbound")?.authtempo.text ?? "";
+
+  it("limits the outbound report to the hosts that the check can name or that you give", () => {
+    expect(outbound).toContain("each outbound host that it can name");
+    expect(outbound).toContain("each host that you give with --outbound-host");
+  });
+
+  it("names the authenticator limit of the ML-DSA passkeys, as the page and the FAQ do", () => {
+    expect(cell("pq-passkeys")).toContain(
+      "A user also needs an authenticator that makes an ML-DSA-44 key",
+    );
+    expect(cell("pq-passkeys")).toContain("most authenticators make classical keys");
+  });
+});
+
 // Ruling Q2: the probe states the time, the method, and one network, never a place.
 describe("tls-probe.json", () => {
   it("names no city, no IP, and no place", () => {

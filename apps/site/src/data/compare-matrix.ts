@@ -754,7 +754,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
     group: "post-quantum",
     capability: "ML-DSA passkeys",
     authtempo: {
-      text: `passkey.algorithms takes ${COSE_ALGORITHMS.ML_DSA_44}, the id of ML-DSA-44, where the Web Crypto of the runtime has it.`,
+      text: `passkey.algorithms takes ${COSE_ALGORITHMS.ML_DSA_44}, the id of ML-DSA-44, where the Web Crypto of the runtime has it. A user also needs an authenticator that makes an ML-DSA-44 key, and most authenticators make classical keys.`,
       holds: { key: "passkey.algorithms" },
       guide: "/docs/reference/config/#passkeys",
     },
@@ -1141,7 +1141,7 @@ export const NO_EVIDENCE_ROWS: readonly NoEvidenceRow[] = [
     keys: ["S15"],
     read: READ,
     authtempo: {
-      text: "authtempo check --outbound gives one line for each outbound host.",
+      text: "authtempo check --outbound gives one line for each outbound host that it can name, and for each host that you give with --outbound-host.",
       // The text claims the flag --outbound, so the hold is its module, not the command (review M7).
       holds: { file: "packages/cli/src/outbound.ts" },
       guide: "/docs/reference/cli/check/#outbound_key_agreement",

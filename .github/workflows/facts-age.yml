@@ -20,7 +20,7 @@ permissions:
 jobs:
   facts:
     runs-on: ubuntu-24.04
-    # The build of the site and its packages, and three checks. The limit is
+    # The build of the site and its packages, and four checks. The limit is
     # the guard of a hung step; the default of GitHub is 360 minutes.
     timeout-minutes: 30
     steps:
@@ -41,6 +41,7 @@ jobs:
       # The built pages that the checks read: each fact id and each read day
       # must be on the page. Without the build, each check fails on an empty page.
       - run: pnpm turbo run build --force --filter=@authtempo/site
-      # check-facts, check-facts-clerk, and check-matrix with the day 30 days
-      # ahead. It exits 1 when a fact is read 151 days ago or more.
+      # check-facts, check-facts-clerk, check-matrix, and check-robots with the
+      # day 30 days ahead. It exits 1 when a fact or a crawler is read 151 days
+      # ago or more.
       - run: node apps/site/scripts/check-facts-ahead.ts

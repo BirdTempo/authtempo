@@ -1,8 +1,10 @@
 // The checks of the dated facts of the compare pages: check-facts (/compare/),
 // check-facts-clerk (/compare/clerk/), and check-matrix (/compare/post-quantum/
-// and /compare/agents/). check.ts runs them with the build day. The weekly
+// and /compare/agents/), and check-robots (the read day of each AI crawler).
+// check.ts runs them with the build day. The weekly
 // workflow facts-age.yml runs them through check-facts-ahead.ts with the day
 // LOOKAHEAD_DAYS ahead (ruling S8 of 2026-12-12), so the same rules warn first.
+import { existsSync, readFileSync } from "node:fs";
 import { PROVIDERS } from "@authtempo/cli/program";
 import {
   BETTER_AUTH_READ,
@@ -19,11 +21,14 @@ import {
   NO_EVIDENCE_ROWS,
   OTHERS_MORE_ROWS,
 } from "../../src/data/compare-matrix.ts";
+import { AI_CRAWLERS } from "../../src/data/crawlers.ts";
+import { SITE } from "../../src/data/site.ts";
 import { CLERK_PRODUCT, checkFacts } from "../check-facts.ts";
 import { checkMatrix } from "../check-matrix.ts";
+import { checkRobots } from "../check-robots.ts";
 import { pageWeight } from "../check-weight.ts";
-import { distBytes, distFiles, distPageOrEmpty } from "./load.ts";
-import { REPO } from "./paths.ts";
+import { distBytes, distFiles, distPageOrEmpty, distPages } from "./load.ts";
+import { DIST, REPO } from "./paths.ts";
 import type { CheckReport } from "./report.ts";
 import { trackedFiles } from "./tracked.ts";
 
@@ -41,7 +46,7 @@ export function aheadOf(now: Date, days = LOOKAHEAD_DAYS): Date {
   return new Date(now.getTime() + days * 86_400_000);
 }
 
-/** The three fact checks, each with the day that `today` gives when it runs. */
+/** The four fact checks, each with the day that `today` gives when it runs. */
 export function factChecks(today: () => Date): { name: string; run: () => CheckReport }[] {
   return [
     {
@@ -95,6 +100,25 @@ export function factChecks(today: () => Date): { name: string; run: () => CheckR
           tracked: trackedFiles(REPO),
           today: today(),
         }),
+    },
+    // The read day of each AI crawler ages like a fact (FACT_MAX_DAYS). Without
+    // it here, a crawler fails the release check with no warning 30 days ahead
+    // (final review M4).
+    {
+      name: "check-robots",
+      run: () => {
+        const text = (file: string) =>
+          existsSync(`${DIST}${file}`) ? readFileSync(`${DIST}${file}`, "utf8") : null;
+        return checkRobots({
+          robots: text("robots.txt"),
+          crawlers: AI_CRAWLERS,
+          origin: SITE.origin,
+          files: distFiles(),
+          read: text,
+          pages: [...distPages().keys()],
+          today: today(),
+        });
+      },
     },
   ];
 }

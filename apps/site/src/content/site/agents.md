@@ -1,6 +1,6 @@
 ---
 title: An agent gets a budget, not a key.
-description: Give an AI agent a narrow grant with a budget. Check each tool call, let the person approve one action, and keep signed receipts.
+description: Give an AI agent a narrow grant with a budget. Check each tool call, let the person approve one action, and keep receipts under a signed head.
 page: /agents/
 ---
 
@@ -28,7 +28,7 @@ An approval binds to the grant, the tool, a SHA-256 hash of the arguments, and t
 
 By default an allow needs no proof: `agents.approval.presence` is `"none"`. With `"fresh"`, an allow needs a recent sign-in or re-authentication of the person. With `"passkey"`, it needs one passkey assertion over a challenge for this approval. A deny needs no proof in each mode ([The proof of presence](/docs/guides/agent-grants/#the-proof-of-presence)).
 
-## A signed record of each decision.
+## A signed record of the decisions.
 
 Core writes numbered receipts of the tool calls that it decides: by default each allowed write, each new approval, and each trip. A deny gets one too, but not a deny `rate_limited` or `invalid_token`, and not one past the deny cap of the grant. Each page that holds receipts has a head that core signs, and `checkReceiptHead` of `@authtempo/verify` checks the rows against it. The head proves the rows of one page, not that the page is the last one ([The signed head](/docs/guides/agent-grants/#the-signed-head)).
 
@@ -42,14 +42,14 @@ A canary is a trap value or a decoy tool that a real task never needs. So a use 
 
 ## Your coding agent reads the docs.
 
-Give a coding agent the URL of [llms.txt](/llms.txt). It lists each docs page with a link to its Markdown copy, such as [the copy of the agent guide](/docs/guides/agents/index.md). [llms-full.txt](/llms-full.txt) holds the text of each docs page in one file ([An agent with no MCP](/docs/guides/agents/#an-agent-with-no-mcp)).
+Give a coding agent the URL of [llms.txt](/llms.txt). It lists each docs page with a link to its Markdown copy, such as [the copy of the agent grants guide](/docs/guides/agent-grants/index.md). [llms-full.txt](/llms-full.txt) holds the text of each docs page in one file ([An agent with no MCP](/docs/guides/agents/#an-agent-with-no-mcp)).
 
 ## What the design does not do.
 
 Plan for each of these limits.
 
 - With the default `agents.approval.presence` `"none"`, the approve step asks for no proof that a person is present ([Three facts of the design](/docs/guides/agent-grants/#three-facts-of-the-design)).
-- Mode `"fresh"` proves a recent sign-in, not a person, so it is for a session that was left open ([The limits of each mode](/docs/guides/agent-grants/#the-proof-of-presence-and-the-passkeys)).
+- Mode `"fresh"` proves a recent sign-in, not a person, so it is for a session that was left open ([The proof of presence](/docs/guides/agent-grants/#the-proof-of-presence)).
 - The passkey prompt of the browser shows the site and the account, not the approval ([The proof of presence and the passkeys](/docs/guides/agent-grants/#the-proof-of-presence-and-the-passkeys)).
 - The budget, the rate, the taint, and the approvals count only the calls that reach the use check ([Which resource has which check](/docs/guides/agent-grants/#which-resource-has-which-check)).
 - A resource that checks the JWT alone takes a token of an ended grant until its `exp` ([Three limits of the design](/docs/guides/agent-grants/#three-limits-of-the-design)).

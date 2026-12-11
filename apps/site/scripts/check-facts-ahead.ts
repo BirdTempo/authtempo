@@ -1,4 +1,4 @@
-// The fact checks of the compare pages, LOOKAHEAD_DAYS ahead (ruling S8 of
+// The fact checks of the compare pages and the crawler read days, LOOKAHEAD_DAYS ahead (ruling S8 of
 // 2026-12-12). The weekly workflow .github/workflows/facts-age.yml runs it after
 // a build of the site. A fact that fails here fails the build of a release in
 // LOOKAHEAD_DAYS, so the owner gets the mail of the failed run first, and

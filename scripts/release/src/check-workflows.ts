@@ -326,7 +326,7 @@ const JOBS: Record<string, Record<string, Job>> = {
     },
   },
   // The fact checks of the compare pages, 30 days ahead (ruling S8 of the site
-  // update, 2026-12-12). A full build of the site, then the three checks. No
+  // update, 2026-12-12). A full build of the site, then the four checks. No
   // full history: the checks read the files that git tracks, not the log.
   [FACTS_FILE]: {
     facts: {
