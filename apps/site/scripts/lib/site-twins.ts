@@ -31,8 +31,11 @@ const RAW = new Set(["script", "style"]);
  * a screen reader skips it, and so does the twin.
  */
 const DROP = new Set(["svg", "button", "script", "style"]);
-/** The elements that stay in a line of text. */
-const INLINE = new Set(["a", "code", "strong", "em", "span"]);
+/**
+ * The elements that stay in a line of text. The matrix page puts the source
+ * keys and the read date of a cell in a small element, so small keeps its text as span does.
+ */
+const INLINE = new Set(["a", "code", "strong", "em", "span", "small"]);
 /**
  * The levels of the headings that a twin keeps. The h1 is the title line of
  * the twin. /security/ holds h4 headings (the sections of SECURITY.md), so h4 stays.
@@ -167,11 +170,16 @@ class Twin {
     );
   }
 
+  /**
+   * The absolute URL of a link, so the link works when an agent reads the twin
+   * from another URL. A link with a scheme, such as https: or mailto:, stays as it is.
+   */
   private absolute(href: string): string {
     if (href.startsWith("//")) return `https:${href}`;
     if (href.startsWith("/")) return `${SITE_ORIGIN}${href}`;
     if (href.startsWith("#")) return `${SITE_ORIGIN}${this.path}${href}`;
-    return href;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return href;
+    return new URL(href, `${SITE_ORIGIN}${this.path}`).href;
   }
 
   /** The child elements of a list, a table, or a description list. Text between them must be space. */
@@ -340,7 +348,8 @@ class Twin {
         return text === "" ? "" : `*${text}*`;
       }
       case "span":
-        return this.inline(e.children, "span");
+      case "small":
+        return this.inline(e.children, e.name);
       default:
         return this.noRule(e.name, parent);
     }
@@ -349,7 +358,8 @@ class Twin {
 
 /**
  * The twin of a built root page: `# <h1>`, the description, then the main as
- * markdown. It keeps headings, paragraphs, links (a site path becomes
+ * markdown. The description line is left out when it equals the first
+ * paragraph, or the h1 and the first paragraph. It keeps headings, paragraphs, links (a site path becomes
  * absolute), lists, tables, description lists, code, pre, strong, and em. It
  * drops svg, button, script, style, and each element with aria-hidden="true".
  * It throws on any other element, and on a page without one main, one h1, or a description.
@@ -367,12 +377,21 @@ export function siteTwin(html: string, path: string): SiteTwin {
   if (description === undefined) throw new Error(`${path}: the page has no description meta`);
   const title = oneLine(textOf(h1));
   const body = new Twin(path).blocks(main.children, "main");
+  // The home description is its h1 and its lede. A description line would then
+  // repeat the page, so the twin writes it only when it adds text.
+  const first = plain(body[0] ?? "");
+  const repeats = [first, `${title} ${first}`].includes(plain(description));
   return {
     path,
     title,
     description,
-    markdown: `${[`# ${title}`, description, ...body].join("\n\n")}\n`,
+    markdown: `${[`# ${title}`, ...(repeats ? [] : [description]), ...body].join("\n\n")}\n`,
   };
+}
+
+/** The text of one markdown line without the link targets and the code marks, for a compare. */
+function plain(line: string): string {
+  return oneLine(line.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/`/g, ""));
 }
 
 /** The URL path of a root page from its file in dist: `index.html` is `/`, `a/index.html` is `/a/`. */

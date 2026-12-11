@@ -52,6 +52,52 @@ describe("siteTwin", () => {
     );
   });
 
+  // Fix round 1, Minor 2: a relative link resolves against the URL of the page.
+  it("resolves a relative link against the page URL", () => {
+    const t = siteTwin(
+      page(
+        `<h1>T</h1><p><a href="clerk/">Clerk</a>, <a href="../pricing/">pricing</a>, <a href="?q=1">query</a>.</p>`,
+      ),
+      "/compare/",
+    );
+    expect(t.markdown).toContain(
+      "[Clerk](https://authtempo.com/compare/clerk/), [pricing](https://authtempo.com/pricing/), [query](https://authtempo.com/compare/?q=1).",
+    );
+  });
+
+  // Fix round 1, Minor 1: the matrix page of lane t3 puts a source key and a read date in a <small>.
+  it("keeps the text of a small element inside a table cell", () => {
+    const t = siteTwin(
+      page(
+        '<h1>T</h1><table><thead><tr><th>Provider</th><th>Tokens</th></tr></thead><tbody><tr id="mx-pq-tokens-auth0"><th>Auth0</th><td>No public evidence <small><a href="#src-S1">S1</a> Read 2026-12-11</small></td></tr></tbody></table>',
+      ),
+      "/compare/agents-and-post-quantum/",
+    );
+    expect(t.markdown).toContain(
+      "| Auth0 | No public evidence [S1](https://authtempo.com/compare/agents-and-post-quantum/#src-S1) Read 2026-12-11 |",
+    );
+    // A small element outside a paragraph is a line of text too, not a block.
+    expect(
+      siteTwin(page("<h1>T</h1><section><small>Read 2026-12-11</small></section>"), "/x/").markdown,
+    ).toBe("# T\n\nThe fixture page.\n\nRead 2026-12-11\n");
+  });
+
+  // Fix round 1, Minor 3: the home description is the h1 and the lede, so a description line repeats the page.
+  it("writes no description line when the h1 and the first paragraph already hold it", () => {
+    const main =
+      '<div class="hero"><h1>Auth that keeps its own time.</h1><p class="lede">One Worker.</p></div><p>More.</p>';
+    expect(siteTwin(page(main, "Auth that keeps its own time. One Worker."), "/").markdown).toBe(
+      "# Auth that keeps its own time.\n\nOne Worker.\n\nMore.\n",
+    );
+    expect(siteTwin(page(main, "One Worker."), "/").markdown).toBe(
+      "# Auth that keeps its own time.\n\nOne Worker.\n\nMore.\n",
+    );
+    // A description with its own text stays, even when it shares words with the lede.
+    expect(siteTwin(page(main, "One Worker, your database."), "/").markdown).toBe(
+      "# Auth that keeps its own time.\n\nOne Worker, your database.\n\nOne Worker.\n\nMore.\n",
+    );
+  });
+
   it("drops svg, button, script, style, and each element with aria-hidden", () => {
     const t = siteTwin(
       page(
