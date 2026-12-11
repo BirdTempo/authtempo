@@ -124,11 +124,14 @@ describe("the build layout (plan 11a)", () => {
     expect(docsPages).toContain("docs/index.html");
     expect(html.filter((p) => !p.startsWith("docs/")).sort()).toEqual([
       "404.html",
+      "agents/index.html",
+      "compare/agents-and-post-quantum/index.html",
       "compare/clerk/index.html",
       "compare/index.html",
       "demo/index.html",
       "features/index.html",
       "index.html",
+      "post-quantum/index.html",
       "pricing/index.html",
       "security/index.html",
     ]);
@@ -281,10 +284,17 @@ describe("the root layout (plan 11b)", () => {
     expect(footer).toMatch(/<a\b[^>]* href="\/features\/"[^>]*>Features<\/a>/);
   });
 
-  it("links the pricing and security pages in the footer, after Features", () => {
+  // Brand spec 10, amended 2026-12-11: Agents and Post-quantum come right after Features.
+  it("links the pricing and security pages in the footer, after Features, Agents, and Post-quantum", () => {
     const footer = page("index.html").split('class="site-footer')[1] ?? "";
     const labels = [...footer.matchAll(/<a\b[^>]*>([^<]*)<\/a>/g)].map((m) => m[1]);
-    expect(labels.slice(0, 3)).toEqual(["Features", "Pricing", "Security"]);
+    expect(labels.slice(0, 5)).toEqual([
+      "Features",
+      "Agents",
+      "Post-quantum",
+      "Pricing",
+      "Security",
+    ]);
     expect(footer).toMatch(/<a\b[^>]* href="\/pricing\/"[^>]*>Pricing<\/a>/);
     expect(footer).toMatch(/<a\b[^>]* href="\/security\/"[^>]*>Security<\/a>/);
   });
@@ -760,6 +770,17 @@ describe("the compare page (plan 11b Task 6)", () => {
     expect(tags(main, "img")).toEqual([]);
     expect(tags(main, "svg")).toEqual([]);
     expect(tags(main, "picture")).toEqual([]);
+  });
+});
+
+// The three pages of the site update of 2026-12-11 (brand spec 10, amended 2026-12-11).
+describe("the agents, post-quantum, and matrix pages", () => {
+  it.each([
+    ["agents/index.html", "An agent gets a budget, not a key."],
+    ["post-quantum/index.html", "Know which connections are post-quantum."],
+    ["compare/agents-and-post-quantum/index.html", "Agents and post-quantum, compared"],
+  ])("opens %s with the hero of brand spec 10", (path, title) => {
+    expectHero(path, title);
   });
 });
 

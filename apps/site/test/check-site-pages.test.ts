@@ -1,11 +1,11 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { checkSentences } from "../scripts/check-sentences.ts";
-import { checkSitePages } from "../scripts/check-site-pages.ts";
+import { CLAIM_ENTRIES, checkSitePages, MINIMUM_ENTRIES } from "../scripts/check-site-pages.ts";
 import { checkTerms } from "../scripts/check-terms.ts";
 import { walk } from "../scripts/lib/files.ts";
 import { rootPages, sitePages } from "../scripts/lib/load.ts";
-import { SITE } from "../scripts/lib/paths.ts";
+import { DIST, SITE } from "../scripts/lib/paths.ts";
 import { prosePages } from "../scripts/lib/prose.ts";
 
 const FIXTURES = `${SITE}test/fixtures/site/pages/`;
@@ -227,6 +227,85 @@ describe("checkSitePages", () => {
     expect(r.failures).toEqual(["read 0 pages"]);
   });
 
+  // Case 8 of Task 0: the nine entries of the tree, and a lost one fails.
+  it("holds the entry count of the real tree at nine", () => {
+    expect(MINIMUM_ENTRIES).toBe(9);
+    const all = sitePages();
+    expect(all.length).toBe(9);
+    expect(checkSitePages(all, rootPages(), MINIMUM_ENTRIES).failures).toEqual([]);
+    const lost = all.filter((e) => e.path !== "site/pricing.md");
+    expect(checkSitePages(lost, rootPages(), MINIMUM_ENTRIES).failures).toEqual([
+      "/pricing/ (pricing/index.html) has no entry in src/content/site/",
+      "entries=8 is below MINIMUM_ENTRIES=9; an entry is lost",
+    ]);
+  });
+
+  // Case 7 of Task 0: each section of a claim entry links a guide.
+  describe("the sections of a claim entry", () => {
+    const agentsPage = (sections: string) => ({
+      path: "site/agents.md",
+      source: `---\ntitle: Agents\ndescription: A line.\npage: /agents/\n---\n\nThe lede of the page.\n\n${sections}`,
+    });
+    const builtWithAgents = () => {
+      const pages = built("valid");
+      const features = pages.get("features/index.html") ?? "";
+      pages.set("agents/index.html", features.replace(/(<h1[^>]*>)Features(<\/h1>)/, "$1Agents$2"));
+      return pages;
+    };
+
+    it("names the two claim entries", () => {
+      expect(CLAIM_ENTRIES).toEqual(["agents", "post-quantum"]);
+    });
+
+    it("fails a section with no /docs/ link, and names the section", () => {
+      const r = checkSitePages(
+        [...entries("valid"), agentsPage("## Core checks each tool call.\n\nNo link here.\n")],
+        builtWithAgents(),
+        1,
+      );
+      expect(r.failures).toEqual([
+        'site/agents.md: the section "Core checks each tool call." links no /docs/ page',
+      ]);
+    });
+
+    it("passes a section with a /docs/ link, and a lede with no link", () => {
+      const r = checkSitePages(
+        [
+          ...entries("valid"),
+          agentsPage(
+            "## Core checks each tool call.\n\nRead [the use check](/docs/guides/agent-grants/#the-use-check).\n",
+          ),
+        ],
+        builtWithAgents(),
+        1,
+      );
+      expect(r.failures).toEqual([]);
+    });
+
+    it("does not read a link to a root page or another site as a guide link", () => {
+      const r = checkSitePages(
+        [
+          ...entries("valid"),
+          agentsPage(
+            "## A.\n\nSee [features](/features/) and [x](https://example.com/docs/).\n\n## B.\n\nSee [g](/docs/guides/agent-grants/).\n",
+          ),
+        ],
+        builtWithAgents(),
+        1,
+      );
+      expect(r.failures).toEqual(['site/agents.md: the section "A." links no /docs/ page']);
+    });
+
+    it("does not hold an entry outside CLAIM_ENTRIES to the rule", () => {
+      const linkless = entries("valid").map((e) => ({
+        ...e,
+        source: `${e.source}\n## No link\n\nText.\n`,
+      }));
+      expect(linkless[0]?.source).toContain("## No link");
+      expect(checkSitePages(linkless, built("valid"), 1).failures).toEqual([]);
+    });
+  });
+
   it("reads the site collection in the term check", () => {
     const r = checkTerms(prosePages(`${FIXTURES}terms/site/`));
     expect(r.failures).toEqual(['site/terms.md:7: "Log in" is forbidden; write "sign in"']);
@@ -237,5 +316,46 @@ describe("checkSitePages", () => {
     expect(r.failures).toEqual([
       'site/terms.md:9: 27 words in a sentence (at most 25): "This sentence is a fixture that holds more …"',
     ]);
+  });
+});
+
+// Cases 1 and 2 of Task 0 of the site update. `pnpm test` runs `astro build`
+// before vitest, so dist is newer than the change.
+describe("the shells and the links of the agents and post-quantum pages", () => {
+  const SHELLS: readonly [string, string][] = [
+    ["agents/index.html", "An agent gets a budget, not a key."],
+    ["post-quantum/index.html", "Know which connections are post-quantum."],
+    ["compare/agents-and-post-quantum/index.html", "Agents and post-quantum, compared"],
+  ];
+  const read = (file: string) =>
+    existsSync(`${DIST}${file}`) ? readFileSync(`${DIST}${file}`, "utf8") : "";
+  const links = (html: string, href: string) => html.includes(`href="${href}"`);
+
+  it("serves each shell, and its h1 is the entry title", () => {
+    for (const [file, title] of SHELLS) {
+      const h1 = /<h1\b[^>]*>([\s\S]*?)<\/h1>/.exec(read(file))?.[1]?.trim() ?? null;
+      expect({ file, h1 }).toEqual({ file, h1: title });
+    }
+  });
+
+  it("links both pages from the home, /features/, and the footer of each root page", () => {
+    for (const file of ["index.html", "features/index.html"]) {
+      const main = /<main\b[\s\S]*?<\/main>/.exec(read(file))?.[0] ?? "";
+      expect({ file, agents: links(main, "/agents/"), pq: links(main, "/post-quantum/") }).toEqual({
+        file,
+        agents: true,
+        pq: true,
+      });
+    }
+    const roots = rootPages();
+    expect(roots.size).toBeGreaterThanOrEqual(10);
+    for (const [file, html] of roots) {
+      const footer = /<footer\b[\s\S]*?<\/footer>/.exec(html)?.[0] ?? "";
+      expect({
+        file,
+        agents: links(footer, "/agents/"),
+        pq: links(footer, "/post-quantum/"),
+      }).toEqual({ file, agents: true, pq: true });
+    }
   });
 });

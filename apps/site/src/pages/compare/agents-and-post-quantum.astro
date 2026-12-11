@@ -1,0 +1,33 @@
+---
+// biome-ignore-all lint/correctness/noUnusedImports: the template uses each import, and Biome 2.5.15 reads the frontmatter only
+// biome-ignore-all lint/correctness/noUnusedVariables: the template uses each const, and Biome 2.5.15 reads the frontmatter only
+// /compare/agents-and-post-quantum/ of the site update of 2026-12-11, in the
+// layout of brand spec 10. It is a fact page (FACT_PAGES of check-claims).
+// The prose is the entry compare-agents-and-post-quantum.md: the hero takes
+// its lede, and each "##" section of the entry is one <section>. Task 3 adds
+// the tables of src/data/compare-matrix.ts and the list of sources.
+import { getEntry } from "astro:content";
+import PageHero from "../../components/PageHero.astro";
+import { entryParts, sectionOf } from "../../data/entry.ts";
+import { renderMarkdown } from "../../data/markdown.ts";
+import Site from "../../layouts/Site.astro";
+
+const where = "src/content/site/compare-agents-and-post-quantum.md";
+const entry = await getEntry("site", "compare-agents-and-post-quantum");
+if (entry === undefined) throw new Error(`agents-and-post-quantum.astro: ${where} is missing`);
+const parts = entryParts(entry.body ?? "");
+const sections = parts.sections.map((s) => sectionOf(parts, s.heading, where));
+---
+<Site title={entry.data.title} description={entry.data.description} path={entry.data.page}>
+  <PageHero title={entry.data.title}><Fragment set:html={await renderMarkdown(parts.lede)} /></PageHero>
+  {parts.intro !== "" && <div class="prose"><Fragment set:html={await renderMarkdown(parts.intro)} /></div>}
+  {sections.map(async (markdown) => (
+    <section class="prose"><Fragment set:html={await renderMarkdown(markdown)} /></section>
+  ))}
+</Site>
+<style>
+  .prose { max-width: var(--at-measure); }
+  section { margin-bottom: calc(var(--at-rhythm) * 2); }
+  .prose :global(p) { margin: 0 0 var(--at-rhythm); }
+  .prose :global(h2) { margin: calc(var(--at-rhythm) * 2) 0 var(--at-rhythm); font-size: var(--at-text-h2); line-height: var(--at-leading-h2); letter-spacing: var(--at-tracking-h2); font-weight: 600; }
+</style>

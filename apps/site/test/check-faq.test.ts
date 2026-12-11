@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkFaq, FAQ_PAGE, migrationGuides } from "../scripts/check-faq.ts";
+import { checkFaq, FAQ_PAGE, FAQ_PARTS, migrationGuides } from "../scripts/check-faq.ts";
 import { docsPages } from "../scripts/lib/load.ts";
 
 const guides = ["/docs/migrate/a/", "/docs/migrate/b/"];
@@ -14,6 +14,14 @@ function page(n: number): string {
 }
 
 describe("checkFaq", () => {
+  // Task 0 of the site update names the two parts; Tasks 5 and 6 read the second one.
+  it("names the two parts of the FAQ, and reads the entries of the first part", () => {
+    expect(FAQ_PARTS).toEqual(["Questions", "Questions about agents and post-quantum"]);
+    const renamed = page(8).replace("## Questions\n", "## Other questions\n");
+    expect(checkFaq(renamed, guides).counts.entries).toBe(0);
+    expect(checkFaq(page(8), guides).counts.entries).toBe(8);
+  });
+
   it("passes on the real page and the real guides", () => {
     const pages = docsPages();
     const faq = pages.find((p) => p.path === FAQ_PAGE)?.source ?? "";

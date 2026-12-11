@@ -33,10 +33,13 @@ export const NAV_LINKS: readonly { label: string; href: string }[] = [
  * The links of the root footer (plan 11b, ruling 7 of its lane): Features,
  * Pricing, Security, the changelog, and the feed. Each one joins with its
  * page, as a header link does. Task 4 of plan 11b adds Features, Task 5 adds
- * Pricing and Security, and Task 7 adds the feed.
+ * Pricing and Security, and Task 7 adds the feed. Brand spec 10, amended
+ * 2026-12-11, adds Agents and Post-quantum after Features; the nav does not change.
  */
 export const FOOTER_LINKS: readonly { label: string; href: string }[] = [
   { label: "Features", href: "/features/" },
+  { label: "Agents", href: "/agents/" },
+  { label: "Post-quantum", href: "/post-quantum/" },
   { label: "Pricing", href: "/pricing/" },
   { label: "Security", href: "/security/" },
   { label: "Changelog", href: `${SITE.docs}changelog/` },

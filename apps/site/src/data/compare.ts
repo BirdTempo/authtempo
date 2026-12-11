@@ -6,6 +6,7 @@
  */
 
 import type { BetterAuthDoc } from "./better-auth-docs.ts";
+import { MATRIX_NAMES, MATRIX_PROVIDERS } from "./compare-matrix.ts";
 
 /** The age limit of a fact, in days (decision 3). */
 export const FACT_MAX_DAYS = 180;
@@ -889,13 +890,30 @@ export const HOSTED_MODELS: readonly HostedModel[] = [
 ];
 
 /**
- * The name of each other product of this page, in full and in short (spec 24
- * item 4, final review m1). No other root page and no demo page names one;
- * check-claims holds that, with its allowed phrases.
+ * The short form of a name: it drops " Auth", " Authentication", "Amazon ",
+ * "Microsoft ", and " External ID". Better Auth keeps its full name, because
+ * "Better" alone is a plain English word and not a name.
+ */
+function shortName(name: string): string {
+  if (name === COMPARE_PAGE.betterAuth) return name;
+  return name
+    .replace(/ Auth(?:entication)?$/, "")
+    .replace(/^(?:Amazon|Microsoft) /, "")
+    .replace(/ External ID$/, "");
+}
+
+/**
+ * The name of each other product of /compare/ and of the matrix of
+ * /compare/agents-and-post-quantum/, in full and in short (spec 24 item 4,
+ * final review m1; owner decision 2 of 2026-12-11). No other root page and
+ * no demo page names one; check-claims holds that, with its allowed phrases.
  */
 export function otherNames(): string[] {
-  const short = (name: string) => name.replace(/ Auth$/, "").replace(/^Amazon /, "");
-  const names = [COMPARE_PAGE.betterAuth, ...HOSTED_MODELS.flatMap((m) => [m.name, short(m.name)])];
+  const names = [
+    COMPARE_PAGE.betterAuth,
+    ...HOSTED_MODELS.flatMap((m) => [m.name, shortName(m.name)]),
+    ...MATRIX_PROVIDERS.flatMap((p) => [MATRIX_NAMES[p], shortName(MATRIX_NAMES[p])]),
+  ];
   return [...new Set(names)];
 }
 

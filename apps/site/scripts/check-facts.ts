@@ -103,8 +103,12 @@ export function textOfHtml(html: string): string {
   return html.replace(/<[^>]*>/g, " ").replace(/&#?\w+;/g, (e) => ENTITIES[e.toLowerCase()] ?? e);
 }
 
-/** The day number of an ISO date, or null when the text is not a real calendar day. */
-function dayOf(iso: string): number | null {
+/**
+ * The day number of an ISO date, or null when the text is not a real calendar
+ * day. check-matrix of the site update reads it too, so both checks age a
+ * read by one rule.
+ */
+export function dayOf(iso: string): number | null {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
   if (m === null) return null;
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3])];

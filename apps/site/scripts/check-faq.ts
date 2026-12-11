@@ -12,6 +12,14 @@ export const FAQ_PAGE = "docs/faq.md";
  */
 export const MIN_ENTRIES = 8;
 
+/**
+ * The H2 parts of the FAQ that hold the `###` entries, in the order of the
+ * page. The first part answers the questions of the migration guides. The
+ * second part (site update of 2026-12-11, Task 6) answers the questions about
+ * agents and post-quantum, and the JSON-LD of Task 5 reads both parts.
+ */
+export const FAQ_PARTS = ["Questions", "Questions about agents and post-quantum"] as const;
+
 /** The URL of each guide of docs/migrate/. The index is a chooser, not a guide. */
 export function migrationGuides(pages: readonly Page[]): string[] {
   return pages
@@ -26,14 +34,14 @@ interface Entry {
   answer: string;
 }
 
-/** The `### <question>` entries of the `## Questions` part, each with the text up to the next heading. */
+/** The `### <question>` entries of the first part of FAQ_PARTS, each with the text up to the next heading. */
 function entries(body: string): Entry[] {
   const out: Entry[] = [];
   let inPart = false;
   let current: Entry | null = null;
   for (const line of body.split("\n")) {
     if (line.startsWith("## ")) {
-      inPart = line.trim() === "## Questions";
+      inPart = line.trim() === `## ${FAQ_PARTS[0]}`;
       current = null;
       continue;
     }
