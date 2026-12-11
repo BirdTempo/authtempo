@@ -19,11 +19,25 @@ export interface OutboundPage {
 }
 
 /**
- * The host and the port of an outbound URL, or null. Null for a value that
- * does not parse, a scheme other than `https:`, or a host of more than
- * `OUTBOUND_HOST_MAX_CHARS`. The host is `URL.hostname` without the
- * brackets of IPv6, and the port is the URL port or 443. The user part, the
- * path, and the query stay out: a URL can hold a secret (contract ruling H2).
+ * A DNS name in LDH form: labels of 1 to 63 lower-case letters, digits, and
+ * hyphens, joined by dots. An IPv4 literal in dotted form has this form too.
+ */
+const LDH_NAME = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*$/;
+/** The text of an IPv6 literal after the URL parser: hex digits and colons, in lower case. */
+const IPV6_TEXT = /^[0-9a-f:]{2,39}$/;
+
+/**
+ * The host and the port of an outbound URL, or null (contract rulings H2,
+ * H19 (1)). Null for a value that does not parse, a scheme other than
+ * `https:`, a port of 0, or a host that is not an LDH DNS name of at most
+ * `OUTBOUND_HOST_MAX_CHARS` or an IP literal. The URL parser keeps quotes,
+ * `$`, `(`, `;`, `&`, and other text in a host; such a host gives no entry,
+ * so no host needs a JSON escape and none reaches a terminal with shell
+ * text. The parser gives an IDN as punycode in lower case and an IP literal
+ * in its short form. One trailing dot goes, so `rp.example.` and
+ * `rp.example` are one host. The host of IPv6 has no brackets, and the port
+ * is the URL port or 443. The user part, the path, and the query stay out: a
+ * URL can hold a secret.
  */
 export function outboundHostOf(url: string): { host: string; port: number } | null {
   let u: URL;
@@ -33,10 +47,16 @@ export function outboundHostOf(url: string): { host: string; port: number } | nu
     return null;
   }
   if (u.protocol !== "https:") return null;
+  const port = u.port === "" ? 443 : Number(u.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   const name = u.hostname;
-  const host = name.startsWith("[") && name.endsWith("]") ? name.slice(1, -1) : name;
-  if (host.length === 0 || host.length > OUTBOUND_HOST_MAX_CHARS) return null;
-  return { host, port: u.port === "" ? 443 : Number(u.port) };
+  if (name.startsWith("[") && name.endsWith("]")) {
+    const v6 = name.slice(1, -1);
+    return IPV6_TEXT.test(v6) ? { host: v6, port } : null;
+  }
+  const host = name.endsWith(".") ? name.slice(0, -1) : name;
+  if (host.length > OUTBOUND_HOST_MAX_CHARS || !LDH_NAME.test(host)) return null;
+  return { host, port };
 }
 
 /** One URL of the config or of a row, and the source that names it. The URL can be any JSON value of a row. */

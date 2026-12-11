@@ -4,7 +4,13 @@ import { createAuth } from "../src/create-auth.js";
 import { findClient } from "../src/engine/oauth-clients.js";
 import { outboundHostOf } from "../src/engine/operator/outbound.js";
 import { createMemoryLimiter } from "../src/limiter/memory.js";
-import { OUTBOUND_HOSTS_MAX, type OutboundHost } from "../src/operator-secret.js";
+import {
+  OUTBOUND_CURSOR_MAX_CHARS,
+  OUTBOUND_HOST_MAX_CHARS,
+  OUTBOUND_HOSTS_MAX,
+  OUTBOUND_SOURCE_MAX_CHARS,
+  type OutboundHost,
+} from "../src/operator-secret.js";
 import { sha256Hex } from "../src/primitives/crypto.js";
 import { createTestIdp } from "../src/testing/saml-idp.js";
 import { APP_ORIGIN, BASE_URL, get, makeAuth, post, recordCredential } from "./helpers.js";
@@ -235,6 +241,74 @@ describe("the host rule of the outbound list (plan q1 Task 1)", () => {
     expect(outboundHostOf("not a url")).toBeNull();
     expect(outboundHostOf(`https://${longest}/`)).toEqual({ host: longest, port: 443 });
     expect(outboundHostOf("https://[2001:db8::1]/")).toEqual({ host: "2001:db8::1", port: 443 });
+  });
+
+  it("lists a DNS name of letters, digits, hyphens, and dots, or an IP literal, and no other host (H19 (1))", () => {
+    // The URL parser keeps each of these characters in a host; each gives no entry.
+    for (const url of [
+      'https://a"b.example/x',
+      "https://a'b.example/",
+      "https://$(x).example/",
+      "https://a`b`.example/",
+      "https://a;b&c.example/",
+      "https://a!b.example/",
+      "https://a_b.example/",
+      `https://${"a".repeat(64)}.example/`,
+      "https://rp.example../k",
+    ])
+      expect(outboundHostOf(url), url).toBeNull();
+    // A label of 63 characters is the longest.
+    const label = "a".repeat(63);
+    expect(outboundHostOf(`https://${label}.example/`)).toEqual({
+      host: `${label}.example`,
+      port: 443,
+    });
+    // The parser gives an IDN as punycode, in lower case: that form is the host.
+    expect(outboundHostOf("https://bücher.example/")).toEqual({
+      host: "xn--bcher-kva.example",
+      port: 443,
+    });
+    expect(outboundHostOf("https://BÜCHER.Example./")).toEqual({
+      host: "xn--bcher-kva.example",
+      port: 443,
+    });
+    // One trailing dot goes, so one host gives one entry (review M2).
+    expect(outboundHostOf("https://rp.example./k")).toEqual({ host: "rp.example", port: 443 });
+    // IP literals: the parser gives IPv4 in dotted form and IPv6 in short, lower-case form.
+    expect(outboundHostOf("https://0x7f.1/")).toEqual({ host: "127.0.0.1", port: 443 });
+    expect(outboundHostOf("https://[2001:DB8::1]:8443/")).toEqual({
+      host: "2001:db8::1",
+      port: 8443,
+    });
+    expect(outboundHostOf("https://[::ffff:1.2.3.4]/")).toEqual({
+      host: "::ffff:102:304",
+      port: 443,
+    });
+  });
+
+  it("refuses port 0: a port is 1 to 65535 (H19 (1))", () => {
+    expect(outboundHostOf("https://h.example:0/x")).toBeNull();
+    expect(outboundHostOf("https://h.example:1/x")).toEqual({ host: "h.example", port: 1 });
+    expect(outboundHostOf("https://h.example:65535/x")).toEqual({ host: "h.example", port: 65535 });
+    expect(outboundHostOf("https://h.example:65536/x")).toBeNull();
+  });
+
+  it("keeps a page of the longest hosts and sources under the bound of OUTBOUND_HOSTS_MAX", () => {
+    const label = "a".repeat(63);
+    const at = outboundHostOf(`https://${label}.${label}.${label}.${"a".repeat(61)}:65535/`);
+    expect(at?.host).toHaveLength(OUTBOUND_HOST_MAX_CHARS);
+    const entry = {
+      kind: "client_logout",
+      host: at?.host,
+      port: at?.port,
+      source: "s".repeat(OUTBOUND_SOURCE_MAX_CHARS),
+    };
+    const body = JSON.stringify({
+      hosts: Array.from({ length: OUTBOUND_HOSTS_MAX }, () => entry),
+      nextCursor: "c".repeat(OUTBOUND_CURSOR_MAX_CHARS),
+    });
+    // The bound that operator-secret.ts states: no host character needs a JSON escape.
+    expect(body.length).toBe(56_603);
   });
 });
 
