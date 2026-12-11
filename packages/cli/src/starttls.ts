@@ -4,6 +4,7 @@ import {
   ProbeError,
   type ProbeErrorReason,
   type ProbeTarget,
+  portFault,
   probeContext,
   probeKeyAgreementOn,
   probeWhere,
@@ -117,11 +118,14 @@ interface Steps {
 }
 
 /**
- * The Postgres preamble: the SSLRequest, then one byte. A chunk of more
- * than one byte after `S` is the buffer-stuffing fault of CVE-2021-23222:
- * the docs say to treat it as a protocol violation (protocol-flow.html, read
- * 2026-12-11). An ErrorMessage answer is a server before SSL support; the
- * probe does not show its text (CVE-2024-10977).
+ * The Postgres preamble: the SSLRequest, then one byte. More bytes in the
+ * same read as `S` are the buffer-stuffing fault of CVE-2021-23222: the docs
+ * say to treat it as a protocol violation (protocol-flow.html, read
+ * 2026-12-11). The probe sees only the bytes of that one read. A byte in a
+ * later read goes to OpenSSL as a TLS record: the handshake fails with
+ * `no_answer`, and no byte reaches the probe as data. An ErrorMessage answer
+ * is a server before SSL support; the probe does not show its text
+ * (CVE-2024-10977).
  */
 function postgresPreamble(socket: Socket, steps: Steps): () => void {
   const onData = (chunk: Buffer) => {
@@ -141,7 +145,8 @@ function postgresPreamble(socket: Socket, steps: Steps): () => void {
  * clear gets no byte. The packet header is int<3> payload length and int<1>
  * sequence id (page_protocol_basic_packets.html, read 2026-12-11). The
  * server sends nothing more before the request, so a byte after the
- * greeting is the fault `cleartext_after_answer`, as after a Postgres `S`.
+ * greeting in a read of the preamble is the fault `cleartext_after_answer`,
+ * as after a Postgres `S`. A byte after the request goes to OpenSSL.
  */
 function mysqlPreamble(socket: Socket, steps: Steps): () => void {
   let held = Buffer.alloc(0);
@@ -178,6 +183,8 @@ function mysqlPreamble(socket: Socket, steps: Steps): () => void {
 export function probeDatabaseKeyAgreement(
   target: DatabaseProbeTarget,
 ): Promise<DatabaseKeyAgreement> {
+  const fault = portFault(target);
+  if (fault !== null) return Promise.reject(fault);
   if (probeContext(target.ca) === null) return Promise.resolve({ kind: "no_ml_kem" });
   const where = probeWhere(target);
   return new Promise((resolve, reject) => {

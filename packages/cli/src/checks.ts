@@ -71,8 +71,10 @@ export type KeyAgreement =
  * The answer of one probe of a database host (src/starttls.ts, plan q1).
  * `starttls_refused` means that no TLS handshake ran: `refused` is a Postgres
  * `N` or a MySQL greeting with no `CLIENT_SSL`; `cleartext_after_answer` is a
- * server that sent more bytes after its answer, which a buffer-stuffing attack
- * does (CVE-2021-23222).
+ * server whose answer came with more bytes in the same read, which a
+ * buffer-stuffing attack does (CVE-2021-23222). A byte in a later read goes
+ * to OpenSSL as a TLS record: the handshake fails, and the probe throws a
+ * ProbeError with the reason `no_answer`. The probe reads no application data.
  */
 export type DatabaseKeyAgreement =
   | KeyAgreement

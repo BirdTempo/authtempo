@@ -433,6 +433,16 @@ describe("check", () => {
         moved.origin,
       );
       expect((await moving.io.fetch(`${moved.origin}/auth/session`, {})).status).toBe(307);
+      // The check tool probes no database (review M4 of plan q1 Task 2), though its gate is open.
+      // A port that nothing serves: a probe that passed the rule fails with "no answer", not this text.
+      await expect(
+        io.io.databaseKeyAgreement({
+          protocol: "postgres",
+          host: "127.0.0.1",
+          port: 9,
+          timeoutMs: 1000,
+        }),
+      ).rejects.toThrow("this tool makes no network call");
     } finally {
       spy.mockRestore();
     }

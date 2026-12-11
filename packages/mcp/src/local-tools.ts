@@ -338,6 +338,10 @@ export function checkIo(ctx: LocalContext, base: string): ConfinedIo {
           return Promise.reject(new Error("the check tool fetches only the origin of base_url"));
         return confined.io.fetch(url, { ...init, redirect: "manual" });
       },
+      // The tool passes no --target and no --outbound, so it probes no
+      // database. This rule keeps that promise if the CLI's check changes
+      // (review M4 of plan q1 Task 2). It answers as the closed network gate.
+      databaseKeyAgreement: () => Promise.reject(new Error("this tool makes no network call")),
     },
   };
 }

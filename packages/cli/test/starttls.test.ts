@@ -32,6 +32,10 @@ const LEAF = {
   cert: readFileSync(join(TLS_DIR, "leaf.crt")),
   key: readFileSync(join(TLS_DIR, "leaf.key")),
 };
+/** The same test key with a certificate that names only IP:127.0.0.1. */
+const IP_CERT = readFileSync(join(TLS_DIR, "leaf-ip.crt"));
+/** The same test key with a certificate that names only DNS:localhost. */
+const LOCALHOST_CERT = readFileSync(join(TLS_DIR, "leaf-localhost.crt"));
 
 /** The SSLRequest of Postgres: length 8, then the code 80877103 (0x04d2162f), big-endian. */
 const SSL_REQUEST_HEX = "0000000804d2162f";
@@ -82,7 +86,8 @@ async function preambleServer(o: {
   end?: boolean;
   need: number;
   write?: Buffer | string;
-  tls?: { ecdhCurve?: string; pipelined?: boolean };
+  /** `cert` replaces the certificate of the leaf; the key stays the test key. */
+  tls?: { ecdhCurve?: string; pipelined?: boolean; cert?: Buffer };
 }): Promise<{ port: number; seen: Seen[] }> {
   const seen: Seen[] = [];
   const server = createServer((socket) => {
@@ -120,6 +125,7 @@ async function preambleServer(o: {
         isServer: true,
         secureContext: createSecureContext({
           ...LEAF,
+          ...(o.tls.cert === undefined ? {} : { cert: o.tls.cert }),
           ...(o.tls.ecdhCurve === undefined ? {} : { ecdhCurve: o.tls.ecdhCurve }),
         }),
       });
@@ -169,18 +175,22 @@ function greeting(caps: number, o: { version?: string; sequence?: number } = {})
   return packet(payload, o.sequence ?? 0);
 }
 
-/** A probe of a local server. `noCa` leaves the test CA out, so Node uses its own CA store. */
+/**
+ * A probe of a local server. `noCa` leaves the test CA out, so Node uses its
+ * own CA store. `byHost` leaves `servername` out, as Task 3 does for a host
+ * of a URL: Node then checks the certificate against the host 127.0.0.1.
+ */
 const probe = (
   protocol: DatabaseProbeTarget["protocol"],
   port: number,
-  more: { timeoutMs?: number; noCa?: boolean } = {},
+  more: { timeoutMs?: number; noCa?: boolean; byHost?: boolean } = {},
 ) =>
   probeDatabaseKeyAgreement({
     protocol,
     host: "127.0.0.1",
     port,
     timeoutMs: more.timeoutMs ?? 5000,
-    servername: "other.example",
+    ...(more.byHost === true ? {} : { servername: "other.example" }),
     ...(more.noCa === true ? {} : { ca: CA }),
   });
 
@@ -385,21 +395,69 @@ describe("the time limit of a database probe (row 11)", () => {
   });
 });
 
-describe("the reasons of a ProbeError of the direct TLS probe", () => {
-  async function tlsServer(ecdhCurve?: string): Promise<number> {
-    const server = createTlsServer(
-      { ...LEAF, ...(ecdhCurve === undefined ? {} : { ecdhCurve }) },
-      (socket) => {
-        socket.on("error", () => {});
-        socket.end();
-      },
-    );
-    server.on("tlsClientError", () => {});
-    closers.push(server);
-    await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
-    return (server.address() as AddressInfo).port;
-  }
+/** A TLS server for the direct probe. `cert` replaces the certificate of the leaf. */
+async function tlsServer(o: { ecdhCurve?: string; cert?: Buffer } = {}): Promise<number> {
+  const server = createTlsServer(
+    {
+      ...LEAF,
+      ...(o.cert === undefined ? {} : { cert: o.cert }),
+      ...(o.ecdhCurve === undefined ? {} : { ecdhCurve: o.ecdhCurve }),
+    },
+    (socket) => {
+      socket.on("error", () => {});
+      socket.end();
+    },
+  );
+  server.on("tlsClientError", () => {});
+  closers.push(server);
+  await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+  return (server.address() as AddressInfo).port;
+}
 
+describe("the name check of an IP host, with no servername (review I1)", () => {
+  // Task 3 gives no servername, and Node sends no IP as SNI. The certificate
+  // must then name the IP of the host, on each path.
+  const direct = (port: number) =>
+    probeKeyAgreement({ host: "127.0.0.1", port, timeoutMs: 5000, ca: CA });
+
+  it("takes a leaf with IP:127.0.0.1 over the Postgres preamble and on the direct probe", async () => {
+    const pg = await preambleServer({ need: 8, write: "S", tls: { cert: IP_CERT } });
+    expect(await probe("postgres", pg.port, { byHost: true })).toEqual(HYBRID);
+    expect(await direct(await tlsServer({ cert: IP_CERT }))).toEqual(HYBRID);
+  });
+
+  it("refuses a leaf with DNS:localhost only for the host 127.0.0.1, on each path", async () => {
+    const pg = await preambleServer({ need: 8, write: "S", tls: { cert: LOCALHOST_CERT } });
+    expect((await probeError(probe("postgres", pg.port, { byHost: true }))).reason).toBe(
+      "certificate",
+    );
+    const port = await tlsServer({ cert: LOCALHOST_CERT });
+    expect((await probeError(direct(port))).reason).toBe("certificate");
+  });
+});
+
+describe("a port outside 1 to 65535 (review M2)", () => {
+  /** The TCP sockets of this process that Node still holds. */
+  const sockets = () =>
+    process.getActiveResourcesInfo().filter((r) => r === "TCPSocketWrap").length;
+
+  it.each([0, 70_000, 1.5])(
+    "gives a ProbeError no_answer for port %s and keeps no socket",
+    async (port) => {
+      const before = sockets();
+      const database = await probeError(probe("postgres", port));
+      expect(database.reason).toBe("no_answer");
+      expect(database.message).toBe(`TLS handshake with 127.0.0.1:${port}: no answer`);
+      const direct = await probeError(
+        probeKeyAgreement({ host: "127.0.0.1", port, timeoutMs: 5000, ca: CA }),
+      );
+      expect(direct.reason).toBe("no_answer");
+      expect(sockets()).toBeLessThanOrEqual(before);
+    },
+  );
+});
+
+describe("the reasons of a ProbeError of the direct TLS probe", () => {
   const direct = (port: number, more: { servername?: string; noCa?: boolean } = {}) =>
     probeKeyAgreement({
       host: "127.0.0.1",
@@ -419,7 +477,7 @@ describe("the reasons of a ProbeError of the direct TLS probe", () => {
 
   it("gives no_answer for a handshake that fails before a certificate", async () => {
     // The server takes only a group that the probe does not offer: a handshake alert.
-    const port = await tlsServer("secp521r1");
+    const port = await tlsServer({ ecdhCurve: "secp521r1" });
     expect((await probeError(direct(port))).reason).toBe("no_answer");
   });
 

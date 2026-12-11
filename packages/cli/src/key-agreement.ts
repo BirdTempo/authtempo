@@ -59,6 +59,18 @@ export function probeWhere(target: ProbeTarget): string {
 }
 
 /**
+ * A ProbeError for a port that is not a whole number from 1 to 65535, or
+ * null. Each probe reads it before it opens a socket: `net.connect` throws a
+ * RangeError for such a port and keeps a socket handle (review M2 of plan q1
+ * Task 2). No host listens on such a port, so the reason is `no_answer`.
+ */
+export function portFault(target: ProbeTarget): ProbeError | null {
+  const p = target.port;
+  if (Number.isInteger(p) && p >= 1 && p <= 65535) return null;
+  return new ProbeError(`${probeWhere(target)}: no answer`, "no_answer");
+}
+
+/**
  * The context of a handshake that offers `groups`, or null when OpenSSL
  * does not know one of them. Node throws ERR_CRYPTO_OPERATION_FAILED with
  * "Failed to set ECDH curve" for an unknown group (Node 26.10.0, seen
@@ -107,6 +119,14 @@ export function probeContext(ca: string | undefined): SecureContext | null {
  * certificate that fails the chain check or the name check
  * (`onConnectSecure` of lib/_tls_wrap.js, Node 26.10.0). Each other error
  * leaves it null. That is the reason `certificate`.
+ *
+ * The name check uses `servername`, then `host`, then the host of the
+ * socket, then "localhost". A socket that connects to an IP has no host of
+ * its own, so the TLS step over a preamble socket gives `host` too: without
+ * it, Node checks the name "localhost" for each IP host (review I1 of plan q1
+ * Task 2). `servername` is set only for a DNS name: it "must be a host name,
+ * and not an IP address" (nodejs.org/api/tls.html, `tls.connect`, v26.15.0
+ * docs, read 2026-12-11; RFC 6066 section 3 sends no literal IP as SNI).
  */
 function handshake(
   target: ProbeTarget,
@@ -117,7 +137,9 @@ function handshake(
   const where = probeWhere(target);
   return new Promise((resolve, reject) => {
     const tls = connect({
-      ...(socket === undefined ? { host: target.host, port: target.port } : { socket }),
+      ...(socket === undefined
+        ? { host: target.host, port: target.port }
+        : { socket, host: target.host }),
       secureContext: context,
       ...(servername === undefined ? {} : { servername }),
     });
@@ -165,6 +187,8 @@ function handshake(
  * the host throws.
  */
 export function probeKeyAgreement(target: ProbeTarget): Promise<KeyAgreement> {
+  const fault = portFault(target);
+  if (fault !== null) return Promise.reject(fault);
   const context = probeContext(target.ca);
   if (context === null) return Promise.resolve({ kind: "no_ml_kem" });
   return handshake(target, context, undefined);
