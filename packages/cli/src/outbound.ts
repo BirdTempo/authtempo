@@ -1,11 +1,11 @@
 import {
+  isOutboundHostText,
+  isOutboundSourceText,
   OUTBOUND_CURSOR_MAX_CHARS,
-  OUTBOUND_HOST_MAX_CHARS,
   OUTBOUND_HOSTS_MAX,
   OUTBOUND_HOSTS_TOTAL_MAX,
   OUTBOUND_KINDS,
   OUTBOUND_PAGES_MAX,
-  OUTBOUND_SOURCE_MAX_CHARS,
 } from "@authtempo/core/operator-secret";
 import type { DatabaseKeyAgreement, OutboundTarget } from "./checks.js";
 import { Stop, UsageError } from "./errors.js";
@@ -43,25 +43,14 @@ export function outboundProbe(
 export const OUTBOUND_HOST_USAGE =
   "--outbound-host takes host[:port], https://host[:port], or http://host[:port], with a port from 1 to 65535";
 
-/**
- * A DNS name in LDH form (RFC 1123 section 2.1), the rule of core's route
- * (`outboundHostOf`, contract H19 (1)): labels of 1 to 63 lower-case
- * letters, digits, and hyphens, joined by dots. A label starts and ends with
- * a letter or a digit. An IPv4 literal in dotted form has this form too.
- * Core does not export the pattern, so this is a second copy: the tests of
- * this file and of the route hold the same cases.
- */
-const LDH_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
-/** The text of an IPv6 literal after the URL parser: hex digits and colons, in lower case. */
-const IPV6_TEXT = /^[0-9a-f:]{2,39}$/;
 /** Visible ASCII only: no space, no control character, no text that a terminal reads. */
 const VISIBLE = /^[\x21-\x7e]+$/;
 
-/** True for a host of the route's form: an LDH name of at most 253 characters, or IPv6 text. */
-function isHostText(host: string): boolean {
-  if (host.includes(":")) return IPV6_TEXT.test(host);
-  return host.length <= OUTBOUND_HOST_MAX_CHARS && LDH_NAME.test(host);
-}
+/**
+ * The host rule of an entry: core's own rule, imported, not copied (contract
+ * H22 (2)). An LDH name of at most 253 characters, or IPv6 text.
+ */
+const isHostText = isOutboundHostText;
 
 /**
  * The host of a URL as the route gives it, or null: no brackets on IPv6,
@@ -273,13 +262,16 @@ export function databaseTargetOf(
  * One page of `GET /operator/outbound` (contract H8) as targets, or null for
  * a body that is not a page of this CLI. The page holds the members `hosts`
  * and `nextCursor` only; an entry holds `kind`, `host`, `port`, and
- * `source` only, each to the bounds of core's contract row, and a host of
- * the form of `isHostText`. A host or a source that a terminal could read as
- * text of another kind never reaches a line.
+ * `source` only, each to the bounds of core's contract row, a host of the
+ * form of `isOutboundHostText`, and a source of the form of
+ * `isOutboundSourceText` (core's rules, H22 (2)). A host or a source that a
+ * terminal or a shell could read as text of another kind never reaches a
+ * line. `"unknown_kind"`: an entry has a kind that this CLI does not know,
+ * as a later core can add one (H22 (5)).
  */
 export function routeTargetsOf(
   body: unknown,
-): { targets: OutboundTarget[]; nextCursor: string | null } | null {
+): { targets: OutboundTarget[]; nextCursor: string | null } | null | "unknown_kind" {
   if (!isRecord(body)) return null;
   const keys = Object.keys(body).sort();
   if (keys.length !== 2 || keys[0] !== "hosts" || keys[1] !== "nextCursor") return null;
@@ -294,18 +286,15 @@ export function routeTargetsOf(
     return null;
   const targets: OutboundTarget[] = [];
   for (const e of hosts) {
-    if (!isRecord(e) || Object.keys(e).length !== 4) return null;
+    if (!isRecord(e)) return null;
     const { kind, host, port, source } = e;
-    if (!(OUTBOUND_KINDS as readonly unknown[]).includes(kind)) return null;
+    if (typeof kind === "string" && !(OUTBOUND_KINDS as readonly string[]).includes(kind))
+      return "unknown_kind";
+    if (Object.keys(e).length !== 4 || typeof kind !== "string") return null;
     if (typeof host !== "string" || !isHostText(host)) return null;
     if (typeof port !== "number" || !Number.isInteger(port) || port < 1 || port > 65535)
       return null;
-    if (
-      typeof source !== "string" ||
-      source.length > OUTBOUND_SOURCE_MAX_CHARS ||
-      !VISIBLE.test(source)
-    )
-      return null;
+    if (typeof source !== "string" || !isOutboundSourceText(source)) return null;
     targets.push({ host, port, hop: "tls", sources: [source] });
   }
   return { targets, nextCursor };
@@ -376,6 +365,10 @@ export async function readRouteTargets(
     }
     const page = routeTargetsOf(body);
     if (page === null) throw new Stop(`${ROUTE}: the answer is not a host list of this CLI`);
+    if (page === "unknown_kind")
+      throw new Stop(
+        `${ROUTE}: the answer lists a host kind that this CLI does not know: upgrade the CLI to the version of core`,
+      );
     targets.push(...page.targets);
     if (targets.length > OUTBOUND_HOSTS_TOTAL_MAX)
       return { targets: targets.slice(0, OUTBOUND_HOSTS_TOTAL_MAX), truncated: true };

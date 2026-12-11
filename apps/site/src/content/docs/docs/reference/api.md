@@ -306,6 +306,8 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | `OutboundHost` | One entry of the outbound host list: `kind`, `host`, `port`, and `source`. It holds no path, no query, and no secret. |
 | `OUTBOUND_HOST_MAX_CHARS` | The longest host of an entry: 253 characters, the longest DNS name (RFC 1035). |
 | `OUTBOUND_SOURCE_MAX_CHARS` | The longest source of an entry: 128 characters. |
+| `isOutboundHostText` | The host rule of an entry: a lower-case DNS name of letters, digits, hyphens, and dots, or IPv6 text. The route and the CLI read it. |
+| `isOutboundSourceText` | The source rule of an entry: letters, digits, dots, underscores, and hyphens, at most 128 characters. The CLI refuses another source. |
 | `OUTBOUND_CURSOR_MAX_CHARS` | The longest cursor of the outbound host list: 128 characters. |
 | `OUTBOUND_HOSTS_MAX` | The most entries of one page of the outbound host list: 128. A full page stays under the body cap of the CLI. |
 | `OUTBOUND_HOSTS_TOTAL_MAX` | The most entries that the CLI reads over each page: 1024, at least 8 pages. |

@@ -1,7 +1,7 @@
 import type { ResolvedConfig } from "../../config.js";
 import { isPlainObject } from "../../config-paths.js";
 import {
-  OUTBOUND_HOST_MAX_CHARS,
+  isOutboundHostText,
   OUTBOUND_HOSTS_MAX,
   OUTBOUND_KINDS,
   OUTBOUND_PAGE_READS_MAX,
@@ -18,16 +18,6 @@ export interface OutboundPage {
   /** The cursor of the next page, or null when no source follows this page. */
   nextCursor: string | null;
 }
-
-/**
- * A DNS name in LDH form (RFC 1123 section 2.1): labels of 1 to 63
- * lower-case letters, digits, and hyphens, joined by dots. A label starts and
- * ends with a letter or a digit, so no host starts with "-" and reads as an
- * option of a command. An IPv4 literal in dotted form has this form too.
- */
-const LDH_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
-/** The text of an IPv6 literal after the URL parser: hex digits and colons, in lower case. */
-const IPV6_TEXT = /^[0-9a-f:]{2,39}$/;
 
 /**
  * The host and the port of an outbound URL, or null (contract rulings H2,
@@ -53,12 +43,13 @@ export function outboundHostOf(url: string): { host: string; port: number } | nu
   const port = u.port === "" ? 443 : Number(u.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   const name = u.hostname;
+  // The rule of an entry, which the CLI reads too (`isOutboundHostText`, H22 (2)).
   if (name.startsWith("[") && name.endsWith("]")) {
     const v6 = name.slice(1, -1);
-    return IPV6_TEXT.test(v6) ? { host: v6, port } : null;
+    return v6.includes(":") && isOutboundHostText(v6) ? { host: v6, port } : null;
   }
   const host = name.endsWith(".") ? name.slice(0, -1) : name;
-  if (host.length > OUTBOUND_HOST_MAX_CHARS || !LDH_NAME.test(host)) return null;
+  if (host.includes(":") || !isOutboundHostText(host)) return null;
   return { host, port };
 }
 

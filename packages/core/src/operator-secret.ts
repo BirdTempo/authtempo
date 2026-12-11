@@ -147,6 +147,45 @@ export const OUTBOUND_HOST_MAX_CHARS = 253;
 export const OUTBOUND_SOURCE_MAX_CHARS = 128;
 
 /**
+ * A DNS name in LDH form (RFC 1123 section 2.1): labels of 1 to 63
+ * lower-case letters, digits, and hyphens, joined by dots. A label starts and
+ * ends with a letter or a digit, so no host starts with "-" and reads as an
+ * option of a command. An IPv4 literal in dotted form has this form too.
+ */
+const OUTBOUND_DNS_NAME =
+  /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+/** The text of an IPv6 literal after the URL parser: hex digits and colons, in lower case. */
+const OUTBOUND_IPV6_TEXT = /^[0-9a-f:]{2,39}$/;
+
+/**
+ * True when `host` has the form of the host of an entry (contract rulings
+ * H19 (1), H22 (2)): an LDH DNS name of at most `OUTBOUND_HOST_MAX_CHARS`,
+ * with no trailing dot, or the text of an IPv6 literal with no brackets. The
+ * route lists only such a host, and the CLI refuses a page with another
+ * host. One rule for both: no host needs a JSON escape, and none reaches a
+ * terminal with shell text.
+ */
+export function isOutboundHostText(host: string): boolean {
+  if (host.includes(":")) return OUTBOUND_IPV6_TEXT.test(host);
+  return host.length <= OUTBOUND_HOST_MAX_CHARS && OUTBOUND_DNS_NAME.test(host);
+}
+
+/**
+ * True when `source` has the form of the source of an entry (contract ruling
+ * H22 (2)): letters, digits, `.`, `_`, and `-`, at most
+ * `OUTBOUND_SOURCE_MAX_CHARS`. Core makes `social.<provider name>.<field>`,
+ * `sso.<row id>.<field>`, and `client.<row id>.<field>`; a provider name is
+ * `[a-z][a-z0-9-]*`, and core makes each row id of letters, digits, `_`, and
+ * `-`. The CLI refuses a page with another source, so a quote or `$(` of a
+ * hostile route never reaches a line that an operator can copy into a
+ * shell. A row id of another form, which only an imported row can hold,
+ * stops the CLI with exit 2: the CLI fails closed.
+ */
+export function isOutboundSourceText(source: string): boolean {
+  return source.length <= OUTBOUND_SOURCE_MAX_CHARS && /^[A-Za-z0-9._-]+$/.test(source);
+}
+
+/**
  * The longest cursor of the list (contract ruling H8). The route makes the
  * cursor, and the CLI sends it back as it is. A cursor names a kind and a
  * row id of at most 64 characters, so 128 leaves a margin and keeps the

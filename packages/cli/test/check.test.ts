@@ -1748,6 +1748,9 @@ describe("authtempo check (spec 19)", () => {
           page([entry("otlp.example", "otlp.endpoint", 7 as unknown as string)]),
         ],
         ["129 hosts on one page", page(big)],
+        // H22 (2): a source holds only the names that core makes.
+        ["a source with shell text", page([entry("a.com", 'social.a"$(rm)`.tokenUrl')])],
+        ["a source with a slash", page([entry("a.com", "social/a/tokenUrl")])],
         ["an entry with a url", page([{ ...GITHUB, url: "https://github.com/login" }])],
         ["an entry with no source", page([{ kind: "social", host: "github.com", port: 443 }])],
         ["a host with a quote", page([entry("git'hub.com", "social.github.tokenUrl")])],
@@ -1791,7 +1794,7 @@ describe("authtempo check (spec 19)", () => {
       }
     });
 
-    it.skip("stops with exit 2 and asks for a newer CLI on a host kind that this CLI does not know (H22 (5))", async () => {
+    it("stops with exit 2 and asks for a newer CLI on a host kind that this CLI does not know (H22 (5))", async () => {
       // A later core can add a kind, such as otlp, that an older CLI does not read.
       const r = await outbound([], {
         pages: () => page([GITHUB, entry("otlp.example", "otlp.endpoint", "otlp")]),

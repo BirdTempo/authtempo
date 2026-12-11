@@ -5,6 +5,8 @@ import { findClient } from "../src/engine/oauth-clients.js";
 import { outboundHostOf } from "../src/engine/operator/outbound.js";
 import { createMemoryLimiter } from "../src/limiter/memory.js";
 import {
+  isOutboundHostText,
+  isOutboundSourceText,
   OUTBOUND_CURSOR_MAX_CHARS,
   OUTBOUND_HOST_MAX_CHARS,
   OUTBOUND_HOSTS_MAX,
@@ -296,6 +298,38 @@ describe("the host rule of the outbound list (plan q1 Task 1)", () => {
       expect(outboundHostOf(`https://${host}/`), host).toEqual({ host, port: 443 });
   });
 
+  it("exports the host rule and the source rule of an entry, for the CLI (H22 (2))", () => {
+    for (const host of ["github.com", "a-b.example", "203.0.113.9", "2001:db8::1", "::1"])
+      expect({ host, ok: isOutboundHostText(host) }).toEqual({ host, ok: true });
+    for (const host of [
+      "GitHub.com",
+      "-a.com",
+      "a-.com",
+      "rp.example.",
+      "git'hub.com",
+      "a_b.com",
+      "[::1]",
+      `${"a".repeat(63)}.${"b".repeat(63)}.${"c".repeat(63)}.${"d".repeat(62)}`,
+      "",
+    ])
+      expect({ host, ok: isOutboundHostText(host) }).toEqual({ host, ok: false });
+    for (const source of [
+      "social.github.tokenUrl",
+      "sso.01J2ABCDEF0123456789ABCDEF.issuer",
+      `client.cl_${"A".repeat(20)}-_x.backchannelLogoutUri`,
+      "s".repeat(OUTBOUND_SOURCE_MAX_CHARS),
+    ])
+      expect({ source, ok: isOutboundSourceText(source) }).toEqual({ source, ok: true });
+    for (const source of [
+      'a"$(rm)`.tokenUrl',
+      "social.git hub.tokenUrl",
+      "social/github",
+      "s".repeat(OUTBOUND_SOURCE_MAX_CHARS + 1),
+      "",
+    ])
+      expect({ source, ok: isOutboundSourceText(source) }).toEqual({ source, ok: false });
+  });
+
   it("refuses port 0: a port is 1 to 65535 (H19 (1))", () => {
     expect(outboundHostOf("https://h.example:0/x")).toBeNull();
     expect(outboundHostOf("https://h.example:1/x")).toEqual({ host: "h.example", port: 1 });
@@ -389,6 +423,27 @@ describe("GET /operator/outbound (plan q1 Task 1)", () => {
     ]);
     for (const part of ["/logout", "tenant", "keys.json", "https:"])
       expect(text).not.toContain(part);
+  });
+
+  it("names each host and source in the forms that the CLI checks (H22 (2))", async () => {
+    const w = await world();
+    const a = await w.organization("acme");
+    await w.oidc(a, "https://acme.okta.example/oauth2", {
+      tokenUrl: "https://acme.okta.example/token",
+      jwksUrl: "https://keys.okta.example/jwks",
+    });
+    await registeredClient(w);
+    await w.keyClient("https://keys.rp.example/keys.json");
+    const { body } = await w.page();
+    expect(new Set(body.hosts.map((h) => h.kind))).toEqual(
+      new Set(["social", "sso", "client_jwks", "client_logout"]),
+    );
+    for (const h of body.hosts)
+      expect({
+        h,
+        host: isOutboundHostText(h.host),
+        source: isOutboundSourceText(h.source),
+      }).toEqual({ h, host: true, source: true });
   });
 
   it("caps a page at 128 entries and gives the next page by the cursor (row 6)", async () => {
