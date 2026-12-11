@@ -154,7 +154,8 @@ function mysqlPreamble(socket: Socket, steps: Steps): () => void {
     held = Buffer.concat([held, chunk]);
     if (held.length < 4) return;
     const length = held.readUIntLE(0, 3);
-    // The cap reads the header alone, so at most 4 + MYSQL_GREETING_MAX_BYTES bytes count.
+    // The cap reads the header alone. The buffer holds at most
+    // 4 + MYSQL_GREETING_MAX_BYTES - 1 bytes and one more socket read (64 KiB in Node).
     if (length > MYSQL_GREETING_MAX_BYTES || held[3] !== 0) return steps.fail("no_answer");
     if (held.length < 4 + length) return;
     if (held.length > 4 + length) return steps.refuse("cleartext_after_answer");

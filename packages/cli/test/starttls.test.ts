@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { type AddressInfo, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createSecureContext, createServer as createTlsServer, TLSSocket } from "node:tls";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { POST_QUANTUM_GROUP, POST_QUANTUM_PROTOCOL } from "../src/checks.js";
 import { ProbeError, probeKeyAgreement } from "../src/key-agreement.js";
 import {
@@ -319,6 +319,34 @@ describe("the MySQL preamble", () => {
     const { port, seen } = await preambleServer({ greet: header, need: 36 });
     const e = await probeError(probe("mysql", port));
     expect(e.reason).toBe("no_answer");
+    await seen[0]?.closed;
+    expect(seen[0]?.before.length).toBe(0);
+  });
+
+  it("holds at most the cap and one read of a header over the cap with 1 MiB after it (review M3)", async () => {
+    // The preamble joins each read to its buffer with Buffer.concat: the
+    // largest result is the most that it held. One socket read of Node has at
+    // most 64 KiB.
+    const header = Buffer.from([0x01, 0x04, 0x00, 0x00]);
+    const { port, seen } = await preambleServer({
+      greet: Buffer.concat([header, Buffer.alloc(1024 * 1024, 0x61)]),
+      need: 36,
+    });
+    const held: number[] = [];
+    const concat = Buffer.concat;
+    const spy = vi.spyOn(Buffer, "concat").mockImplementation((list, length) => {
+      const joined = concat(list, length);
+      held.push(joined.length);
+      return joined;
+    });
+    try {
+      const e = await probeError(probe("mysql", port));
+      expect(e.reason).toBe("no_answer");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(held.length).toBeGreaterThan(0);
+    expect(Math.max(...held)).toBeLessThanOrEqual(4 + MYSQL_GREETING_MAX_BYTES - 1 + 64 * 1024);
     await seen[0]?.closed;
     expect(seen[0]?.before.length).toBe(0);
   });
