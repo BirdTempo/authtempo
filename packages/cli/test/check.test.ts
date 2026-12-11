@@ -1228,6 +1228,7 @@ describe("authtempo check (spec 19)", () => {
         project?: ReturnType<typeof d1Project>;
         json?: boolean;
         base?: string;
+        stdin?: string;
       } = {},
     ): Promise<Run> {
       const cursors: (string | null)[] = [];
@@ -1235,6 +1236,7 @@ describe("authtempo check (spec 19)", () => {
       const pages = o.pages ?? (() => page([]));
       const io = fakeIo({
         env: { AUTHTEMPO_OPERATOR_SECRET: OPERATOR, ...o.env },
+        ...(o.stdin === undefined ? {} : { stdin: o.stdin }),
         fetch: async (url, init) => {
           const u = new URL(url);
           if (u.pathname !== ROUTE) return site(url, init);
@@ -1760,17 +1762,69 @@ describe("authtempo check (spec 19)", () => {
           },
           "GET /operator/outbound: no answer",
         ],
+        // H20 (5): a stop names no URL, also for an answer that operatorCall does not know.
+        [
+          new Response("<html>", { headers: { "content-type": "text/html" } }),
+          "GET /operator/outbound answered 200: no operator answer",
+        ],
+        [
+          new Response("error", { status: 500 }),
+          "GET /operator/outbound answered 500: no operator answer",
+        ],
+        [
+          Response.json({ error: "forbidden" }, { status: 403 }),
+          "GET /operator/outbound answered 403: no operator answer",
+        ],
       ];
       for (const [answer, stopped] of answers) {
-        const r = await outbound([], {
-          pages: () => (answer instanceof Response ? answer.clone() : answer()),
-        });
-        expect({ code: r.code, stopped: r.report?.stopped, probes: r.io.probes }).toEqual({
+        for (const json of [true, false]) {
+          const r = await outbound([], {
+            pages: () => (answer instanceof Response ? answer.clone() : answer()),
+            json,
+          });
+          expect({
+            code: r.code,
+            stopped: json ? r.report?.stopped : r.io.stderr.at(-1),
+            probes: r.io.probes,
+          }).toEqual({ code: 2, stopped: json ? stopped : `stopped: ${stopped}`, probes: [] });
+          for (const l of [...r.io.stdout, ...r.io.stderr])
+            if (!l.startsWith("reading ")) expect(l).not.toContain("://");
+        }
+      }
+    });
+
+    it("refuses two flags that each read standard input (H20 (6))", async () => {
+      const usage = "only one flag can read standard input (-): give a file path to the others";
+      const pairs = [
+        ["--url-file", "-", "--token-file", "-"],
+        ["--auth-token-file", "-", "--token-file", "-"],
+      ];
+      for (const pair of pairs) {
+        const r = await outbound(pair, { database: ["--target", "sqlite"] });
+        expect({ pair, code: r.code, stderr: r.io.stderr[0], requests: r.io.requests }).toEqual({
+          pair,
           code: 2,
-          stopped,
-          probes: [],
+          stderr: usage,
+          requests: [],
         });
       }
+      // Without --outbound, --url-file and --auth-token-file of a libSQL URL are a pair too.
+      const io = fakeIo({ stdin: "libsql://db.example.com\n" });
+      expect(
+        await main(
+          ["check", BASE, "--target", "sqlite", "--url-file", "-", "--auth-token-file", "-"],
+          io,
+        ),
+      ).toBe(2);
+      expect(io.stderr[0]).toBe(usage);
+      // One flag that reads standard input still works.
+      const one = await outbound(["--token-file", "-"], {
+        stdin: `${OPERATOR}\n`,
+        env: { AUTHTEMPO_OPERATOR_SECRET: "" },
+        pages: () => page([GITHUB]),
+      });
+      expect(one.code).toBe(0);
+      expect(one.lines).toEqual([line("pass", null, passDetail(GITHUB_AT))]);
     });
 
     it("reads the operator secret by --token-env or --token-file, and stops before any request without one", async () => {

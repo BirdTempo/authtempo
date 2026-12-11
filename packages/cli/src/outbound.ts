@@ -343,12 +343,16 @@ export async function readRouteTargets(
         ...(cursor === null ? {} : { query: { cursor } }),
       });
     } catch (e) {
+      // Contract H20 (5): `why` names no URL. Only the text of a 429 adds the
+      // advice "wait, then run it again", and it names no URL either.
       if (e instanceof OperatorStop)
         throw new Stop(
           `${ROUTE} answered ${e.status}: ${
             e.status === 404
               ? "the operator routes are off, or the core of the deployment has no outbound host list: set operator.secretHash, or update core"
-              : e.message
+              : e.status === 429
+                ? e.message
+                : e.why
           }`,
         );
       // A HostError names the request before its last colon: `GET <url>: no answer`.

@@ -65,6 +65,9 @@ const OPTIONS = {
 /** The flags that only `--outbound` reads (plan q1). */
 const OUTBOUND_FLAGS = ["outbound-host", "token-env", "token-file"] as const;
 
+/** The flags that read standard input for the value "-" (`readSecret`). */
+const STDIN_FLAGS = ["url-file", "auth-token-file", "token-file"] as const;
+
 /**
  * A database holds the compat tables when its `compat_better_auth` row has a
  * text other than "0" (ruling 11 of plan 11c2). The compat migrations write
@@ -141,6 +144,12 @@ export const checkCommand: Command = {
       Object.keys(OPTIONS),
     );
     if (positionals.length > 1) throw new UsageError(`unexpected argument ${positionals[1]}`);
+    // Contract H20 (6): the first read of standard input takes all of it, so a
+    // second flag with "-" would read nothing and give a wrong cause.
+    if (STDIN_FLAGS.filter((flag) => v[flag] === "-").length > 1)
+      throw new UsageError(
+        "only one flag can read standard input (-): give a file path to the others",
+      );
     const outbound = v.outbound === true;
     for (const flag of OUTBOUND_FLAGS)
       if (v[flag] !== undefined && !outbound) throw new UsageError(`--${flag} needs --outbound`);
