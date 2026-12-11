@@ -5,16 +5,24 @@
 // The prose is the entry agents.md: the hero takes its lede, and each "##"
 // section of the entry is one <section>. check-site-pages holds a /docs/ link
 // in each section, and check-claims holds the claim rules of brand spec 2.
+// The page states no number by hand: the entry holds the token {routes} one
+// time, and the page puts the route count of `agents` from ROUTES in its place.
 import { getEntry } from "astro:content";
 import PageHero from "../components/PageHero.astro";
 import { entryParts, sectionOf } from "../data/entry.ts";
+import { routeCount, routeLabel } from "../data/features.ts";
 import { renderMarkdown } from "../data/markdown.ts";
 import Site from "../layouts/Site.astro";
 
 const where = "src/content/site/agents.md";
 const entry = await getEntry("site", "agents");
 if (entry === undefined) throw new Error(`agents.astro: ${where} is missing`);
-const parts = entryParts(entry.body ?? "");
+const ROUTES_TOKEN = "{routes}";
+const body = entry.body ?? "";
+// A lost or a second token stops the build, so the count never goes stale or vanishes.
+if (body.split(ROUTES_TOKEN).length !== 2)
+  throw new Error(`agents.astro: ${where} must hold ${ROUTES_TOKEN} exactly one time`);
+const parts = entryParts(body.replace(ROUTES_TOKEN, routeLabel(routeCount("agents"))));
 const sections = parts.sections.map((s) => sectionOf(parts, s.heading, where));
 ---
 <Site title={entry.data.title} description={entry.data.description} path={entry.data.page}>
