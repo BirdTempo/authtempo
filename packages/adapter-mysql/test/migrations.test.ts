@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import mysql, { type RowDataPacket } from "mysql2/promise";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createMysqlAdapter } from "../src/index.js";
 import { statements as baseline } from "../src/migrations/0001_schema_v13.js";
 import {
@@ -20,6 +20,77 @@ afterEach(async () => {
 
 /** Every step of every migration, as `<name>:<step>`. */
 const ALL_STEPS = MYSQL_MIGRATIONS.flatMap((m) => m.statements.map((_, i) => `${m.name}:${i + 1}`));
+
+/** The place of `step` in ALL_STEPS, from 1, as the runner counts the steps that ran. */
+const placeOf = (step: string): number => ALL_STEPS.indexOf(step) + 1;
+
+// The stops of the group "finishes a run that stopped between a step and its record". The
+// stops include the version row of the baseline, and the ALTER of 0003 with the user columns
+// and their unique keys (plan 12i). They also include the column and the fill of 0004 (plan
+// 12p), the ALTER of 0005 with the three connection columns and the first new table of 0005
+// (plan 13a). They also include the ALTER of 0006 with the audit column and the ALTER with its
+// key (plan 13b). They also include the column, the key, and the new table of 0007 (plan 14a),
+// the client column of 0008 (plan 16a), the grant columns and the two new tables of 0009 (plan
+// 14b), the trip columns, their key, and the approval table of 0010 (plan 14c), and the
+// version update of the last file. 0006 adds each column and each key in separate steps
+// (final review M3 of plan 13b): 8 ALTER steps and the version update. 0007 has 5 steps: the
+// column and the key of ta_oauth_token, the new table, the consent column (ruling T17-R1), and
+// the version. 0008 has 2 steps: the column and the version. 0009 has 4 steps: the three
+// grant columns in one ALTER, the receipt table, the canary table, and the version. 0010 has
+// 4 steps: the two trip columns in one ALTER, the key on trip_due_at, the approval table, and
+// the version. The fill sets the same value when it runs again.
+//
+// Each stop is a test of its own, with its own fresh database. One test with all 21 stops
+// passed in 7 s on a local machine, but it went past its 60 s limit on CI in 4 of 5 runs
+// (2026-12-12). Each schema version adds stops, so the time of that one test grew with the
+// schema. Now the time of one test is the cost of one stop. A new stop is a new entry in STOP
+// and in STOPS, and a new pair in the place test of the group.
+const STOP = {
+  userColumns: placeOf("0003_schema_v15:2"),
+  proved: placeOf("0004_schema_v16:1"),
+  fill: placeOf("0004_schema_v16:2"),
+  connectionColumns: placeOf("0005_schema_v17:1"),
+  setupLink: placeOf("0005_schema_v17:4"),
+  auditColumn: placeOf("0006_schema_v18:1"),
+  auditKey: placeOf("0006_schema_v18:2"),
+  grantColumn: placeOf("0007_schema_v19:1"),
+  grantKey: placeOf("0007_schema_v19:2"),
+  agentGrant: placeOf("0007_schema_v19:3"),
+  consentColumn: placeOf("0007_schema_v19:4"),
+  clientColumn: placeOf("0008_schema_v20:1"),
+  grantColumns: placeOf("0009_schema_v21:1"),
+  receiptTable: placeOf("0009_schema_v21:2"),
+  canaryTable: placeOf("0009_schema_v21:3"),
+  tripColumns: placeOf("0010_schema_v22:1"),
+  tripKey: placeOf("0010_schema_v22:2"),
+  approvalTable: placeOf("0010_schema_v22:3"),
+  last: ALL_STEPS.length,
+};
+
+/** Each stop by its place in ALL_STEPS. Each one is a test of its own. */
+const STOPS: readonly number[] = [
+  2,
+  baseline.length,
+  STOP.userColumns,
+  STOP.proved,
+  STOP.fill,
+  STOP.connectionColumns,
+  STOP.setupLink,
+  STOP.auditColumn,
+  STOP.auditKey,
+  STOP.grantColumn,
+  STOP.grantKey,
+  STOP.agentGrant,
+  STOP.consentColumn,
+  STOP.clientColumn,
+  STOP.grantColumns,
+  STOP.receiptTable,
+  STOP.canaryTable,
+  STOP.tripColumns,
+  STOP.tripKey,
+  STOP.approvalTable,
+  STOP.last,
+];
 
 async function recorded(d: MysqlDatabase): Promise<string[]> {
   const rows = await d.q<RowDataPacket[]>`SELECT name, step FROM ta_migrations ORDER BY name, step`;
@@ -95,120 +166,75 @@ for (const server of MYSQL_SERVERS) {
       expect(Number(tables[0]?.n)).toBe(43);
     });
 
-    it("finishes a run that stopped between a step and its record", async () => {
-      const clean = await freshDatabase(server);
-      const cleanShape = await readMysqlShape(clean.pool);
-      await clean.close();
-      const last = ALL_STEPS.length;
-      // The stops include the version row of the baseline, and the ALTER of 0003 with the
-      // user columns and their unique keys (plan 12i). They also include the column and the
-      // fill of 0004 (plan 12p), the ALTER of 0005 with the three connection columns and the
-      // first new table of 0005 (plan 13a). They also include the ALTER of 0006 with the audit
-      // column and the ALTER with its key (plan 13b). They also include the column, the key, and
-      // the new table of 0007 (plan 14a), the client column of 0008 (plan 16a), the grant
-      // columns and the two new tables of 0009 (plan 14b), the trip columns, their key, and the
-      // approval table of 0010 (plan 14c), and the version update of the last file. 0006 adds
-      // each column and each key in separate steps (final review M3 of plan 13b): 8 ALTER steps
-      // and the version update. 0007 has 5 steps: the column and the key of ta_oauth_token, the
-      // new table, the consent column (ruling T17-R1), and the version. 0008 has 2 steps: the
-      // column and the version. 0009 has 4 steps: the three grant columns in one ALTER, the
-      // receipt table, the canary table, and the version. 0010 has 4 steps: the two trip
-      // columns in one ALTER, the key on trip_due_at, the approval table, and the version. The
-      // fill sets the same value when it runs again.
-      const userColumns = ALL_STEPS.indexOf("0003_schema_v15:2") + 1;
-      const proved = ALL_STEPS.indexOf("0004_schema_v16:1") + 1;
-      const fill = ALL_STEPS.indexOf("0004_schema_v16:2") + 1;
-      const connectionColumns = ALL_STEPS.indexOf("0005_schema_v17:1") + 1;
-      const setupLink = ALL_STEPS.indexOf("0005_schema_v17:4") + 1;
-      const auditColumn = ALL_STEPS.indexOf("0006_schema_v18:1") + 1;
-      const auditKey = ALL_STEPS.indexOf("0006_schema_v18:2") + 1;
-      const grantColumn = ALL_STEPS.indexOf("0007_schema_v19:1") + 1;
-      const grantKey = ALL_STEPS.indexOf("0007_schema_v19:2") + 1;
-      const agentGrant = ALL_STEPS.indexOf("0007_schema_v19:3") + 1;
-      const consentColumn = ALL_STEPS.indexOf("0007_schema_v19:4") + 1;
-      const clientColumn = ALL_STEPS.indexOf("0008_schema_v20:1") + 1;
-      const grantColumns = ALL_STEPS.indexOf("0009_schema_v21:1") + 1;
-      const receiptTable = ALL_STEPS.indexOf("0009_schema_v21:2") + 1;
-      const canaryTable = ALL_STEPS.indexOf("0009_schema_v21:3") + 1;
-      const tripColumns = ALL_STEPS.indexOf("0010_schema_v22:1") + 1;
-      const tripKey = ALL_STEPS.indexOf("0010_schema_v22:2") + 1;
-      const approvalTable = ALL_STEPS.indexOf("0010_schema_v22:3") + 1;
-      expect(userColumns).toBeGreaterThan(baseline.length);
-      expect([
-        proved > userColumns,
-        fill,
-        connectionColumns,
-        setupLink,
-        auditColumn,
-        auditKey,
-        grantColumn,
-        grantKey,
-        agentGrant,
-        consentColumn,
-        clientColumn,
-        grantColumns,
-        receiptTable,
-        canaryTable,
-        tripColumns,
-        tripKey,
-        approvalTable,
-        last,
-      ]).toEqual([
-        true,
-        proved + 1,
-        fill + 2,
-        connectionColumns + 3,
-        setupLink + 4,
-        auditColumn + 1,
-        auditColumn + 9,
-        grantColumn + 1,
-        grantColumn + 2,
-        grantColumn + 3,
-        grantColumn + 5,
-        clientColumn + 2,
-        grantColumns + 1,
-        grantColumns + 2,
-        grantColumns + 4,
-        tripColumns + 1,
-        tripColumns + 2,
-        tripColumns + 3,
-      ]);
-      for (const at of [
-        2,
-        baseline.length,
-        userColumns,
-        proved,
-        fill,
-        connectionColumns,
-        setupLink,
-        auditColumn,
-        auditKey,
-        grantColumn,
-        grantKey,
-        agentGrant,
-        consentColumn,
-        clientColumn,
-        grantColumns,
-        receiptTable,
-        canaryTable,
-        tripColumns,
-        tripKey,
-        approvalTable,
-        last,
-      ]) {
-        db = await freshDatabase(server, { migrate: false });
-        await stopAfter(db, at);
-        // The step ran, and its record is missing.
-        expect(await recorded(db)).toEqual(ALL_STEPS.slice(0, at - 1));
-        // The run changes each file from the one of the step on.
-        const file = (ALL_STEPS[at - 1] ?? "").split(":")[0];
-        const open = MYSQL_MIGRATIONS.slice(MYSQL_MIGRATIONS.findIndex((m) => m.name === file));
-        expect(await applyMysqlMigrations(db.pool)).toEqual(open.map((m) => m.name));
-        expect(await recorded(db)).toEqual(ALL_STEPS);
-        expect(await version(db)).toBe("22");
-        expect(await readMysqlShape(db.pool)).toEqual(cleanShape);
-        await db.close();
-        db = null;
+    describe("finishes a run that stopped between a step and its record", () => {
+      // The shape of a database that ran every step with no stop. Each stop test compares with it.
+      let cleanShape: unknown;
+      beforeAll(async () => {
+        const clean = await freshDatabase(server);
+        try {
+          cleanShape = await readMysqlShape(clean.pool);
+        } finally {
+          await clean.close();
+        }
+      });
+
+      it("places each stop at the step that the comment of STOP names", () => {
+        expect(STOP.userColumns).toBeGreaterThan(baseline.length);
+        expect([
+          STOP.proved > STOP.userColumns,
+          STOP.fill,
+          STOP.connectionColumns,
+          STOP.setupLink,
+          STOP.auditColumn,
+          STOP.auditKey,
+          STOP.grantColumn,
+          STOP.grantKey,
+          STOP.agentGrant,
+          STOP.consentColumn,
+          STOP.clientColumn,
+          STOP.grantColumns,
+          STOP.receiptTable,
+          STOP.canaryTable,
+          STOP.tripColumns,
+          STOP.tripKey,
+          STOP.approvalTable,
+          STOP.last,
+        ]).toEqual([
+          true,
+          STOP.proved + 1,
+          STOP.fill + 2,
+          STOP.connectionColumns + 3,
+          STOP.setupLink + 4,
+          STOP.auditColumn + 1,
+          STOP.auditColumn + 9,
+          STOP.grantColumn + 1,
+          STOP.grantColumn + 2,
+          STOP.grantColumn + 3,
+          STOP.grantColumn + 5,
+          STOP.clientColumn + 2,
+          STOP.grantColumns + 1,
+          STOP.grantColumns + 2,
+          STOP.grantColumns + 4,
+          STOP.tripColumns + 1,
+          STOP.tripColumns + 2,
+          STOP.tripColumns + 3,
+        ]);
+      });
+
+      for (const at of STOPS) {
+        it(`after step ${at}, ${ALL_STEPS[at - 1]}`, async () => {
+          db = await freshDatabase(server, { migrate: false });
+          await stopAfter(db, at);
+          // The step ran, and its record is missing.
+          expect(await recorded(db)).toEqual(ALL_STEPS.slice(0, at - 1));
+          // The run changes each file from the one of the step on.
+          const file = (ALL_STEPS[at - 1] ?? "").split(":")[0];
+          const open = MYSQL_MIGRATIONS.slice(MYSQL_MIGRATIONS.findIndex((m) => m.name === file));
+          expect(await applyMysqlMigrations(db.pool)).toEqual(open.map((m) => m.name));
+          expect(await recorded(db)).toEqual(ALL_STEPS);
+          expect(await version(db)).toBe("22");
+          expect(await readMysqlShape(db.pool)).toEqual(cleanShape);
+        });
       }
     });
 
