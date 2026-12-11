@@ -177,6 +177,45 @@ describe("checkFaq", () => {
     expect(r.failures).toEqual(['the question "Agent question 2" does not end with ?']);
   });
 
+  // Review fix round 1 of Task 6: copy facts that a reader can take too far.
+  // Each row reads one answer of the real page, and names the guide fact it holds.
+  describe("the copy facts of the second part", () => {
+    const faq = docsPages().find((p) => p.path === FAQ_PAGE)?.source ?? "";
+    /** The answer of one question: the answers of this part are one line each. */
+    const answerOf = (question: string): string =>
+      faq.split(`### ${question}\n\n`)[1]?.split("\n")[0] ?? "";
+
+    // agent-grants "The proof of presence and the passkeys": "fresh" proves a
+    // recent sign-in, not a person; the passkey prompt shows the site, not the approval.
+    it("states the limits of the proof of presence", () => {
+      const a = answerOf("Can I prove that a person approved an agent action?");
+      expect(a).toMatch(/^Not fully\b/);
+      expect(a).toContain('`agents.approval.presence: "none"`');
+      expect(a).toContain("not a person");
+      expect(a).toContain("not the action");
+    });
+
+    // concepts/post-quantum "What stays open": most passkey authenticators are classical.
+    it("names the authenticator of an ML-DSA-44 passkey, with no plain yes", () => {
+      const passkeys = answerOf("Do passkeys work with ML-DSA-44?");
+      expect(passkeys).not.toMatch(/^Yes\b/);
+      expect(passkeys).toContain("authenticator");
+      expect(answerOf("What stays classical in an authtempo deployment?")).toContain(
+        "most passkey authenticators",
+      );
+    });
+
+    // agent-grants "Receipts": a deny rate_limited or invalid_token gets no receipt;
+    // "The signed head": an empty page has head null.
+    it("claims no receipt for each deny, and no head for an empty page", () => {
+      const a = answerOf("How do I see what an agent did with its grant?");
+      expect(a).not.toMatch(/\beach deny\b/i);
+      expect(a).not.toMatch(/\beach page\b/i);
+      expect(a).toContain("most denies");
+      expect(a).toContain("A page with rows has a signed head");
+    });
+  });
+
   // Case 5 of plan Task 6: the second part holds at least 12 entries.
   it("fails at fewer than 12 entries in the second part", () => {
     expect(AGENT_PQ_MIN).toBe(12);

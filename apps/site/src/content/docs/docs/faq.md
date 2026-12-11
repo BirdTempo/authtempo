@@ -130,7 +130,7 @@ Give the tool `approval: "always"`, and each call of it waits for the person on 
 
 ### Is my auth ready for post-quantum cryptography?
 
-It depends first on the key agreement of TLS, because an attacker can record traffic today and open it with a later quantum computer. A signature is forged only from the day that such a computer exists. `authtempo check` reads the group that your host chooses. [What stays open](/docs/concepts/post-quantum/#what-stays-open) lists the parts that stay classical, such as the certificate of the host and SAML signatures.
+Partly: check the key agreement of TLS before the signatures, because an attacker can record traffic today and open it with a later quantum computer. A signature is forged only from the day that such a computer exists. `authtempo check` reads the group that your host chooses. [What stays open](/docs/concepts/post-quantum/#what-stays-open) lists the parts that stay classical, such as the certificate of the host and SAML signatures.
 
 ### Does authtempo sign tokens with ML-DSA?
 
@@ -138,23 +138,23 @@ Yes: core signs its JWTs with ML-DSA-44 when you set `jwtMint.alg` to `"ML-DSA-4
 
 ### How do I check the post-quantum TLS of my providers?
 
-Run `authtempo check <base url> --outbound`. It makes one TLS handshake with each outbound host, and gives one line `outbound_key_agreement` for each host. A line passes when the host chooses `X25519MLKEM768` with TLS 1.3, and a database probe sends no user and no password. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists the hosts that you must give with `--outbound-host`.
+Run `authtempo check <base url> --outbound` with the operator secret of the deployment. It makes one TLS handshake with each host that the operator route or your flags name, and gives one line `outbound_key_agreement` for each. A line passes when the host chooses `X25519MLKEM768` with TLS 1.3, and a database probe sends no user and no password. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists the hosts that you must give with `--outbound-host`.
 
 ### How do I limit what an AI agent can spend?
 
-Give the grant a `budget` in the delegation request, such as `{"units":10,"per_minute":30}`. Each tool call spends its units, and a call that asks for more units than the grant has left gets `budget_exhausted`. `per_minute` is exact only with a shared limiter. [The delegation request](/docs/guides/agent-grants/#the-delegation-request) gives the range of each field.
+Give the grant a `budget` in the delegation request, such as `{"units":10,"per_minute":30}`. Each tool call spends the units that your `tools` map gives it, 1 by default, and a call past the units left gets `budget_exhausted`. `per_minute` limits the calls in each minute, and it is exact only with a shared limiter. [The delegation request](/docs/guides/agent-grants/#the-delegation-request) gives the range of each field.
 
 ### Can I prove that a person approved an agent action?
 
-Core can ask for a proof that a person is present at each allow, but the default `agents.approval.presence: "none"` asks for none. Mode `"fresh"` needs a session with a recent sign-in or re-authentication, and mode `"passkey"` needs one passkey assertion over a challenge of that approval. No record of the proof stands on the approval or on a receipt, and the event `agents.approval` carries only the mode. [The proof of presence](/docs/guides/agent-grants/#the-proof-of-presence) gives each mode and its limits.
+Not fully, and the default `agents.approval.presence: "none"` asks for no proof. Mode `"fresh"` proves a recent sign-in, not a person, and the passkey prompt of mode `"passkey"` shows the site and the account, not the action. Core keeps no record of the proof on the approval or on a receipt, and the event `agents.approval` carries only the mode. [The proof of presence](/docs/guides/agent-grants/#the-proof-of-presence) gives each mode and its limits.
 
 ### How do I see what an agent did with its grant?
 
-Read its numbered receipts: by default core writes one for each write, each deny, each new approval, and each trip. Each page of receipts has a signed head that `checkReceiptHead` of `@authtempo/verify` checks. A receipt states what core decided, not what the tool did. [The signed head](/docs/guides/agent-grants/#the-signed-head) gives the steps of the check.
+Read its numbered receipts: by default core writes one for each allowed write, each new approval, each trip, and most denies. A page with rows has a signed head that `checkReceiptHead` of `@authtempo/verify` checks. A receipt states what core decided, not what the tool did. [The signed head](/docs/guides/agent-grants/#the-signed-head) gives the steps of the check.
 
 ### How do I detect a hijacked AI agent?
 
-Set traps that a real task never needs: a canary value from `api.agents.canaries.create`, or a decoy tool with `canary: true`. A use of either trips the grant, and by default the trip ends that grant and each grant below it. Connect the event `agents.canary_tripped` to your own alert. [Canaries and decoy tools](/docs/guides/agent-grants/#canaries-and-decoy-tools) gives the steps and the limits.
+Set traps that a real task never needs: a canary value from `api.agents.canaries.create`, or a decoy tool with `canary: true`. A use of either at a reader of core trips the grant, and by default the trip ends that grant and each grant below it. A trap finds an agent that touches it, not a hijacked agent that avoids it. [Canaries and decoy tools](/docs/guides/agent-grants/#canaries-and-decoy-tools) gives the steps and the limits.
 
 ### What happens when an agent reads a prompt injection?
 
@@ -166,15 +166,15 @@ Turn on `oauth` in core, and wrap the handler of the MCP route in `requireMcpAut
 
 ### Can my coding agent read the authtempo docs?
 
-Yes: build the server and its docs index in the authtempo repo, then run `authtempo mcp` with the flag of your editor, such as `--claude-code`. The agent then searches the docs, reads pages, and runs the CLI through tools. An agent with no MCP reads `llms.txt`, which lists every page with a link to its markdown copy. [Set up an agent](/docs/guides/agents/) gives the steps.
+Yes: in a clone of the authtempo repo, build the server and its docs index. Then run `authtempo mcp --claude-code`, or the flag of your editor, and the agent searches the docs and runs the CLI through tools. An agent with no MCP reads `llms.txt`, which lists every page with a link to its markdown copy. [Set up an agent](/docs/guides/agents/) gives the steps.
 
 ### Do passkeys work with ML-DSA-44?
 
-Yes, where the Web Crypto of the runtime has ML-DSA-44: put `-48`, its COSE id, in `passkey.algorithms`. `createAuth` does not check the runtime, so on a runtime without it each registration of an ML-DSA-44 key answers `passkey_failed`. Core refuses a registration and each assertion with a key outside the list. [Passkeys](/docs/reference/config/#passkeys) gives the rule of each key.
+Only partly: core accepts them where the Web Crypto of the runtime has ML-DSA-44, with `-48`, its COSE id, in `passkey.algorithms`. The user also needs an authenticator that makes an ML-DSA-44 key, and most passkey authenticators are [classical](/docs/concepts/post-quantum/#what-stays-open). `createAuth` does not check the runtime, so on a runtime without it each registration of an ML-DSA-44 key answers `passkey_failed`. [Passkeys](/docs/reference/config/#passkeys) gives the rule of each key.
 
 ### What stays classical in an authtempo deployment?
 
-The certificate of the host, the ID tokens of social and SSO providers, and SAML signatures stay classical, and core cannot change them. An app with `oauth` cannot set `ML-DSA-44`, so its JWTs keep a classical signature. On Workers, the TLS of a `fetch` has no product signal, and local workerd is classical. [What stays open](/docs/concepts/post-quantum/#what-stays-open) lists each part.
+The certificate of the host, the ID tokens of social and SSO providers, SAML signatures, and most passkey authenticators stay classical. An app with `oauth` cannot set `ML-DSA-44`, so its JWTs keep a classical signature. On Workers, the TLS of a `fetch` has no product signal, and local workerd is classical. [What stays open](/docs/concepts/post-quantum/#what-stays-open) lists each part.
 
 ## Next
 
