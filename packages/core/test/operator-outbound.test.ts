@@ -287,6 +287,15 @@ describe("the host rule of the outbound list (plan q1 Task 1)", () => {
     });
   });
 
+  it("refuses a label that starts or ends with a hyphen (RFC 1123 LDH)", () => {
+    // A host that starts with "-" reads as an option when an operator pastes it into a command.
+    for (const host of ["-a.com", "a-.com", "-", "a.-b.com"])
+      expect(outboundHostOf(`https://${host}/`), host).toBeNull();
+    // A hyphen inside a label, two hyphens (the IDN form), and a label of one character pass.
+    for (const host of ["a-b.com", "x--y.com", "a.com"])
+      expect(outboundHostOf(`https://${host}/`), host).toEqual({ host, port: 443 });
+  });
+
   it("refuses port 0: a port is 1 to 65535 (H19 (1))", () => {
     expect(outboundHostOf("https://h.example:0/x")).toBeNull();
     expect(outboundHostOf("https://h.example:1/x")).toEqual({ host: "h.example", port: 1 });

@@ -20,10 +20,12 @@ export interface OutboundPage {
 }
 
 /**
- * A DNS name in LDH form: labels of 1 to 63 lower-case letters, digits, and
- * hyphens, joined by dots. An IPv4 literal in dotted form has this form too.
+ * A DNS name in LDH form (RFC 1123 section 2.1): labels of 1 to 63
+ * lower-case letters, digits, and hyphens, joined by dots. A label starts and
+ * ends with a letter or a digit, so no host starts with "-" and reads as an
+ * option of a command. An IPv4 literal in dotted form has this form too.
  */
-const LDH_NAME = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*$/;
+const LDH_NAME = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
 /** The text of an IPv6 literal after the URL parser: hex digits and colons, in lower case. */
 const IPV6_TEXT = /^[0-9a-f:]{2,39}$/;
 
