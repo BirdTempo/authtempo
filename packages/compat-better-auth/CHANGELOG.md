@@ -1,5 +1,17 @@
 # @authtempo/compat-better-auth
 
+## 0.9.0
+
+### Patch Changes
+
+- Updated dependencies [7a7455a]
+  - @authtempo/core@0.9.0
+  - @authtempo/adapter-d1@0.9.0
+  - @authtempo/adapter-postgres@0.9.0
+  - @authtempo/adapter-sqlite@0.9.0
+  - @authtempo/client@0.9.0
+  - @authtempo/handoff@0.9.0
+
 ## 0.8.0
 
 ### Minor Changes

@@ -50,6 +50,13 @@
   },
   {
     "minor": "0.8",
+    "status": "security",
+    "released": "2026-12-11",
+    "securityUntil": "2027-03-11",
+    "schemaFrom": [22]
+  },
+  {
+    "minor": "0.9",
     "status": "current",
     "released": "2026-12-11",
     "schemaFrom": [22]
