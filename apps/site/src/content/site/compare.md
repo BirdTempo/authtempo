@@ -12,7 +12,7 @@ The day of a row is the older read of its two cells. We read each Better Auth ce
 
 This page names no price. Prices change without notice, and we do not hold them.
 
-The post-quantum and agent capabilities of authtempo and of other providers are on a page of their own: [agents and post-quantum, compared](/compare/agents-and-post-quantum/).
+The post-quantum and agent capabilities of authtempo and of other providers are on two pages of their own: [post-quantum capabilities, compared](/compare/post-quantum/) and [agent capabilities, compared](/compare/agents/).
 
 ## Where authtempo does more
 

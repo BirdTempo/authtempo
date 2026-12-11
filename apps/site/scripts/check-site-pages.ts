@@ -10,10 +10,11 @@ import { type CheckReport, requireCounts } from "./lib/report.ts";
  * raises this number in the same commit, so a lost entry fails here. Task 13
  * holds it to the root pages that plan 11b lists. The change of 2026-11-30
  * adds compare-clerk.md, the entry of /compare/clerk/. The site update of
- * 2026-12-11 adds agents.md, post-quantum.md, and
- * compare-agents-and-post-quantum.md.
+ * 2026-12-11 adds agents.md, post-quantum.md, and the matrix entry, which
+ * ruling S7 of 2026-12-12 split into compare-agents.md and
+ * compare-post-quantum.md, so the count rose from 9 to 10.
  */
-export const MINIMUM_ENTRIES = 9;
+export const MINIMUM_ENTRIES = 10;
 
 /**
  * The entries whose pages state claims of the code with a stronger voice

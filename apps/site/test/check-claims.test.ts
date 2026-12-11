@@ -70,11 +70,12 @@ describe("check-claims", () => {
   });
 
   // The fact pages name other products by design. Each other root page stays under this rule.
-  it("leaves out the three fact pages only, and the runner filters by that list", () => {
+  it("leaves out the four fact pages only, and the runner filters by that list", () => {
     expect(FACT_PAGES).toEqual([
       "compare/index.html",
       "compare/clerk/index.html",
-      "compare/agents-and-post-quantum/index.html",
+      "compare/agents/index.html",
+      "compare/post-quantum/index.html",
     ]);
     const runner = readFileSync(`${SITE}scripts/check.ts`, "utf8");
     expect(runner).toContain("rootPages()].filter(([path]) => !FACT_PAGES.includes(path))");
@@ -85,7 +86,7 @@ describe("check-claims", () => {
     const pages = new Map([
       ["agents/index.html", '<main id="main"><p>Descope has agent features.</p></main>'],
       [
-        "compare/agents-and-post-quantum/index.html",
+        "compare/agents/index.html",
         '<main id="main"><h2>The only matrix</h2><p>Descope and Okta. No other row.</p></main>',
       ],
     ]);

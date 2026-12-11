@@ -1,14 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { checkMatrix } from "../scripts/check-matrix.ts";
-import { distPageOrEmpty } from "../scripts/lib/load.ts";
+import { checkMatrix, MATRIX_SPLIT_BYTES } from "../scripts/check-matrix.ts";
+import { pageWeight } from "../scripts/check-weight.ts";
+import { aheadOf, LOOKAHEAD_DAYS } from "../scripts/lib/fact-checks.ts";
+import { distBytes, distPageOrEmpty } from "../scripts/lib/load.ts";
 import { REPO } from "../scripts/lib/paths.ts";
 import { trackedFiles } from "../scripts/lib/tracked.ts";
 import {
+  MATRIX_GROUPS,
   MATRIX_PAGE,
+  MATRIX_PAGES,
   MATRIX_PROVIDERS,
   MATRIX_ROWS,
   MATRIX_SOURCES,
   type MatrixCell,
+  type MatrixGroup,
   type MatrixProvider,
   type MatrixRow,
   type MatrixSource,
@@ -23,6 +28,7 @@ import {
 /** The build day of each fixture: the day of the reads of the site update. */
 const TODAY = new Date("2026-12-11");
 const READ = "2026-12-11";
+const PQ = "/compare/post-quantum/";
 
 const SOURCES: MatrixSource[] = [
   {
@@ -38,7 +44,7 @@ const SOURCES: MatrixSource[] = [
 ];
 
 /** A row of 17 cells: Descope has a page source, and each other provider has the search. */
-function row(id = "pq-tokens"): MatrixRow {
+function row(id = "pq-tokens", group: MatrixGroup = "post-quantum"): MatrixRow {
   const cells = Object.fromEntries(
     MATRIX_PROVIDERS.map((p): [MatrixProvider, MatrixCell] =>
       p === "descope"
@@ -48,7 +54,7 @@ function row(id = "pq-tokens"): MatrixRow {
   ) as Record<MatrixProvider, MatrixCell | null>;
   return {
     id,
-    group: "post-quantum",
+    group,
     capability: "ML-DSA-signed tokens",
     authtempo: {
       text: "jwtMint.alg takes ML-DSA-44.",
@@ -61,25 +67,27 @@ function row(id = "pq-tokens"): MatrixRow {
 
 const NONE: NoEvidenceRow[] = [
   {
-    id: "budget",
-    capability: "A budget in a grant",
+    id: "outbound",
+    group: "post-quantum",
+    capability: "A TLS report for each outbound host",
     keys: ["S1"],
     read: READ,
     authtempo: {
-      text: "A grant holds a budget.",
-      holds: { key: "agents.budget" },
-      guide: "/docs/guides/agent-grants/",
+      text: "authtempo check --outbound gives one line for each host.",
+      holds: { file: "packages/cli/src/outbound.ts" },
+      guide: "/docs/reference/cli/check/",
     },
   },
 ];
 
 const MORE: OthersMoreRow[] = [
   {
-    id: "ciba",
-    topic: "CIBA",
-    others: "CIBA at K1.",
-    authtempo: "No CIBA.",
-    keys: ["K1"],
+    id: "hybrid-host",
+    group: "post-quantum",
+    topic: "A hosted host that chooses the hybrid group",
+    others: "Most hosts chose it in our probe.",
+    authtempo: "Your host chooses.",
+    keys: ["K1", "P1"],
     read: READ,
   },
 ];
@@ -91,9 +99,13 @@ interface Input {
   sources: MatrixSource[];
 }
 
-/** A built page as the matrix page renders it: one id for each fact, with its read day. */
-function page({ rows, none, more, sources }: Input): string {
-  const cells = rows.flatMap((r) => [
+/**
+ * A built page as a matrix page renders it: one id for each fact of its
+ * group, with its read day, and the sources that those facts name.
+ */
+function page({ rows, none, more, sources }: Input, group: MatrixGroup = "post-quantum"): string {
+  const of = <T extends { group: MatrixGroup }>(xs: T[]) => xs.filter((x) => x.group === group);
+  const cells = of(rows).flatMap((r) => [
     `<td id="mxa-${r.id}">${r.authtempo.text} <a href="${r.authtempo.guide}">Guide</a></td>`,
     ...MATRIX_PROVIDERS.map((p) => {
       const c = r.cells[p];
@@ -102,25 +114,31 @@ function page({ rows, none, more, sources }: Input): string {
         : `<td id="mx-${r.id}-${p}">${c.text} ${c.keys.map((k) => `<a href="#src-${k}">${k}</a>`).join(" ")} Read ${c.read}</td>`;
     }),
   ]);
-  const noneRows = none.map(
+  const noneRows = of(none).map(
     (n) =>
       `<tr id="mxn-${n.id}"><th>${n.capability}</th><td>${n.authtempo.text} <a href="${n.authtempo.guide}">Guide</a></td><td>Read ${n.read}</td></tr>`,
   );
-  const moreRows = more.map(
+  const moreRows = of(more).map(
     (m) => `<tr id="mxo-${m.id}"><th>${m.topic}</th><td>Read ${m.read}</td></tr>`,
   );
-  const list = sources.map(
-    (s) => `<li id="src-${s.key}">${s.url ?? s.text}, dated ${s.dated}, read ${s.read}</li>`,
-  );
-  return `<main id="main"><table><tr>${cells.join("")}</tr></table><table>${noneRows.join("")}${moreRows.join("")}</table><p>${MATRIX_PAGE.probeNote}</p><ul>${list.join("")}</ul></main>`;
+  const named = new Set([
+    ...of(rows).flatMap((r) => Object.values(r.cells).flatMap((c) => c?.keys ?? [])),
+    ...of(none).flatMap((n) => n.keys),
+    ...of(more).flatMap((m) => m.keys),
+  ]);
+  const list = sources
+    .filter((s) => named.has(s.key))
+    .map((s) => `<li id="src-${s.key}">${s.url ?? s.text}, dated ${s.dated}, read ${s.read}</li>`);
+  const note = named.has("P1") ? `<p>${MATRIX_PAGE.probeNote}</p>` : "";
+  return `<main id="main"><table><tr>${cells.join("")}</tr></table><table>${noneRows.join("")}${moreRows.join("")}</table>${note}<ul>${list.join("")}</ul></main>`;
 }
 
-/** The fixture input with its page, a list of tracked files that holds the probe, and the day. */
-function input(change: Partial<Input> = {}, built?: string) {
+/** The fixture input with its one page, a list of tracked files that holds the probe, and the day. */
+function input(change: Partial<Input> = {}, built?: string, bytes = 40_000) {
   const parts: Input = { rows: [row()], none: NONE, more: MORE, sources: SOURCES, ...change };
   return {
     ...parts,
-    built: built ?? page(parts),
+    pages: [{ group: "post-quantum" as const, path: PQ, built: built ?? page(parts), bytes }],
     tracked: { files: new Set([PROBE_FILE]) },
     today: TODAY,
   };
@@ -143,52 +161,67 @@ describe("check-matrix", () => {
       not_checked: 0,
       sources: 3,
       oldest_days: 0,
+      pages: 1,
+      bytes: 40_000,
     });
   });
 
-  // Case 1 and case 7 of the plan: the real rows against the built page.
-  it("fills each cell of the real rows, and holds the built page", () => {
+  // Case 1 and case 7 of the plan, and ruling S7: the real rows against the two built pages.
+  it("fills each cell of the real rows, and holds the two built pages", () => {
     const r = checkMatrix({
       rows: MATRIX_ROWS,
       none: NO_EVIDENCE_ROWS,
       more: OTHERS_MORE_ROWS,
       sources: MATRIX_SOURCES,
-      built: distPageOrEmpty("/compare/agents-and-post-quantum/"),
+      pages: MATRIX_GROUPS.map((group) => {
+        const built = distPageOrEmpty(MATRIX_PAGES[group].path);
+        return {
+          group,
+          path: MATRIX_PAGES[group].path,
+          built,
+          bytes: pageWeight(built, distBytes).bytes,
+        };
+      }),
       tracked: trackedFiles(REPO),
       today: TODAY,
     });
     expect(r.failures).toEqual([]);
-    expect(MATRIX_ROWS.map((x) => x.id)).toEqual([
-      "pq-tokens",
-      "pq-passkeys",
-      "pq-plan",
-      "pq-tls",
-      "ag-product",
-      "ag-narrow",
-      "ag-approval",
-      "ag-mcp",
-      "ag-audit",
+    expect(MATRIX_PAGES).toEqual({
+      "post-quantum": { path: "/compare/post-quantum/", entry: "compare-post-quantum" },
+      agents: { path: "/compare/agents/", entry: "compare-agents" },
+    });
+    expect(MATRIX_ROWS.map((x) => [x.id, x.group])).toEqual([
+      ["pq-tokens", "post-quantum"],
+      ["pq-passkeys", "post-quantum"],
+      ["pq-plan", "post-quantum"],
+      ["pq-tls", "post-quantum"],
+      ["ag-product", "agents"],
+      ["ag-narrow", "agents"],
+      ["ag-approval", "agents"],
+      ["ag-mcp", "agents"],
+      ["ag-audit", "agents"],
     ]);
     for (const x of MATRIX_ROWS)
       expect(Object.keys(x.cells).sort()).toEqual([...MATRIX_PROVIDERS].sort());
     expect(r.counts.rows).toBe(9);
     expect(r.counts.providers).toBe(17);
+    expect(r.counts.pages).toBe(2);
     const nulls = MATRIX_ROWS.flatMap((x) => Object.values(x.cells)).filter((c) => c === null);
     expect(r.counts.not_checked).toBe(nulls.length);
     expect(r.counts.cells).toBe(9 * 17 - nulls.length);
-    expect(NO_EVIDENCE_ROWS.map((x) => x.id)).toEqual([
-      "budget",
-      "canary",
-      "receipts",
-      "presence",
-      "outbound",
+    expect(NO_EVIDENCE_ROWS.map((x) => [x.id, x.group])).toEqual([
+      ["budget", "agents"],
+      ["canary", "agents"],
+      ["receipts", "agents"],
+      ["presence", "agents"],
+      ["outbound", "post-quantum"],
     ]);
-    expect(OTHERS_MORE_ROWS.map((x) => x.id)).toEqual([
-      "hybrid-host",
-      "ciba",
-      "mcp-ga",
-      "vault",
-      "xaa",
+    expect(OTHERS_MORE_ROWS.map((x) => [x.id, x.group])).toEqual([
+      ["hybrid-host", "post-quantum"],
+      ["ciba", "agents"],
+      ["mcp-ga", "agents"],
+      ["vault", "agents"],
+      ["xaa", "agents"],
     ]);
   });
 
@@ -197,6 +230,13 @@ describe("check-matrix", () => {
     expect(checkMatrix(input({ rows: [withCell("auth0", cell)] })).failures).toEqual([
       "mx-pq-tokens-auth0 names K99, which the sources lack",
     ]);
+  });
+
+  // Review M5: a source on the page that no fact names is a claim with no use.
+  it("refuses a source that no fact names", () => {
+    const spare: MatrixSource = { ...SOURCES[1], key: "S9" } as MatrixSource;
+    const r = checkMatrix(input({ sources: [...SOURCES, spare] }));
+    expect(r.failures).toEqual(["src-S9 is named by no fact"]);
   });
 
   it("refuses a source from a search snippet, in the type and in the check", () => {
@@ -275,7 +315,7 @@ describe("check-matrix", () => {
     const r = checkMatrix(input({ rows: [withCell("auth0", cell)] }));
     expect(r.failures).toEqual([
       'mx-pq-tokens-auth0 names a price: "$25"',
-      'the page names a price: "$25"',
+      `${PQ} names a price: "$25"`,
     ]);
   });
 
@@ -299,40 +339,99 @@ describe("check-matrix", () => {
     const built = page({ rows: [eight], none: NONE, more: MORE, sources: SOURCES });
     const blank = built.replace(`>${MATRIX_PAGE.notChecked}<`, "><");
     expect(checkMatrix(input({ rows: [eight] }, blank)).failures).toEqual([
-      'the page shows "Not checked" 7 times, for 8 cells',
+      `${PQ} shows "Not checked" 7 times, for 8 cells`,
     ]);
   });
 
   it("holds each fact of the page, and no other id", () => {
     const good = page({ rows: [row()], none: NONE, more: MORE, sources: SOURCES });
     const lost = good.replace(' id="mx-pq-tokens-okta"', "");
-    expect(checkMatrix(input({}, lost)).failures).toEqual(["the page has no mx-pq-tokens-okta"]);
+    expect(checkMatrix(input({}, lost)).failures).toEqual([`${PQ} has no mx-pq-tokens-okta`]);
     const stale = good.replace("Read 2026-12-11</td>", "Read 2026-12-10</td>");
     expect(checkMatrix(input({}, stale)).failures).toEqual([
-      "mx-pq-tokens-auth0: the page does not say Read 2026-12-11",
+      `mx-pq-tokens-auth0: ${PQ} does not say Read 2026-12-11`,
     ]);
     const extra = good.replace("</table>", '<tr><td id="mx-pq-tokens-acme">x</td></tr></table>');
     expect(checkMatrix(input({}, extra)).failures).toEqual([
-      "the page has mx-pq-tokens-acme, and no fact names it",
+      `${PQ} has mx-pq-tokens-acme, and no fact of its group names it`,
     ]);
     const twice = good.replace("</ul>", '<li id="src-S1">again</li></ul>');
-    expect(checkMatrix(input({}, twice)).failures).toEqual(["the page has src-S1 2 times"]);
+    expect(checkMatrix(input({}, twice)).failures).toEqual([`${PQ} has src-S1 2 times`]);
     const noGuide = good.replace('href="/docs/operations/key-rotation/"', 'href="/docs/"');
     expect(checkMatrix(input({}, noGuide)).failures).toEqual([
       "mxa-pq-tokens does not link its guide /docs/operations/key-rotation/",
     ]);
     const noNote = good.replace(MATRIX_PAGE.probeNote, "");
     expect(checkMatrix(input({}, noNote)).failures).toEqual([
-      `the page does not state "${MATRIX_PAGE.probeNote}"`,
+      `${PQ} does not state "${MATRIX_PAGE.probeNote}"`,
     ]);
     const noMain = good.replace('<main id="main">', "<div>").replace("</main>", "</div>");
     expect(checkMatrix(input({}, noMain)).failures).toContain(
-      'the page has no <main id="main"> element',
+      `${PQ} has no <main id="main"> element`,
     );
+  });
+
+  // Ruling S7: each fact is on the page of its group, and on no other page.
+  it("puts each fact on the page of its group", () => {
+    const parts: Input = {
+      rows: [row(), row("ag-product", "agents")],
+      none: NONE,
+      more: MORE,
+      sources: SOURCES,
+    };
+    const pages = (pq: string, ag: string) => [
+      { group: "post-quantum" as const, path: PQ, built: pq, bytes: 30_000 },
+      { group: "agents" as const, path: "/compare/agents/", built: ag, bytes: 30_000 },
+    ];
+    const base = { ...parts, tracked: { files: new Set([PROBE_FILE]) }, today: TODAY };
+    const pq = page(parts, "post-quantum");
+    const ag = page(parts, "agents");
+    expect(checkMatrix({ ...base, pages: pages(pq, ag) }).failures).toEqual([]);
+    // The agent row on the post-quantum page, and not on its own page.
+    expect(checkMatrix({ ...base, pages: pages(pq + ag, pq) }).failures).toContain(
+      "/compare/agents/ has no mx-ag-product-auth0",
+    );
+    expect(checkMatrix({ ...base, pages: pages(pq + ag, pq) }).failures).toContain(
+      `${PQ} has mx-ag-product-auth0, and no fact of its group names it`,
+    );
+    // A group with facts and no page fails.
+    expect(checkMatrix({ ...base, pages: pages(pq, ag).slice(0, 1) }).failures).toEqual([
+      "the group agents has facts and no page",
+    ]);
+  });
+
+  // Ruling S7 and review I2: above the limit, the page splits. A fact is never trimmed to fit.
+  it("fails a page above MATRIX_SPLIT_BYTES, with the instruction to split", () => {
+    expect(MATRIX_SPLIT_BYTES).toBe(60_000);
+    expect(checkMatrix(input({}, undefined, 60_000)).failures).toEqual([]);
+    const r = checkMatrix(input({}, undefined, 60_001));
+    expect(r.failures).toEqual([
+      `${PQ} weighs 60001 bytes, above MATRIX_SPLIT_BYTES 60000: split the page (ruling Q5 of 2026-12-11), and never trim a fact to fit`,
+    ]);
+    expect(r.counts.bytes).toBe(60_001);
   });
 
   it("fails a list with no row, so it never reads nothing", () => {
     expect(checkMatrix(input({ rows: [] })).failures).toEqual(["read 0 rows", "read 0 providers"]);
+  });
+});
+
+// Ruling S8: the weekly workflow runs the fact checks 30 days ahead, so it fails before the build does.
+describe("the fact checks ahead", () => {
+  it("fails a source read 151 days ago, 30 days before the build would", () => {
+    expect(LOOKAHEAD_DAYS).toBe(30);
+    expect(aheadOf(TODAY).toISOString().slice(0, 10)).toBe("2027-01-10");
+    const read151 = { ...SOURCES[0], dated: "2026-07-01", read: "2026-07-13" } as MatrixSource;
+    const sources = [read151, ...SOURCES.slice(1)];
+    expect(checkMatrix(input({ sources })).failures).toEqual([]);
+    expect(checkMatrix({ ...input({ sources }), today: aheadOf(TODAY) }).failures).toEqual([
+      "src-K1 was read 181 days ago; the limit is 180",
+    ]);
+    const read150 = { ...read151, read: "2026-07-14" } as MatrixSource;
+    expect(
+      checkMatrix({ ...input({ sources: [read150, ...SOURCES.slice(1)] }), today: aheadOf(TODAY) })
+        .failures,
+    ).toEqual([]);
   });
 });
 

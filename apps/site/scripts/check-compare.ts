@@ -199,8 +199,8 @@ export function denies(topic: string, cell: string, term: string): boolean {
  * tracked files, the check fails once with the reason: a file fact that is
  * not read must not pass.
  *
- * `claims` are the authtempo cells of the matrix of
- * /compare/agents-and-post-quantum/ (matrixClaims of compare-matrix.ts). Each
+ * `claims` are the authtempo cells of the matrix of /compare/post-quantum/
+ * and /compare/agents/ (matrixClaims of compare-matrix.ts). Each
  * one names where the code holds it, and a hold that the code lacks fails. So
  * the matrix cannot claim a key, a command, a feature, or a file that a later
  * change removes.

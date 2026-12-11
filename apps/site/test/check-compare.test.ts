@@ -378,7 +378,8 @@ describe("check-compare", () => {
       ["mxn-canary", { key: "agents.canary" }],
       ["mxn-receipts", { key: "agents.receipts" }],
       ["mxn-presence", { key: "agents.approval.presence" }],
-      ["mxn-outbound", { command: "check" }],
+      // Review M7: the text claims the flag --outbound, so the hold is its module, not the command.
+      ["mxn-outbound", { file: "packages/cli/src/outbound.ts" }],
     ]);
     const r = checkCompare({ rows: COMPARE_ROWS, ...code, claims: matrixClaims() });
     expect(r.failures).toEqual([]);
@@ -393,15 +394,13 @@ describe("check-compare", () => {
     const commands = code.commands.filter((c) => c !== "check");
     expect(
       checkCompare({ rows: COMPARE_ROWS, ...code, commands, claims: matrixClaims() }).failures,
-    ).toEqual([
-      "mxa-pq-tls claims the command check, which the code lacks",
-      "mxn-outbound claims the command check, which the code lacks",
-    ]);
+    ).toEqual(["mxa-pq-tls claims the command check, which the code lacks"]);
     const tracked = { files: new Set(["SECURITY.md", "packages/observe/src/otlp.ts"]) };
     expect(
       checkCompare({ rows: COMPARE_ROWS, ...code, tracked, claims: matrixClaims() }).failures,
     ).toEqual([
       "mxa-pq-plan claims the file apps/site/src/content/docs/docs/concepts/post-quantum.md, which the code lacks",
+      "mxn-outbound claims the file packages/cli/src/outbound.ts, which the code lacks",
     ]);
   });
 });

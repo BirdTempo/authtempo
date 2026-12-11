@@ -1,7 +1,8 @@
 /**
- * The capability matrix of /compare/agents-and-post-quantum/ (the site update
- * of 2026-12-11, owner decision 2). It puts the post-quantum and agent
- * capabilities of authtempo beside 17 other auth providers. Each cell about
+ * The capability matrix of /compare/post-quantum/ and /compare/agents/ (the
+ * site update of 2026-12-11, owner decision 2; split by ruling S7 of
+ * 2026-12-12). It puts the post-quantum and agent capabilities of authtempo
+ * beside 17 other auth providers, one page for each group. Each cell about
  * another provider has a public source and the day of the read, or it is
  * null: no full read confirmed it, and the page shows MATRIX_PAGE.notChecked.
  * No cell names a price, a plan, or a tier (decision 3 of 2026-10-14).
@@ -10,6 +11,7 @@
  */
 
 import { POST_QUANTUM_GROUP } from "@authtempo/cli";
+import { COSE_ALGORITHMS } from "@authtempo/core";
 import type { CodeHold } from "../../scripts/check-compare.ts";
 import { readRepoText } from "./repo.ts";
 
@@ -113,10 +115,26 @@ export interface AuthtempoCell {
   guide: string;
 }
 
+/** The groups of the matrix. Each group has a page of its own (ruling S7 of 2026-12-12). */
+export const MATRIX_GROUPS = ["post-quantum", "agents"] as const;
+
+/** One group of the matrix: the rows, the rows of no evidence, and the rows of "where others do more" of one page. */
+export type MatrixGroup = (typeof MATRIX_GROUPS)[number];
+
+/**
+ * The page of each group and its entry of the collection `site`. Ruling S7 of
+ * 2026-12-12 split the one page of both groups: it had 913 bytes left under
+ * the 60 000 of ruling Q5, and each refresh of a cell adds bytes.
+ */
+export const MATRIX_PAGES: Readonly<Record<MatrixGroup, { path: string; entry: string }>> = {
+  "post-quantum": { path: "/compare/post-quantum/", entry: "compare-post-quantum" },
+  agents: { path: "/compare/agents/", entry: "compare-agents" },
+};
+
 /** One capability of the matrix. A cell is null when no full read confirmed it. */
 export interface MatrixRow {
   id: string;
-  group: "post-quantum" | "agents";
+  group: MatrixGroup;
   capability: string;
   authtempo: AuthtempoCell;
   cells: Readonly<Record<MatrixProvider, MatrixCell | null>>;
@@ -125,6 +143,7 @@ export interface MatrixRow {
 /** A capability with no public evidence at any of the 17 providers on the day of the read, with what was searched. */
 export interface NoEvidenceRow {
   id: string;
+  group: MatrixGroup;
   capability: string;
   keys: readonly string[];
   read: string;
@@ -134,6 +153,7 @@ export interface NoEvidenceRow {
 /** A topic where other providers do more, as /compare/ keeps a section for it. */
 export interface OthersMoreRow {
   id: string;
+  group: MatrixGroup;
   topic: string;
   others: string;
   authtempo: string;
@@ -544,8 +564,8 @@ export const MATRIX_SOURCES: readonly MatrixSource[] = [
         "K35c",
         "repository",
         "https://github.com/ory/hydra/issues/4061",
-        "Ory Hydra issue 4061: CIMD",
-        "undated",
+        "Ory Hydra issue 4061: CIMD, closed as completed",
+        "2026-11-20",
       ],
       [
         "K36",
@@ -614,7 +634,6 @@ export const MATRIX_SOURCES: readonly MatrixSource[] = [
         "S8",
         '"Microsoft Entra External ID AI agents MCP server authorization customer tenant 2026"',
       ],
-      ["S9", "The Clerk changelog, searched for agent, CIMD, and M2M"],
       ["S10", "The Amazon Cognito what's new page, searched for CIBA"],
       [
         "S11",
@@ -630,11 +649,11 @@ export const MATRIX_SOURCES: readonly MatrixSource[] = [
       ],
       [
         "S14",
-        "The approval and CIBA pages of each provider, read for a passkey assertion bound to one approval",
+        "K19, K23, K25d, K26b, K27b, K33c, K34b, and K38, read for a passkey assertion bound to one approval",
       ],
       [
         "S15",
-        "The post-quantum pages of each provider, read for a check that reports the TLS group of each outbound host",
+        "K1, K2, K3, K5, K6, K8, K13, K14b, K15, and K16, read for a check that reports the TLS group of each outbound host",
       ],
       ["S16", "The Okta post-quantum blog of 2026-08-06, read for ML-DSA and token signing"],
       [
@@ -695,7 +714,11 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
         "K2",
       ),
       stytch: none("S2"),
-      descope: cell("yes", "Opt-in ML-DSA-44 session and refresh tokens. Default RS256.", "K1"),
+      descope: cell(
+        "yes",
+        "Opt-in ML-DSA-44 for session and refresh tokens. The default stays RS256.",
+        "K1",
+      ),
       supabase: cell(
         "announced",
         "ML-DSA comes after interim ES384 and ES512 options, with no date.",
@@ -731,7 +754,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
     group: "post-quantum",
     capability: "ML-DSA passkeys",
     authtempo: {
-      text: "passkey.algorithms takes -48, the id of ML-DSA-44, where the Web Crypto of the runtime has it.",
+      text: `passkey.algorithms takes ${COSE_ALGORITHMS.ML_DSA_44}, the id of ML-DSA-44, where the Web Crypto of the runtime has it.`,
       holds: { key: "passkey.algorithms" },
       guide: "/docs/reference/config/#passkeys",
     },
@@ -786,7 +809,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
       ),
       clerk: cell(
         "yes",
-        "Dated: RSA-3072 from 2026-12-04, post-quantum signatures in Q1 2027.",
+        "A docs table with dates: RSA-3072 from 2026-12-04, post-quantum signatures in Q1 2027.",
         "K3",
       ),
       workos: cell("yes", "A blog post: post-quantum algorithms in the first half of 2027.", "K2"),
@@ -801,7 +824,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
       cognito: cell("yes", "An AWS page lists the state of Cognito. It gives no dates.", "K16"),
       entra: cell(
         "yes",
-        "A Microsoft program names Entra authentication: 2029 to 2033.",
+        "A Microsoft program names Entra authentication: early adoption by 2029, done by 2033.",
         "K14",
         "K14b",
       ),
@@ -845,14 +868,22 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
     },
     cells: {
       auth0: cell("yes", "Auth0 for AI Agents, GA on 2025-11-19.", "K19"),
-      okta: cell("yes", "Okta for AI Agents, with GA releases from 2026-09 to 2026-11.", "K22"),
+      okta: cell(
+        "yes",
+        "Okta for AI Agents, GA on 2026-04-30, with GA releases to 2026-12-09.",
+        "K22",
+      ),
       clerk: cell("beta", "Clerk for Agent Auth, in a private beta from 2026-10-30.", "K24b"),
       workos: cell("early-access", "Agent Auth, in early access.", "K25b"),
       stytch: cell("yes", "Connected Apps, GA on 2025-09-09.", "K26"),
       descope: cell("yes", "Agentic Identity Hub 2.5, with no status label.", "K27"),
       supabase: cell("beta", "An OAuth 2.1 server for MCP clients, in beta.", "K28", "K28b"),
       firebase: none("S7"),
-      cognito: cell("yes", "Token exchange, DCR, and CIMD for AI agents, from 2026-11.", "K30"),
+      cognito: cell(
+        "yes",
+        "Token exchange, DCR, and CIMD for MCP clients and AI agents, from 2026-11.",
+        "K30",
+      ),
       entra: none("S8", "No public evidence for External ID."),
       fusionauth: cell("yes", "Version 1.70: CIMD and token exchange for AI agents.", "K32", "K8b"),
       keycloak: cell(
@@ -925,7 +956,9 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
   {
     id: "ag-approval",
     group: "agents",
-    capability: "Approval of one agent action",
+    // Ruling S9 (review M3): the cells of Okta and Keycloak are CIBA with no agent named, so
+    // the column states what each cell shows: a person approves one action.
+    capability: "Approval of one action by a person",
     authtempo: {
       text: "The person approves one exact action: the grant, the tool, a hash of the arguments, and a summary.",
       holds: { key: "agents.approval" },
@@ -952,7 +985,11 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
       cognito: none("S10"),
       entra: none("S8", "No public evidence for External ID."),
       fusionauth: none("S23"),
-      keycloak: cell("yes", "CIBA, a supported feature. The page does not name agents.", "K33c"),
+      keycloak: cell(
+        "yes",
+        "CIBA is a supported feature, on by default. The page does not name agents.",
+        "K33c",
+      ),
       "better-auth": cell(
         "beta",
         "A CIBA plugin in the 1.8 beta, for an agent that needs approval.",
@@ -975,7 +1012,11 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
     },
     cells: {
       auth0: cell("yes", "Auth for MCP, GA on 2026-05-21.", "K20"),
-      okta: cell("yes", "One authorization server for many MCP servers, and CIMD, GA.", "K22"),
+      okta: cell(
+        "yes",
+        "One authorization server for many MCP servers, and CIMD for agents, GA.",
+        "K22",
+      ),
       clerk: cell("yes", "Clerk issues the tokens of your MCP server after a consent page.", "K24"),
       workos: cell("yes", "AuthKit is an OAuth 2.1 authorization server for MCP.", "K25"),
       stytch: cell("yes", "OAuth 2.1 with DCR and CIMD.", "K26b"),
@@ -989,7 +1030,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
       "better-auth": cell("yes", "An MCP plugin with DCR and CIMD.", "K34"),
       ory: cell(
         "yes",
-        "OAuth 2.1 for MCP servers. CIMD is announced, with no date.",
+        "OAuth 2.1 for MCP servers. CIMD on Ory Network from 2026-11-20.",
         "K35b",
         "K35c",
       ),
@@ -1000,7 +1041,12 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
         "K37",
         "K37b",
       ),
-      frontegg: cell("yes", "Your product as a governed MCP server.", "K38", "K38b"),
+      frontegg: cell(
+        "yes",
+        "Your product as a governed MCP server, with policies for each agent.",
+        "K38",
+        "K38b",
+      ),
     } satisfies Cells,
   },
   {
@@ -1015,7 +1061,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
     cells: {
       auth0: cell(
         "announced",
-        "An article says that agent actions can be audited apart from users.",
+        "Agent as Principal, planned for a developer preview in June 2026, lets agent actions be audited apart from users.",
         "K20",
       ),
       okta: cell("yes", "Agent Gateway audits the connections of agents, GA on 2026-10-08.", "K22"),
@@ -1042,6 +1088,7 @@ export const MATRIX_ROWS: readonly MatrixRow[] = [
 export const NO_EVIDENCE_ROWS: readonly NoEvidenceRow[] = [
   {
     id: "budget",
+    group: "agents",
     capability: "A budget of units in an agent grant",
     keys: ["S13"],
     read: READ,
@@ -1053,6 +1100,7 @@ export const NO_EVIDENCE_ROWS: readonly NoEvidenceRow[] = [
   },
   {
     id: "canary",
+    group: "agents",
     capability: "Canary values and decoy tools",
     keys: ["S12"],
     read: READ,
@@ -1064,6 +1112,7 @@ export const NO_EVIDENCE_ROWS: readonly NoEvidenceRow[] = [
   },
   {
     id: "receipts",
+    group: "agents",
     capability: "Signed receipts of agent actions",
     keys: ["S11"],
     read: READ,
@@ -1075,6 +1124,7 @@ export const NO_EVIDENCE_ROWS: readonly NoEvidenceRow[] = [
   },
   {
     id: "presence",
+    group: "agents",
     capability: "A passkey bound to one approval",
     keys: ["S14"],
     read: READ,
@@ -1086,12 +1136,14 @@ export const NO_EVIDENCE_ROWS: readonly NoEvidenceRow[] = [
   },
   {
     id: "outbound",
+    group: "post-quantum",
     capability: "A TLS report for each outbound host",
     keys: ["S15"],
     read: READ,
     authtempo: {
       text: "authtempo check --outbound gives one line for each outbound host.",
-      holds: { command: "check" },
+      // The text claims the flag --outbound, so the hold is its module, not the command (review M7).
+      holds: { file: "packages/cli/src/outbound.ts" },
       guide: "/docs/reference/cli/check/#outbound_key_agreement",
     },
   },
@@ -1117,6 +1169,7 @@ const hosted = MATRIX_PROVIDERS.filter((p) => tls[p] !== null && tls[p].state !=
 export const OTHERS_MORE_ROWS: readonly OthersMoreRow[] = [
   {
     id: "hybrid-host",
+    group: "post-quantum",
     topic: `A hosted host that chooses ${POST_QUANTUM_GROUP}`,
     others: `In our probe, ${hosted.filter((p) => tls[p]?.state === "yes").length} of ${hosted.length} hosted providers chose it on each host, and ${hosted.filter((p) => tls[p]?.state === "mixed").length} on some hosts.`,
     authtempo:
@@ -1126,6 +1179,7 @@ export const OTHERS_MORE_ROWS: readonly OthersMoreRow[] = [
   },
   {
     id: "ciba",
+    group: "agents",
     topic: "Approval by CIBA",
     others:
       "Auth0 ships CIBA approval as GA. Okta, Descope, and Keycloak have CIBA, and Better Auth has it in a beta.",
@@ -1135,6 +1189,7 @@ export const OTHERS_MORE_ROWS: readonly OthersMoreRow[] = [
   },
   {
     id: "mcp-ga",
+    group: "agents",
     topic: "MCP authorization in a GA release",
     others: "Okta ships CIMD for agents as GA on 2026-10-01, and Auth0 ships Auth for MCP as GA.",
     authtempo: `authtempo has DCR and CIMD at version ${CORE_VERSION}.${CORE_VERSION.startsWith("0.") ? " No release of authtempo is 1.0 yet." : ""}`,
@@ -1143,6 +1198,7 @@ export const OTHERS_MORE_ROWS: readonly OthersMoreRow[] = [
   },
   {
     id: "vault",
+    group: "agents",
     topic: "A vault of third-party tokens for agents",
     others: "Auth0 has Token Vault, and Logto has Secret Vault.",
     authtempo: "Core stores no access token of a provider.",
@@ -1151,6 +1207,7 @@ export const OTHERS_MORE_ROWS: readonly OthersMoreRow[] = [
   },
   {
     id: "xaa",
+    group: "agents",
     topic: "Cross-app access",
     others: "Okta ships Agent SSO with Cross App Access as GA on 2026-08-24.",
     authtempo: "authtempo has no cross-app access.",
@@ -1178,6 +1235,36 @@ export function matrixClaims(): { id: string; holds: CodeHold }[] {
     ...MATRIX_ROWS.map((r) => ({ id: `mxa-${r.id}`, holds: r.authtempo.holds })),
     ...NO_EVIDENCE_ROWS.map((n) => ({ id: `mxn-${n.id}`, holds: n.authtempo.holds })),
   ];
+}
+
+/** Each source key that a fact names: the keys of a cell, of a row of no evidence, or of a row of "where others do more". */
+export function namedKeys(
+  rows: readonly MatrixRow[],
+  none: readonly NoEvidenceRow[],
+  more: readonly OthersMoreRow[],
+): Set<string> {
+  return new Set([
+    ...rows.flatMap((r) => Object.values(r.cells).flatMap((c) => c?.keys ?? [])),
+    ...none.flatMap((n) => n.keys),
+    ...more.flatMap((m) => m.keys),
+  ]);
+}
+
+/**
+ * The facts of the page of one group, and the sources that they name, in the
+ * order of MATRIX_SOURCES. A source of the other page only stays off this page.
+ */
+export function matrixGroup(group: MatrixGroup): {
+  rows: MatrixRow[];
+  none: NoEvidenceRow[];
+  more: OthersMoreRow[];
+  sources: MatrixSource[];
+} {
+  const rows = MATRIX_ROWS.filter((r) => r.group === group);
+  const none = NO_EVIDENCE_ROWS.filter((n) => n.group === group);
+  const more = OTHERS_MORE_ROWS.filter((m) => m.group === group);
+  const named = namedKeys(rows, none, more);
+  return { rows, none, more, sources: MATRIX_SOURCES.filter((s) => named.has(s.key)) };
 }
 
 /** "2026-12-11T14:35:08.082Z" as "2026-12-11 14:35:08". */

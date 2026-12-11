@@ -2,10 +2,10 @@
 // `astro build`, so every check that reads dist reads a build that is newer
 // than the change. Each check prints one summary line. The run fails when one
 // check fails, and the last line counts the checks that passed.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ALL_CHECK_CODES } from "@authtempo/cli";
-import { COMMANDS, PROVIDERS } from "@authtempo/cli/program";
+import { COMMANDS } from "@authtempo/cli/program";
 import { COMPAT_MIGRATION_NAMES } from "@authtempo/compat-better-auth";
 import {
   ERRORS,
@@ -21,21 +21,9 @@ import { FIELD_KINDS } from "@authtempo/core/redact";
 import { ROUTES } from "@authtempo/core/routes";
 import { CONFLICT_REASONS, PROVIDER_FILES } from "@authtempo/import";
 import { readChangelogFiles } from "../src/data/changelogs.ts";
-import {
-  BETTER_AUTH_READ,
-  BETTER_AUTH_VERSION,
-  COMPARE_ROWS,
-  HOSTED_MODELS,
-  otherNames,
-} from "../src/data/compare.ts";
-import { CLERK_PAGE, CLERK_ROWS } from "../src/data/compare-clerk.ts";
-import {
-  MATRIX_ROWS,
-  MATRIX_SOURCES,
-  matrixClaims,
-  NO_EVIDENCE_ROWS,
-  OTHERS_MORE_ROWS,
-} from "../src/data/compare-matrix.ts";
+import { COMPARE_ROWS, otherNames } from "../src/data/compare.ts";
+import { CLERK_ROWS } from "../src/data/compare-clerk.ts";
+import { matrixClaims } from "../src/data/compare-matrix.ts";
 import { AI_CRAWLERS } from "../src/data/crawlers.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
@@ -69,7 +57,7 @@ import { checkErrors } from "./check-errors.ts";
 import { checkEvents } from "./check-events.ts";
 import { checkExports, readExports } from "./check-exports.ts";
 import { checkExternal } from "./check-external.ts";
-import { CLERK_PRODUCT, checkFacts } from "./check-facts.ts";
+import { CLERK_PRODUCT } from "./check-facts.ts";
 import { checkFaq, docsUrls, FAQ_PAGE, migrationGuides } from "./check-faq.ts";
 import { checkFeatures } from "./check-features.ts";
 import { checkFeed } from "./check-feed.ts";
@@ -83,7 +71,6 @@ import { checkLimitConstants, coreConstants } from "./check-limit-constants.ts";
 import { checkLimits, DYNAMIC_LIMITS } from "./check-limits.ts";
 import { checkLinks } from "./check-links.ts";
 import { checkLlms } from "./check-llms.ts";
-import { checkMatrix } from "./check-matrix.ts";
 import { checkMcp } from "./check-mcp.ts";
 import { checkMigrate } from "./check-migrate.ts";
 import { checkMotion } from "./check-motion.ts";
@@ -116,9 +103,11 @@ import { sidebarGroups, sidebarOrder } from "./lib/agent.ts";
 import { helpRuns } from "./lib/cli-help.ts";
 import { configKeyPaths } from "./lib/config-keys.ts";
 import { EXPORT_ENTRIES } from "./lib/entries.ts";
+import { factChecks } from "./lib/fact-checks.ts";
 import { readChangelogs, readVersions } from "./lib/feed.ts";
 import { coreSources, limitWindows } from "./lib/limit-windows.ts";
 import {
+  distBytes,
   distFiles,
   distPageOrEmpty,
   distPages,
@@ -163,12 +152,6 @@ function openApiFile(): unknown {
 /** dist/_headers as write-headers.ts wrote it, or null when the build lacks it (plan 11b Task 3). */
 function distHeaders(): string | null {
   return existsSync(`${DIST}_headers`) ? readFileSync(`${DIST}_headers`, "utf8") : null;
-}
-
-/** The size of a file of dist by its URL path, such as /_astro/x.css, or null when it does not exist. */
-function distBytes(path: string): number | null {
-  const abs = `${DIST}${decodeURIComponent(path).slice(1)}`;
-  return existsSync(abs) && statSync(abs).isFile() ? statSync(abs).size : null;
 }
 
 /** A JSON file of the repository, or null when it is missing or not JSON. */
@@ -556,37 +539,6 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         names: otherNames(),
       }),
   },
-  {
-    name: "check-facts",
-    run: () =>
-      checkFacts({
-        rows: COMPARE_ROWS,
-        models: HOSTED_MODELS,
-        providers: PROVIDERS,
-        built: distPageOrEmpty("/compare/"),
-        files: distFiles(),
-        // Outside a git checkout this is an error, and check-facts fails with it (re-review R1).
-        tracked: trackedFiles(REPO),
-        today: new Date(),
-        betterAuth: { version: BETTER_AUTH_VERSION, read: BETTER_AUTH_READ },
-      }),
-  },
-  // /compare/clerk/ by the same rules: its own rows, sides, and public sources, and no table of models.
-  {
-    name: "check-facts-clerk",
-    run: () => ({
-      ...checkFacts({
-        rows: CLERK_ROWS,
-        built: distPageOrEmpty("/compare/clerk/"),
-        files: distFiles(),
-        tracked: trackedFiles(REPO),
-        today: new Date(),
-        product: CLERK_PRODUCT,
-        states: [CLERK_PAGE.stated],
-      }),
-      name: "check-facts-clerk",
-    }),
-  },
   // Ruling 55 of plan 12e. An authtempo cell of /compare/ can deny a route, a
   // config key, a command, or a file. It fails while the code holds that fact.
   {
@@ -603,22 +555,10 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         claims: matrixClaims(),
       }),
   },
-  // The matrix of /compare/agents-and-post-quantum/ (site update of 2026-12-11): each
-  // cell about another provider has a source of a full read and a read day at most
-  // FACT_MAX_DAYS old, no price, and its id on the built page. `today` is the build time.
-  {
-    name: "check-matrix",
-    run: () =>
-      checkMatrix({
-        rows: MATRIX_ROWS,
-        none: NO_EVIDENCE_ROWS,
-        more: OTHERS_MORE_ROWS,
-        sources: MATRIX_SOURCES,
-        built: distPageOrEmpty("/compare/agents-and-post-quantum/"),
-        tracked: trackedFiles(REPO),
-        today: new Date(),
-      }),
-  },
+  // check-facts, check-facts-clerk, and check-matrix (lib/fact-checks.ts). `today`
+  // is the build time, so a fact grows old with no change of the tree. The weekly
+  // workflow facts-age.yml runs the same three with the day 30 days ahead.
+  ...factChecks(() => new Date()),
   // Plan 11b Task 7: the feed of dist is valid Atom, with one entry per version
   // heading and one row of RELEASE_DATES each. The root comes from repo.ts (ruling 24).
   {

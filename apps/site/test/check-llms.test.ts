@@ -75,8 +75,8 @@ describe("checkLlms", () => {
     const b = fresh();
     const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual([]);
-    // Five pages and ten root pages, fifteen twins, the MCP server line, and the OpenAPI document.
-    expect(r.counts).toEqual({ pages: 5, site: 10, links: 17, twins: 15 });
+    // Five pages and eleven root pages, sixteen twins, the MCP server line, and the OpenAPI document.
+    expect(r.counts).toEqual({ pages: 5, site: 11, links: 18, twins: 16 });
     expect(r.exempt).toEqual([
       `${REMOTE_MCP_URL}: the remote MCP server is a planned address, not a file of the build`,
     ]);
@@ -101,9 +101,9 @@ describe("checkLlms", () => {
       checkLlms(without.files(), without.llms, without.full, pages, order, groups, ROOTS).counts,
     ).toEqual({
       pages: 5,
-      site: 10,
-      links: 17,
-      twins: 15,
+      site: 11,
+      links: 18,
+      twins: 16,
     });
 
     const guide: Page = {
@@ -117,7 +117,7 @@ describe("checkLlms", () => {
     const r = checkLlms(b.files(), b.llms, b.full, tree, sidebar, groups, ROOTS);
     expect(r.failures).toEqual([]);
     // One more page, one more link: links stay pages + site + 2.
-    expect(r.counts).toEqual({ pages: 6, site: 10, links: 18, twins: 16 });
+    expect(r.counts).toEqual({ pages: 6, site: 11, links: 19, twins: 17 });
     const item =
       "- [Set up an agent](https://authtempo.com/docs/guides/agents/index.md): Install the MCP server in your editor.";
     const tools = b.llms.slice(
@@ -130,7 +130,7 @@ describe("checkLlms", () => {
     expect(b.full).toMatch(/^# authtempo\n\n> .*\n\n# Set up an agent\n\nSource: /);
     // Case 6 of Task 4: the site twins follow the guide, in SITE_ORDER.
     const sources = [...b.full.matchAll(/^Source: (\S+)$/gm)].map((m) => m[1]);
-    expect(sources.slice(0, 11)).toEqual(
+    expect(sources.slice(0, 12)).toEqual(
       ["/docs/guides/agents/", ...SITE_ORDER].map(
         (p) => `https://authtempo.com/${p.slice(1)}index.md`,
       ),
@@ -324,7 +324,8 @@ describe("checkLlms", () => {
         "- [Page post-quantum](https://authtempo.com/post-quantum/index.md): About /post-quantum/.",
         "- [Page compare](https://authtempo.com/compare/index.md): About /compare/.",
         "- [Page compare/clerk](https://authtempo.com/compare/clerk/index.md): About /compare/clerk/.",
-        "- [Page compare/agents-and-post-quantum](https://authtempo.com/compare/agents-and-post-quantum/index.md): About /compare/agents-and-post-quantum/.",
+        "- [Page compare/agents](https://authtempo.com/compare/agents/index.md): About /compare/agents/.",
+        "- [Page compare/post-quantum](https://authtempo.com/compare/post-quantum/index.md): About /compare/post-quantum/.",
         "- [Page pricing](https://authtempo.com/pricing/index.md): About /pricing/.",
         "- [Page security](https://authtempo.com/security/index.md): About /security/.",
         "- [Page demo](https://authtempo.com/demo/index.md): About /demo/.",

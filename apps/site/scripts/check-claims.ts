@@ -22,15 +22,17 @@ export const ALLOWED_PHRASES: readonly string[] = [
 ];
 
 /**
- * The fact pages, by built file: /compare/, /compare/clerk/, and the matrix
- * /compare/agents-and-post-quantum/ (site update of 2026-12-11). They name
- * other products by design, and check-facts and check-matrix hold their rows.
- * This rule reads each other root page.
+ * The fact pages, by built file: /compare/, /compare/clerk/, and the two
+ * pages of the matrix, /compare/agents/ and /compare/post-quantum/ (site
+ * update of 2026-12-11, split by ruling S7 of 2026-12-12). They name other
+ * products by design, and check-facts and check-matrix hold their rows. This
+ * rule reads each other root page.
  */
 export const FACT_PAGES: readonly string[] = [
   "compare/index.html",
   "compare/clerk/index.html",
-  "compare/agents-and-post-quantum/index.html",
+  "compare/agents/index.html",
+  "compare/post-quantum/index.html",
 ];
 
 /**

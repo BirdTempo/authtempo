@@ -60,11 +60,10 @@ export function clerkProsePage(rows: readonly ClerkRow[] = CLERK_ROWS): Page {
 }
 
 /** The path that a failure of check-terms or check-sentences names for the prose of the matrix. */
-export const MATRIX_PROSE_PATH =
-  "site/compare-agents-and-post-quantum (src/data/compare-matrix.ts)";
+export const MATRIX_PROSE_PATH = "site/compare-matrix (src/data/compare-matrix.ts)";
 
 /**
- * The prose of /compare/agents-and-post-quantum/ that is not in its entry:
+ * The prose of /compare/post-quantum/ and /compare/agents/ that is not in their entries:
  * the labels and the probe note, each capability, each cell text, each row
  * of no evidence and of "where others do more", and the text of each source,
  * one paragraph each. check-terms and check-sentences read this page. A test

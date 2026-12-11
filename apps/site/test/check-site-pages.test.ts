@@ -227,16 +227,17 @@ describe("checkSitePages", () => {
     expect(r.failures).toEqual(["read 0 pages"]);
   });
 
-  // Case 8 of Task 0: the nine entries of the tree, and a lost one fails.
-  it("holds the entry count of the real tree at nine", () => {
-    expect(MINIMUM_ENTRIES).toBe(9);
+  // Case 8 of Task 0, and ruling S7 of 2026-12-12: the matrix is two entries, so
+  // the tree holds ten, and a lost one fails.
+  it("holds the entry count of the real tree at ten", () => {
+    expect(MINIMUM_ENTRIES).toBe(10);
     const all = sitePages();
-    expect(all.length).toBe(9);
+    expect(all.length).toBe(10);
     expect(checkSitePages(all, rootPages(), MINIMUM_ENTRIES).failures).toEqual([]);
     const lost = all.filter((e) => e.path !== "site/pricing.md");
     expect(checkSitePages(lost, rootPages(), MINIMUM_ENTRIES).failures).toEqual([
       "/pricing/ (pricing/index.html) has no entry in src/content/site/",
-      "entries=8 is below MINIMUM_ENTRIES=9; an entry is lost",
+      "entries=9 is below MINIMUM_ENTRIES=10; an entry is lost",
     ]);
   });
 
@@ -325,7 +326,8 @@ describe("the shells and the links of the agents and post-quantum pages", () => 
   const SHELLS: readonly [string, string][] = [
     ["agents/index.html", "An agent gets a budget, not a key."],
     ["post-quantum/index.html", "Know which connections are post-quantum."],
-    ["compare/agents-and-post-quantum/index.html", "Agents and post-quantum, compared"],
+    ["compare/agents/index.html", "Agent capabilities, compared"],
+    ["compare/post-quantum/index.html", "Post-quantum capabilities, compared"],
   ];
   const read = (file: string) =>
     existsSync(`${DIST}${file}`) ? readFileSync(`${DIST}${file}`, "utf8") : "";

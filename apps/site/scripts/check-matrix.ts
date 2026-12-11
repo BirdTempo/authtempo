@@ -3,15 +3,28 @@ import {
   MATRIX_PAGE,
   MATRIX_PROVIDERS,
   type MatrixCell,
+  type MatrixGroup,
   type MatrixRow,
   type MatrixSource,
   type NoEvidenceRow,
+  namedKeys,
   type OthersMoreRow,
 } from "../src/data/compare-matrix.ts";
 import { dayOf, PRICE, textOfHtml } from "./check-facts.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
 const DAY_MS = 86_400_000;
+
+/**
+ * The most bytes of one matrix page, with its CSS and scripts, by the sum of
+ * check-weight. Ruling Q5 of 2026-12-11: above this, split the page; ruling
+ * S7 of 2026-12-12 split the one page into /compare/post-quantum/ and
+ * /compare/agents/. A page above it fails with the instruction to split, never
+ * to trim a fact: a trim can drop a qualifier such as "The page does not name
+ * agents". The root limit of check-weight (65 536) stays above it, so the
+ * split comes first.
+ */
+export const MATRIX_SPLIT_BYTES = 60_000;
 
 /** The kinds of a full read. A search snippet is none of them, so a cell never rests on one. */
 const KINDS: ReadonlySet<string> = new Set([
@@ -42,16 +55,25 @@ function elementOf(built: string, id: string): string {
   return end < 0 ? "" : built.slice(open.index, end);
 }
 
+/** One built matrix page: its group, its URL path, its HTML, and its weight with its CSS and scripts. */
+export interface MatrixPageInput {
+  group: MatrixGroup;
+  path: string;
+  built: string;
+  bytes: number;
+}
+
 /**
- * The matrix of /compare/agents-and-post-quantum/ (site update of 2026-12-11,
- * owner decision 2). Each cell about another provider is a public claim, so
- * the rules are strict:
+ * The matrix of /compare/post-quantum/ and /compare/agents/ (site update of
+ * 2026-12-11, owner decision 2; ruling S7 of 2026-12-12). Each cell about
+ * another provider is a public claim, so the rules are strict:
  * 1. Each row has a cell or null for each of MATRIX_PROVIDERS, and no other key.
  *    A row with more than half of its cells null ("Not checked") fails: drop
  *    it (ruling Q8).
  * 2. Each cell, each row of no evidence, and each row of "where others do
  *    more" names one source key at least, and each key is a source of the
- *    list. A cell "not-applicable" may name none.
+ *    list. A cell "not-applicable" may name none. Each source is named by a
+ *    fact (review M5).
  * 3. A state rests on a kind: "no-evidence" on searches only; "no" on the
  *    probe only, a measure and never a claim of a lack; each other state on
  *    one full read at least.
@@ -60,20 +82,23 @@ function elementOf(built: string, id: string): string {
  *    have none. The probe names its file, and git must track it.
  * 5. Each read day is a real day, at most FACT_MAX_DAYS before `today`, and
  *    not after it. Each `dated` is a real day or "undated", and not after its read.
- * 6. No cell text and no main text of the page names a price.
- * 7. The built page has each id once: `mx-<row>-<provider>` for each cell
- *    that is not null, `mxa-<row>`, `mxn-<id>`, `mxo-<id>`, and `src-<key>`.
- *    Each element of a fact says "Read <day>", each source says "read <day>",
- *    and each authtempo cell links its guide. No other such id is on the
- *    page. The page shows "Not checked" once for each null cell, and it
- *    states MATRIX_PAGE.probeNote.
+ * 6. No cell text and no main text of a page names a price.
+ * 7. Each group with a fact has its page. A page has each id of the facts of
+ *    its group once: `mx-<row>-<provider>` for each cell that is not null,
+ *    `mxa-<row>`, `mxn-<id>`, `mxo-<id>`, and `src-<key>` for each source
+ *    that those facts name. Each element of a fact says "Read <day>", each
+ *    source says "read <day>", and each authtempo cell links its guide. No
+ *    other such id is on the page. The page shows "Not checked" once for each
+ *    null cell of its group, and a page that lists a probe states
+ *    MATRIX_PAGE.probeNote.
+ * 8. A page weighs at most MATRIX_SPLIT_BYTES with its CSS and scripts.
  */
 export function checkMatrix(input: {
   rows: readonly MatrixRow[];
   none: readonly NoEvidenceRow[];
   more: readonly OthersMoreRow[];
   sources: readonly MatrixSource[];
-  built: string;
+  pages: readonly MatrixPageInput[];
   /** The files that git tracks, or the error of git ls-files (lib/tracked.ts). */
   tracked: { files: ReadonlySet<string> } | { error: string };
   today: Date;
@@ -89,6 +114,8 @@ export function checkMatrix(input: {
       not_checked: 0,
       sources: input.sources.length,
       oldest_days: 0,
+      pages: input.pages.length,
+      bytes: Math.max(0, ...input.pages.map((p) => p.bytes)),
     },
     failures: [],
   };
@@ -131,6 +158,9 @@ export function checkMatrix(input: {
     if (price !== null) fail(`${id} names a price: "${price[0].trim()}"`);
   }
   if ("error" in input.tracked) fail(`the probe file is not checked: ${input.tracked.error}`);
+  // Review M5: a source that no fact names is on the page for nothing.
+  const named = namedKeys(input.rows, input.none, input.more);
+  for (const s of input.sources) if (!named.has(s.key)) fail(`src-${s.key} is named by no fact`);
 
   /** Rule 2: each key of a fact is a source. Gives the sources that the keys name. */
   const sourcesOf = (id: string, keys: readonly string[]) => {
@@ -173,11 +203,17 @@ export function checkMatrix(input: {
     if (price !== null) fail(`${id} names a price: "${price[0].trim()}"`);
   };
 
-  // The ids that the page must hold, each with the text that its element must state.
-  const expected = new Map<string, string[]>();
-  let nulls = 0;
+  // The ids that the page of each group must hold, each with the text that its element must state.
+  const expected = new Map<MatrixGroup, Map<string, string[]>>();
+  const ids = (group: MatrixGroup) => {
+    const m = expected.get(group) ?? new Map<string, string[]>();
+    expected.set(group, m);
+    return m;
+  };
+  const nulls = new Map<MatrixGroup, number>();
   for (const row of input.rows) {
-    expected.set(`mxa-${row.id}`, [`href="${row.authtempo.guide}"`]);
+    const page = ids(row.group);
+    page.set(`mxa-${row.id}`, [`href="${row.authtempo.guide}"`]);
     for (const key of Object.keys(row.cells))
       if (!(MATRIX_PROVIDERS as readonly string[]).includes(key))
         fail(`mx-${row.id} has ${key}, which is not a provider of the matrix`);
@@ -195,15 +231,15 @@ export function checkMatrix(input: {
       }
       r.counts.cells = (r.counts.cells ?? 0) + 1;
       cellRules(id, cell);
-      expected.set(id, [`Read ${cell.read}`]);
+      page.set(id, [`Read ${cell.read}`]);
     }
-    nulls += rowNulls;
+    nulls.set(row.group, (nulls.get(row.group) ?? 0) + rowNulls);
+    r.counts.not_checked = (r.counts.not_checked ?? 0) + rowNulls;
     if (rowNulls * 2 > MATRIX_PROVIDERS.length)
       fail(
         `mx-${row.id} has ${rowNulls} of ${MATRIX_PROVIDERS.length} cells not checked: drop the row`,
       );
   }
-  r.counts.not_checked = nulls;
   for (const n of input.none) {
     const id = `mxn-${n.id}`;
     if (n.keys.length === 0) fail(`${id} names no search`);
@@ -211,7 +247,7 @@ export function checkMatrix(input: {
       if (s.kind !== "search")
         fail(`${id} names ${s.key}, ${KIND_WORDS[s.kind] ?? s.kind}: it needs a search`);
     age(id, n.read);
-    expected.set(id, [`Read ${n.read}`, `href="${n.authtempo.guide}"`]);
+    ids(n.group).set(id, [`Read ${n.read}`, `href="${n.authtempo.guide}"`]);
   }
   for (const m of input.more) {
     const id = `mxo-${m.id}`;
@@ -222,40 +258,64 @@ export function checkMatrix(input: {
       const price = PRICE.exec(text);
       if (price !== null) fail(`${id} names a price: "${price[0].trim()}"`);
     }
-    expected.set(id, [`Read ${m.read}`]);
+    ids(m.group).set(id, [`Read ${m.read}`]);
   }
-  for (const s of input.sources) expected.set(`src-${s.key}`, [`read ${s.read}`]);
+  // Each source on the page of each group whose facts name it.
+  const probes = new Set(input.sources.filter((s) => s.kind === "probe").map((s) => s.key));
+  const listsProbe = new Map<MatrixGroup, boolean>();
+  for (const [group, page] of expected) {
+    const of = <T extends { group: MatrixGroup }>(xs: readonly T[]) =>
+      xs.filter((x) => x.group === group);
+    const keys = namedKeys(of(input.rows), of(input.none), of(input.more));
+    for (const s of input.sources)
+      if (keys.has(s.key)) page.set(`src-${s.key}`, [`read ${s.read}`]);
+    listsProbe.set(
+      group,
+      [...keys].some((k) => probes.has(k)),
+    );
+  }
 
-  // Rule 7: the built page.
-  const onPage = new Map<string, number>();
-  for (const m of input.built.matchAll(/ id="((?:mx[ano]?|src)-[^"]*)"/g))
-    onPage.set(m[1] ?? "", (onPage.get(m[1] ?? "") ?? 0) + 1);
-  for (const [id, texts] of expected) {
-    const n = onPage.get(id) ?? 0;
-    if (n === 0) fail(`the page has no ${id}`);
-    else if (n > 1) fail(`the page has ${id} ${n} times`);
-    else {
-      const element = elementOf(input.built, id);
-      for (const text of texts)
-        if (!element.includes(text))
-          fail(
-            text.startsWith("href=")
-              ? `${id} does not link its guide ${text.slice(6, -1)}`
-              : `${id}: the page does not say ${text}`,
-          );
+  // Rules 7 and 8: each built page.
+  for (const group of expected.keys())
+    if (!input.pages.some((p) => p.group === group))
+      fail(`the group ${group} has facts and no page`);
+  for (const pg of input.pages) {
+    const want = expected.get(pg.group) ?? new Map<string, string[]>();
+    const onPage = new Map<string, number>();
+    for (const m of pg.built.matchAll(/ id="((?:mx[ano]?|src)-[^"]*)"/g))
+      onPage.set(m[1] ?? "", (onPage.get(m[1] ?? "") ?? 0) + 1);
+    for (const [id, texts] of want) {
+      const n = onPage.get(id) ?? 0;
+      if (n === 0) fail(`${pg.path} has no ${id}`);
+      else if (n > 1) fail(`${pg.path} has ${id} ${n} times`);
+      else {
+        const element = elementOf(pg.built, id);
+        for (const text of texts)
+          if (!element.includes(text))
+            fail(
+              text.startsWith("href=")
+                ? `${id} does not link its guide ${text.slice(6, -1)}`
+                : `${id}: ${pg.path} does not say ${text}`,
+            );
+      }
     }
+    for (const id of onPage.keys())
+      if (!want.has(id)) fail(`${pg.path} has ${id}, and no fact of its group names it`);
+    const main = pg.built.split('<main id="main"')[1]?.split("</main>")[0];
+    if (main === undefined) fail(`${pg.path} has no <main id="main"> element`);
+    const text = textOfHtml(main ?? "").replace(/\s+/g, " ");
+    const price = PRICE.exec(text);
+    if (price !== null) fail(`${pg.path} names a price: "${price[0].trim()}"`);
+    const shown = (main ?? "").split(`>${MATRIX_PAGE.notChecked}<`).length - 1;
+    const due = nulls.get(pg.group) ?? 0;
+    if (shown !== due)
+      fail(`${pg.path} shows "${MATRIX_PAGE.notChecked}" ${shown} times, for ${due} cells`);
+    if (listsProbe.get(pg.group) === true && !text.includes(MATRIX_PAGE.probeNote))
+      fail(`${pg.path} does not state "${MATRIX_PAGE.probeNote}"`);
+    if (pg.bytes > MATRIX_SPLIT_BYTES)
+      fail(
+        `${pg.path} weighs ${pg.bytes} bytes, above MATRIX_SPLIT_BYTES ${MATRIX_SPLIT_BYTES}: split the page (ruling Q5 of 2026-12-11), and never trim a fact to fit`,
+      );
   }
-  for (const id of onPage.keys())
-    if (!expected.has(id)) fail(`the page has ${id}, and no fact names it`);
-  const main = input.built.split('<main id="main"')[1]?.split("</main>")[0];
-  if (main === undefined) fail('the page has no <main id="main"> element');
-  const text = textOfHtml(main ?? "").replace(/\s+/g, " ");
-  const price = PRICE.exec(text);
-  if (price !== null) fail(`the page names a price: "${price[0].trim()}"`);
-  const shown = (main ?? "").split(`>${MATRIX_PAGE.notChecked}<`).length - 1;
-  if (shown !== nulls)
-    fail(`the page shows "${MATRIX_PAGE.notChecked}" ${shown} times, for ${nulls} cells`);
-  if (!text.includes(MATRIX_PAGE.probeNote))
-    fail(`the page does not state "${MATRIX_PAGE.probeNote}"`);
   return requireCounts(r, ["rows", "providers", "sources"]);
 }

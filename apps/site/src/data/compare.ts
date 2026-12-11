@@ -2,7 +2,9 @@
  * The facts of /compare/ (plan 11b Task 6, owner decision 3 of 2026-10-14).
  * The page claims only facts that we hold, each with its source and the day
  * of the read, and no price. check-facts fails a fact older than
- * FACT_MAX_DAYS, so the page cannot show an old fact.
+ * FACT_MAX_DAYS in each build. The live page is as old as its last release,
+ * so the weekly workflow facts-age.yml runs the check 30 days ahead (ruling S8
+ * of 2026-12-12).
  */
 
 import type { BetterAuthDoc } from "./better-auth-docs.ts";
@@ -904,7 +906,7 @@ function shortName(name: string): string {
 
 /**
  * The name of each other product of /compare/ and of the matrix of
- * /compare/agents-and-post-quantum/, in full and in short (spec 24 item 4,
+ * /compare/post-quantum/ and /compare/agents/, in full and in short (spec 24 item 4,
  * final review m1; owner decision 2 of 2026-12-11). No other root page and
  * no demo page names one; check-claims holds that, with its allowed phrases.
  */
@@ -928,5 +930,8 @@ export const COMPARE_PAGE = {
   signIn: "Who runs the sign-in",
   importer: "Import",
   noImporter: "None",
-  age: `A row older than ${FACT_MAX_DAYS} days fails our build, so this page cannot show an old fact.`,
+  // Ruling S8 of 2026-12-12: the sentence states what the build does. A page
+  // that a release built stays live with no new build, so no sentence promises
+  // more; the weekly workflow facts-age.yml warns 30 days before the limit.
+  age: `A row older than ${FACT_MAX_DAYS} days fails our build. Each release builds this page again.`,
 } as const;
