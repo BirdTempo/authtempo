@@ -16,6 +16,7 @@ import Icon from "../components/Icon.astro";
 import Rail from "../components/Rail.astro";
 import { FEATURES, featureOrder } from "../data/features.ts";
 import { HOME } from "../data/home.ts";
+import { organizationJsonLd, softwareJsonLd } from "../data/json-ld.ts";
 import { SITE } from "../data/site.ts";
 import { vendorHosts } from "../data/vendors.ts";
 import Site from "../layouts/Site.astro";
@@ -47,7 +48,7 @@ const stacks = STACKS.map((stack) => ({
   words: ["authtempo", "init", "my-app", "--stack", stack],
 }));
 ---
-<Site title={HOME.title} description={HOME.description} path="/">
+<Site title={HOME.title} description={HOME.description} path="/" jsonLd={[softwareJsonLd(), organizationJsonLd()]}>
   <section class="hero">
     <Rail />
     <div class="hero-text at-stagger">

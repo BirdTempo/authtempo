@@ -29,8 +29,10 @@ import {
   otherNames,
 } from "../src/data/compare.ts";
 import { CLERK_PAGE, CLERK_ROWS } from "../src/data/compare-clerk.ts";
+import { AI_CRAWLERS } from "../src/data/crawlers.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
+import { expectedJsonLd } from "../src/data/json-ld.ts";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
 import { REPO_ROOT } from "../src/data/repo.ts";
 import { SITE } from "../src/data/site.ts";
@@ -69,6 +71,7 @@ import { checkFonts } from "./check-fonts.ts";
 import { checkFrontmatter, pageUrl } from "./check-frontmatter.ts";
 import { checkGuidePages } from "./check-guide-pages.ts";
 import { checkIcons } from "./check-icons.ts";
+import { checkJsonLd } from "./check-json-ld.ts";
 import { checkLimitConstants, coreConstants } from "./check-limit-constants.ts";
 import { checkLimits, DYNAMIC_LIMITS } from "./check-limits.ts";
 import { checkLinks } from "./check-links.ts";
@@ -89,6 +92,7 @@ import {
 import { checkPolicyPages, readPolicyPagesInput } from "./check-policy-pages.ts";
 import { checkPreRelease } from "./check-pre-release.ts";
 import { checkResources } from "./check-resources.ts";
+import { checkRobots } from "./check-robots.ts";
 import { checkRoutes } from "./check-routes.ts";
 import { checkSchema } from "./check-schema.ts";
 import { checkScript } from "./check-script.ts";
@@ -466,7 +470,8 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
     run: () => checkIcons(readSiteFile("public/icons.svg") ?? "", ICON_NAMES),
   },
   {
-    // Brand spec 12: one hashed inline script on the root pages, and no other.
+    // Brand spec 12: one hashed inline script on the root pages, and no other
+    // code. Site update Task 5: at most one JSON-LD data script beside it.
     name: "check-script",
     run: () =>
       checkScript({
@@ -487,6 +492,35 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
   // The CSP that write-headers.ts wrote, held to the inline scripts of this build.
   { name: "check-csp", run: () => checkCsp(distPages(), distHeaders(), distFiles()) },
   { name: "check-weight", run: () => checkWeight(rootPages(), distBytes) },
+  // Site update Task 5: the JSON-LD of the home and of /docs/faq/ equals the
+  // site data, and holds no price. robots.txt allows each crawler, names each
+  // AI crawler with a dated source, and names a sitemap of each page.
+  {
+    name: "check-json-ld",
+    run: () => {
+      const faq = docsPages().find((p) => p.path === FAQ_PAGE)?.source ?? "";
+      return checkJsonLd({
+        pages: distPages(),
+        expected: expectedJsonLd(faq),
+        faq,
+        files: distFiles(),
+      });
+    },
+  },
+  {
+    name: "check-robots",
+    run: () =>
+      checkRobots({
+        robots: existsSync(`${DIST}robots.txt`) ? distText("robots.txt") : null,
+        crawlers: AI_CRAWLERS,
+        origin: SITE.origin,
+        files: distFiles(),
+        read: (file) => (existsSync(`${DIST}${file}`) ? distText(file) : null),
+        pages: [...distPages().keys()],
+        // The build time, so a name grows old with no change of the tree.
+        today: new Date(),
+      }),
+  },
   // Plan 11b Task 4: each route feature and each package folder has its section on /features/.
   {
     name: "check-features",

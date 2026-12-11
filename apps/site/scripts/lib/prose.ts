@@ -9,6 +9,7 @@ import { homeProsePage } from "./home-prose.ts";
 import { docsPages, sitePages } from "./load.ts";
 import type { Page } from "./markdown.ts";
 import { SITE_CONTENT } from "./paths.ts";
+import { robotsProsePage } from "./robots-prose.ts";
 import { policyProsePages, rootProsePage } from "./root-prose.ts";
 
 /**
@@ -33,6 +34,7 @@ export function prosePages(
     compareProsePage(),
     clerkProsePage(),
     demoProsePage(),
+    robotsProsePage(),
     ...policyProsePages(policy),
     ...recordProsePages(),
     ...guideProsePages(),
