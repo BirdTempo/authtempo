@@ -27,7 +27,10 @@ metadata:
 7. On D1, run `authtempo check --target d1 --database <name>` with the database name of the wrangler config.
 8. On Postgres, run `authtempo check --target postgres`. It reads the connection string from `DATABASE_URL`.
 9. The tool does not check the outbound hosts. Run `authtempo check --outbound` in the shell for them.
-10. `--outbound` needs the operator secret in `AUTHTEMPO_OPERATOR_SECRET`. Give each mail and SMS host with `--outbound-host`.
+10. `--outbound` needs the operator secret in `AUTHTEMPO_OPERATOR_SECRET`.
+11. Give each host that core cannot name with `--outbound-host`: the breach check, the captcha, and the OTLP endpoint.
+12. Also give each mail and SMS API host, and the user info host of an `oauth2` provider.
+13. [The hosts that you give](/docs/reference/cli/check/#the-hosts-that-you-give) lists each host, with the discovery endpoints and the DNS resolvers.
 
 ## If it fails
 
