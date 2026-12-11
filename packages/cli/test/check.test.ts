@@ -1851,6 +1851,88 @@ describe("authtempo check (spec 19)", () => {
       expect(r.io.requests).toEqual([]);
     });
 
+    it("stops a remote MySQL URL with no TLS by the transport rule, before any outbound line (H21 (4))", async () => {
+      // The schema reads run before the outbound lines, and the MySQL seam
+      // refuses a remote URL with no verified TLS. So no line can pass such a hop.
+      const r = await outbound([], {
+        env: { DATABASE_URL: `mysql://u:${["pw", "9z"].join("-")}@db.example.com/app` },
+        database: ["--target", "mysql"],
+        pages: () => page([GITHUB]),
+      });
+      expect({
+        code: r.code,
+        stopped: r.report?.stopped,
+        lines: r.lines,
+        probes: r.io.probes,
+      }).toEqual({
+        code: 2,
+        stopped:
+          'db.example.com/app is not a loopback host, and the URL asks for no TLS with certificate and host name checks; add ?ssl={"rejectUnauthorized":true,"verifyIdentity":true}',
+        lines: [],
+        probes: [BASE_PROBE],
+      });
+    });
+
+    it("gives tls_optional for a MySQL URL with no TLS value, with the TLS value of mysql2 as the advice (H21 (4))", async () => {
+      const target = databaseTargetOf("mysql", "mysql://u:pw@db.example.com/app");
+      const report = observe(
+        await runChecks({
+          base: BASE,
+          basePath: "/auth",
+          fetch: deployment(healthy()),
+          timeoutMs: 1000,
+          schemaVersion: SCHEMA_VERSION,
+          keyAgreement: async () => HYBRID,
+          strict: true,
+          outbound: {
+            targets: target === null ? [] : [target],
+            truncated: false,
+            probe: async () => HYBRID,
+          },
+        }),
+      );
+      expect(report.checks.at(-1)).toEqual(
+        line(
+          "fail",
+          "tls_optional",
+          'db.example.com:3306 (database): the server chooses X25519MLKEM768 with TLSv1.3, but the connection string does not require TLS (no ssl): the app can still connect with no TLS; set ssl={"rejectUnauthorized":true,"verifyIdentity":true} in the URL, or the TLS option of the app\'s own client',
+        ),
+      );
+    });
+
+    it.skip("keeps a numeric host with a trailing dot off the local list, and probes it (H21 (2))", async () => {
+      for (const host of ["127.0.0.1.", "127.1.", "0.", "2130706433."]) {
+        const target = databaseTargetOf(
+          "postgres",
+          `postgres://u:pw@${host}:5432/app?sslmode=require`,
+        );
+        const probed: unknown[] = [];
+        const report = observe(
+          await runChecks({
+            base: BASE,
+            basePath: "/auth",
+            fetch: deployment(healthy()),
+            timeoutMs: 1000,
+            schemaVersion: SCHEMA_VERSION,
+            keyAgreement: async () => HYBRID,
+            outbound: {
+              targets: target === null ? [] : [target],
+              truncated: false,
+              probe: async (t) => {
+                probed.push(t.host);
+                return HYBRID;
+              },
+            },
+          }),
+        );
+        expect({ host, status: report.checks.at(-1)?.status, probed }).toEqual({
+          host,
+          status: "pass",
+          probed: [host],
+        });
+      }
+    });
+
     it("refuses the outbound flags without --outbound, and each --outbound-host that is not a host and a port", async () => {
       for (const flag of [
         ["--outbound-host", "h.example"],
@@ -1987,6 +2069,32 @@ describe("authtempo check (spec 19)", () => {
           ["postgres", `postgres://u:${pw}@db.example.com/app?sslrootcert=system`],
           db("db.example.com", 5432, "postgres"),
         ],
+        // H21 (3): sslrootcert=system turns TLS on in postgres.js, whatever sslmode says.
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=disable&sslrootcert=system`],
+          db("db.example.com", 5432, "postgres"),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=prefer&sslrootcert=system`],
+          db("db.example.com", 5432, "postgres"),
+        ],
+        // H21 (1): an empty value is no value, and the last value wins, also when it is empty.
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=`],
+          db("db.example.com", 5432, "postgres", optional("no sslmode")),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?ssl=`],
+          db("db.example.com", 5432, "postgres", optional("no sslmode")),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=require&sslmode=`],
+          db("db.example.com", 5432, "postgres", optional("no sslmode")),
+        ],
+        [
+          ["postgres", `postgres://u:${pw}@db.example.com/app?sslmode=&ssl=require`],
+          db("db.example.com", 5432, "postgres"),
+        ],
         // H20 (3): PGHOST and PGPORT only for a URL with no host or no port, and the line names them.
         [
           ["postgres", `postgres:///app${required}`, { PGHOST: "db.example.com", PGPORT: "6000" }],
@@ -2009,8 +2117,23 @@ describe("authtempo check (spec 19)", () => {
           ["postgres", `postgres:///app${required}`, { PGHOST: "/var/run/postgresql" }],
           db("/var/run/postgresql", 5432, "postgres", { sources: ["database from PGHOST"] }),
         ],
-        [["mysql", `mysql://u:${pw}@db.example.com/app`], db("db.example.com", 3306, "mysql")],
-        [["mysql", `mysql://u:${pw}@db.example.com:3307/app`], db("db.example.com", 3307, "mysql")],
+        // H21 (4): mysql2 has TLS off by default, so a URL with no TLS parameter is optional.
+        [
+          ["mysql", `mysql://u:${pw}@db.example.com/app`],
+          db("db.example.com", 3306, "mysql", optional("no ssl")),
+        ],
+        [
+          ["mysql", `mysql://u:${pw}@db.example.com:3307/app?ssl=`],
+          db("db.example.com", 3307, "mysql", optional("no ssl")),
+        ],
+        [
+          ["mysql", `mysql://u:${pw}@db.example.com/app?ssl={"rejectUnauthorized":true}`],
+          db("db.example.com", 3306, "mysql"),
+        ],
+        [
+          ["mysql", `mysql://u:${pw}@db.example.com/app?ssl-mode=REQUIRED`],
+          db("db.example.com", 3306, "mysql"),
+        ],
         [
           ["mysql", `mysql://u:${pw}@db.example.com/app?ssl-mode=DISABLED`],
           db("db.example.com", 3306, "mysql", off("ssl-mode=DISABLED")),

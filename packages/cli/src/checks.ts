@@ -463,7 +463,7 @@ async function judgeOutbound(
   if (t.urlTls?.rule === "optional")
     return skip(
       "tls_optional",
-      `${at}: the server chooses ${ka.group ?? "a group that this Node does not name"} with ${ka.protocol ?? "an unknown protocol"}, but the connection string does not require TLS (${t.urlTls.setting}): the app can still connect with no TLS; set sslmode=require or verify-full in the URL, or the TLS option of the app's own client`,
+      `${at}: the server chooses ${ka.group ?? "a group that this Node does not name"} with ${ka.protocol ?? "an unknown protocol"}, but the connection string does not require TLS (${t.urlTls.setting}): the app can still connect with no TLS; set ${t.hop === "mysql" ? 'ssl={"rejectUnauthorized":true,"verifyIdentity":true}' : "sslmode=require or verify-full"} in the URL, or the TLS option of the app's own client`,
     );
   if (ka.protocol !== POST_QUANTUM_PROTOCOL)
     return skip(
@@ -750,6 +750,9 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
     );
   else add("well_known", "pass", null, `both documents name the issuer ${auth}`);
 
+  // The schema reads open the database before the outbound lines run. So the
+  // transport rule of the MySQL and libSQL seams stops a remote URL with no
+  // TLS here (exit 2), and no outbound line can pass such a hop (H21 (4)).
   if (!input.readSchema)
     add(
       "schema_version",
@@ -874,7 +877,9 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
     );
 
   // The outbound hops (plan q1), in series: a probe of one host at a time
-  // keeps the time limit of each probe its own.
+  // keeps the time limit of each probe its own. They run after the schema
+  // reads, so the transport rule of a seam has stopped a remote MySQL or
+  // libSQL URL with no TLS before this point (H21 (4)). Keep this order.
   if (input.outbound) {
     const { targets, truncated, probe } = input.outbound;
     for (const t of targets) {

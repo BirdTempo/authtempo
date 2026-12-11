@@ -158,15 +158,18 @@ const bare = (hostname: string) =>
  *
  * The TLS rule of the URL (contract H20 (2)) goes in `urlTls`. postgres.js
  * 3.4.9 (src/index.js:443-476 and src/connection.js:265-286, read
- * 2026-12-11) reads the last `sslmode`, else the last `ssl`; `disable` and
- * `false` turn TLS off; with neither key (and no `sslrootcert=system`), the
- * default `ssl` is false, so the app connects with no TLS unless its code
- * sets `ssl`; `prefer` falls back to no TLS when the server answers `N`.
- * `allow` and `prefer` are `optional` (they let a client of libpq connect
- * with no TLS), each other value requires TLS. mysql2 3.24.5
+ * 2026-12-11) keeps the last value of each key. It reads that `sslmode` only
+ * when it is not empty, else the last `ssl`; an empty value is no value
+ * (contract H21 (1)). `sslrootcert=system` then sets `verify-full`, whatever
+ * `sslmode` says (H21 (3)). `disable` and `false` turn TLS off; with no
+ * value, the default `ssl` is false, so the app connects with no TLS unless
+ * its code sets `ssl`; `prefer` falls back to no TLS when the server answers
+ * `N`. `allow` and `prefer` are `optional` (they let a client of libpq
+ * connect with no TLS), each other value requires TLS. mysql2 3.24.5
  * (lib/connection_config.js:146-149 and :334-359, read 2026-12-11) reads the
- * last `ssl` as JSON, so `ssl=false` turns TLS off; it reads no `ssl-mode`,
- * but a `ssl-mode=DISABLED` states the same rule for another client.
+ * last `ssl` as JSON, so `ssl=false` turns TLS off, and no `ssl` leaves TLS
+ * off (`optional`, H21 (4)); it reads no `ssl-mode`, but `ssl-mode=DISABLED`
+ * states the same rule for another client, and another `ssl-mode` asks for TLS.
  */
 export function databaseTargetOf(
   target: "postgres" | "mysql" | "sqlite" | "d1",
@@ -210,13 +213,21 @@ export function databaseTargetOf(
     } catch {
       throw new UsageError(NO_DATABASE_HOST);
     }
-    const mode = last("ssl-mode");
+    // H21 (1), (4): an empty value is no value, and a URL with no TLS value
+    // is optional, because mysql2 has TLS off by default. The transport rule
+    // of the seam (requireMysqlTransport) stops a remote URL with no verified
+    // `ssl` in the schema read, before the outbound lines, so today only a
+    // URL that requires TLS, or a local host, reaches the judge.
+    const mode = last("ssl-mode") || undefined;
+    const ssl = last("ssl") || undefined;
     const urlTls =
-      mode !== undefined && mode.toUpperCase() === "DISABLED"
+      mode?.toUpperCase() === "DISABLED"
         ? { rule: "off" as const, setting: "ssl-mode=DISABLED" }
-        : last("ssl") === "false"
+        : ssl === "false"
           ? { rule: "off" as const, setting: "ssl=false" }
-          : undefined;
+          : mode === undefined && ssl === undefined
+            ? { rule: "optional" as const, setting: "no ssl" }
+            : undefined;
     return at(host === "" ? "localhost" : host, portOf(u.port, 3306), "mysql", {
       ...(urlTls ? { urlTls } : {}),
     });
@@ -237,18 +248,21 @@ export function databaseTargetOf(
     port = portOf(env.PGPORT, 5432);
     fromEnv.push("PGPORT");
   }
-  const sslmode = last("sslmode");
-  const [key, value] = sslmode !== undefined ? ["sslmode", sslmode] : ["ssl", last("ssl")];
+  // H21 (1): an empty last value is no value. postgres.js reads sslmode only when it is not empty.
+  const sslmode = last("sslmode") || undefined;
+  const [key, value] =
+    sslmode !== undefined ? ["sslmode", sslmode] : ["ssl", last("ssl") || undefined];
   const urlTls =
-    value === undefined
-      ? last("sslrootcert") === "system"
-        ? undefined
-        : { rule: "optional" as const, setting: "no sslmode" }
-      : value === "disable" || value === "false"
-        ? { rule: "off" as const, setting: `${key}=${value}` }
-        : value === "allow" || value === "prefer"
-          ? { rule: "optional" as const, setting: `${key}=${value}` }
-          : undefined;
+    // H21 (3): postgres.js turns sslrootcert=system into verify-full after it reads sslmode.
+    last("sslrootcert") === "system"
+      ? undefined
+      : value === undefined
+        ? { rule: "optional" as const, setting: "no sslmode" }
+        : value === "disable" || value === "false"
+          ? { rule: "off" as const, setting: `${key}=${value}` }
+          : value === "allow" || value === "prefer"
+            ? { rule: "optional" as const, setting: `${key}=${value}` }
+            : undefined;
   return at(host, port, "postgres", {
     ...(fromEnv.length > 0 ? { sources: [`database from ${fromEnv.join(" and ")}`] } : {}),
     ...(urlTls ? { urlTls } : {}),
