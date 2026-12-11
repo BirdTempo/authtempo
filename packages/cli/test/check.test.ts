@@ -73,7 +73,7 @@ async function check(args: string[], routes = healthy(), base = BASE) {
     io.stdout.length === 1 ? observe(JSON.parse(io.stdout[0] ?? "") as CheckReport) : null;
   return { code, io, report };
 }
-/** check reads public documents only (spec 19): no request of a run carries a credential. */
+/** check without --outbound reads public documents only (spec 19): no request of a run carries a credential. */
 function expectNoCredential(io: FakeIo): void {
   expect(io.requests.length).toBeGreaterThan(0);
   for (const r of io.requests) {

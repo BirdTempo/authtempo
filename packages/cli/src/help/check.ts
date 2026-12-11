@@ -58,7 +58,7 @@ export const CHECK_HELP: HelpText = {
   command: "check",
   page: "check",
   purpose:
-    "Check that a deployment answers as core promises. It reads public documents only, and a skipped check never counts as a pass.",
+    "Check that a deployment answers as core promises. Without --target and --outbound, it reads public documents only, and sends no credential. A skipped check never counts as a pass. With --outbound, it calls GET /operator/outbound with the operator secret, one time for each page of the host list. It then makes at most one TLS handshake with each outbound host. A database probe sends the TLS request of its protocol first, and no user or password.",
   usage: [
     "authtempo check <base url> [--base-path <path>] [--target <d1|postgres|sqlite|mysql> and its inputs] [--outbound [--outbound-host <host[:port]>]...] [--strict]",
   ],
