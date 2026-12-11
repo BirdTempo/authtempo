@@ -84,8 +84,8 @@ function build(tree: readonly Page[] = pages, order = sidebarOrder(html)) {
   });
   const dist = `${mkdtempSync(join(tmpdir(), "check-agent-index-"))}/`;
   temps.push(dist);
-  // No optional group: an in-test tree has no concept or version page.
-  buildAgentFiles(index, dist, []);
+  // No root page and no optional group: an in-test tree has no concept or version page.
+  buildAgentFiles(index, dist, [], []);
   const read = (file: string): string | null => {
     try {
       return readFileSync(`${dist}${file}`, "utf8");

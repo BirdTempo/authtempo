@@ -54,6 +54,7 @@ import { checkCsp } from "./check-csp.ts";
 import { checkDependenciesPage, type DependencyRow } from "./check-dependencies-page.ts";
 import { checkDeploy, wranglerDryRun } from "./check-deploy.ts";
 import { checkDeprecationsPage, type RegisterEntry } from "./check-deprecations-page.ts";
+import { checkDescriptions } from "./check-descriptions.ts";
 import { checkErrorLinks, errorLinks } from "./check-error-links.ts";
 import { checkErrors } from "./check-errors.ts";
 import { checkEvents } from "./check-events.ts";
@@ -127,6 +128,7 @@ import { wireLists } from "./lib/mcp-wire.ts";
 import { DIST, DOCS, REPO } from "./lib/paths.ts";
 import { prosePages } from "./lib/prose.ts";
 import { type CheckReport, summaryLine } from "./lib/report.ts";
+import { rootPathOf } from "./lib/site-twins.ts";
 import { trackedFiles } from "./lib/tracked.ts";
 
 /** A file of dist, or "" when the build did not write it. The check then fails on what it lacks. */
@@ -251,9 +253,13 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         docsPages(),
         home === "" ? [] : sidebarOrder(home),
         home === "" ? {} : sidebarGroups(home),
+        // Task 4 of the site update: each root page has its twin and its line under ## Site.
+        [...rootPages().keys()].map(rootPathOf),
       );
     },
   },
+  // Brand spec 13: each root and docs page has one description under 160 characters (site update Task 4).
+  { name: "check-descriptions", run: () => checkDescriptions(distPages()) },
   {
     name: "check-agent-index",
     run: () =>
