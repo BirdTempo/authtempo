@@ -541,22 +541,25 @@ describe("GET /operator/outbound (plan q1 Task 1)", () => {
   it("stops a page after OUTBOUND_PAGE_READS_MAX row reads when many rows name one host (H19 (2))", async () => {
     // 1030 rows: the 8 reads of page 1 take 129 + 7 x 128 = 1025 rows, so 5 rows are left.
     const count = 1030;
-    const w = await world(
-      {
-        sso: {
-          oidc: true,
-          saml: true,
-          dns: [fakeDns("a", {})],
-          limits: { connectionsPerOrganization: count },
-        },
-      },
-      { social: false },
+    const w = await world({}, { social: false });
+    // One IdP host for many organizations, each at the default limit of 10 connections. Each
+    // create reads the connections of its organization for the limit, so one organization of
+    // 1030 rows costs a read of up to 1030 rows for each create. Small organizations keep each
+    // read short. Each row is made through api.sso, as the product makes it; the organizations
+    // run in parallel, and the creates of one organization in series under its lock.
+    const perOrganization = 10;
+    const organizations = Math.ceil(count / perOrganization);
+    const made = await Promise.all(
+      Array.from({ length: organizations }, async (_, o) => {
+        const organizationId = await w.organization(`org-${o}`);
+        const own: string[] = [];
+        for (let i = o * perOrganization; i < Math.min(count, (o + 1) * perOrganization); i++)
+          own.push(await w.oidc(organizationId, `https://login.shared.example/tenant-${i}`));
+        return own;
+      }),
     );
-    const organizationId = await w.organization("acme");
-    const ids: string[] = [];
-    for (let i = 0; i < count; i++)
-      ids.push(await w.oidc(organizationId, `https://login.shared.example/tenant-${i}`));
-    ids.sort();
+    const ids = made.flat().sort();
+    expect(ids).toHaveLength(count);
     const reads = vi.spyOn(w.base.storage, "findMany");
     const rowReads = () =>
       reads.mock.calls
