@@ -7,8 +7,9 @@ import {
   OUTBOUND_PAGES_MAX,
   OUTBOUND_SOURCE_MAX_CHARS,
 } from "@authtempo/core/operator-secret";
-import type { OutboundTarget } from "./checks.js";
+import type { DatabaseKeyAgreement, OutboundTarget } from "./checks.js";
 import { Stop, UsageError } from "./errors.js";
+import type { Io } from "./io.js";
 import { HostError } from "./net.js";
 import { OperatorStop, operatorCall } from "./operator-client.js";
 import type { Ctx } from "./output.js";
@@ -18,6 +19,25 @@ import { CALLS_PER_HOUR } from "./rewrap-limits.js";
 // operator route, the database of `--target`, and `--outbound-host`. Each
 // function gives `OutboundTarget` values, which hold a host, a port, a hop,
 // and the sources, and never a URL. src/checks.ts judges each target.
+
+/**
+ * The probe of `CheckInput.outbound`: a `tls` hop goes to the TLS probe, a
+ * `postgres` or `mysql` hop to the database probe with its preamble, each
+ * with the time limit of the run. runChecks probes no `plain` hop and no
+ * `binding`, so such a call is a fault of the CLI.
+ */
+export function outboundProbe(
+  io: Pick<Io, "keyAgreement" | "databaseKeyAgreement">,
+  timeoutMs: number,
+): (t: OutboundTarget) => Promise<DatabaseKeyAgreement> {
+  return (t) => {
+    const at = { host: t.host, port: t.port, timeoutMs };
+    if (t.hop === "tls") return io.keyAgreement(at);
+    if (t.hop === "postgres" || t.hop === "mysql")
+      return io.databaseKeyAgreement({ ...at, protocol: t.hop });
+    throw new Error(`authtempo: no probe of a ${t.hop} hop`);
+  };
+}
 
 /** The usage text of a bad `--outbound-host` value (contract H9). */
 export const OUTBOUND_HOST_USAGE =

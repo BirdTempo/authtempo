@@ -34,6 +34,7 @@ import { HostError } from "../src/net.js";
 import {
   databaseTargetOf,
   mergeTargets,
+  outboundProbe,
   parseOutboundHost,
   routeTargetsOf,
 } from "../src/outbound.js";
@@ -1364,7 +1365,10 @@ describe("authtempo check (spec 19)", () => {
       }
     });
 
-    it("probes the database of --target postgres, fails starttls_refused, and names the host and the port only", async () => {
+    it("judges the database of --target postgres on this machine loopback with no probe, and names the host and the port only", async () => {
+      // Review I1 of Task 3: the test server is on this machine, so each form
+      // of its host is loopback. The judge test below holds the probe answers
+      // of a remote database, and the probe test holds the probe of the command.
       const db = await freshDatabase();
       const role = `cli_out_${testId()}`;
       // A password of the URL, built at run time: no line may print it.
@@ -1375,36 +1379,27 @@ describe("authtempo check (spec 19)", () => {
         await db.sql.unsafe(`CREATE ROLE ${role} LOGIN PASSWORD '${password}'`);
         await db.sql.unsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
         const port = Number(new URL(db.url).port);
-        // 0.0.0.0 reaches the server of this machine, and isLocalHost does not
-        // name it, so the check probes the hop. The fake io answers the probe.
-        const url = `postgres://${role}:${password}@0.0.0.0:${port}/${db.name}`;
-        const at = `0.0.0.0:${port} (database)`;
-        const cases: [DatabaseKeyAgreement, number, ReturnType<typeof line>][] = [
-          [
-            { kind: "starttls_refused", reason: "refused" },
-            1,
-            line("fail", "starttls_refused", `${at}: the database refuses TLS: the hop has no TLS`),
-          ],
-          [HYBRID, 0, line("pass", null, passDetail(at))],
-        ];
-        for (const [answer, exit, want] of cases) {
+        // localhost, and 0.0.0.0: a bind address that an operator can copy into a URL.
+        for (const host of ["localhost", "0.0.0.0"]) {
+          const url = `postgres://${role}:${password}@${host}:${port}/${db.name}`;
+          const want = line(
+            "skip",
+            "loopback",
+            `${host}:${port} (database) is on this machine: no network carries the hop`,
+          );
           for (const json of [true, false]) {
-            const r = await outbound([], {
+            const r = await outbound(["--strict"], {
               env: { DATABASE_URL: url },
               database: ["--target", "postgres"],
-              databaseKeyAgreement: async () => answer,
+              databaseKeyAgreement: async () => {
+                throw new Error("no probe of a host of this machine");
+              },
               json,
             });
-            expect(r.code, r.io.stderr.join("\n")).toBe(exit);
+            expect(r.code, r.io.stderr.join("\n")).toBe(0);
             if (json) expect(r.lines).toEqual([want]);
-            else
-              expect(r.io.stdout).toContain(
-                `${want.status.padEnd(4)}  ${want.id}${want.code ? ` ${want.code}` : ""}: ${want.detail}`,
-              );
-            expect(r.io.probes).toEqual([
-              BASE_PROBE,
-              { protocol: "postgres", host: "0.0.0.0", port, timeoutMs: MS },
-            ]);
+            else expect(r.io.stdout).toContain(`skip  ${want.id} loopback: ${want.detail}`);
+            expect(r.io.probes).toEqual([BASE_PROBE]);
             for (const l of [...r.io.stdout, ...r.io.stderr]) {
               expect(l).not.toContain(password);
               expect(l).not.toContain(role);
@@ -1461,6 +1456,101 @@ describe("authtempo check (spec 19)", () => {
         ),
       ]);
       expect(r.io.probes).toEqual([BASE_PROBE]);
+    });
+
+    it("gives loopback with no probe for each form of this machine, through --outbound-host and a Postgres URL (H20 (1))", async () => {
+      const forms: [string, string][] = [
+        ["0.0.0.0", "0.0.0.0"],
+        ["0", "0.0.0.0"],
+        ["[::]", "[::]"],
+        ["[::ffff:127.0.0.1]", "[::ffff:7f00:1]"],
+        ["127.0.0.2", "127.0.0.2"],
+        ["127.1", "127.0.0.1"],
+        ["2130706433", "127.0.0.1"],
+        ["localhost.", "localhost"],
+        ["LOCALHOST", "localhost"],
+      ];
+      const local = (at: string) => `${at} is on this machine: no network carries the hop`;
+      for (const [form, shown] of forms) {
+        const r = await outbound(["--strict", "--outbound-host", form]);
+        expect({ form, code: r.code, lines: r.lines, probes: r.io.probes }).toEqual({
+          form,
+          code: 0,
+          lines: [line("skip", "loopback", local(`${shown}:443 (--outbound-host)`))],
+          probes: [BASE_PROBE],
+        });
+        // The same host in the connection string of the deployment.
+        const target = databaseTargetOf("postgres", `postgres://u:pw@${form}:5432/app`);
+        const probed: unknown[] = [];
+        const report = observe(
+          await runChecks({
+            base: BASE,
+            basePath: "/auth",
+            fetch: deployment(healthy()),
+            timeoutMs: 1000,
+            schemaVersion: SCHEMA_VERSION,
+            keyAgreement: async () => HYBRID,
+            strict: true,
+            outbound: {
+              targets: target === null ? [] : [target],
+              truncated: false,
+              probe: async (t) => {
+                probed.push(t);
+                return HYBRID;
+              },
+            },
+          }),
+        );
+        expect({
+          form,
+          line: report.checks.at(-1)?.code,
+          status: report.checks.at(-1)?.status,
+          probed,
+        }).toEqual({
+          form,
+          line: "loopback",
+          status: "skip",
+          probed: [],
+        });
+      }
+    });
+
+    it("sends a TLS hop to the TLS probe and a database hop to the database probe, with the time limit", async () => {
+      const refused: DatabaseKeyAgreement = { kind: "starttls_refused", reason: "refused" };
+      const io = fakeIo({ databaseKeyAgreement: async () => refused });
+      const probe = outboundProbe(io, 3000);
+      const at = (host: string, port: number, hop: OutboundTarget["hop"]): OutboundTarget => ({
+        host,
+        port,
+        hop,
+        sources: ["database"],
+      });
+      expect(await probe(at("db.example.com", 5432, "postgres"))).toEqual(refused);
+      expect(await probe(at("db.example.com", 3306, "mysql"))).toEqual(refused);
+      expect(await probe(at("github.com", 443, "tls"))).toEqual(HYBRID);
+      expect(io.probes).toEqual([
+        { host: "db.example.com", port: 5432, timeoutMs: 3000, protocol: "postgres" },
+        { host: "db.example.com", port: 3306, timeoutMs: 3000, protocol: "mysql" },
+        { host: "github.com", port: 443, timeoutMs: 3000 },
+      ]);
+      for (const hop of ["plain", "binding"] as const)
+        expect(() => probe(at("h.example", 80, hop)), hop).toThrow(`no probe of a ${hop} hop`);
+    });
+
+    it("counts each form of this machine as local for an http base too (H20 (1))", async () => {
+      // The https check passes an http base on this machine, and --outbound sends the secret to it.
+      for (const base of ["http://0.0.0.0:8787", "http://127.0.0.2:8787", "http://[::]:8787"]) {
+        const plain = await check([], healthy(), base);
+        expect(result(plain.report, "https"), base).toMatchObject({ status: "pass" });
+        // The documents of the fake deployment name BASE, so well_known fails: the run exits 1, not 2.
+        const r = await outbound([], { base, pages: () => page([GITHUB]) });
+        expect({ base, code: r.code, cursors: r.cursors, lines: r.lines }).toEqual({
+          base,
+          code: 1,
+          cursors: [null],
+          lines: [line("pass", null, passDetail(GITHUB_AT))],
+        });
+      }
     });
 
     it("gives no_tls for an http hop with no probe, and --strict fails it", async () => {

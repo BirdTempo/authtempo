@@ -378,12 +378,12 @@ function outboundWhere(t: OutboundTarget): string {
 }
 
 /**
- * True for a host of this machine (contract H10): `isLocalHost`, with the
- * brackets of an IPv6 host that a target holds without them, or a Postgres
- * socket path. No network carries such a hop.
+ * True for a host of this machine (contract H10, H20 (1)): the one local
+ * rule of the CLI (`isLocalHost`), or a Postgres socket path. No network
+ * carries such a hop.
  */
 function onThisMachine(host: string): boolean {
-  return host.startsWith("/") || isLocalHost(host.includes(":") ? `[${host}]` : host);
+  return host.startsWith("/") || isLocalHost(host);
 }
 
 /**

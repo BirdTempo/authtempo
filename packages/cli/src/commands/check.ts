@@ -17,6 +17,7 @@ import { readOperatorSecret } from "../operator-client.js";
 import {
   databaseTargetOf,
   mergeTargets,
+  outboundProbe,
   parseOutboundHost,
   readRouteTargets,
 } from "../outbound.js";
@@ -262,14 +263,7 @@ export const checkCommand: Command = {
       outboundInput = {
         targets: mergeTargets([...(database ? [database] : []), ...route.targets, ...flagTargets]),
         truncated: route.truncated,
-        probe: (t) => {
-          const at = { host: t.host, port: t.port, timeoutMs };
-          if (t.hop === "tls") return ctx.keyAgreement(at);
-          if (t.hop === "postgres" || t.hop === "mysql")
-            return ctx.databaseKeyAgreement({ ...at, protocol: t.hop });
-          // runChecks probes no plain hop and no binding.
-          throw new Error(`authtempo: no probe of a ${t.hop} hop`);
-        },
+        probe: outboundProbe(ctx, timeoutMs),
       };
     }
     ctx.err(`reading ${base}${basePath} and ${base}/.well-known/`);

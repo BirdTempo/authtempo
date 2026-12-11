@@ -1,4 +1,5 @@
 import { Stop, UsageError } from "./errors.js";
+import { isLoopbackHost } from "./loopback.js";
 
 /** The fetch of a command or of a test. This file imports no Node.js module: src/checks.ts runs in workerd. */
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
@@ -50,11 +51,14 @@ export function withoutQuery(url: string): string {
   return url.replace(/[?#].*$/s, "");
 }
 
-const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]"]);
-
-/** A host of this machine: an http URL there is a dev server, not a deploy. */
+/**
+ * A host of this machine: an http URL there is a dev server, not a deploy.
+ * It is the one local rule of the CLI, `isLoopbackHost` of src/loopback.ts
+ * (contract H20 (1)): `localhost`, 127.0.0.0/8, `0.0.0.0`, `::1`, `::`, and
+ * their IPv4-mapped forms, with or without the brackets of IPv6.
+ */
 export function isLocalHost(hostname: string): boolean {
-  return LOCAL_HOSTS.has(hostname);
+  return isLoopbackHost(hostname);
 }
 
 /**

@@ -294,7 +294,7 @@ The database refuses TLS: Postgres answers `N` to the TLS request, or the MySQL 
 
 <h3 id="loopback"><code>loopback</code></h3>
 
-A skip: the host is `localhost`, `127.0.0.1`, `[::1]`, or a Postgres socket. No network carries the hop, so the command makes no probe. With `--strict`, this skip stays a skip.
+A skip: the host is this machine: `localhost`, an address of `127.0.0.0/8`, `0.0.0.0`, `[::1]`, `[::]`, an IPv4-mapped form of one of them, or a Postgres socket. Short forms such as `127.1` count too. No network carries the hop, so the command makes no probe. With `--strict`, this skip stays a skip.
 
 <h3 id="binding"><code>binding</code></h3>
 
