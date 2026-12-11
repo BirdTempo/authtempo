@@ -348,6 +348,10 @@ Each page is one call on the limit `operator-secrets:ip`, 120 calls for each IP 
 
 A route that answers an error stops the command with exit 2, and the stop names the route path, never the URL. A 404 means that the operator routes are off, or that the core of the deployment is older than the route.
 
+A page entry whose `source` holds a character other than letters, digits, `.`, `_`, and `-` stops the command with exit 2. The stop text names no value of the page.
+
+A host kind that this CLI does not know stops the command with exit 2. The stop text says to upgrade the CLI to the version of core.
+
 ### Hosts that others choose
 
 Other parties choose some of the hosts that the route lists:

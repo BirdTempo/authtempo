@@ -32,6 +32,8 @@ The old rule refused some local forms in at least one place. They are `127.1`, `
 
 `@authtempo/cli/program` exports `probeDatabaseKeyAgreement` and the type `DatabaseProbeTarget`. The help of `--strict` names the new exception.
 
+`@authtempo/cli` exports the outbound input of `runChecks`: `OutboundTarget`, `DatabaseKeyAgreement`, `OUTBOUND_CHECK_ID`, `OUTBOUND_PROBE_LIMIT`, and `OUTBOUND_STRICT_KEEPS`.
+
 Breaking: `CheckId` has the new member `outbound_key_agreement`, and `CHECK_CODES` has its key. A `switch` over `CheckId` needs a branch for it. With `--outbound`, the `checks` of `CheckJson` hold such lines after the ten.
 
 Breaking: the `Io` interface of `@authtempo/cli/program` has the new member `databaseKeyAgreement`. A program that implements `Io` adds it. `probeDatabaseKeyAgreement` is the Node implementation.

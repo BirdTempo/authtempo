@@ -17,7 +17,7 @@ The route answers one page at a time. `?cursor=` takes the `nextCursor` of the l
 
 The route counts on `operator-secrets:ip:<ip>` with the status, rewrap, and info routes: 120 calls for each IP in one hour, right or wrong secret. An impersonation session gets 403 `impersonation_session`.
 
-`@authtempo/core/operator-secret` exports the names of the list: `OUTBOUND_KINDS`, and the types `OutboundKind` and `OutboundHost`. It also exports the bounds of the list. These are `OUTBOUND_HOST_MAX_CHARS` (253), `OUTBOUND_SOURCE_MAX_CHARS` (128), and `OUTBOUND_CURSOR_MAX_CHARS` (128). They are also `OUTBOUND_HOSTS_MAX` (128), `OUTBOUND_HOSTS_TOTAL_MAX` (1024), `OUTBOUND_PAGE_READS_MAX` (8), and `OUTBOUND_PAGES_MAX` (16).
+`@authtempo/core/operator-secret` exports the names of the list: `OUTBOUND_KINDS`, the functions `isOutboundHostText` and `isOutboundSourceText`, and the types `OutboundKind` and `OutboundHost`. It also exports the bounds of the list. These are `OUTBOUND_HOST_MAX_CHARS` (253), `OUTBOUND_SOURCE_MAX_CHARS` (128), and `OUTBOUND_CURSOR_MAX_CHARS` (128). They are also `OUTBOUND_HOSTS_MAX` (128), `OUTBOUND_HOSTS_TOTAL_MAX` (1024), `OUTBOUND_PAGE_READS_MAX` (8), and `OUTBOUND_PAGES_MAX` (16).
 
 A social provider with discovery keeps its configured issuer in the resolved config, as the new member `issuer`.
 
