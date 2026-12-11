@@ -445,6 +445,24 @@ describe("check", () => {
           timeoutMs: 1000,
         }),
       ).rejects.toThrow("this tool makes no network call");
+      // H22 (3): the TLS probe reaches only the host and the port of base_url, as the fetch.
+      const [baseHost, basePort] = [
+        new URL(site.origin).hostname,
+        Number(new URL(site.origin).port),
+      ];
+      for (const target of [
+        { host: "other.example", port: 443 },
+        { host: baseHost, port: 9 },
+        { host: "127.0.0.2", port: basePort },
+      ])
+        await expect(
+          io.io.keyAgreement({ ...target, timeoutMs: 1000 }),
+          JSON.stringify(target),
+        ).rejects.toThrow("this tool makes no network call");
+      // The base host and port pass the rule: the http server gives no TLS answer.
+      await expect(
+        io.io.keyAgreement({ host: baseHost, port: basePort, timeoutMs: 1000 }),
+      ).rejects.toThrow(`TLS handshake with ${baseHost}:${basePort}: no answer`);
     } finally {
       spy.mockRestore();
     }

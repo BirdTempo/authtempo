@@ -323,6 +323,11 @@ export function checkIo(ctx: LocalContext, base: string): ConfinedIo {
   // check reads no variable without --target, and the tool passes none: no secret can reach it.
   const confined = confinedIo({ root: ctx.root, env: {}, allowFetch: true, readOnly: [] });
   const origin = new URL(base).origin;
+  // The host and the port of the TLS probe of base_url, as the CLI's
+  // probeTargetOf makes them: no brackets on IPv6, and 443 for no port.
+  const baseUrl = new URL(base);
+  const probeHost = baseUrl.hostname.replace(/^\[(.*)\]$/, "$1");
+  const probePort = baseUrl.port === "" ? 443 : Number(baseUrl.port);
   return {
     lines: confined.lines,
     io: {
@@ -342,6 +347,14 @@ export function checkIo(ctx: LocalContext, base: string): ConfinedIo {
       // database. This rule keeps that promise if the CLI's check changes
       // (review M4 of plan q1 Task 2). It answers as the closed network gate.
       databaseKeyAgreement: () => Promise.reject(new Error("this tool makes no network call")),
+      // Contract H22 (3): the TLS probe reaches only the host and the port of
+      // base_url, as the fetch reaches only its origin. With q1, runChecks
+      // calls the probe for each outbound host; the tool passes no
+      // --outbound, and this rule keeps the promise if that changes.
+      keyAgreement: (target) =>
+        target.host === probeHost && target.port === probePort
+          ? confined.io.keyAgreement(target)
+          : Promise.reject(new Error("this tool makes no network call")),
     },
   };
 }
