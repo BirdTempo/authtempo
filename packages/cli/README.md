@@ -178,8 +178,10 @@ handshake. A host with a classical group skips with `post_quantum_off`,
 so `--strict` is the gate for an operator who promises the group. An
 `http` base skips with `no_tls`. The probe is `src/key-agreement.ts`, on
 `node:tls`: it needs Node 24 or newer, and an older Node skips with
-`runtime_no_ml_kem`. Without `--outbound`, the command reads public
-documents only, and sends no credential. The first
+`runtime_no_ml_kem`. Without `--target` and `--outbound`, the command
+reads public documents only, and sends no credential. With `--target`, the
+two schema checks connect to the database with the credentials of its
+connection string. The first
 JWKS read of a new database
 writes its first signing key, which is core's own rule.
 `runChecks` is exported and imports no Node.js module, so a Worker test can
@@ -212,9 +214,15 @@ string does not require TLS), `loopback`, `binding` (D1),
 `unreachable_here`, `certificate_untrusted` (set `NODE_EXTRA_CA_CERTS` for
 a private CA), `runtime_no_ml_kem`, `group_not_named`, `no_outbound_host`,
 and `outbound_truncated`. `starttls_refused` fails. Under `--strict` each
-skip of the outbound check fails, except `loopback`. Core cannot name the
+skip of the outbound check fails, except `loopback`. A database URL on this
+machine, such as a tunnel, fails `--strict` when the base URL is on another
+machine. Core cannot name the
 host of the breach check, the captcha, OTLP, mail, SMS, or the user info
-call of an `oauth2` provider: give each with `--outbound-host`. One local
+call of an `oauth2` provider: give each with `--outbound-host`. A client of
+dynamic registration and an organization manager choose some hosts of the
+route, so a strict run can fail on a host that another party runs. Run
+`--outbound` after each deploy and each day: a provider can drop the group
+with no deploy of yours. One local
 rule (`src/loopback.ts`) decides which host is this machine: `localhost`,
 127.0.0.0/8, 0.0.0.0, `::1`, `::`, and their IPv4-mapped forms. It also
 decides where an http base URL, an http `--registry`, and a MySQL or libSQL

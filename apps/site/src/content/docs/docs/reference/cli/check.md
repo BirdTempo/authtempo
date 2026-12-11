@@ -21,7 +21,7 @@ sidebar:
 
 ## Before you start
 
-- A deployment that answers on its base URL. [Deploy](/docs/operations/deploy/) tells how. Without `--outbound`, the command reads public documents only, and sends no credential.
+- A deployment that answers on its base URL. [Deploy](/docs/operations/deploy/) tells how. Without `--target` and `--outbound`, the command reads public documents only, and sends no credential. With `--target`, the two schema checks connect to the database with the credentials of its connection string.
 - [The CLI](/docs/reference/cli/) lists the exit codes and the output.
 - For `--outbound`: the operator secret of the deployment, in `AUTHTEMPO_OPERATOR_SECRET` or a file. [Routes](/docs/reference/routes/#get-operator-outbound) tells which config turns on the route.
 
@@ -80,7 +80,7 @@ The check makes one TLS handshake with the host of the base URL, with certificat
 
 A skip: the host chooses a classical group, or TLS 1.2. A later quantum computer can open a recorded session of that connection. Turn the group on at the server or the proxy that ends TLS. With `--strict`, this skip is a failure.
 
-For an outbound host, the provider or the database server ends TLS. A stock Postgres has the `ssl_groups` `X25519:prime256v1`, so it chooses `X25519`. On PostgreSQL 18 or newer, linked with OpenSSL 3.5 or newer, set `ssl_groups` to `X25519MLKEM768:X25519:prime256v1`. The PostgreSQL docs give these values (read 2026-12-11).
+For an outbound host, the provider or the database server ends TLS. A stock Postgres has the `ssl_groups` `X25519:prime256v1`, so it chooses `X25519`. On PostgreSQL 18 or newer, linked with OpenSSL 3.5 or newer, set `ssl_groups` to `X25519MLKEM768:X25519:prime256v1`. The PostgreSQL docs give these values (read 2026-12-11). For a host that another party runs, you cannot turn the group on: [Hosts that others choose](#hosts-that-others-choose) tells what to do.
 
 <h3 id="no_tls"><code>no_tls</code></h3>
 
@@ -296,7 +296,7 @@ A skip: `GET <basePath>/ready` answers 404, because the app does not set `observ
 
 With `--outbound`, the command adds one line for each outbound host after the ten checks. Without `--outbound`, the command makes the ten checks only.
 
-Each line starts with the host, the port, and the first source, such as `acme.okta.example:443 (sso.<id>.issuer, and 2 more)`. No line names a URL. The probe offers `X25519MLKEM768` first and three classical groups after it, as the `key_agreement` check does. The line passes when the host chooses that group with TLS 1.3. The command probes one host at a time, each within `--timeout`.
+Each line starts with the host, the port, and the first source, such as `acme.okta.example:443 (sso.<id>.issuer, and 2 more)`. No line names a URL. The probe offers `X25519MLKEM768` first and three classical groups after it, as the `key_agreement` check does. The line passes when the host chooses that group with TLS 1.3. The command probes one host at a time, each within `--timeout`. [When to run the outbound check](#when-to-run-the-outbound-check) gives the cadence and the length of a run.
 
 With `--outbound`, the command sends the operator secret to the base URL. So the base URL must use `https`, or `http` on this machine only. Another base URL is a usage error, exit 2.
 
@@ -306,7 +306,7 @@ With `--outbound`, the command sends the operator secret to the base URL. So the
 | skip | [`post_quantum_off`](#post_quantum_off): the host chooses a classical group, or TLS 1.2 | fail |
 | skip | [`no_tls`](#no_tls): an `http://` hop, or a database URL that turns TLS off | fail |
 | skip | [`tls_optional`](#tls_optional) | fail |
-| skip | [`loopback`](#loopback) | skip |
+| skip | [`loopback`](#loopback) | skip; fail for a database URL on this machine when the base URL is on another machine |
 | skip | [`binding`](#binding) | fail |
 | skip | [`unreachable_here`](#unreachable_here) | fail |
 | skip | [`certificate_untrusted`](#certificate_untrusted) | fail |
@@ -315,7 +315,7 @@ With `--outbound`, the command sends the operator secret to the base URL. So the
 | skip | [`outbound_truncated`](#outbound_truncated) | fail |
 | fail | [`starttls_refused`](#starttls_refused) | fail |
 
-A skip that `--strict` keeps must be one that no operator action can clear. Only `loopback` meets that rule. So `no_tls` fails here, unlike the `no_tls` of `key_agreement`: an outbound hop with no TLS is worse than a classical one.
+A skip that `--strict` keeps must be one that no operator action can clear. Only `loopback` meets that rule, and only while the hop does not stand for a hop of a remote deployment. So `no_tls` fails here, unlike the `no_tls` of `key_agreement`: an outbound hop with no TLS is worse than a classical one.
 
 ### The three sources
 
@@ -325,7 +325,7 @@ The command reads the hosts from three sources, in this order. It probes each ho
 - **The route `GET /operator/outbound`** of the deployment, called with the operator secret. It lists the hosts that the config and the rows name.
 - **Each `--outbound-host`.** A bare host or `https://` is a TLS hop on port 443 by default. `http://` is a hop with no TLS on port 80 by default.
 
-An `--outbound-host` value takes `host[:port]`, `[v6]:port`, `https://host[:port]`, or `http://host[:port]`, with a port from 1 to 65535. A path, a query, a user part, another scheme, or a host that the route would not list is a usage error.
+An `--outbound-host` value takes `host[:port]`, `[v6]:port`, `https://host[:port]`, or `http://host[:port]`, with a port from 1 to 65535. A path, a query, a user part, another scheme, or a host that the route would not list is a usage error. An international name in Unicode, such as `bücher.example`, is a usage error too. Give its punycode form, `xn--bcher-kva.example`, which is the form that the route lists.
 
 ### The hosts that the route lists
 
@@ -347,6 +347,37 @@ The route merges a repeated host and port on one page. Two pages can still list 
 Each page is one call on the limit `operator-secrets:ip`, 120 calls for each IP in one hour. The status, rewrap, info, and outbound routes share that count. One run makes at most 16 calls, so more than 100 calls stay for other operator calls. [Limits](/docs/reference/limits/) lists the count.
 
 A route that answers an error stops the command with exit 2, and the stop names the route path, never the URL. A 404 means that the operator routes are off, or that the core of the deployment is older than the route.
+
+### Hosts that others choose
+
+Other parties choose some of the hosts that the route lists:
+
+- A client of dynamic registration (`oauth.registration.dynamic`) chooses the host and the port of its `jwks_uri` and its `backchannel_logout_uri`.
+- An organization manager, or the person of an SSO setup link, chooses the issuer, token, and key set hosts of an OIDC connection.
+
+The command makes one TLS handshake with each such host from this machine, on the port that the other party chose. It sends a TLS ClientHello with the host name, and reads no data of the application. Core refuses an IP literal and a local name when it stores such a URL. But core checks the name only, so a DNS name that resolves to an internal address passes. Such a host can make this machine send one ClientHello to an address of your own network.
+
+Under `--strict`, such a host can fail the run, and you cannot clear the cause:
+
+- One customer provider with a classical group gives `post_quantum_off`.
+- One host that this machine cannot reach gives `unreachable_here`.
+- More than 1024 hosts, such as many registrations, give `outbound_truncated`.
+
+Only the other party can change its host. You can remove the client or the connection. Use these steps:
+
+1. After each deploy, run `authtempo check <base url> --strict` as the gate. The ten checks then decide its exit code.
+2. Then run `authtempo check <base url> --outbound` with `--target` and your `--outbound-host` flags, with no `--strict`. Only `starttls_refused` makes it exit 1.
+3. Read each line. The detail names the first source and the count of the others.
+4. A source `database`, `social.`, or `--outbound-host` is a hop of yours. Fix its cause from the section of its code.
+5. A source `sso.` or `client.` names a connection or a client row. Find out who runs that host.
+6. For a host that another party runs, tell that party the line. It is a fact of their host, not a fault of your deployment.
+7. When no other party chooses a host in your deployment, add `--strict` to step 2. Then each skip except `loopback` fails that step.
+
+### When to run the outbound check
+
+Run `authtempo check --outbound` after each deploy and on a schedule, such as each day. A provider can change its group with no deploy of yours. The command finds the change only at its next run.
+
+The probes run one at a time, and each takes at most one `--timeout`. So a run takes at most the count of hosts times `--timeout`, and the time of the ten checks and the route calls. At the default of 10 seconds, 1024 hosts take at most about 171 minutes. At `--timeout 120`, the most, they take about 34 hours. Set the time limit of the job to match.
 
 ### The hosts that you give
 
@@ -377,6 +408,12 @@ The probe sends no user, no password, and no startup message. The two schema che
 A connection string that is no URL, that names more than one host, or that has the port 0 is a usage error, exit 2. So is a libSQL URL with no host. The probe checks the certificate against the host of the URL, with the CAs that Node trusts.
 
 For MySQL and libSQL, the schema checks apply the transport rule of [`authtempo migrate`](/docs/reference/cli/migrate/) first. A URL to another machine with no TLS stops the run with exit 2 before the outbound lines. A MySQL URL to another machine then needs `ssl={"rejectUnauthorized":true,"verifyIdentity":true}`, so its line gives the result of the probe.
+
+The command judges the connection string that it gets. A tunnel or a proxy on this machine, such as an SSH tunnel or `cloud-sql-proxy`, gives a URL on this machine. The line is then `loopback`, and it proves nothing of the database hop of the deployment.
+
+- With a base URL on this machine too, `--strict` keeps that skip: the app and its database run here.
+- With a base URL on another machine, `--strict` fails that skip. The database hop of the deployment had no probe.
+- To clear it, run the check where the database host answers to its real name. Give the connection string that the deployment uses.
 
 ### The TLS rule of the database URL
 
@@ -428,7 +465,7 @@ A skip: the database takes TLS, but its connection string does not require TLS, 
 
 <h3 id="loopback"><code>loopback</code></h3>
 
-A skip: the host is this machine, by [the local rule](#the-local-rule). No network carries the hop, so the command makes no probe. A local collector on `http://localhost:4318` gives this skip. With `--strict`, this skip stays a skip.
+A skip: the host is this machine, by [the local rule](#the-local-rule). No network carries the hop, so the command makes no probe. A local collector on `http://localhost:4318` gives this skip. With `--strict`, this skip stays a skip, with one exception. A database URL on this machine fails `--strict` when the base URL is on another machine. A tunnel or a proxy gives such a URL, and the database hop of the deployment had no probe. [The database hop](#the-database-hop) tells what to do.
 
 <h3 id="binding"><code>binding</code></h3>
 

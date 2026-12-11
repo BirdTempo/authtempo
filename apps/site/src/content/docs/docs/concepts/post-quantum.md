@@ -80,7 +80,9 @@ With `--strict`, that skip is a failure, and the command exits 1. Run it after e
 authtempo check https://api.example.com --outbound --target postgres --url-env DATABASE_URL --outbound-host api.resend.com --strict
 ```
 
-With `--strict`, each skip of the outbound check is a failure, except `loopback`. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists the hosts that you must give by hand, and each code.
+With `--strict`, each skip of the outbound check is a failure, except `loopback`. A database URL on this machine fails `--strict` when the base URL is on another machine. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists the hosts that you must give by hand, and each code.
+
+Run `authtempo check --outbound` after each deploy and on a schedule, such as each day. A provider can change its group with no deploy of yours, and the command finds the change only at its next run. Other parties choose some hosts of the list, such as the provider of a customer. [Hosts that others choose](/docs/reference/cli/check/#hosts-that-others-choose) tells how to run the check for them.
 
 ## The signatures
 
