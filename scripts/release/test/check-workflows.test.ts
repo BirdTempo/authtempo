@@ -11,6 +11,7 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const real = (name: string) => readFileSync(`${root}.github/workflows/${name}`, "utf8");
 const CI = real("ci.yml");
 const RELEASE = real("release.yml");
+const FACTS = real("facts-age.yml");
 
 /**
  * The line number of the one line `line` of `text`, so a probe that adds a
@@ -79,14 +80,24 @@ const TREE = {
   >,
 };
 
-const check = (ci: string, release: string, tree = TREE) =>
+const check = (ci: string, release: string, tree = TREE, facts = FACTS) =>
   checkWorkflows({
     files: [
       { name: "ci.yml", text: ci },
+      { name: "facts-age.yml", text: facts },
       { name: "release.yml", text: release },
     ],
     tree,
   });
+const factsFailures = (facts: string) => check(CI, RELEASE, TREE, facts).failures;
+
+/** Replaces the one place of `from` in facts-age.yml. A change that does not apply throws. */
+function swapFacts(from: string, to: string): string {
+  const at = FACTS.indexOf(from);
+  if (at === -1 || FACTS.indexOf(from, at + 1) !== -1)
+    throw new Error(`facts-age.yml holds ${from} not exactly once`);
+  return FACTS.slice(0, at) + to + FACTS.slice(at + from.length);
+}
 const ciFailures = (ci: string) => check(ci, RELEASE).failures;
 const releaseFailures = (release: string) => check(CI, release).failures;
 
@@ -105,13 +116,51 @@ describe("check-workflows", () => {
   it("passes the real files", () => {
     const r = check(CI, RELEASE);
     expect(r.failures).toEqual([]);
-    expect(summaryLine(r)).toBe("check-workflows: PASS files=2 uses=20 pinned=20 failures=0");
+    expect(summaryLine(r)).toBe("check-workflows: PASS files=3 uses=23 pinned=23 failures=0");
+  });
+
+  // Ruling S8 of the site update (2026-12-12): the weekly run of the fact checks, 30 days ahead.
+  it("holds facts-age.yml to its triggers, its read-only permission, and its steps", () => {
+    expect(factsFailures(FACTS)).toEqual([]);
+    expect(factsFailures(swapFacts("  contents: read", "  contents: write"))).toEqual([
+      "facts-age.yml: the top-level permissions are not { contents: read }",
+    ]);
+    expect(factsFailures(swapFacts("  workflow_dispatch:\n", ""))).toEqual([
+      'facts-age.yml: on is not { schedule: [{ cron: "23 5 * * 1" }], workflow_dispatch }',
+    ]);
+    // A run on each pull request would fail each pull request 30 days early.
+    expect(
+      factsFailures(swapFacts("  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n")),
+    ).toEqual([
+      'facts-age.yml: on is not { schedule: [{ cron: "23 5 * * 1" }], workflow_dispatch }',
+    ]);
+    expect(
+      factsFailures(
+        swapFacts(
+          "run: node apps/site/scripts/check-facts-ahead.ts",
+          "run: node apps/site/scripts/check.ts",
+        ),
+      ),
+    ).toEqual([
+      "facts-age.yml: jobs.facts: step 6 is not node apps/site/scripts/check-facts-ahead.ts",
+    ]);
+    expect(
+      factsFailures(
+        swapFacts(
+          "    timeout-minutes: 30\n",
+          "    timeout-minutes: 30\n    permissions:\n      issues: write\n",
+        ),
+      ),
+    ).toEqual([
+      "facts-age.yml: jobs.facts: the key permissions is not in the rule of the job",
+      "facts-age.yml: jobs.facts: the permission issues; a job here reads only contents",
+    ]);
   });
 
   it("holds each pin to the read of 2026-10-20", () => {
     // git ls-remote of each action repository on 2026-10-20 22:54 CST. A new
-    // pin changes this list together with the read date.
-    const pins = [...`${CI}${RELEASE}`.matchAll(/uses: (\S+ # \S+)/g)].map((m) => m[1]);
+    // pin changes this list together with the read date. facts-age.yml uses the pins of ci.yml.
+    const pins = [...`${CI}${RELEASE}${FACTS}`.matchAll(/uses: (\S+ # \S+)/g)].map((m) => m[1]);
     expect([...new Set(pins)].sort()).toEqual([
       "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1",
       "actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2",
@@ -157,9 +206,9 @@ describe("check-workflows", () => {
     expect(
       check(CI, swap(RELEASE, CHECKOUT + HISTORY, `actions/checkout@v5${HISTORY}`)).counts,
     ).toEqual({
-      files: 2,
-      uses: 20,
-      pinned: 19,
+      files: 3,
+      uses: 23,
+      pinned: 22,
     });
   });
 
@@ -858,15 +907,17 @@ describe("check-workflows", () => {
     expect(r.failures).toEqual([
       "ci.yml: the file is missing",
       "release.yml: the file is missing",
+      "facts-age.yml: the file is missing",
       "read 0 files",
     ]);
-    expect(summaryLine(r)).toBe("check-workflows: FAIL files=0 uses=0 pinned=0 failures=3");
-    // A third workflow has no rules here, so it fails.
+    expect(summaryLine(r)).toBe("check-workflows: FAIL files=0 uses=0 pinned=0 failures=4");
+    // A fourth workflow has no rules here, so it fails.
     expect(
       checkWorkflows({
         files: [
           { name: "ci.yml", text: CI },
           { name: "deploy.yml", text: CI },
+          { name: "facts-age.yml", text: FACTS },
           { name: "release.yml", text: RELEASE },
         ],
         tree: TREE,
@@ -874,9 +925,9 @@ describe("check-workflows", () => {
     ).toEqual(["deploy.yml: another workflow; a workflow needs its rules in check-workflows"]);
   });
 
-  it("reads the two files of the tree", () => {
+  it("reads the three files of the tree", () => {
     expect(entry(root)).toEqual({
-      lines: ["check-workflows: PASS files=2 uses=20 pinned=20 failures=0"],
+      lines: ["check-workflows: PASS files=3 uses=23 pinned=23 failures=0"],
       code: 0,
     });
   });

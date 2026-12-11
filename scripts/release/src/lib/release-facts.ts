@@ -7,6 +7,12 @@ export const WORKFLOW_FILE = "release.yml";
 /** The workflow of each pull request and each push to main. Read by check-workflows and the runbook test. */
 export const CI_FILE = "ci.yml";
 
+/**
+ * The weekly workflow that runs the fact checks of the compare pages 30 days
+ * ahead (ruling S8 of the site update, 2026-12-12). Read by check-workflows.
+ */
+export const FACTS_FILE = "facts-age.yml";
+
 /** The GitHub environment of the publish job, with the owner as the required reviewer. Read by check-workflows and the runbook test. */
 export const ENVIRONMENT = "release";
 
