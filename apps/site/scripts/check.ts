@@ -60,7 +60,7 @@ import { checkEvents } from "./check-events.ts";
 import { checkExports, readExports } from "./check-exports.ts";
 import { checkExternal } from "./check-external.ts";
 import { CLERK_PRODUCT, checkFacts } from "./check-facts.ts";
-import { checkFaq, FAQ_PAGE, migrationGuides } from "./check-faq.ts";
+import { checkFaq, docsUrls, FAQ_PAGE, migrationGuides } from "./check-faq.ts";
 import { checkFeatures } from "./check-features.ts";
 import { checkFeed } from "./check-feed.ts";
 import { checkFences } from "./check-fences.ts";
@@ -267,12 +267,14 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
   },
   // The FAQ answers the questions of the migration guides, and each guide has an
   // entry that links it, so a new guide fails here until the FAQ covers it (plan 11d2).
+  // Each answer about agents and post-quantum links a docs page that exists (site update Task 6).
   {
     name: "check-faq",
     run: () =>
       checkFaq(
         docsPages().find((p) => p.path === FAQ_PAGE)?.source ?? "",
         migrationGuides(docsPages()),
+        docsUrls(docsPages()),
       ),
   },
   {
