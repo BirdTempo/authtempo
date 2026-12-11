@@ -213,8 +213,8 @@ describe("the host name check of mysql2 3.24.5 against a real certificate", () =
   it("checks the name localhost at an IP host, so the CLI refuses that host before any connection", async () => {
     const fake = await fakeServer();
     try {
-      // An IPv4-mapped address reaches the fake server on 127.0.0.1, and the
-      // transport rule reads it as no loopback address. On Linux,
+      // An IPv4-mapped address reaches the fake server on 127.0.0.1 as an IP
+      // host of mysql2, which sends no server name to it. On Linux,
       // net.ipv6.bindv6only=1 fails this connect with ENETUNREACH (probe in
       // node:26.10.0 linux/arm64 containers, 2026-11-03).
       const url = mysqlUrl(
@@ -232,8 +232,15 @@ describe("the host name check of mysql2 3.24.5 against a real certificate", () =
       });
       expect(fake.connections()).toBe(1);
       // The MySQL seam of the CLI runs the rule before mysql2 opens a socket.
+      // The mapped form of 127.0.0.1 is this machine (contract H20 (1)) and
+      // needs no TLS, so the refusal uses an IP of another host (TEST-NET-3).
+      const remote = mysqlUrl(
+        fake.port,
+        { ca: CA, rejectUnauthorized: true, verifyIdentity: true },
+        "203.0.113.9",
+      );
       const refused = await (async () => {
-        const seam = openMysql(url, () => {});
+        const seam = openMysql(remote, () => {});
         try {
           await seam.ping();
         } finally {
@@ -245,7 +252,7 @@ describe("the host name check of mysql2 3.24.5 against a real certificate", () =
       );
       expect(refused).toBeInstanceOf(Stop);
       expect(refused instanceof Stop ? refused.message : refused).toBe(
-        `the host of [::ffff:7f00:1]:${fake.port}/app is an IP address that is not a loopback address; the MySQL driver sends no server name to an IP host and checks the name localhost in its place; use the DNS name that the certificate carries`,
+        `the host of 203.0.113.9:${fake.port}/app is an IP address that is not a loopback address; the MySQL driver sends no server name to an IP host and checks the name localhost in its place; use the DNS name that the certificate carries`,
       );
       expect(fake.connections()).toBe(1);
     } finally {

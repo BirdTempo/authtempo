@@ -32,7 +32,7 @@ authtempo upgrade apps/api --to 0.2.1
 | Flag | What it does |
 | --- | --- |
 | `--to <version>` | The target version, such as 0.2.1. The default is the latest version of `@authtempo/core`. A target below the installed version stops the command. |
-| `--registry <url>` | The npm registry to read. The default is `https://registry.npmjs.org/`. http is for localhost, 127.0.0.1, or [::1] only. |
+| `--registry <url>` | The npm registry to read. The default is `https://registry.npmjs.org/`. http is for this machine only: `localhost`, `127.0.0.0/8`, `0.0.0.0`, `::1`, `::`, and their IPv4-mapped forms. |
 | `-n`, `--dry-run` | Prints the change and writes nothing. The exit code is the code of a real run. |
 | `--json` | Prints the document of [The JSON](#the-json). The human lines go to stderr. |
 | `-h`, `--help` | Prints the complete help. The command ignores every other argument. |

@@ -213,7 +213,7 @@ describe("authtempo keys rotate (spec 19)", () => {
 
   it("refuses http to a host that is not this machine, before the secret is read", async () => {
     const bad = "http://203.0.113.9";
-    const message = `${bad} must use https: http is for localhost, 127.0.0.1, or [::1] only`;
+    const message = `${bad} must use https: http is for this machine only: localhost, 127.0.0.0/8, 0.0.0.0, ::1, ::, and their IPv4-mapped forms`;
     // No secret is set: a read of the secret would stop with another message.
     const unset = await rotate([bad, "--yes"], { env: {} });
     expect(unset.code).toBe(2);

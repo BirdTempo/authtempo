@@ -75,6 +75,12 @@ describe("the log line of a 401 of an operator route (spec 9)", () => {
         "secret_mismatch",
       ],
       [get("/operator/info", operatorHeader(WRONG)), "GET /operator/info", "secret_mismatch"],
+      // Plan q1 Task 1: the host list writes the line through the same helper.
+      [
+        get("/operator/outbound", operatorHeader(WRONG)),
+        "GET /operator/outbound",
+        "secret_mismatch",
+      ],
       [
         get("/operator/users", { ...operatorHeader(OPERATOR_SECRETS.support), ...cookie(token) }),
         "GET /operator/users",

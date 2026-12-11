@@ -265,6 +265,12 @@ export type Provider = OidcProvider | OAuth2Provider;
  */
 export interface OidcDiscovery extends Omit<ProviderBase, "authorizeUrl" | "tokenUrl"> {
   kind: "oidc-discovery";
+  /**
+   * The configured issuer: core reads its discovery document on this host.
+   * `GET /operator/outbound` lists the host (plan q1). The endpoints that
+   * the document names stay unknown until the first read.
+   */
+  issuer: string;
   resolve(fetch: typeof globalThis.fetch, observe: Observer): Promise<OidcProvider | null>;
 }
 

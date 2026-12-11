@@ -285,7 +285,9 @@ describe("authtempo upgrade (spec 33 item 10)", () => {
     expect(await main(["upgrade", "app", "--registry", "http://registry.example.com/"], io)).toBe(
       2,
     );
-    expect(io.stderr[0]).toContain("must use https");
+    expect(io.stderr[0]).toBe(
+      "--registry http://registry.example.com/ must use https: http is for this machine only: localhost, 127.0.0.0/8, 0.0.0.0, ::1, ::, and their IPv4-mapped forms",
+    );
     expect(io.requests).toEqual([]);
     const local = fakeIo({
       files: { [APP]: fixture("app.package.json") },

@@ -2,6 +2,7 @@ import { dirname, join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { textOf } from "./checks.js";
 import { Stop, UsageError } from "./errors.js";
+import { LOCAL_RULE_TEXT } from "./loopback.js";
 import { type Fetcher, HostError, isLocalHost, withoutCredentials } from "./net.js";
 
 /**
@@ -239,7 +240,7 @@ export function registryBase(value: string | undefined): string {
     );
   if (u.protocol !== "https:" && !(u.protocol === "http:" && isLocalHost(u.hostname)))
     throw new UsageError(
-      `--registry ${withoutCredentials(value)} must use https: http is for localhost, 127.0.0.1, or [::1] only`,
+      `--registry ${withoutCredentials(value)} must use https: http is for ${LOCAL_RULE_TEXT}`,
     );
   return u.href.endsWith("/") ? u.href : `${u.href}/`;
 }

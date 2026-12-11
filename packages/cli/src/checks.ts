@@ -3,6 +3,7 @@ import {
   JWK_PRIVATE_MEMBERS,
   SIGNING_KEY_SET_MAX_BYTES,
 } from "@authtempo/core/credentials";
+import { OUTBOUND_HOSTS_TOTAL_MAX, OUTBOUND_PAGES_MAX } from "@authtempo/core/operator-secret";
 import type { ExpectedShape, LiveShape } from "@authtempo/core/sql";
 import { type Fetcher, fetchWithin, HostError, isLocalHost } from "./net.js";
 import { compareShape, findingText } from "./schema-shape.js";
@@ -24,7 +25,14 @@ export const CHECK_IDS = [
   "schema_shape",
   "ready",
 ] as const;
-export type CheckId = (typeof CHECK_IDS)[number];
+
+/**
+ * The check of `--outbound` (plan q1): one line for each outbound host,
+ * after the ten lines of `CHECK_IDS`. It is not in `CHECK_IDS`, because a
+ * run without `--outbound` reports the ten lines of 0.8.0 and no more.
+ */
+export const OUTBOUND_CHECK_ID = "outbound_key_agreement";
+export type CheckId = (typeof CHECK_IDS)[number] | typeof OUTBOUND_CHECK_ID;
 export type CheckStatus = "pass" | "fail" | "skip";
 
 export interface CheckResult {
@@ -66,6 +74,19 @@ export const POST_QUANTUM_PROTOCOL = "TLSv1.3";
 export type KeyAgreement =
   | { kind: "negotiated"; protocol: string | null; group: string | null }
   | { kind: "no_ml_kem" };
+
+/**
+ * The answer of one probe of a database host (src/starttls.ts, plan q1).
+ * `starttls_refused` means that no TLS handshake ran: `refused` is a Postgres
+ * `N` or a MySQL greeting with no `CLIENT_SSL`; `cleartext_after_answer` is a
+ * server whose answer came with more bytes in the same read, which a
+ * buffer-stuffing attack does (CVE-2021-23222). A byte in a later read goes
+ * to OpenSSL as a TLS record: the handshake fails, and the probe throws a
+ * ProbeError with the reason `no_answer`. The probe reads no application data.
+ */
+export type DatabaseKeyAgreement =
+  | KeyAgreement
+  | { kind: "starttls_refused"; reason: "refused" | "cleartext_after_answer" };
 
 /** The codes of each check: a failure, a warning, or a skip reason. The check page has one anchor for each. */
 export const CHECK_CODES = {
@@ -137,6 +158,26 @@ export const CHECK_CODES = {
   },
   // plan 12h: the health and readiness routes of core (spec 31 items 12 and 15).
   ready: { fail: ["health_missing", "not_ready"], warn: [], skip: ["no_mount", "readiness_off"] },
+  // Plan q1 (spec 8.3, contract H7, H8, H14, H20). Under --strict each skip
+  // fails, except loopback (OUTBOUND_STRICT_KEEPS). starttls_refused is a
+  // failure with no --strict: the database refuses TLS, so its hop has none.
+  outbound_key_agreement: {
+    fail: ["starttls_refused"],
+    warn: [],
+    skip: [
+      "post_quantum_off",
+      "no_tls",
+      "tls_optional",
+      "loopback",
+      "binding",
+      "unreachable_here",
+      "certificate_untrusted",
+      "runtime_no_ml_kem",
+      "group_not_named",
+      "no_outbound_host",
+      "outbound_truncated",
+    ],
+  },
 } as const satisfies Record<
   CheckId,
   { fail: readonly string[]; warn: readonly string[]; skip: readonly string[] }
@@ -173,8 +214,52 @@ export interface CheckInput {
    * gives no answer throws a HostError.
    */
   keyAgreement?: () => Promise<KeyAgreement>;
-  /** Each skip counts as a failure, except compat_database (ruling 12) and no_tls. */
+  /**
+   * The outbound hosts of `--outbound` (plan q1). With it, `runChecks` adds
+   * one `outbound_key_agreement` line for each target after the ten lines,
+   * in order, one probe at a time. Without it, the run has the ten lines only.
+   */
+  outbound?: {
+    /** One target for each host, port, and hop (`mergeTargets` of src/outbound.ts). */
+    targets: OutboundTarget[];
+    /** True when the route listed more hosts than one run reads: the skip `outbound_truncated`. */
+    truncated: boolean;
+    /**
+     * One probe of a `tls`, `postgres`, or `mysql` target that is not on this
+     * machine. A host that gives no answer throws a HostError; a ProbeError
+     * with the reason `certificate` is a certificate that Node does not trust.
+     */
+    probe(t: OutboundTarget): Promise<DatabaseKeyAgreement>;
+  };
+  /**
+   * Each skip counts as a failure, except compat_database (ruling 12) and
+   * no_tls of the ten checks, and loopback of the outbound check.
+   */
   strict?: boolean;
+}
+
+/**
+ * One outbound hop of `--outbound` (plan q1). `hop` is how the probe reaches
+ * the host: `tls` is a TLS handshake, `postgres` and `mysql` send the
+ * preamble of the database first (src/starttls.ts), `plain` is an http hop
+ * with no TLS, and `binding` is a D1 binding that no probe reaches.
+ * `sources` names each config value, row, or flag that gives the host, in
+ * first-seen order. A target holds no URL: a URL can hold a secret.
+ */
+export interface OutboundTarget {
+  host: string;
+  port: number;
+  hop: "tls" | "postgres" | "mysql" | "plain" | "binding";
+  sources: string[];
+  /**
+   * The TLS rule that the connection string of the deployment states
+   * (contract H20 (2), `databaseTargetOf`). `off`: the URL turns TLS off, so
+   * the line is `no_tls` with no probe. `optional`: the URL does not require
+   * TLS, so the probe runs and the line is `tls_optional`. `setting` names
+   * the key and the value, such as `sslmode=disable`, or `no sslmode`.
+   * Absent: the URL requires TLS, or the hop is no database.
+   */
+  urlTls?: { rule: "off" | "optional"; setting: string };
 }
 
 /**
@@ -184,6 +269,23 @@ export interface CheckInput {
  * Without no_tls here, --strict fails each run against a local server.
  */
 const STRICT_KEEPS: ReadonlySet<string> = new Set(["compat_database", "no_tls"]);
+
+/**
+ * The skips of `outbound_key_agreement` that --strict keeps (spec 8.3): only
+ * `loopback`. A hop on this machine crosses no network, so no operator action
+ * clears it. Each other skip has an action: turn the group on, add TLS, give
+ * the CA, run the check inside the network, or give the missing hosts. So
+ * `no_tls` fails here, unlike the `no_tls` of the inbound check: an outbound
+ * hop with no TLS is worse than a classical one.
+ */
+export const OUTBOUND_STRICT_KEEPS: ReadonlySet<string> = new Set(["loopback"]);
+
+/**
+ * The limit of one probe (spec 8.3, contract H4). Each pass of the outbound
+ * check ends with it, in the human output and in the JSON output.
+ */
+export const OUTBOUND_PROBE_LIMIT =
+  "one handshake from this machine at this time: another region, runtime, or time can get another group";
 
 /**
  * The cap of one body read. Core answers each check with a few hundred
@@ -274,15 +376,151 @@ function sharedCache(value: string): boolean {
 }
 
 /**
- * Runs the ten checks in the order of CHECK_IDS. A host that gives no HTTP
- * answer throws a HostError (exit 2); every answer is a result. The function
- * fails itself when it reports another list than CHECK_IDS, so a check that
- * does not run cannot pass in silence.
+ * The start of each detail of an outbound line: the host, the port, and the
+ * first source, with the count of the others. A binding has no port. The
+ * detail names no URL.
+ */
+function outboundWhere(t: OutboundTarget): string {
+  const host = t.host.includes(":") ? `[${t.host}]` : t.host;
+  const [first, ...rest] = t.sources;
+  const sources = `${first ?? "no source"}${rest.length > 0 ? `, and ${rest.length} more` : ""}`;
+  return t.hop === "binding" ? `${host} (${sources})` : `${host}:${t.port} (${sources})`;
+}
+
+/**
+ * True for a host of this machine (contract H10, H20 (1)): the one local
+ * rule of the CLI (`isLocalHost`), or a Postgres socket path. No network
+ * carries such a hop.
+ */
+function onThisMachine(host: string): boolean {
+  return host.startsWith("/") || isLocalHost(host);
+}
+
+/** True for the source of the database of `--target` (`databaseTargetOf` of src/outbound.ts). */
+function isDatabaseSource(source: string): boolean {
+  return source === "database" || source.startsWith("database from ");
+}
+
+/**
+ * The line of one outbound target (plan q1). A binding, a host of this
+ * machine, an http hop, and a database URL that turns TLS off get their skip
+ * with no probe; a database URL that does not require TLS gets
+ * `tls_optional` after the probe (contract H20 (2)). The order puts
+ * `loopback` before `no_tls`, so a local http collector is `loopback`. A
+ * probe that throws a HostError gives a skip, and the run goes on. Any other
+ * throw is a fault of the CLI and leaves the function.
+ */
+async function judgeOutbound(
+  t: OutboundTarget,
+  probe: (t: OutboundTarget) => Promise<DatabaseKeyAgreement>,
+  baseOnThisMachine: boolean,
+): Promise<{ status: CheckStatus; code: string | null; detail: string; strictFails?: true }> {
+  const at = outboundWhere(t);
+  const skip = (code: string, detail: string) => ({ status: "skip" as const, code, detail });
+  if (t.hop === "binding")
+    return skip(
+      "binding",
+      `${at}: a D1 binding runs inside Cloudflare, and no probe from this machine reaches it`,
+    );
+  if (onThisMachine(t.host)) {
+    // Contract H22 (1): the database of a remote deployment is not on this
+    // machine. A URL that points here goes through a tunnel or a proxy, and
+    // the deployment's own hop got no probe. The skip stays loopback, but
+    // --strict fails it: the operator can run the check where the real host
+    // is reachable.
+    if (!baseOnThisMachine && t.sources.some(isDatabaseSource))
+      return {
+        ...skip(
+          "loopback",
+          `${at} is on this machine, but the base URL is not: the database URL points to this machine, as a tunnel or a proxy does, so the database hop of the deployment was not probed; run the check where the database host is reachable by its real name`,
+        ),
+        strictFails: true,
+      };
+    return skip("loopback", `${at} is on this machine: no network carries the hop`);
+  }
+  if (t.hop === "plain") return skip("no_tls", `${at} uses http: the hop has no TLS`);
+  // Contract H20 (2): the connection string of the deployment states its own TLS rule.
+  if (t.urlTls?.rule === "off")
+    return skip(
+      "no_tls",
+      `${at}: the connection string turns TLS off (${t.urlTls.setting}): the app connects with no TLS`,
+    );
+  let ka: DatabaseKeyAgreement;
+  try {
+    ka = await probe(t);
+  } catch (e) {
+    if (!(e instanceof HostError)) throw e;
+    // The reason of a ProbeError (src/key-agreement.ts). This file imports no
+    // Node.js module, so it reads the member and not the class (contract H14).
+    if ((e as { reason?: unknown }).reason === "certificate")
+      return skip(
+        "certificate_untrusted",
+        `${at}: Node does not trust the certificate, or the certificate does not name the host: for a private CA, set NODE_EXTRA_CA_CERTS to its PEM file`,
+      );
+    // The text after the host: "no answer", or "no answer in 10 s".
+    const why = e.message.slice(e.message.lastIndexOf(": ") + 2);
+    return skip(
+      "unreachable_here",
+      `${at}: ${why} from this machine: run the check from a machine that reaches the host`,
+    );
+  }
+  if (ka.kind === "starttls_refused")
+    return {
+      status: "fail",
+      code: "starttls_refused",
+      detail:
+        ka.reason === "refused"
+          ? `${at}: the database refuses TLS: the hop has no TLS`
+          : `${at}: the database sent bytes with its TLS answer, before the handshake: a client must refuse them (CVE-2021-23222)`,
+    };
+  if (ka.kind === "no_ml_kem")
+    return skip(
+      "runtime_no_ml_kem",
+      `${at}: this Node cannot offer ${POST_QUANTUM_GROUP}: use Node 24 or newer`,
+    );
+  // Contract H20 (2): the server takes TLS, but the URL lets the app connect
+  // with no TLS. The app's own code can set TLS, so this is a skip, not a fail.
+  if (t.urlTls?.rule === "optional")
+    return skip(
+      "tls_optional",
+      `${at}: the server chooses ${ka.group ?? "a group that this Node does not name"} with ${ka.protocol ?? "an unknown protocol"}, but the connection string does not require TLS (${t.urlTls.setting}): the app can still connect with no TLS; set ${t.hop === "mysql" ? 'ssl={"rejectUnauthorized":true,"verifyIdentity":true}' : "sslmode=require or verify-full"} in the URL, or the TLS option of the app's own client`,
+    );
+  if (ka.protocol !== POST_QUANTUM_PROTOCOL)
+    return skip(
+      "post_quantum_off",
+      `${at} negotiates ${ka.protocol ?? "an unknown protocol"}; ${POST_QUANTUM_GROUP} needs ${POST_QUANTUM_PROTOCOL}`,
+    );
+  if (ka.group === null)
+    return skip(
+      "group_not_named",
+      `${at}: this Node does not name the group of the handshake: use Node 24 or newer`,
+    );
+  if (ka.group !== POST_QUANTUM_GROUP)
+    return skip(
+      "post_quantum_off",
+      `${at} negotiates ${ka.group}, not ${POST_QUANTUM_GROUP}: a later quantum computer opens a recorded session of this hop`,
+    );
+  return {
+    status: "pass",
+    code: null,
+    detail: `${at} negotiates ${POST_QUANTUM_GROUP} with ${POST_QUANTUM_PROTOCOL}; the limit: ${OUTBOUND_PROBE_LIMIT}`,
+  };
+}
+
+/**
+ * Runs the ten checks in the order of CHECK_IDS, then one outbound line for
+ * each target of `input.outbound`. A host that gives no HTTP answer throws a
+ * HostError (exit 2); every answer is a result. The function fails itself
+ * when the first ten lines are another list than CHECK_IDS, or a later line
+ * is not `OUTBOUND_CHECK_ID`, so a check that does not run cannot pass in
+ * silence.
  */
 export async function runChecks(input: CheckInput): Promise<CheckReport> {
   const { base, basePath } = input;
   const auth = `${base}${basePath}`;
   const results: CheckResult[] = [];
+  /** The skips that --strict fails, though their code is kept (H22 (1)). */
+  const strictFails = new Set<CheckResult>();
   const warnings: string[] = [];
   const add = (id: CheckId, status: CheckStatus, code: string | null, detail: string) => {
     results.push({ id, status, code, detail });
@@ -534,6 +772,9 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
     );
   else add("well_known", "pass", null, `both documents name the issuer ${auth}`);
 
+  // The schema reads open the database before the outbound lines run. So the
+  // transport rule of the MySQL and libSQL seams stops a remote URL with no
+  // TLS here (exit 2), and no outbound line can pass such a hop (H21 (4)).
   if (!input.readSchema)
     add(
       "schema_version",
@@ -656,16 +897,57 @@ export async function runChecks(input: CheckInput): Promise<CheckReport> {
     throw new Error(
       `runChecks reported ${results.map((r) => r.id).join(", ")}; the table is ${CHECK_IDS.join(", ")}`,
     );
+
+  // The outbound hops (plan q1), in series: a probe of one host at a time
+  // keeps the time limit of each probe its own. They run after the schema
+  // reads, so the transport rule of a seam has stopped a remote MySQL or
+  // libSQL URL with no TLS before this point (H21 (4)). Keep this order.
+  if (input.outbound) {
+    const { targets, truncated, probe } = input.outbound;
+    for (const t of targets) {
+      const r = await judgeOutbound(t, probe, isLocalHost(host.hostname));
+      const line: CheckResult = {
+        id: OUTBOUND_CHECK_ID,
+        status: r.status,
+        code: r.code,
+        detail: r.detail,
+      };
+      results.push(line);
+      if (r.strictFails) strictFails.add(line);
+    }
+    // Contract H8 and H19 (2): a strict run must not pass with hosts that it did not read.
+    if (truncated)
+      add(
+        OUTBOUND_CHECK_ID,
+        "skip",
+        "outbound_truncated",
+        `the deployment lists more hosts than one run reads, ${OUTBOUND_HOSTS_TOTAL_MAX} hosts in at most ${OUTBOUND_PAGES_MAX} pages: the hosts after them have no line; give each with --outbound-host`,
+      );
+    // Contract H7: a run that probes no host is no pass. A list of loopback lines is not empty.
+    if (targets.length === 0)
+      add(
+        OUTBOUND_CHECK_ID,
+        "skip",
+        "no_outbound_host",
+        "the run has no outbound host to probe: the route lists none, and no --target or --outbound-host names one",
+      );
+    if (results.slice(CHECK_IDS.length).some((r) => r.id !== OUTBOUND_CHECK_ID))
+      throw new Error(`runChecks reported a line after the ten that is not ${OUTBOUND_CHECK_ID}`);
+  }
+
   // Ruling 12 of plan 11c2: --strict keeps the skip compat_database. A compat
   // database is a supported state that the shape compare does not cover, and
   // no operator action clears the skip. A pass would claim a compare that did not run.
-  // STRICT_KEEPS holds the list and the reason of each entry.
+  // STRICT_KEEPS holds the list and the reason of each entry. The outbound
+  // lines have their own set, OUTBOUND_STRICT_KEEPS (spec 8.3).
+  // A loopback line of a database on this machine with a remote base is not kept (H22 (1)).
+  const keeps = (r: CheckResult) =>
+    !strictFails.has(r) &&
+    (r.id === OUTBOUND_CHECK_ID ? OUTBOUND_STRICT_KEEPS : STRICT_KEEPS).has(r.code ?? "");
   const checks =
     input.strict === true
       ? results.map((r) =>
-          r.status === "skip" && !STRICT_KEEPS.has(r.code ?? "")
-            ? { ...r, status: "fail" as const }
-            : r,
+          r.status === "skip" && !keeps(r) ? { ...r, status: "fail" as const } : r,
         )
       : results;
   const count = (s: CheckStatus) => checks.filter((r) => r.status === s).length;

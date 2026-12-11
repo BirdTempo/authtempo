@@ -171,19 +171,63 @@ unique index fails, and so does a column of another type or NOT NULL rule.
 A missing plain index, an extra column, and an extra table warn. On a
 database with the Better Auth compatibility tables, it skips with
 `compat_database`. A skip never counts as a pass. `--strict` counts it as
-a failure, except the skips `compat_database` and `no_tls`, which no fix
-clears. The check `key_agreement` offers X25519MLKEM768 first and three
+a failure, except the skips `compat_database` and `no_tls` of the ten
+checks, and `loopback` of `--outbound`, which no fix clears. The check `key_agreement` offers X25519MLKEM768 first and three
 classical groups after it, as a browser does, and reads the group of the
 handshake. A host with a classical group skips with `post_quantum_off`,
 so `--strict` is the gate for an operator who promises the group. An
 `http` base skips with `no_tls`. The probe is `src/key-agreement.ts`, on
 `node:tls`: it needs Node 24 or newer, and an older Node skips with
-`runtime_no_ml_kem`. The command reads public documents only. The first
+`runtime_no_ml_kem`. Without `--target` and `--outbound`, the command
+reads public documents only, and sends no credential. With `--target`, the
+two schema checks connect to the database with the credentials of its
+connection string. The first
 JWKS read of a new database
 writes its first signing key, which is core's own rule.
 `runChecks` is exported and imports no Node.js module, so a Worker test can
 run it. Such a caller gives no TLS probe, and `key_agreement` skips with
 `no_tls_probe`. `src/checks.ts` lists every code in `CHECK_CODES`.
+
+```bash
+authtempo check https://api.example.com --outbound --target postgres \
+  --url-env DATABASE_URL --outbound-host api.resend.com --strict
+```
+
+`--outbound` (plan q1) adds one line `outbound_key_agreement` for each
+outbound host, after the ten checks. Without it, the command runs the ten
+checks only. The hosts come from three sources, merged so that each host,
+port, and hop gets one probe: the database of `--target`, the pages of
+`GET <basePath>/operator/outbound` of core, and each
+`--outbound-host <host[:port]>`. The route call sends the operator secret
+(`--token-env`, default `AUTHTEMPO_OPERATOR_SECRET`, or `--token-file`), so
+the base URL must use https, or http on this machine. The command reads at
+most `OUTBOUND_PAGES_MAX` (16) pages and `OUTBOUND_HOSTS_TOTAL_MAX` (1024)
+hosts; past that it skips with `outbound_truncated`. A bare host or
+`https://` is a TLS hop on port 443; `http://` gives `no_tls`. The probe
+(`src/key-agreement.ts`, and `src/starttls.ts` for the Postgres and MySQL
+preambles) offers the same groups as `key_agreement` and sends no user and
+no password. A line passes when the host chooses X25519MLKEM768 with TLS
+1.3, and its detail ends with the limit of one probe: one handshake from
+this machine at this time.
+The skips are `post_quantum_off`, `no_tls`, `tls_optional` (the connection
+string does not require TLS), `loopback`, `binding` (D1),
+`unreachable_here`, `certificate_untrusted` (set `NODE_EXTRA_CA_CERTS` for
+a private CA), `runtime_no_ml_kem`, `group_not_named`, `no_outbound_host`,
+and `outbound_truncated`. `starttls_refused` fails. Under `--strict` each
+skip of the outbound check fails, except `loopback`. A database URL on this
+machine, such as a tunnel, fails `--strict` when the base URL is on another
+machine. Core cannot name the
+host of the breach check, the captcha, OTLP, mail, SMS, or the user info
+call of an `oauth2` provider: give each with `--outbound-host`. A client of
+dynamic registration and an organization manager choose some hosts of the
+route, so a strict run can fail on a host that another party runs. Run
+`--outbound` after each deploy and each day: a provider can drop the group
+with no deploy of yours. One local
+rule (`src/loopback.ts`) decides which host is this machine: `localhost`,
+127.0.0.0/8, 0.0.0.0, `::1`, `::`, and their IPv4-mapped forms. It also
+decides where an http base URL, an http `--registry`, and a MySQL or libSQL
+URL with no TLS are allowed. The page `/docs/reference/cli/check/` gives
+each source, each code, and each rule.
 
 ## keys rotate
 
@@ -242,8 +286,9 @@ or at `--max-calls`. `--call-budget <n>` (50 to 1000, default 50) sets
 the storage calls of one call on D1 Paid or Postgres. With no terminal it
 needs `--yes`. Both send the
 operator secret only, never the app secret. The deployment reseals each
-row and answers counts only. The two routes and `info` share the limit
-`operator-secrets:ip:<ip>`, 120 calls an hour.
+row and answers counts only. The two routes, `info`, and the host list of
+`check --outbound` share the limit `operator-secrets:ip:<ip>`, 120 calls
+an hour.
 
 ## info
 

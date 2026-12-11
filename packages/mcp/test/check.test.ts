@@ -273,9 +273,11 @@ describe("check", () => {
   it("names the two exceptions of --strict in the CLI help and in the tool input", async () => {
     // Ruling 12 of plan 11c2: --strict keeps the skip compat_database, so both texts say so.
     // It keeps no_tls too: a base on this machine has no TLS, and no fix clears the skip.
+    // Plan q1: the CLI help also names loopback of --outbound. The tool runs no --outbound,
+    // so its text names the two exceptions of the ten checks only.
     const help = HELP.find((h) => h.command === "check")?.flags.find((f) => f.flag === "--strict");
     expect(help?.says).toBe(
-      "Count each skipped check as a failure, except compat_database and no_tls.",
+      "Count each skipped check as a failure, except compat_database, no_tls of key_agreement, and loopback of outbound_key_agreement.",
     );
     const s = await start();
     const tool = (await s.client.listTools()).tools.find((t) => t.name === "check");
@@ -433,6 +435,34 @@ describe("check", () => {
         moved.origin,
       );
       expect((await moving.io.fetch(`${moved.origin}/auth/session`, {})).status).toBe(307);
+      // The check tool probes no database (review M4 of plan q1 Task 2), though its gate is open.
+      // A port that nothing serves: a probe that passed the rule fails with "no answer", not this text.
+      await expect(
+        io.io.databaseKeyAgreement({
+          protocol: "postgres",
+          host: "127.0.0.1",
+          port: 9,
+          timeoutMs: 1000,
+        }),
+      ).rejects.toThrow("this tool makes no network call");
+      // H22 (3): the TLS probe reaches only the host and the port of base_url, as the fetch.
+      const [baseHost, basePort] = [
+        new URL(site.origin).hostname,
+        Number(new URL(site.origin).port),
+      ];
+      for (const target of [
+        { host: "other.example", port: 443 },
+        { host: baseHost, port: 9 },
+        { host: "127.0.0.2", port: basePort },
+      ])
+        await expect(
+          io.io.keyAgreement({ ...target, timeoutMs: 1000 }),
+          JSON.stringify(target),
+        ).rejects.toThrow("this tool makes no network call");
+      // The base host and port pass the rule: the http server gives no TLS answer.
+      await expect(
+        io.io.keyAgreement({ host: baseHost, port: basePort, timeoutMs: 1000 }),
+      ).rejects.toThrow(`TLS handshake with ${baseHost}:${basePort}: no answer`);
     } finally {
       spy.mockRestore();
     }

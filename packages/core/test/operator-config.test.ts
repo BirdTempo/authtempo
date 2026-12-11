@@ -66,6 +66,8 @@ const ROUTES = [
   ["GET", "/operator/secrets/status", "secrets"],
   ["POST", "/operator/secrets/rewrap", "secrets"],
   ["GET", "/operator/info", null],
+  // Plan q1 Task 1: the host list needs no scope, as the info route (contract ruling H15).
+  ["GET", "/operator/outbound", null],
 ] as const;
 
 describe("the operator config of plan 12f", () => {

@@ -211,4 +211,19 @@ describe("the root rule", () => {
     io.err("a note");
     expect(lines()).toEqual({ out: ["a line"], err: ["a note"] });
   });
+
+  it("gates the database probe of plan q1 as it gates the TLS handshake", async () => {
+    const f = fixtureRoot();
+    fx = f;
+    // A port that nothing serves: with the gate on, the probe runs and gets no answer.
+    const target = { protocol: "postgres", host: "127.0.0.1", port: 9, timeoutMs: 1000 } as const;
+    const off = confinedIo({ root: f.root, env, allowFetch: false }).io;
+    await expect(off.databaseKeyAgreement(target)).rejects.toThrow(
+      "this tool makes no network call",
+    );
+    const on = confinedIo({ root: f.root, env, allowFetch: true }).io;
+    await expect(on.databaseKeyAgreement(target)).rejects.toThrow(
+      "TLS handshake with 127.0.0.1:9: no answer",
+    );
+  });
 });

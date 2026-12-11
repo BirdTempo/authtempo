@@ -11,8 +11,9 @@ const json = openApiJson(
   }),
 );
 const page = readFileSync(new URL("./fixtures/openapi/openapi.html", import.meta.url), "utf8");
-// GET /session, POST /session/refresh, POST /sign-out, the five token routes, and the four operator routes.
-const ROUTE_COUNT = 12;
+// GET /session, POST /session/refresh, POST /sign-out, the five token routes, and the five operator
+// routes. Plan q1 Task 0 adds GET /operator/outbound: 13.
+const ROUTE_COUNT = 13;
 const DIFFERS =
   "the built file differs from openApiDocument of openApiReferenceOptions(); build again";
 
@@ -33,7 +34,7 @@ describe("checkOpenApi", () => {
   it("passes when the built file equals the generator", () => {
     const r = checkOpenApi(json, json, page, ROUTE_COUNT);
     expect(r.failures).toEqual([]);
-    expect(r.counts).toEqual({ operations: 12, routes: 12, schemes: 4, tags: 3 });
+    expect(r.counts).toEqual({ operations: 13, routes: 13, schemes: 4, tags: 3 });
   });
 
   it("fails when the built file is absent", () => {
@@ -61,7 +62,7 @@ describe("checkOpenApi", () => {
     const doc = JSON.parse(json) as { paths: Record<string, unknown> };
     delete doc.paths["/tokens/current"];
     const r = checkOpenApi(JSON.stringify(doc), json, page, ROUTE_COUNT);
-    expect(r.failures).toEqual([DIFFERS, "operations=11 of 12"]);
+    expect(r.failures).toEqual([DIFFERS, "operations=12 of 13"]);
   });
 
   it("fails when the page's tag table differs from the document", () => {

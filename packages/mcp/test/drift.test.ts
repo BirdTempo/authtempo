@@ -113,6 +113,11 @@ const EXEMPT_FLAGS: Readonly<Record<string, Readonly<Record<string, string>>>> =
     file: "a flag of the two schema checks, which the tool skips",
     "auth-token-env": "a flag of the two schema checks, which the tool skips",
     "auth-token-file": "a flag of the two schema checks, which the tool skips",
+    outbound:
+      "it sends the operator secret, and the tool sends no credential: the outbound check runs in the shell (plan q1)",
+    "outbound-host": "a flag of --outbound, which the tool never passes (plan q1)",
+    "token-env": "a flag of --outbound, which the tool never passes (plan q1)",
+    "token-file": "a flag of --outbound, which the tool never passes (plan q1)",
     json: "the handler always passes it: the tool reads the one --json document",
   },
 };

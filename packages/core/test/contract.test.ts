@@ -1030,7 +1030,8 @@ describe("the route contract (plan 11g)", () => {
     // Plan 14b Task 7 adds POST /oauth/grants/clear-taint.
     // Plan 14c Task 6 adds GET and POST /oauth/approve.
     // Plan 14d Task 0 adds the contract of POST /oauth/approve/passkey/options (ruling P14).
-    expect(keys.length).toBe(230);
+    // Plan q1 Task 0 adds GET /operator/outbound.
+    expect(keys.length).toBe(231);
     // Every mounted route of every module has a key with a contract, and every contract is mounted.
     const mounted = new Set<string>();
     const modules = coreRouteModules(everyFeature());

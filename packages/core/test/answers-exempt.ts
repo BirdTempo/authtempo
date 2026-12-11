@@ -72,6 +72,8 @@ const NOT_FOUND_ANSWERED: readonly RouteKey[] = [
   "GET /openapi.json",
   "GET /operator/audit",
   "GET /operator/info",
+  // Plan q1 Task 1: the host list with no operator (operator-outbound.test.ts row 15).
+  "GET /operator/outbound",
   "GET /operator/secrets/status",
   "GET /operator/users",
   "GET /operator/users/get",

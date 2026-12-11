@@ -101,6 +101,12 @@ const EXEMPT: readonly { method: string; path: string; reason: string }[] = [
     reason: "the info command of the CLI calls it with the operator secret (plan 11c2)",
   },
   {
+    method: "GET",
+    path: "/operator/outbound",
+    reason:
+      "the check command of the CLI calls it with the operator secret and --outbound (plan q1)",
+  },
+  {
     method: "POST",
     path: "/operator/impersonate",
     reason:

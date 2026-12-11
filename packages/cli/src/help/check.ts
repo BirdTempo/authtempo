@@ -58,9 +58,9 @@ export const CHECK_HELP: HelpText = {
   command: "check",
   page: "check",
   purpose:
-    "Check that a deployment answers as core promises. It reads public documents only, and a skipped check never counts as a pass.",
+    "Check that a deployment answers as core promises. Without --target and --outbound, it reads public documents only, and sends no credential. A skipped check never counts as a pass. With --outbound, it calls GET /operator/outbound with the operator secret, one time for each page of the host list. It then makes at most one TLS handshake with each outbound host. A database probe sends the TLS request of its protocol first, and no user or password.",
   usage: [
-    "authtempo check <base url> [--base-path <path>] [--target <d1|postgres|sqlite|mysql> and its inputs] [--strict]",
+    "authtempo check <base url> [--base-path <path>] [--target <d1|postgres|sqlite|mysql> and its inputs] [--outbound [--outbound-host <host[:port]>]...] [--strict]",
   ],
   examples: [
     {
@@ -75,6 +75,10 @@ export const CHECK_HELP: HelpText = {
       line: "authtempo check https://api.example.com --target sqlite --file ./auth.db",
       says: "Compare the schema version and the tables of a SQLite file with this CLI.",
     },
+    {
+      line: "authtempo check https://api.example.com --outbound --outbound-host api.resend.com --strict",
+      says: "Also check the key agreement of each outbound host: the hosts of the deployment, and the mail API.",
+    },
   ],
   flags: [
     { flag: "--base-path <path>", says: "The basePath of the deployment. The default is /auth." },
@@ -84,7 +88,23 @@ export const CHECK_HELP: HelpText = {
     },
     {
       flag: "--strict",
-      says: "Count each skipped check as a failure, except compat_database and no_tls.",
+      says: "Count each skipped check as a failure, except compat_database, no_tls of key_agreement, and loopback of outbound_key_agreement.",
+    },
+    {
+      flag: "--outbound",
+      says: "Also check the key agreement of each outbound host: the hosts that GET /operator/outbound lists, the database of --target, and each --outbound-host. It needs the operator secret.",
+    },
+    {
+      flag: "--outbound-host <host[:port]>",
+      says: "With --outbound: one more host to check, such as a mail or SMS API. A bare host or https:// is a TLS hop on port 443 by default; http:// is a hop with no TLS. Give the flag once for each host.",
+    },
+    {
+      flag: "--token-env <NAME>",
+      says: "With --outbound: the variable that holds the operator secret. The default is AUTHTEMPO_OPERATOR_SECRET.",
+    },
+    {
+      flag: "--token-file <path>",
+      says: "With --outbound: the file that holds the operator secret. A dash reads stdin.",
     },
     {
       flag: "--target <d1|postgres|sqlite|mysql>",

@@ -284,14 +284,14 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 
 ## The operator secret entry
 
-`@authtempo/core/operator-secret` holds the one rule of the operator secret, the limits of the operator routes, and the text rules of the operator tools. Core and the CLI read each of them.
+`@authtempo/core/operator-secret` holds the one rule of the operator secret, the limits of the operator routes, and the text rules of the operator tools. It also holds the names of the outbound host list. Core and the CLI read each of them.
 
 | Export | What it is |
 | --- | --- |
 | `OPERATOR_SECRET` | The form of the operator secret: 32 to 512 visible ASCII characters. |
 | `isOperatorSecret` | True when a value has the form of an operator secret. |
 | `OPERATOR_PER_IP` | The limit of `POST /operator/keys/rotate`: 5 calls per IP per hour. |
-| `OPERATOR_SECRETS_PER_IP` | The shared limit of the secret routes and the info route: 120 calls per IP per hour. |
+| `OPERATOR_SECRETS_PER_IP` | The shared limit of the secret routes, the info route, and the outbound route: 120 calls per IP per hour. |
 | `OPERATOR_USERS_PER_IP` | The limit of every secret call to the user, session, and audit routes of plan 12f: 600 calls per IP per hour. |
 | `OPERATOR_USERS_PER_SECRET` | The limit of each operator secret on the same routes after the secret matches: 600 calls per hour from any IP. |
 | `OPERATOR_DELETE_PER_ACTOR` | The limit of the operator delete route of each actor: 100 calls per hour, before the body and the scope check. |
@@ -301,6 +301,18 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | `PROOF_METHODS` | The methods of an identity check before an operator turns a second factor off: `document`, `in_person`, `video`, `knowledge`, and `other`. |
 | `PROOF_MAX_AGE_MS` | The oldest identity check that the disable accepts: 7 days, in milliseconds (ASVS 5.0.0 6.4.4). |
 | `REFERENCE_MAX` | The longest reference of an identity check: 200 UTF-16 code units. |
+| `OUTBOUND_KINDS` | The kinds of an outbound host that `GET /operator/outbound` lists: `social`, `sso`, `client_jwks`, and `client_logout`. |
+| `OutboundKind` | The type of one kind of `OUTBOUND_KINDS`. |
+| `OutboundHost` | One entry of the outbound host list: `kind`, `host`, `port`, and `source`. It holds no path, no query, and no secret. |
+| `OUTBOUND_HOST_MAX_CHARS` | The longest host of an entry: 253 characters, the longest DNS name (RFC 1035). |
+| `OUTBOUND_SOURCE_MAX_CHARS` | The longest source of an entry: 128 characters. |
+| `isOutboundHostText` | The host rule of an entry: a lower-case DNS name of letters, digits, hyphens, and dots, or IPv6 text. The route and the CLI read it. |
+| `isOutboundSourceText` | The source rule of an entry: letters, digits, dots, underscores, and hyphens, at most 128 characters. The CLI refuses another source. |
+| `OUTBOUND_CURSOR_MAX_CHARS` | The longest cursor of the outbound host list: 128 characters. |
+| `OUTBOUND_HOSTS_MAX` | The most entries of one page of the outbound host list: 128. A full page stays under the body cap of the CLI. |
+| `OUTBOUND_HOSTS_TOTAL_MAX` | The most entries that the CLI reads over each page: 1024, at least 8 pages. |
+| `OUTBOUND_PAGE_READS_MAX` | The most row reads of one page of the outbound host list: 8. A page can then hold fewer than 128 entries. |
+| `OUTBOUND_PAGES_MAX` | The most pages of the outbound host list that one check reads: 16, a small part of the 120 operator calls per IP per hour. |
 
 ## The secrets entry
 

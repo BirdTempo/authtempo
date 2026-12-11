@@ -26,6 +26,11 @@ metadata:
 6. The tool skips the two schema checks. Run them in the shell, with the origin as the first argument.
 7. On D1, run `authtempo check --target d1 --database <name>` with the database name of the wrangler config.
 8. On Postgres, run `authtempo check --target postgres`. It reads the connection string from `DATABASE_URL`.
+9. The tool does not check the outbound hosts. Run `authtempo check --outbound` in the shell for them.
+10. `--outbound` needs the operator secret in `AUTHTEMPO_OPERATOR_SECRET`.
+11. Give each host that core cannot name with `--outbound-host`: the breach check, the captcha, and the OTLP endpoint.
+12. Also give each mail and SMS API host, and the user info host of an `oauth2` provider.
+13. [The hosts that you give](/docs/reference/cli/check/#the-hosts-that-you-give) lists each host, with the discovery endpoints and the DNS resolvers.
 
 ## If it fails
 
@@ -40,6 +45,7 @@ metadata:
 - The `schema_version` check: [`no_database`](/docs/reference/cli/check/#no_database), [`schema_missing`](/docs/reference/cli/check/#schema_missing), [`schema_behind`](/docs/reference/cli/check/#schema_behind), [`schema_ahead`](/docs/reference/cli/check/#schema_ahead).
 - The `schema_shape` check: [`schema_not_current`](/docs/reference/cli/check/#schema_not_current), [`compat_database`](/docs/reference/cli/check/#compat_database), [`schema_table_missing`](/docs/reference/cli/check/#schema_table_missing), [`schema_column_missing`](/docs/reference/cli/check/#schema_column_missing), [`schema_column_type`](/docs/reference/cli/check/#schema_column_type), [`schema_column_null`](/docs/reference/cli/check/#schema_column_null), [`schema_unique_missing`](/docs/reference/cli/check/#schema_unique_missing), [`schema_index_missing`](/docs/reference/cli/check/#schema_index_missing), [`schema_column_extra`](/docs/reference/cli/check/#schema_column_extra), [`schema_column_extra_required`](/docs/reference/cli/check/#schema_column_extra_required), [`schema_table_extra`](/docs/reference/cli/check/#schema_table_extra).
 - The `ready` check: [`health_missing`](/docs/reference/cli/check/#health_missing), [`not_ready`](/docs/reference/cli/check/#not_ready), [`readiness_off`](/docs/reference/cli/check/#readiness_off).
+- The `outbound_key_agreement` check of `authtempo check --outbound` in the shell: [`starttls_refused`](/docs/reference/cli/check/#starttls_refused), [`tls_optional`](/docs/reference/cli/check/#tls_optional), [`loopback`](/docs/reference/cli/check/#loopback), [`binding`](/docs/reference/cli/check/#binding), [`unreachable_here`](/docs/reference/cli/check/#unreachable_here), [`certificate_untrusted`](/docs/reference/cli/check/#certificate_untrusted), [`no_outbound_host`](/docs/reference/cli/check/#no_outbound_host), [`outbound_truncated`](/docs/reference/cli/check/#outbound_truncated). It shares the other codes with `key_agreement`.
 
 ## Next
 

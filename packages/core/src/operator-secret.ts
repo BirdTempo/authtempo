@@ -8,8 +8,9 @@ import { hasRefusedChar } from "./primitives/text.js";
  * main entry: it is for the CLI, not for an app. The entry also exports the
  * limits of the operator routes, which the CLI prints. It exports the text
  * rules of the operator tools too, which the CLI checks before a request (plan 12f
- * ruling 40). It imports `primitives/text.ts` only, so the CLI loads no
- * engine module.
+ * ruling 40). It exports the names of the outbound host list too, which
+ * `authtempo check --outbound` reads (plan q1). It imports
+ * `primitives/text.ts` only, so the CLI loads no engine module.
  */
 export const OPERATOR_SECRET = /^[\x21-\x7e]{32,512}$/;
 
@@ -110,3 +111,131 @@ export const PROOF_MAX_AGE_MS = 7 * 24 * 3600 * 1000;
  * hold no personal document.
  */
 export const REFERENCE_MAX = 200;
+
+/**
+ * The kinds of an outbound host that `GET /operator/outbound` lists (plan
+ * q1). Each kind has a config value or a row that names its host: a social
+ * provider, an SSO OIDC connection, and the `jwks_uri` and the back-channel
+ * logout URI of an OAuth client. Core holds a function or a port for the
+ * breach check, the captcha, and OTLP, and no host, so those kinds are out
+ * (contract ruling H11). The operator gives their hosts with `--outbound-host`.
+ */
+export const OUTBOUND_KINDS = ["social", "sso", "client_jwks", "client_logout"] as const;
+export type OutboundKind = (typeof OUTBOUND_KINDS)[number];
+
+/**
+ * One host of the list. `source` names the config value or the row, for
+ * example `client.<id>.jwksUri`. The entry holds no path, no query, and no
+ * secret (contract ruling H2).
+ */
+export interface OutboundHost {
+  kind: OutboundKind;
+  host: string;
+  port: number;
+  source: string;
+}
+
+/** The longest host: the longest DNS name in text form, 253 characters (RFC 1035 section 2.3.4). */
+export const OUTBOUND_HOST_MAX_CHARS = 253;
+
+/**
+ * The longest source. A source is `<group>.<name or id>.<field>`. The longest
+ * group and field are `client.` and `.backchannelLogoutUri`, 28 characters.
+ * A row id has at most 64 characters (core makes 26; the compat package keeps
+ * longer ids), so a source has at most 92 characters. 128 leaves a margin.
+ */
+export const OUTBOUND_SOURCE_MAX_CHARS = 128;
+
+/**
+ * A DNS name in LDH form (RFC 1123 section 2.1): labels of 1 to 63
+ * lower-case letters, digits, and hyphens, joined by dots. A label starts and
+ * ends with a letter or a digit, so no host starts with "-" and reads as an
+ * option of a command. An IPv4 literal in dotted form has this form too.
+ */
+const OUTBOUND_DNS_NAME =
+  /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$/;
+/** The text of an IPv6 literal after the URL parser: hex digits and colons, in lower case. */
+const OUTBOUND_IPV6_TEXT = /^[0-9a-f:]{2,39}$/;
+
+/**
+ * True when `host` has the form of the host of an entry (contract rulings
+ * H19 (1), H22 (2)): an LDH DNS name of at most `OUTBOUND_HOST_MAX_CHARS`,
+ * with no trailing dot, or the text of an IPv6 literal with no brackets. The
+ * route lists only such a host, and the CLI refuses a page with another
+ * host. One rule for both: no host needs a JSON escape, and none reaches a
+ * terminal with shell text.
+ */
+export function isOutboundHostText(host: string): boolean {
+  if (host.includes(":")) return OUTBOUND_IPV6_TEXT.test(host);
+  return host.length <= OUTBOUND_HOST_MAX_CHARS && OUTBOUND_DNS_NAME.test(host);
+}
+
+/**
+ * True when `source` has the form of the source of an entry (contract ruling
+ * H22 (2)): letters, digits, `.`, `_`, and `-`, at most
+ * `OUTBOUND_SOURCE_MAX_CHARS`. Core makes `social.<provider name>.<field>`,
+ * `sso.<row id>.<field>`, and `client.<row id>.<field>`; a provider name is
+ * `[a-z][a-z0-9-]*`, and core makes each row id of letters, digits, `_`, and
+ * `-`. The CLI refuses a page with another source, so a quote or `$(` of a
+ * hostile route never reaches a line that an operator can copy into a
+ * shell. A row id of another form, which only an imported row can hold,
+ * stops the CLI with exit 2: the CLI fails closed.
+ */
+export function isOutboundSourceText(source: string): boolean {
+  return source.length <= OUTBOUND_SOURCE_MAX_CHARS && /^[A-Za-z0-9._-]+$/.test(source);
+}
+
+/**
+ * The longest cursor of the list (contract ruling H8). The route makes the
+ * cursor, and the CLI sends it back as it is. A cursor names a kind and a
+ * row id of at most 64 characters, so 128 leaves a margin and keeps the
+ * query of each call short.
+ */
+export const OUTBOUND_CURSOR_MAX_CHARS = 128;
+
+/**
+ * The most entries of one page of `GET /operator/outbound` (contract ruling
+ * H8). An entry has at most 440 bytes of JSON: kind 13, host 253, port 5,
+ * source 128, and 41 bytes of keys and quotes. A host and a source hold no
+ * character that JSON escapes: a host is a DNS name of letters, digits,
+ * hyphens, and dots, or an IP literal (contract ruling H19 (1)), and a
+ * source is a fixed group and field, a provider name, and a row id of core.
+ * So a page of 128 entries with a cursor of 128
+ * characters has at most 56,603 bytes, under `BODY_CAP_BYTES` (65,536) of
+ * the CLI. A larger page would make the CLI stop on a deployment that is
+ * correct.
+ */
+export const OUTBOUND_HOSTS_MAX = 128;
+
+/**
+ * The most entries that the CLI reads in all, over each page (contract ruling
+ * H8). A full page holds 128 entries, so that is at least 8 pages. A page can
+ * hold fewer (`OUTBOUND_PAGE_READS_MAX`), so the CLI also stops at
+ * `OUTBOUND_PAGES_MAX` pages. At the 10-second time limit of the CLI, 1024
+ * handshakes in series end in at most 171 minutes. A deployment with more
+ * hosts gets the skip `outbound_truncated`, which fails `--strict`: a strict
+ * run must not pass with hosts that it did not read.
+ */
+export const OUTBOUND_HOSTS_TOTAL_MAX = 1024;
+
+/**
+ * The most row reads of one page of `GET /operator/outbound` (contract ruling
+ * H19 (2)). A page reads rows until it holds `OUTBOUND_HOSTS_MAX` entries or
+ * it has sent this many reads; then it answers with `nextCursor`. Each read
+ * returns at most `OUTBOUND_HOSTS_MAX + 1` rows, so a page reads at most 1032
+ * rows. With the limiter call that is 9 storage calls, far under the 50
+ * queries of one D1 request on Workers Free. Many rows with one host (one IdP
+ * for many organizations) then fill a page of few entries in 8 reads, not in
+ * 8 pages.
+ */
+export const OUTBOUND_PAGE_READS_MAX = 8;
+
+/**
+ * The most pages of `GET /operator/outbound` that the CLI reads in one check
+ * (contract ruling H19 (2)). Each page is one call on `operator-secrets:ip`,
+ * which allows 120 calls per IP per hour for status, rewrap, info, and this
+ * list together (`OPERATOR_SECRETS_PER_IP`). 16 pages leave more than 100
+ * calls of the hour for other operator calls and later checks. A list that
+ * needs more pages gets `outbound_truncated`, which fails `--strict`.
+ */
+export const OUTBOUND_PAGES_MAX = 16;

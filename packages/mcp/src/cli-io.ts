@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
-import { type Io, probeKeyAgreement } from "@authtempo/cli/program";
+import { type Io, probeDatabaseKeyAgreement, probeKeyAgreement } from "@authtempo/cli/program";
 
 /** A path that resolves outside the server root. The tool answers it as a tool fault. */
 export class RootError extends Error {
@@ -157,6 +157,12 @@ export function confinedIo(opts: {
     keyAgreement: (target) => {
       if (!opts.allowFetch) return Promise.reject(new Error("this tool makes no network call"));
       return probeKeyAgreement(target);
+    },
+    // The database probe of the outbound check (plan q1) opens a connection
+    // too, so it has the same gate as the TLS handshake.
+    databaseKeyAgreement: (target) => {
+      if (!opts.allowFetch) return Promise.reject(new Error("this tool makes no network call"));
+      return probeDatabaseKeyAgreement(target);
     },
     run: () => Promise.reject(new Error("this tool runs no child process")),
     confirm: async () => false,

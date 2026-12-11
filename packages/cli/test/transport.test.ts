@@ -4,11 +4,12 @@ import { createServer, Socket } from "node:net";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { Stop } from "../src/errors.js";
+import { isLoopbackHost } from "../src/loopback.js";
+import { isLocalHost } from "../src/net.js";
 import { describeUrl } from "../src/output.js";
 import { openMysql } from "../src/seams/mysql.js";
 import { libsqlParser } from "../src/seams/sqlite.js";
 import {
-  isLoopbackHost,
   type LibsqlTarget,
   requireLibsqlTransport,
   requireMysqlTransport,
@@ -107,12 +108,9 @@ describe("the transport rule (plan 12g Task 6)", () => {
     const hosts: [host: string, where: string][] = [
       ["203.0.113.9", "203.0.113.9/db"],
       ["[2001:db8::7]", "[2001:db8::7]/db"],
-      // The rule reads an IPv4-mapped address as no loopback address. This one
-      // reaches 127.0.0.1: the identity case of transport-identity.test.ts
-      // connects through it. On Linux, net.ipv6.bindv6only=1 fails that
-      // connect with ENETUNREACH, and disable_ipv6=1 does not (probe in
-      // node:26.10.0 linux/arm64 containers, 2026-11-03).
-      ["[::ffff:127.0.0.1]", "[::ffff:7f00:1]/db"],
+      // An IPv4-mapped address of another host is an IP address too. The
+      // mapped forms of 127.0.0.0/8 are this machine (contract H20 (1)).
+      ["[::ffff:203.0.113.9]", "[::ffff:cb00:7109]/db"],
       // mysql2 decodes the host, so it reads this host as the IP 203.0.113.9.
       ["203%2E0%2E113%2E9", "203%2E0%2E113%2E9/db"],
     ];
@@ -170,6 +168,65 @@ describe("the transport rule (plan 12g Task 6)", () => {
     );
     // An octet 0, and an octet that ends in 0, stay in the rule.
     for (const h of ["127.0.0.0", "127.0.10.100"]) expect(isLoopbackHost(h), h).toBe(true);
+  });
+
+  it("reads each form of this machine as local, in one rule for the CLI (contract H20 (1))", () => {
+    const local = [
+      "localhost",
+      "localhost.",
+      "LOCALHOST",
+      "127.0.0.2",
+      "127.1",
+      "2130706433",
+      "0",
+      "0.0.0.0",
+      "::",
+      "[::]",
+      "[::ffff:127.0.0.1]",
+      "::ffff:7f00:1",
+      "[::ffff:127.255.0.9]",
+      "[::ffff:0.0.0.0]",
+    ];
+    for (const h of local)
+      expect({ h, loopback: isLoopbackHost(h), local: isLocalHost(h) }).toEqual({
+        h,
+        loopback: true,
+        local: true,
+      });
+    // Another name, an octal or hex form, another IPv4-mapped address, and URL text are not local.
+    for (const h of [
+      "a.localhost",
+      "localhost..",
+      "127.0.0.08",
+      "0x7f.1",
+      "0177.0.0.1",
+      "[::ffff:10.0.0.1]",
+      "[::ffff:7f:1]",
+      "1.0.0.0",
+      "0.0.0.1",
+      "[::2]",
+      "localhost:80",
+      "",
+      // H21 (2): a numeric form with a trailing dot is a DNS name to the resolver (ENOTFOUND).
+      "127.0.0.1.",
+      "127.1.",
+      "0.",
+      "2130706433.",
+      "[::1].",
+    ])
+      expect({ h, loopback: isLoopbackHost(h), local: isLocalHost(h) }).toEqual({
+        h,
+        loopback: false,
+        local: false,
+      });
+    // So the MySQL transport rule asks for TLS there, as before contract H20.
+    expect(stopOf(() => requireMysqlTransport("mysql://u:p@127.0.0.1./db"))).toBe(
+      noTls("127.0.0.1./db"),
+    );
+    // The transport rule reads the same rule: a MySQL URL on 0.0.0.0 needs no TLS.
+    for (const host of ["0.0.0.0", "[::]", "127.0.0.2", "[::ffff:127.0.0.1]"])
+      expect(() => requireMysqlTransport(`mysql://u:p@${host}/db`), host).not.toThrow();
+    expect(() => libsql("http://0.0.0.0:8080")).not.toThrow();
   });
 
   it("refuses a MySQL URL with a query key more than once", () => {
@@ -287,7 +344,8 @@ describe("the transport rule (plan 12g Task 6)", () => {
   it("reads 127.0.0.0/8, ::1, and localhost as loopback, and nothing else", () => {
     for (const h of ["localhost", "LOCALHOST", "127.0.0.1", "127.255.255.255", "::1", "[::1]"])
       expect(isLoopbackHost(h), h).toBe(true);
-    for (const h of ["127.0.0.256", "128.0.0.1", "10.0.0.1", "db.example.com", "::2", "127.1"])
+    // 127.1 moved to the loopback list by contract H20 (1): the URL parser reads it as 127.0.0.1.
+    for (const h of ["127.0.0.256", "128.0.0.1", "10.0.0.1", "db.example.com", "::2"])
       expect(isLoopbackHost(h), h).toBe(false);
   });
 
@@ -295,8 +353,8 @@ describe("the transport rule (plan 12g Task 6)", () => {
     // The libSQL parser keeps the form of the URL, so the rule reads each form.
     for (const h of ["[0:0:0:0:0:0:0:1]", "0:0:0:0:0:0:0:1", "[0::1]", "0::1", "[0:0::0:1]"])
       expect(isLoopbackHost(h), h).toBe(true);
-    // An IPv4-mapped address is no form of ::1, so the rule asks for TLS there.
-    for (const h of ["[0:0:0:0:0:0:0:2]", "[::ffff:127.0.0.1]", "::ffff:7f00:1", "[fe80::1%25en0]"])
+    // The IPv4-mapped forms of 127.0.0.1 moved to the loopback list by contract H20 (1).
+    for (const h of ["[0:0:0:0:0:0:0:2]", "[fe80::1%25en0]"])
       expect(isLoopbackHost(h), h).toBe(false);
     // Host text with more after ::1 is no address, and neither is text before it.
     for (const h of ["::1]#x", "::1]/x", "::1]?x", "[x@[::1]", "x@[::1"])

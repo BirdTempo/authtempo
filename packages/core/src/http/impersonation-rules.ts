@@ -30,6 +30,7 @@ export const IMPERSONATION_REFUSED: ReadonlySet<RouteKey> = new Set<RouteKey>([
   "GET /operator/secrets/status",
   "POST /operator/secrets/rewrap",
   "GET /operator/info",
+  "GET /operator/outbound",
   "POST /operator/impersonate",
   "GET /operator/users",
   "GET /operator/users/search",
