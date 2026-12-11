@@ -12,7 +12,7 @@ The day of a row is the older read of its two cells. We read each Clerk cell on 
 
 This page names no price. Prices change without notice, and we do not hold them. Some Clerk features need a paid plan, and this page does not say which.
 
-To move the users of an app from Clerk, read the [Clerk migration guide](/docs/migrate/clerk/). The [compare page](/compare/) has the other products.
+To move the users of an app from Clerk, read the [Clerk migration guide](/docs/migrate/clerk/). The [compare page](/compare/) has the other products. The post-quantum and agent capabilities of Clerk and of other providers are on [agents and post-quantum, compared](/compare/agents-and-post-quantum/).
 
 ## Where the model differs
 

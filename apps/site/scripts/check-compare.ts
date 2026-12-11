@@ -163,6 +163,16 @@ function heldBy(hold: CodeHold, { routes, keys, commands, files }: Code) {
   return keys.has(hold.key) ? `the config has the key ${hold.key}` : null;
 }
 
+/** A hold in the words of a failure: "the config key jwtMint.alg". */
+function holdWords(hold: CodeHold): string {
+  if ("route" in hold) return `the route ${hold.route}`;
+  if ("feature" in hold) return `the feature ${hold.feature}`;
+  if ("auth" in hold) return `the auth ${hold.auth}`;
+  if ("command" in hold) return `the command ${hold.command}`;
+  if ("file" in hold) return `the file ${hold.file}`;
+  return `the config key ${hold.key}`;
+}
+
 /** True when a sentence of `cell`, or the topic with the cell, denies the words of `term`. */
 export function denies(topic: string, cell: string, term: string): boolean {
   const before = new RegExp(
@@ -188,6 +198,12 @@ export function denies(topic: string, cell: string, term: string): boolean {
  * `held` is the number of facts that the code holds now. With no list of
  * tracked files, the check fails once with the reason: a file fact that is
  * not read must not pass.
+ *
+ * `claims` are the authtempo cells of the matrix of
+ * /compare/agents-and-post-quantum/ (matrixClaims of compare-matrix.ts). Each
+ * one names where the code holds it, and a hold that the code lacks fails. So
+ * the matrix cannot claim a key, a command, a feature, or a file that a later
+ * change removes.
  */
 export function checkCompare(input: {
   /** `prefix` starts the page id of a row of another fact page. The default is `cmp`, the prefix of /compare/. */
@@ -198,6 +214,8 @@ export function checkCompare(input: {
   commands: readonly string[];
   /** The files that git tracks, or the error of git ls-files (lib/tracked.ts). */
   tracked: { files: ReadonlySet<string> } | { error: string };
+  /** The authtempo cells of the matrix, by page id, with where the code holds each one. */
+  claims?: readonly { id: string; holds: CodeHold }[];
 }): CheckReport {
   const code: Code = {
     routes: input.routes,
@@ -220,5 +238,10 @@ export function checkCompare(input: {
       if (denies(row.topic, row.authtempo, fact.term))
         r.failures.push(`${row.prefix ?? "cmp"}-${row.id} denies ${fact.name}, and ${held}`);
   }
-  return requireCounts(r, ["rows", "facts"]);
+  if (input.claims === undefined) return requireCounts(r, ["rows", "facts"]);
+  r.counts.claims = input.claims.length;
+  for (const claim of input.claims)
+    if (heldBy(claim.holds, code) === null)
+      r.failures.push(`${claim.id} claims ${holdWords(claim.holds)}, which the code lacks`);
+  return requireCounts(r, ["rows", "facts", "claims"]);
 }

@@ -29,6 +29,13 @@ import {
   otherNames,
 } from "../src/data/compare.ts";
 import { CLERK_PAGE, CLERK_ROWS } from "../src/data/compare-clerk.ts";
+import {
+  MATRIX_ROWS,
+  MATRIX_SOURCES,
+  matrixClaims,
+  NO_EVIDENCE_ROWS,
+  OTHERS_MORE_ROWS,
+} from "../src/data/compare-matrix.ts";
 import { AI_CRAWLERS } from "../src/data/crawlers.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
@@ -76,6 +83,7 @@ import { checkLimitConstants, coreConstants } from "./check-limit-constants.ts";
 import { checkLimits, DYNAMIC_LIMITS } from "./check-limits.ts";
 import { checkLinks } from "./check-links.ts";
 import { checkLlms } from "./check-llms.ts";
+import { checkMatrix } from "./check-matrix.ts";
 import { checkMcp } from "./check-mcp.ts";
 import { checkMigrate } from "./check-migrate.ts";
 import { checkMotion } from "./check-motion.ts";
@@ -591,6 +599,24 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         keys: configKeyPaths(),
         commands: Object.keys(COMMANDS),
         tracked: trackedFiles(REPO),
+        // The authtempo cells of the matrix: each one names where the code holds it (site update of 2026-12-11).
+        claims: matrixClaims(),
+      }),
+  },
+  // The matrix of /compare/agents-and-post-quantum/ (site update of 2026-12-11): each
+  // cell about another provider has a source of a full read and a read day at most
+  // FACT_MAX_DAYS old, no price, and its id on the built page. `today` is the build time.
+  {
+    name: "check-matrix",
+    run: () =>
+      checkMatrix({
+        rows: MATRIX_ROWS,
+        none: NO_EVIDENCE_ROWS,
+        more: OTHERS_MORE_ROWS,
+        sources: MATRIX_SOURCES,
+        built: distPageOrEmpty("/compare/agents-and-post-quantum/"),
+        tracked: trackedFiles(REPO),
+        today: new Date(),
       }),
   },
   // Plan 11b Task 7: the feed of dist is valid Atom, with one entry per version

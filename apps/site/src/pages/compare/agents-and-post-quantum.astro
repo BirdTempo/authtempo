@@ -3,11 +3,24 @@
 // biome-ignore-all lint/correctness/noUnusedVariables: the template uses each const, and Biome 2.5.15 reads the frontmatter only
 // /compare/agents-and-post-quantum/ of the site update of 2026-12-11, in the
 // layout of brand spec 10. It is a fact page (FACT_PAGES of check-claims).
-// The prose is the entry compare-agents-and-post-quantum.md: the hero takes
-// its lede, and each "##" section of the entry is one <section>. Task 3 adds
-// the tables of src/data/compare-matrix.ts and the list of sources.
+// The prose is the entry compare-agents-and-post-quantum.md. Each cell comes
+// from src/data/compare-matrix.ts with its source keys and its read day, and
+// check-matrix holds each id and each day of this page. One table for each
+// group: the providers are the rows, and the capabilities are the columns.
+// The authtempo row comes first. The page shows no price and no logo.
 import { getEntry } from "astro:content";
 import PageHero from "../../components/PageHero.astro";
+import { COMPARE_PAGE } from "../../data/compare.ts";
+import {
+  holdText,
+  MATRIX_NAMES,
+  MATRIX_PAGE,
+  MATRIX_PROVIDERS,
+  MATRIX_ROWS,
+  MATRIX_SOURCES,
+  NO_EVIDENCE_ROWS,
+  OTHERS_MORE_ROWS,
+} from "../../data/compare-matrix.ts";
 import { entryParts, sectionOf } from "../../data/entry.ts";
 import { renderMarkdown } from "../../data/markdown.ts";
 import Site from "../../layouts/Site.astro";
@@ -16,18 +29,137 @@ const where = "src/content/site/compare-agents-and-post-quantum.md";
 const entry = await getEntry("site", "compare-agents-and-post-quantum");
 if (entry === undefined) throw new Error(`agents-and-post-quantum.astro: ${where} is missing`);
 const parts = entryParts(entry.body ?? "");
-const sections = parts.sections.map((s) => sectionOf(parts, s.heading, where));
+// Each group of rows has its table under the entry section of its heading.
+const groups = [
+  {
+    heading: "Post-quantum",
+    rows: MATRIX_ROWS.filter((r) => r.group === "post-quantum"),
+    note: true,
+  },
+  { heading: "Agents", rows: MATRIX_ROWS.filter((r) => r.group === "agents"), note: false },
+].map((g) => ({ ...g, markdown: sectionOf(parts, g.heading, where) }));
+const noneSection = sectionOf(parts, "No public evidence at any provider", where);
+const moreSection = sectionOf(parts, "Where others do more", where);
+const sourcesSection = sectionOf(parts, "Sources", where);
+// The age sentence of /compare/ closes the first paragraph, so the limit comes from FACT_MAX_DAYS.
+const [introFirst = "", ...introRest] = parts.intro.split(/\n\s*\n/);
+const P = MATRIX_PAGE;
 ---
 <Site title={entry.data.title} description={entry.data.description} path={entry.data.page}>
   <PageHero title={entry.data.title}><Fragment set:html={await renderMarkdown(parts.lede)} /></PageHero>
-  {parts.intro !== "" && <div class="prose"><Fragment set:html={await renderMarkdown(parts.intro)} /></div>}
-  {sections.map(async (markdown) => (
-    <section class="prose"><Fragment set:html={await renderMarkdown(markdown)} /></section>
+  <div class="mx prose">
+    <Fragment set:html={await renderMarkdown(`${introFirst} ${COMPARE_PAGE.age}`)} />
+    <Fragment set:html={await renderMarkdown(introRest.join("\n\n"))} />
+  </div>
+  {groups.map(async (g) => (
+    <section class="mx">
+      <div class="prose"><Fragment set:html={await renderMarkdown(g.markdown)} /></div>
+      <div class="scroll" role="region" tabindex="0" aria-label={g.heading}>
+        <table>
+          <thead>
+            <tr><th>{P.provider}</th>{g.rows.map((r) => <th>{r.capability}</th>)}</tr>
+          </thead>
+          <tbody>
+            <tr class="at">
+              <th>{P.authtempo}</th>
+              {g.rows.map((r) => (
+                <td id={`mxa-${r.id}`}>{r.authtempo.text} <a href={r.authtempo.guide}>{P.guide}</a><small>{P.code}: {holdText(r.authtempo.holds)}</small></td>
+              ))}
+            </tr>
+            {MATRIX_PROVIDERS.map((p) => (
+              <tr>
+                <th>{MATRIX_NAMES[p]}</th>
+                {g.rows.map((r) => {
+                  const c = r.cells[p];
+                  return c === null ? (
+                    <td class="nc">{P.notChecked}</td>
+                  ) : (
+                    <td id={`mx-${r.id}-${p}`}>{c.text}{c.keys.map((k) => <> <a href={`#src-${k}`}>{k}</a></>)}<small>{P.read} {c.read}</small></td>
+                  );
+                })}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {g.note && <p class="note">{P.probeNote}</p>}
+    </section>
   ))}
+  <section class="mx">
+    <div class="prose"><Fragment set:html={await renderMarkdown(noneSection)} /></div>
+    <div class="scroll" role="region" tabindex="0" aria-label={P.searched}>
+      <table>
+        <thead>
+          <tr><th>{P.capability}</th><th>{P.authtempo}</th><th>{P.searched}</th></tr>
+        </thead>
+        <tbody>
+          {NO_EVIDENCE_ROWS.map((n) => (
+            <tr id={`mxn-${n.id}`}>
+              <th>{n.capability}</th>
+              <td>{n.authtempo.text} <a href={n.authtempo.guide}>{P.guide}</a><small>{P.code}: {holdText(n.authtempo.holds)}</small></td>
+              <td>{n.keys.map((k) => <a href={`#src-${k}`}>{k}</a>)}<small>{P.read} {n.read}</small></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="mx">
+    <div class="prose"><Fragment set:html={await renderMarkdown(moreSection)} /></div>
+    <div class="scroll" role="region" tabindex="0" aria-label={P.others}>
+      <table>
+        <thead>
+          <tr><th>{P.topic}</th><th>{P.others}</th><th>{P.authtempo}</th></tr>
+        </thead>
+        <tbody>
+          {OTHERS_MORE_ROWS.map((m) => (
+            <tr id={`mxo-${m.id}`}>
+              <th>{m.topic}</th>
+              <td>{m.others}{m.keys.map((k) => <> <a href={`#src-${k}`}>{k}</a></>)}<small>{P.read} {m.read}</small></td>
+              <td>{m.authtempo}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  </section>
+  <section class="mx">
+    <div class="prose"><Fragment set:html={await renderMarkdown(sourcesSection)} /></div>
+    <ul class="src">
+      {MATRIX_SOURCES.map((s) => (
+        <li id={`src-${s.key}`}>{s.key}: {s.url === null ? s.text : <a href={s.url}>{s.text}</a>}{s.dated === s.read ? "" : s.dated === "undated" ? `, ${s.dated}` : `, ${P.dated} ${s.dated}`}, {P.readLower} {s.read}</li>
+      ))}
+    </ul>
+  </section>
 </Site>
-<style>
-  .prose { max-width: var(--at-measure); }
-  section { margin-bottom: calc(var(--at-rhythm) * 2); }
-  .prose :global(p) { margin: 0 0 var(--at-rhythm); }
-  .prose :global(h2) { margin: calc(var(--at-rhythm) * 2) 0 var(--at-rhythm); font-size: var(--at-text-h2); line-height: var(--at-leading-h2); letter-spacing: var(--at-tracking-h2); font-weight: 600; }
+<style is:global>
+  /*
+   * Global, with each selector under the class mx of each top block. A scoped
+   * style puts a class on each element, and the matrix has about 200 cells,
+   * so those classes would add weight that check-weight holds.
+   */
+  .mx.prose, .mx .prose { max-width: var(--at-measure); }
+  section.mx { margin-bottom: calc(var(--at-rhythm) * 2); }
+  .mx.prose p, .mx .prose p { margin: 0 0 var(--at-rhythm); }
+  .mx .prose h2 { margin: calc(var(--at-rhythm) * 2) 0 var(--at-rhythm); font-size: var(--at-text-h2); line-height: var(--at-leading-h2); letter-spacing: var(--at-tracking-h2); font-weight: 600; }
+  /*
+   * The hairline rules of brand spec 6. Each table scrolls inside its region
+   * on a narrow screen, and the provider column stays in view. The block
+   * layout of FactTable needs a label and a role on each of about 200 cells,
+   * and those bytes take this page over the limit of check-weight. A real
+   * table needs no role, so the screen reader keeps the rows and columns. No
+   * th has a scope: by the table model of HTML, a th of thead heads its
+   * column, and the th that starts a row of cells heads its row.
+   */
+  .mx .scroll { overflow-x: auto; }
+  .mx table { width: 100%; min-width: 44rem; border-collapse: collapse; font-size: var(--at-text-small); }
+  .mx th, .mx td { padding: var(--at-unit) var(--at-unit) var(--at-unit) 0; border-bottom: 1px solid var(--at-line); text-align: start; vertical-align: top; overflow-wrap: anywhere; }
+  .mx thead th { color: var(--at-mute); font-weight: 500; }
+  .mx tbody th { font-weight: 600; position: sticky; inset-inline-start: 0; background: var(--at-paper); width: 9rem; }
+  .mx .at td { font-weight: 500; }
+  .mx td small { display: block; color: var(--at-mute); font-size: inherit; }
+  .mx .at small, .mx tr[id] td:first-of-type small { font-family: var(--at-font-mono); }
+  .mx .nc { color: var(--at-mute); }
+  .mx .note { max-width: var(--at-measure); color: var(--at-mute); font-size: var(--at-text-small); }
+  .mx .src { font-size: var(--at-text-small); overflow-wrap: anywhere; padding-inline-start: 0; list-style: none; }
 </style>

@@ -1,0 +1,289 @@
+{
+  "start": "2026-12-11T14:35:08.082Z",
+  "end": "2026-12-11T14:35:20.097Z",
+  "node": "26.10.0",
+  "openssl": "3.6.5",
+  "method": "tls.connect with the default groups and a check of the certificate",
+  "hosts": [
+    {
+      "provider": "auth0",
+      "host": "example.us.auth0.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "auth0",
+      "host": "example.eu.auth0.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "auth0",
+      "host": "samples.auth0.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "auth0",
+      "host": "manage.auth0.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "okta",
+      "host": "dev-123456.okta.com",
+      "group": "X25519",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "okta",
+      "host": "trial-123.okta.com",
+      "group": "X25519",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "okta",
+      "host": "example.okta-emea.com",
+      "group": "X25519",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "okta",
+      "host": "login.okta.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "okta",
+      "host": "okta.okta.com",
+      "group": "prime256v1",
+      "protocol": "TLSv1.2",
+      "error": null
+    },
+    {
+      "provider": "okta",
+      "host": "example.oktapreview.com",
+      "group": "prime256v1",
+      "protocol": "TLSv1.2",
+      "error": null
+    },
+    {
+      "provider": "clerk",
+      "host": "api.clerk.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "clerk",
+      "host": "clerk.clerk.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "clerk",
+      "host": "accounts.clerk.dev",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "workos",
+      "host": "api.workos.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "workos",
+      "host": "example.authkit.app",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "workos",
+      "host": "signin.authkit.app",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "stytch",
+      "host": "api.stytch.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "stytch",
+      "host": "test.stytch.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "descope",
+      "host": "api.descope.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "descope",
+      "host": "auth.descope.io",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "supabase",
+      "host": "api.supabase.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "supabase",
+      "host": "supabase.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "firebase",
+      "host": "identitytoolkit.googleapis.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "firebase",
+      "host": "securetoken.googleapis.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "cognito",
+      "host": "cognito-idp.us-east-1.amazonaws.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "cognito",
+      "host": "example.auth.us-east-1.amazoncognito.com",
+      "group": "X25519",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "entra",
+      "host": "contoso.ciamlogin.com",
+      "group": "secp384r1",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "entra",
+      "host": "login.ciamlogin.com",
+      "group": "secp384r1",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "entra",
+      "host": "login.microsoftonline.com",
+      "group": "secp384r1",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "fusionauth",
+      "host": "sandbox.fusionauth.io",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "fusionauth",
+      "host": "account.fusionauth.io",
+      "group": "X25519",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "ory",
+      "host": "example.projects.oryapis.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "ory",
+      "host": "api.console.ory.sh",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "logto",
+      "host": "example.logto.app",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "logto",
+      "host": "cloud.logto.io",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "kinde",
+      "host": "example.kinde.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "kinde",
+      "host": "app.kinde.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "frontegg",
+      "host": "example.frontegg.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "frontegg",
+      "host": "api.frontegg.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    },
+    {
+      "provider": "frontegg",
+      "host": "app.frontegg.com",
+      "group": "X25519MLKEM768",
+      "protocol": "TLSv1.3",
+      "error": null
+    }
+  ]
+}
