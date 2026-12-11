@@ -1,5 +1,13 @@
 # @authtempo/vue
 
+## 0.9.0
+
+### Patch Changes
+
+- Updated dependencies [7a7455a]
+  - @authtempo/core@0.9.0
+  - @authtempo/client@0.9.0
+
 ## 0.8.0
 
 ### Patch Changes
