@@ -55,12 +55,48 @@ export function organizationJsonLd(): Record<string, unknown> {
   };
 }
 
-/** A markdown answer as plain text: a link becomes its label, and code and emphasis marks go. */
-function answerText(markdown: string): string {
-  return markdown
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/`([^`]*)`/g, "$1")
-    .replace(/\*\*|__/g, "")
+/** A table separator row, such as `| --- | :---: |`. */
+const TABLE_SEPARATOR = /^\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?$/;
+
+/** One line of markdown with its block marks gone: a list marker, a table row, a quote mark. */
+function lineText(line: string): string {
+  const t = line.trim();
+  if (TABLE_SEPARATOR.test(t) && t.includes("-")) return "";
+  if (t.startsWith("|"))
+    return t
+      .replace(/^\||\|$/g, "")
+      .split("|")
+      .map((cell) => cell.trim())
+      .join(", ");
+  return t.replace(/^(?:[-*+]|\d+\.)\s+/, "").replace(/^>\s?/, "");
+}
+
+/** Inline marks of text outside a code span: HTML tags, bold, and italic. A word such as snake_case keeps its marks. */
+function inlineText(text: string): string {
+  return text
+    .replace(/<br\s*\/?>/gi, " ")
+    .replace(/<\/?[A-Za-z][^>]*>/g, "")
+    .replace(/\*\*|(?<!\w)__|__(?!\w)/g, "")
+    .replace(/(?<![\w*])\*([^*\n]+)\*(?![\w*])/g, "$1")
+    .replace(/(?<!\w)_([^_\n]+)_(?!\w)/g, "$1");
+}
+
+/**
+ * Markdown as plain text, for a question name and for an answer. A link
+ * becomes its label. A code span loses its backticks and keeps its text as
+ * it is. List markers, table pipes and separator rows, HTML tags, and
+ * emphasis marks go. check-json-ld fails on markup that stays.
+ */
+function plainMarkdown(markdown: string): string {
+  const joined = markdown
+    .split("\n")
+    .map(lineText)
+    .join(" ")
+    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1");
+  return joined
+    .split(/(`[^`]*`)/)
+    .map((part, i) => (i % 2 === 1 ? part.slice(1, -1) : inlineText(part)))
+    .join("")
     .replace(/\s+/g, " ")
     .trim();
 }
@@ -85,7 +121,7 @@ export function faqEntries(source: string): { question: string; answer: string }
       if (current !== null) out.push(current);
     } else if (current !== null) current.answer += `${line}\n`;
   }
-  return out.map((e) => ({ question: e.question, answer: answerText(e.answer) }));
+  return out.map((e) => ({ question: plainMarkdown(e.question), answer: plainMarkdown(e.answer) }));
 }
 
 /** The FAQPage of /docs/faq/, built from the FAQ source at build time. */
@@ -103,7 +139,8 @@ export function faqJsonLd(source: string): Record<string, unknown> {
 
 /**
  * The text of one JSON-LD script: one block alone, or an array of blocks.
- * Each `<` becomes `<`, so no value can close the script element.
+ * Each less-than sign becomes the JSON escape of U+003C, so no value can
+ * close the script element.
  */
 export function jsonLdText(blocks: readonly object[]): string {
   return JSON.stringify(blocks.length === 1 ? blocks[0] : blocks).replace(/</g, "\\u003c");

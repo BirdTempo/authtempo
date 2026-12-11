@@ -44,6 +44,30 @@ const PRICE_WORD = /\b(?:price[sd]?|pricing)\b/i;
 
 const NO_PRICE = "JSON-LD of the site holds no price, rating, or review";
 
+/**
+ * Markdown or HTML that a question name or an answer text must not keep: a
+ * backtick, a link, a bold mark, a list marker at the start, and an HTML tag.
+ * faqJsonLd writes plain text, so a mark here is a fault of the builder.
+ * The tag rule names the inline elements of HTML only: a code span keeps its
+ * text, and a placeholder such as `<base url>` in a command is text, not a tag.
+ */
+const MARKUP: readonly RegExp[] = [
+  /`/,
+  /\]\(/,
+  /\*\*/,
+  /^\s*(?:[-*+]|\d+\.)\s/,
+  /<\/?(?:a|abbr|b|br|code|del|em|i|img|ins|kbd|mark|p|s|small|span|strong|sub|sup|u)(?:\s[^>]*)?\/?>/i,
+];
+
+/** The first markup of a text, or null. */
+function markupOf(text: string): string | null {
+  for (const re of MARKUP) {
+    const m = re.exec(text);
+    if (m !== null) return m[0].trimStart();
+  }
+  return null;
+}
+
 /** The text of each JSON-LD script of a page, by its type attribute in any quote and case. */
 function ldScripts(html: string): string[] {
   const out: string[] = [];
@@ -182,6 +206,16 @@ export function checkJsonLd(input: {
             blank(answer.text)
           )
             r.failures.push(`${page} FAQPage has a question that lacks a name or an answer text`);
+          for (const [field, value] of [
+            ["name", q.name],
+            ["answer", answer?.text],
+          ] as const) {
+            const mark = typeof value === "string" ? markupOf(value) : null;
+            if (mark !== null)
+              r.failures.push(
+                `${page} FAQPage question "${String(q.name)}" holds the markup "${mark}" in its ${field}; JSON-LD text is plain`,
+              );
+          }
         }
         if (questions.length !== entries)
           r.failures.push(

@@ -5,6 +5,7 @@ import { distFiles, distPages, docsPages } from "../scripts/lib/load.ts";
 import { HOME } from "../src/data/home.ts";
 import {
   expectedJsonLd,
+  faqEntries,
   faqJsonLd,
   jsonLdText,
   organizationJsonLd,
@@ -162,6 +163,35 @@ describe("the JSON-LD blocks", () => {
     ]);
   });
 
+  it("cleans a question name as it cleans an answer", () => {
+    const source =
+      "## Questions\n\n### Does `getAccessToken` of **Better Auth** still work?\n\nNo.\n";
+    expect(faqEntries(source)).toEqual([
+      { question: "Does getAccessToken of Better Auth still work?", answer: "No." },
+    ]);
+  });
+
+  it.each([
+    [
+      "a list",
+      "Two rules:\n\n- one *rule* here,\n* two `x`\n1. three [a](/b/).",
+      "Two rules: one rule here, two x three a.",
+    ],
+    [
+      "a table",
+      "The table:\n\n| Key | Value |\n| --- | :---: |\n| a | `b` |",
+      "The table: Key, Value a, b",
+    ],
+    [
+      "italic marks",
+      "An *italic* and _other_ word, snake_case_name stays.",
+      "An italic and other word, snake_case_name stays.",
+    ],
+    ["HTML", 'A <code>tag</code> and <a href="/x/">link</a>.<br/>End.', "A tag and link. End."],
+  ])("turns %s into plain text", (_, markdown, text) => {
+    expect(faqEntries(`## Questions\n\n### Q?\n\n${markdown}\n`)[0]?.answer).toBe(text);
+  });
+
   it("gives the same FAQPage for the source and for its body", () => {
     expect(faqJsonLd(FAQ.split("---\n").slice(2).join("---\n"))).toEqual(faqJsonLd(FAQ));
   });
@@ -218,6 +248,39 @@ describe("checkJsonLd", () => {
     expect(r.failures).toEqual([
       `docs/faq/index.html FAQPage holds the price text "5 USD"; ${NO_PRICE}`,
     ]);
+  });
+
+  it.each([
+    ["name", "Does `x` work?", "`"],
+    ["name", "Does **x** work?", "**"],
+    ["answer", "See [the guide](/docs/x/).", "]("],
+    ["answer", "Yes, `x` does.", "`"],
+    ["answer", "Yes, **x** does.", "**"],
+    ["answer", "- one item", "- "],
+    ["answer", "A <em>word</em>.", "<em>"],
+    ["answer", 'A <a href="/x/">link</a>.', '<a href="/x/">'],
+    ["answer", "A word</span>.", "</span>"],
+  ])("refuses markup in a %s: %s", (field, value, mark) => {
+    const faq = faqJsonLd(FAQ) as { mainEntity: Record<string, unknown>[] };
+    const first = faq.mainEntity[0] ?? {};
+    const changed =
+      field === "name"
+        ? { ...first, name: value }
+        : { ...first, acceptedAnswer: { "@type": "Answer", text: value } };
+    const block = { ...faq, mainEntity: [changed, ...faq.mainEntity.slice(1)] };
+    const name = field === "name" ? value : String(first.name);
+    expect(checkJsonLd(input(HOME_BLOCKS, [block])).failures).toEqual([
+      `docs/faq/index.html FAQPage question "${name}" holds the markup "${mark}" in its ${field}; JSON-LD text is plain`,
+    ]);
+  });
+
+  it("keeps the text of a code span, such as a placeholder <base url>, and passes it", () => {
+    const faq =
+      "## Questions\n\n### How do I run it?\n\nRun `authtempo check <base url> --outbound` with `<token>`.\n";
+    const text = faqEntries(faq)[0]?.answer;
+    expect(text).toBe("Run authtempo check <base url> --outbound with <token>.");
+    const r = checkJsonLd(input(HOME_BLOCKS, [faqJsonLd(faq)], faq));
+    expect(r.failures).toEqual([]);
   });
 
   it("counts the questions against the entries under FAQ_PARTS", () => {
