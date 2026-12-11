@@ -160,6 +160,13 @@ describe("the page /post-quantum/", () => {
     expect(hrefs).toContain("/docs/reference/cli/check/#the-hosts-that-you-give");
   });
 
+  // Ruling S5: the description has the limit of the lede, and stays under 160 characters.
+  it("limits the outbound hosts in the description to the hosts that the checks can name", () => {
+    const description = /<meta name="description" content="([^"]*)"/.exec(html)?.[1] ?? "";
+    expect(description).toMatch(/ of each outbound host that they can name\.$/);
+    expect(description.length).toBeLessThan(160);
+  });
+
   it("refuses a token outside a code span", async () => {
     const { fillValues } = await import("../src/data/post-quantum.ts");
     expect(() =>

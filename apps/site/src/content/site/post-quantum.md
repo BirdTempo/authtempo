@@ -1,6 +1,6 @@
 ---
 title: Know which connections are post-quantum.
-description: ML-DSA-44 for the JWTs of core and for passkeys, and checks that read the key agreement of your host and of each outbound host.
+description: ML-DSA-44 for the JWTs of core and for passkeys, and checks that read the key agreement of your host and of each outbound host that they can name.
 page: /post-quantum/
 ---
 
