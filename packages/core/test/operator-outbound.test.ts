@@ -8,6 +8,7 @@ import {
   OUTBOUND_CURSOR_MAX_CHARS,
   OUTBOUND_HOST_MAX_CHARS,
   OUTBOUND_HOSTS_MAX,
+  OUTBOUND_PAGE_READS_MAX,
   OUTBOUND_SOURCE_MAX_CHARS,
   type OutboundHost,
 } from "../src/operator-secret.js";
@@ -444,6 +445,87 @@ describe("GET /operator/outbound (plan q1 Task 1)", () => {
       nextCursor: null,
     });
     expect((await w.page("?cursor=social%3A9999")).body.hosts).toHaveLength(OUTBOUND_HOSTS_MAX);
+  });
+
+  it("drops a row host that a config host names, also on a later page (H17)", async () => {
+    const w = await world();
+    await w.keyClient("https://github.com/rp/keys.json");
+    await w.keyClient("https://rp-1.example.com/keys.json");
+    // A cursor past the social providers: the page starts at the rows.
+    const { body } = await w.page("?cursor=sso%3A0");
+    expect(body.hosts.map((h) => h.host)).toEqual(["rp-1.example.com"]);
+  });
+
+  it("lists no OIDC connection row while sso.oidc is off (H19 (3))", async () => {
+    const w = await world();
+    await w.oidc(await w.organization("acme"), "https://acme.okta.example/oauth2");
+    expect(ofKind((await w.page()).body, "sso")).toHaveLength(1);
+    // The same storage under a config with sso.oidc off: core contacts no OIDC connection.
+    const off = createAuth({
+      ...w.input,
+      sso: { saml: true, dns: [fakeDns("a", {})] },
+    });
+    const res = await off.handle(
+      get(PATH, { "cf-connecting-ip": IP, authorization: `Operator ${SECRET}` }),
+    );
+    const body = (await res.json()) as Page;
+    expect(res.status).toBe(200);
+    expect(ofKind(body, "sso")).toEqual([]);
+    expect(body.hosts).toEqual(SOCIAL_HOSTS);
+  });
+
+  it("stops a page after OUTBOUND_PAGE_READS_MAX row reads when many rows name one host (H19 (2))", async () => {
+    // 1030 rows: the 8 reads of page 1 take 129 + 7 x 128 = 1025 rows, so 5 rows are left.
+    const count = 1030;
+    const w = await world(
+      {
+        sso: {
+          oidc: true,
+          saml: true,
+          dns: [fakeDns("a", {})],
+          limits: { connectionsPerOrganization: count },
+        },
+      },
+      { social: false },
+    );
+    const organizationId = await w.organization("acme");
+    const ids: string[] = [];
+    for (let i = 0; i < count; i++)
+      ids.push(await w.oidc(organizationId, `https://login.shared.example/tenant-${i}`));
+    ids.sort();
+    const reads = vi.spyOn(w.base.storage, "findMany");
+    const rowReads = () =>
+      reads.mock.calls
+        .filter(([model]) => model === "ssoConnection" || model === "oauthClient")
+        .map(([model, , opts]) => [model, opts?.limit]);
+    const one = await w.page();
+    expect(one.body).toEqual({
+      hosts: [
+        { kind: "sso", host: "login.shared.example", port: 443, source: `sso.${ids[0]}.issuer` },
+      ],
+      nextCursor: `sso:${ids[1024]}`,
+    });
+    expect(rowReads()).toEqual([
+      ["ssoConnection", OUTBOUND_HOSTS_MAX + 1],
+      ...Array.from({ length: OUTBOUND_PAGE_READS_MAX - 1 }, () => [
+        "ssoConnection",
+        OUTBOUND_HOSTS_MAX,
+      ]),
+    ]);
+    reads.mockClear();
+    const two = await w.page(`?cursor=${encodeURIComponent(one.body.nextCursor ?? "")}`);
+    // The host comes again on the next page (H17); the CLI merges it.
+    expect(two.body).toEqual({
+      hosts: [
+        { kind: "sso", host: "login.shared.example", port: 443, source: `sso.${ids[1025]}.issuer` },
+      ],
+      nextCursor: null,
+    });
+    expect(rowReads()).toEqual([
+      ["ssoConnection", OUTBOUND_HOSTS_MAX + 1],
+      ["oauthClient", OUTBOUND_HOSTS_MAX],
+      ["oauthClient", OUTBOUND_HOSTS_MAX],
+    ]);
   });
 
   it("sends no request to a host (row 8)", async () => {

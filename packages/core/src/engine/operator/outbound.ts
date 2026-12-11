@@ -4,6 +4,7 @@ import {
   OUTBOUND_HOST_MAX_CHARS,
   OUTBOUND_HOSTS_MAX,
   OUTBOUND_KINDS,
+  OUTBOUND_PAGE_READS_MAX,
   type OutboundHost,
   type OutboundKind,
 } from "../../operator-secret.js";
@@ -144,6 +145,13 @@ function ssoUnit(row: SsoConnectionRow): Unit {
  * At most `limit` units of one table after the id `after`, by id. Each read
  * is one statement. A `cimd` client is out: its host is the host of its
  * client id, which the client chose (spec 8.3).
+ *
+ * The cost of one statement (review M4 of Task 1): it returns at most
+ * `limit` rows, but no index holds its filter. `oauthClient` has no index,
+ * and the indexes of `ssoConnection` do not hold `kind`. So the database can
+ * scan the table up to the row where the limit fills, and with few matching
+ * rows the whole table, `cimd` rows too. D1 bills the rows that a statement
+ * reads. An index needs a migration, which plan q1 does not make (H6).
  */
 async function readUnits(
   config: ResolvedConfig,
@@ -198,13 +206,16 @@ const hostKey = (h: { host: string; port: number }) => `${h.host} ${h.port}`;
  * the CLI probes it once (H5). A page that reads no row of an earlier page
  * cannot know their hosts.
  *
- * The cost: no read for the social providers. Then at most one read of
- * each table that is on: `ssoConnection` with `sso`, and `oauthClient` two
- * times with `oauth`. Each read takes the room left on the page and one row
- * more, so at most `OUTBOUND_HOSTS_MAX + 1` rows. A page never splits a
- * unit, so it can hold fewer entries than the cap. When a read fills its
- * limit, the page ends there with a cursor, also when its rows gave few
- * entries. So one page reads at most three bounded pages of rows.
+ * The cost: no read for the social providers. Then reads of `ssoConnection`
+ * (with `sso.oidc`) and of `oauthClient` for each client kind (with
+ * `oauth`), in that order. Each read takes the room left on the page and one
+ * row more, so at most `OUTBOUND_HOSTS_MAX + 1` rows. A read that fills its
+ * limit is followed by the next read of the same kind; a read with fewer
+ * rows ends the kind. The page ends when it is full or when it has sent
+ * `OUTBOUND_PAGE_READS_MAX` reads (contract ruling H19 (2)), with a cursor.
+ * So one page sends at most 8 statements and reads at most 1032 rows, also
+ * when many rows name one host. A page never splits a unit, so it can hold
+ * fewer entries than the cap.
  *
  * The cursor is `social:<index>` or `<kind>:<row id>`: the last unit of the
  * page. A cursor of another form answers `invalid_body`. A cursor of a list
@@ -252,14 +263,23 @@ export async function listOutboundHosts(
   // The social hosts of the earlier pages: a later source on such a host gives no entry (H5).
   for (const unit of social.slice(0, socialFrom)) for (const e of fresh(unit)) seen.add(hostKey(e));
   for (const unit of social.slice(socialFrom)) if (!take(unit)) return more();
+  let reads = 0;
   for (const kind of ROW_KINDS) {
     if (OUTBOUND_KINDS.indexOf(kind) < first) continue;
-    if (kind === "sso" ? !config.sso : !config.oauth) continue;
-    const after = start !== null && start.kind === kind ? start.key : undefined;
-    const limit = OUTBOUND_HOSTS_MAX - page.hosts.length + 1;
-    const units = await readUnits(config, kind, after, limit);
-    for (const unit of units) if (!take(unit)) return more();
-    if (units.length === limit) return more();
+    // Core contacts an OIDC connection only while sso.oidc is on (H19 (3)).
+    if (kind === "sso" ? !config.sso?.oidc : !config.oauth) continue;
+    let after = start !== null && start.kind === kind ? start.key : undefined;
+    for (;;) {
+      // The read budget of a page (H19 (2)): with it spent, a source can follow.
+      if (reads === OUTBOUND_PAGE_READS_MAX) return more();
+      const limit = OUTBOUND_HOSTS_MAX - page.hosts.length + 1;
+      const units = await readUnits(config, kind, after, limit);
+      reads += 1;
+      for (const unit of units) if (!take(unit)) return more();
+      // Fewer rows than the limit: the table has no more rows of this kind.
+      if (units.length < limit) break;
+      after = units[units.length - 1]?.key;
+    }
   }
   return ok({ hosts: page.hosts, nextCursor: null });
 }

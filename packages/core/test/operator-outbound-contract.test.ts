@@ -10,6 +10,8 @@ import {
   OUTBOUND_HOSTS_MAX,
   OUTBOUND_HOSTS_TOTAL_MAX,
   OUTBOUND_KINDS,
+  OUTBOUND_PAGE_READS_MAX,
+  OUTBOUND_PAGES_MAX,
   OUTBOUND_SOURCE_MAX_CHARS,
   type OutboundHost,
 } from "../src/operator-secret.js";
@@ -45,9 +47,16 @@ describe("the contract of GET /operator/outbound (plan q1 Task 0)", () => {
     expect(OUTBOUND_HOST_MAX_CHARS).toBe(253);
     expect(OUTBOUND_SOURCE_MAX_CHARS).toBe(128);
     expect(OUTBOUND_CURSOR_MAX_CHARS).toBe(128);
-    // H8: the CLI reads all pages in 8 calls, a small part of the 120 calls per IP per hour.
+    // H8: a full page holds 128, so 1024 entries need at least 8 pages.
     expect(OUTBOUND_HOSTS_TOTAL_MAX / OUTBOUND_HOSTS_MAX).toBe(8);
-    expect(OUTBOUND_HOSTS_TOTAL_MAX / OUTBOUND_HOSTS_MAX).toBeLessThan(OPERATOR_SECRETS_PER_IP.max);
+    // H19 (2): a page sends at most 8 row reads; the CLI reads at most 16 pages, under the
+    // 120 calls per IP per hour of the shared operator limiter, with room for other calls.
+    expect(OUTBOUND_PAGE_READS_MAX).toBe(8);
+    expect(OUTBOUND_PAGES_MAX).toBe(16);
+    expect(OUTBOUND_PAGES_MAX).toBeGreaterThanOrEqual(
+      OUTBOUND_HOSTS_TOTAL_MAX / OUTBOUND_HOSTS_MAX,
+    );
+    expect(OUTBOUND_PAGES_MAX).toBeLessThan(OPERATOR_SECRETS_PER_IP.max / 4);
   });
 
   it("caps one page at OUTBOUND_HOSTS_MAX entries (row 2)", () => {

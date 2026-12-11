@@ -158,7 +158,10 @@ export const OUTBOUND_CURSOR_MAX_CHARS = 128;
  * The most entries of one page of `GET /operator/outbound` (contract ruling
  * H8). An entry has at most 440 bytes of JSON: kind 13, host 253, port 5,
  * source 128, and 41 bytes of keys and quotes. A host and a source hold no
- * character that JSON escapes. So a page of 128 entries with a cursor of 128
+ * character that JSON escapes: a host is a DNS name of letters, digits,
+ * hyphens, and dots, or an IP literal (contract ruling H19 (1)), and a
+ * source is a fixed group and field, a provider name, and a row id of core.
+ * So a page of 128 entries with a cursor of 128
  * characters has at most 56,603 bytes, under `BODY_CAP_BYTES` (65,536) of
  * the CLI. A larger page would make the CLI stop on a deployment that is
  * correct.
@@ -167,10 +170,33 @@ export const OUTBOUND_HOSTS_MAX = 128;
 
 /**
  * The most entries that the CLI reads in all, over each page (contract ruling
- * H8). That is 8 pages, so a check uses at most 8 of the 120 calls per IP per
- * hour of `OPERATOR_SECRETS_PER_IP`. At the 10-second time limit of the CLI,
- * 1024 handshakes in series end in at most 171 minutes. A deployment with more
+ * H8). A full page holds 128 entries, so that is at least 8 pages. A page can
+ * hold fewer (`OUTBOUND_PAGE_READS_MAX`), so the CLI also stops at
+ * `OUTBOUND_PAGES_MAX` pages. At the 10-second time limit of the CLI, 1024
+ * handshakes in series end in at most 171 minutes. A deployment with more
  * hosts gets the skip `outbound_truncated`, which fails `--strict`: a strict
  * run must not pass with hosts that it did not read.
  */
 export const OUTBOUND_HOSTS_TOTAL_MAX = 1024;
+
+/**
+ * The most row reads of one page of `GET /operator/outbound` (contract ruling
+ * H19 (2)). A page reads rows until it holds `OUTBOUND_HOSTS_MAX` entries or
+ * it has sent this many reads; then it answers with `nextCursor`. Each read
+ * returns at most `OUTBOUND_HOSTS_MAX + 1` rows, so a page reads at most 1032
+ * rows. With the limiter call that is 9 storage calls, far under the 50
+ * queries of one D1 request on Workers Free. Many rows with one host (one IdP
+ * for many organizations) then fill a page of few entries in 8 reads, not in
+ * 8 pages.
+ */
+export const OUTBOUND_PAGE_READS_MAX = 8;
+
+/**
+ * The most pages of `GET /operator/outbound` that the CLI reads in one check
+ * (contract ruling H19 (2)). Each page is one call on `operator-secrets:ip`,
+ * which allows 120 calls per IP per hour for status, rewrap, info, and this
+ * list together (`OPERATOR_SECRETS_PER_IP`). 16 pages leave more than 100
+ * calls of the hour for other operator calls and later checks. A list that
+ * needs more pages gets `outbound_truncated`, which fails `--strict`.
+ */
+export const OUTBOUND_PAGES_MAX = 16;
