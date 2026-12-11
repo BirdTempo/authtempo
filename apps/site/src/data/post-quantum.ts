@@ -16,10 +16,14 @@ export const POST_QUANTUM_VALUES: Readonly<Record<string, string>> = {
 /** A token in a code span, such as `{POST_QUANTUM_GROUP}`. */
 const TOKEN = /`\{([A-Z0-9_]+)\}`/g;
 
+/** A token that no code span holds, in the text that is left after the fill. */
+const LOOSE_TOKEN = /\{[A-Z0-9_]+\}/;
+
 /**
  * The markdown with each token replaced by its value, in its code span. An
  * unknown token throws, and so does a value that the markdown does not state.
- * So a renamed token or a lost sentence stops the build.
+ * A token outside a code span throws too, because it gets no value and the
+ * page would show it as text. So a renamed token or a lost sentence stops the build.
  */
 export function fillValues(
   markdown: string,
@@ -35,5 +39,7 @@ export function fillValues(
   });
   for (const name of Object.keys(values))
     if (!used.has(name)) throw new Error(`${where} states no {${name}}`);
+  const loose = LOOSE_TOKEN.exec(filled);
+  if (loose !== null) throw new Error(`${where}: a token outside a code span: ${loose[0]}`);
   return filled;
 }

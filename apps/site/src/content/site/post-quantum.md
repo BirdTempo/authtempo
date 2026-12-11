@@ -4,7 +4,7 @@ description: ML-DSA-44 for the JWTs of core and for passkeys, and checks that re
 page: /post-quantum/
 ---
 
-`authtempo check` reads the [key agreement](/docs/concepts/post-quantum/#the-key-agreement-of-each-connection) of your host, `authtempo check --outbound` reads it for each outbound host, and core can sign JWTs with ML-DSA-44.
+`authtempo check` reads the [key agreement](/docs/concepts/post-quantum/#the-key-agreement-of-each-connection) of your host, `--outbound` adds each outbound host that it can name, and core can sign JWTs with ML-DSA-44.
 
 ## Recorded traffic is the risk today.
 
@@ -12,19 +12,21 @@ An attacker can record the TLS traffic of today and keep it. A later quantum com
 
 ## ML-DSA-44 for tokens and passkeys.
 
-Set `jwtMint.alg` to `"ML-DSA-44"`, and core signs each JWT with the post-quantum signature of FIPS 204 and RFC 9964. The default stays `EdDSA`. Each server that signs or checks the tokens needs ML-DSA-44 in its runtime. [Switch to ML-DSA-44](/docs/operations/key-rotation/#switch-to-ml-dsa-44) gives the steps in their order.
+Set `jwtMint.alg` to `"ML-DSA-44"`, and core signs each JWT with the post-quantum signature of FIPS 204 and RFC 9964. The default stays `EdDSA`. The server that signs needs Node 24.7 or newer, or Workers with the flag `webcrypto_modern_algorithms`. Each server that checks the tokens needs ML-DSA-44 in its runtime too. ML-DSA-44 does not work with `oauth`: `createAuth` throws. [Switch to ML-DSA-44](/docs/operations/key-rotation/#switch-to-ml-dsa-44) gives the steps in their order.
 
-`passkey.algorithms` takes `{COSE_ML_DSA_44}`, the COSE id of ML-DSA-44, when the Web Crypto of the runtime has that algorithm. [Passkeys](/docs/reference/config/#passkeys) gives the rule.
+`passkey.algorithms` takes `{COSE_ML_DSA_44}`, the COSE id of ML-DSA-44, when the Web Crypto of the runtime has that algorithm. The authenticator makes the key of a passkey, and many authenticators make classical keys. So a user needs an authenticator that makes an ML-DSA-44 key. [Passkeys](/docs/reference/config/#passkeys) gives the rule.
 
 ## Check the key agreement of your host.
 
-`authtempo check` makes one TLS handshake with the host of your base URL. It offers `{POST_QUANTUM_GROUP}` before three classical groups, as a browser does. The check `key_agreement` passes when the host chooses `{POST_QUANTUM_GROUP}` with TLS 1.3. A classical group gives the skip `post_quantum_off`, and with `--strict` that skip is a failure. [key_agreement](/docs/reference/cli/check/#key_agreement) lists each code of the check.
+`authtempo check` makes one TLS handshake from your machine with the host of your base URL. It offers `{POST_QUANTUM_GROUP}` before three classical groups, as a browser does. The check `key_agreement` passes when the host chooses `{POST_QUANTUM_GROUP}` with TLS 1.3. A classical group, or TLS 1.2, gives the skip `post_quantum_off`, and with `--strict` that skip is a failure. An `http` base URL gives the skip `no_tls`, and `--strict` keeps that skip. [key_agreement](/docs/reference/cli/check/#key_agreement) lists each code of the check.
 
 ## Check each outbound host by name.
 
-`authtempo check --outbound` makes the same handshake with each outbound host, and gives one line `outbound_key_agreement` for each host. It reads the hosts from the route `GET /operator/outbound` with the operator secret, from the database of `--target`, and from each `--outbound-host`. Each line starts with the host, the port, and its source, and no line names a URL. For a database hop, the probe sends the TLS request of the protocol, and no user and no password.
+`authtempo check --outbound` makes the same handshake with each outbound host that it can name, and gives one line `outbound_key_agreement` for each. It reads the hosts from the route `GET /operator/outbound` with the operator secret, from the database of `--target`, and from each `--outbound-host`. Each line starts with the host, the port, and its source, and no line names a URL. For a database hop, the probe sends the TLS request of the protocol, and no user and no password.
 
-A line passes, or gives a code, such as the skip `tls_optional` or the failure `starttls_refused`. With `--strict`, each skip of the outbound check is a failure, except `loopback`. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists each code and the hosts that you give by hand.
+The route lists the hosts that the config and the rows name: social providers, OIDC connections of SSO, client key sets, and back-channel sign-out. Give each other host with `--outbound-host`, such as the hosts of mail, SMS, the captcha, the breach check, and OTLP. No list names the hosts of CIMD agents, because an agent gives its URL at run time. [The hosts that you give](/docs/reference/cli/check/#the-hosts-that-you-give) lists each host to give by hand.
+
+A line passes, or gives a code, such as the skip `tls_optional` or the failure `starttls_refused`. With `--strict`, each skip of the outbound check is a failure, except `loopback`. A database URL on your machine gives `loopback` too, and fails `--strict` when the base URL is on another machine. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists each code.
 
 Other parties choose some hosts, such as the `jwks_uri` of a client of dynamic registration. [Hosts that others choose](/docs/reference/cli/check/#hosts-that-others-choose) tells how to run the check for them. Run `authtempo check --outbound` after each deploy and on a schedule, because a provider can change its group with no deploy of yours.
 

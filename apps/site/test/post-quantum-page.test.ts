@@ -134,9 +134,36 @@ describe("the page /post-quantum/", () => {
 
   it("says that the outbound hosts need --outbound, in the lede and in the outbound section", () => {
     const lede = textOf(/<p\b[^>]*>([\s\S]*?)<\/p>/.exec(main)?.[1] ?? "");
-    expect(lede).toContain("authtempo check --outbound reads it for each outbound host");
+    expect(lede).toContain("--outbound adds each outbound host that it can name");
     expect(section("Check each outbound host by name.").text).toContain(
-      "authtempo check --outbound makes the same handshake with each outbound host",
+      "authtempo check --outbound makes the same handshake with each outbound host that it can name",
     );
+  });
+
+  // Fix round 1, Important 1: a passkey is post-quantum when its authenticator makes an ML-DSA-44 key.
+  it("says that a user needs an authenticator that makes an ML-DSA-44 key", () => {
+    expect(section("ML-DSA-44 for tokens and passkeys.").text).toContain(
+      "So a user needs an authenticator that makes an ML-DSA-44 key.",
+    );
+  });
+
+  // Fix round 1, Important 2: the route lists some kinds of host; the others need --outbound-host.
+  it("names the hosts that the route lists, the hosts to give by hand, and the CIMD hosts", () => {
+    const { text, hrefs } = section("Check each outbound host by name.");
+    expect(text).toContain(
+      "The route lists the hosts that the config and the rows name: social providers, OIDC connections of SSO, client key sets, and back-channel sign-out.",
+    );
+    expect(text).toContain(
+      "Give each other host with --outbound-host, such as the hosts of mail, SMS, the captcha, the breach check, and OTLP.",
+    );
+    expect(text).toContain("No list names the hosts of CIMD agents");
+    expect(hrefs).toContain("/docs/reference/cli/check/#the-hosts-that-you-give");
+  });
+
+  it("refuses a token outside a code span", async () => {
+    const { fillValues } = await import("../src/data/post-quantum.ts");
+    expect(() =>
+      fillValues("`{POST_QUANTUM_GROUP}` and `{COSE_ML_DSA_44}` and {POST_QUANTUM_GROUP}"),
+    ).toThrow("a token outside a code span: {POST_QUANTUM_GROUP}");
   });
 });
