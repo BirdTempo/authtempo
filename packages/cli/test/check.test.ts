@@ -1846,7 +1846,7 @@ describe("authtempo check (spec 19)", () => {
       const r = await outbound([], { base: "http://api.example.com" });
       expect(r.code).toBe(2);
       expect(r.io.stderr[0]).toBe(
-        "http://api.example.com must use https: http is for localhost, 127.0.0.1, or [::1] only",
+        "http://api.example.com must use https: http is for this machine only: localhost, 127.0.0.0/8, 0.0.0.0, ::1, ::, and their IPv4-mapped forms",
       );
       expect(r.io.requests).toEqual([]);
     });
@@ -1900,7 +1900,7 @@ describe("authtempo check (spec 19)", () => {
       );
     });
 
-    it.skip("keeps a numeric host with a trailing dot off the local list, and probes it (H21 (2))", async () => {
+    it("keeps a numeric host with a trailing dot off the local list, and probes it (H21 (2))", async () => {
       for (const host of ["127.0.0.1.", "127.1.", "0.", "2130706433."]) {
         const target = databaseTargetOf(
           "postgres",

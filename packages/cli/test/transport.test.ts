@@ -207,12 +207,22 @@ describe("the transport rule (plan 12g Task 6)", () => {
       "[::2]",
       "localhost:80",
       "",
+      // H21 (2): a numeric form with a trailing dot is a DNS name to the resolver (ENOTFOUND).
+      "127.0.0.1.",
+      "127.1.",
+      "0.",
+      "2130706433.",
+      "[::1].",
     ])
       expect({ h, loopback: isLoopbackHost(h), local: isLocalHost(h) }).toEqual({
         h,
         loopback: false,
         local: false,
       });
+    // So the MySQL transport rule asks for TLS there, as before contract H20.
+    expect(stopOf(() => requireMysqlTransport("mysql://u:p@127.0.0.1./db"))).toBe(
+      noTls("127.0.0.1./db"),
+    );
     // The transport rule reads the same rule: a MySQL URL on 0.0.0.0 needs no TLS.
     for (const host of ["0.0.0.0", "[::]", "127.0.0.2", "[::ffff:127.0.0.1]"])
       expect(() => requireMysqlTransport(`mysql://u:p@${host}/db`), host).not.toThrow();

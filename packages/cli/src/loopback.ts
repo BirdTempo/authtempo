@@ -5,6 +5,13 @@
 // this one function. It imports no Node.js module: src/checks.ts runs in
 // workerd and reads it through src/net.ts.
 
+/**
+ * The rule in words, for each user text that names it (contract H21 (5)):
+ * the usage errors of an http base and of `--registry`, and the help.
+ */
+export const LOCAL_RULE_TEXT =
+  "this machine only: localhost, 127.0.0.0/8, 0.0.0.0, ::1, ::, and their IPv4-mapped forms";
+
 /** Text that can be a host and nothing more: no tab, space, `/`, `?`, `#`, `@`, `]`, or `%`. */
 const HOST_TEXT = /^[0-9a-z.:-]+$/;
 
@@ -21,8 +28,9 @@ const LOCAL_V6 = /^(::1|::|::ffff:0:0|::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4})$/;
  * 127.0.0.0/8, `0.0.0.0`, `::1`, `::`, or an IPv4-mapped form of one of
  * them. A connect to each of these reaches this machine on Linux and macOS.
  *
- * The host is first normalized: lower case, the brackets of IPv6 and one
- * trailing dot removed, then the WHATWG URL parser, which writes `127.1`,
+ * The host is first normalized: lower case, the brackets of IPv6 removed,
+ * and the trailing dot of `localhost.` removed (any other host with a
+ * trailing dot is not local), then the WHATWG URL parser, which writes `127.1`,
  * `2130706433`, and `0` in dotted form and IPv6 in its shortest form. Two
  * forms stay not local, so the transport rule asks for TLS there: a part
  * with a leading zero (`127.0.0.010`, octal to the parser and no address to
@@ -33,7 +41,14 @@ const LOCAL_V6 = /^(::1|::|::ffff:0:0|::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4})$/;
 export function isLoopbackHost(host: string): boolean {
   let h = host.toLowerCase();
   if (h.startsWith("[") && h.endsWith("]")) h = h.slice(1, -1);
-  if (h.endsWith(".")) h = h.slice(0, -1);
+  // Contract H21 (2): the trailing dot goes from a DNS name only. The one
+  // local DNS name is localhost. A numeric form with a dot, such as
+  // 127.0.0.1., is a DNS name to the resolver (ENOTFOUND on macOS, Node
+  // 26.10.0, 2026-12-11), so DNS, not this machine, gives its address.
+  if (h.endsWith(".")) {
+    if (h !== "localhost.") return false;
+    h = "localhost";
+  }
   // WHATWG URL drops each tab, LF, and CR, and would read ::<tab>1 as ::1
   // (review of the Task 6 fix of plan 12n, L1). The pattern refuses them,
   // and refuses text such as ::1]#x, which closes the bracket early.

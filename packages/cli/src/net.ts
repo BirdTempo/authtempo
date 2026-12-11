@@ -1,5 +1,5 @@
 import { Stop, UsageError } from "./errors.js";
-import { isLoopbackHost } from "./loopback.js";
+import { isLoopbackHost, LOCAL_RULE_TEXT } from "./loopback.js";
 
 /** The fetch of a command or of a test. This file imports no Node.js module: src/checks.ts runs in workerd. */
 export type Fetcher = (url: string, init: RequestInit) => Promise<Response>;
@@ -103,7 +103,7 @@ export function baseOf(value: string | undefined, o: { allowHttp?: boolean } = {
     );
   if (u.protocol === "http:" && !isLocalHost(u.hostname) && o.allowHttp !== true)
     throw new UsageError(
-      `${withoutCredentials(value)} must use https: http is for localhost, 127.0.0.1, or [::1] only`,
+      `${withoutCredentials(value)} must use https: http is for ${LOCAL_RULE_TEXT}`,
     );
   return u.origin;
 }

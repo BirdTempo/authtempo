@@ -631,7 +631,7 @@ describe("the operator client of secret status and secret rewrap (plan 11c2)", (
       expect(code, args.join(" ")).toBe(2);
       expect(io.requests).toEqual([]);
       expect(io.stderr[0]).toBe(
-        `${bad} must use https: http is for localhost, 127.0.0.1, or [::1] only`,
+        `${bad} must use https: http is for this machine only: localhost, 127.0.0.0/8, 0.0.0.0, ::1, ::, and their IPv4-mapped forms`,
       );
     }
     const local = await run(["status", "http://127.0.0.1:8787"], f, auth);

@@ -1,3 +1,4 @@
+import { LOCAL_RULE_TEXT } from "../loopback.js";
 import { COMMON_FLAGS, type HelpText } from "./types.js";
 
 export const UPGRADE_HELP: HelpText = {
@@ -27,7 +28,7 @@ export const UPGRADE_HELP: HelpText = {
     },
     {
       flag: "--registry <url>",
-      says: "The npm registry to read. The default is https://registry.npmjs.org/. http is for localhost, 127.0.0.1, or [::1] only.",
+      says: `The npm registry to read. The default is https://registry.npmjs.org/. http is for ${LOCAL_RULE_TEXT}.`,
     },
     {
       flag: "-n, --dry-run",
