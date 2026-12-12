@@ -42,6 +42,16 @@ export interface InitPagesInput {
   stale?: (stack: Stack) => readonly string[];
 }
 
+/**
+ * A sample of the site: code that a tutorial shows and that init does not write, such as
+ * the call to a mail provider before a deploy (fix round 1 of Task 1, review I2). check-fences
+ * lets a page show code only by an include, and tsc and vitest of the site check the samples.
+ * The Code element of a sample has a title that starts with SAMPLE_TITLE, so a reader never
+ * takes it for a file of the scaffold.
+ */
+const SAMPLES = `${REPO}apps/site/samples/`;
+const SAMPLE_TITLE = "Example: ";
+
 /** init rewrites these two kinds of file, so an include of one is not the text that init writes. */
 const rewritten = (rel: string) => rel === "package.json" || /^tsconfig[^/]*\.json$/.test(rel);
 
@@ -113,9 +123,14 @@ function readPage(stack: Stack, page: Page, input: InitPagesInput): PageRead {
   // I2 and I3
   const exampleDir = `${REPO}examples/${info[stack].example}/`;
   const included = new Map<string, string>();
+  const samples = new Set<string>();
   for (const m of page.source.matchAll(/^import\s+(\w+)\s+from\s+"([^"]+)\?raw";?$/gm)) {
     out.includes += 1;
     const abs = join(dirname(`${DOCS}${page.path}`), m[2] ?? "");
+    if (abs.startsWith(SAMPLES)) {
+      samples.add(m[1] ?? "");
+      continue;
+    }
     const rel = abs.slice(exampleDir.length);
     const here = abs.startsWith(exampleDir);
     if (here && rewritten(rel)) {
@@ -139,7 +154,15 @@ function readPage(stack: Stack, page: Page, input: InitPagesInput): PageRead {
       out.failures.push(`${where}: the Code element has no title`);
       continue;
     }
-    const rel = included.get(/code=\{(\w+)\}/.exec(m[0])?.[1] ?? "");
+    const name = /code=\{(\w+)\}/.exec(m[0])?.[1] ?? "";
+    if (samples.has(name)) {
+      if (!title.startsWith(SAMPLE_TITLE))
+        out.failures.push(
+          `${where}: the title "${title}" of a sample does not start with "${SAMPLE_TITLE}"`,
+        );
+      continue;
+    }
+    const rel = included.get(name);
     if (rel !== undefined && title !== rel)
       out.failures.push(
         `${where}: the title "${title}" is not ${rel}, the path of its file in the scaffold`,

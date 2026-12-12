@@ -310,6 +310,45 @@ describe("checkInitPages", () => {
       expect(failures(input({}, { node: { tail: "```text\nplain\n```" } }))).toEqual([]);
     });
 
+    // Fix round 1 of Task 1 (review I2): a tutorial shows the call to a mail provider, which
+    // init does not write, as a sample of the site with a title that says "Example: ".
+    const sample = `import mail from "${UP}apps/site/samples/start/mail-provider.ts?raw";`;
+    const withSample = (title: string) => ({
+      includes: [`import code from "${UP}examples/node/${sourceFile(REAL, "node")}?raw";`, sample],
+      stepsExtra: `<Code code={mail} lang="ts" title="${title}" />`,
+    });
+
+    it("lets a sample of the site pass with a title that starts with Example: ", () => {
+      const r = checkInitPages(
+        input({}, { node: withSample("Example: a call to a mail provider") }),
+      );
+      expect(r.failures).toEqual([]);
+    });
+
+    it("refuses a sample whose title is a path of the scaffold", () => {
+      const f = failures(input({}, { node: withSample("src/app.ts") }));
+      expect(f).toHaveLength(1);
+      expect(f[0]).toMatch(
+        /^docs\/start\/node\.mdx:\d+: the title "src\/app\.ts" of a sample does not start with "Example: "$/,
+      );
+    });
+
+    it("refuses the Example: title on a file of init", () => {
+      const f = failures(input({}, { node: { codeTitle: "Example: the app" } }));
+      expect(f.join("\n")).toContain('the title "Example: the app" is not a file that init writes');
+    });
+
+    it("refuses a sample outside apps/site/samples/", () => {
+      const other = `import mail from "${UP}apps/site/src/data/npm-only.ts?raw";`;
+      const shape = {
+        ...withSample("Example: x"),
+        includes: [withSample("x").includes[0] ?? "", other],
+      };
+      expect(failures(input({}, { node: shape })).join("\n")).toContain(
+        "includes apps/site/src/data/npm-only.ts, which init --stack node does not write",
+      );
+    });
+
     it("refuses a Code element with no title", () => {
       const page = goodPage("bun", REAL);
       const broken = { ...page, source: page.source.replace(/ title="[^"]*"/, "") };
@@ -512,8 +551,9 @@ describe("checkInitPages", () => {
       expect(r.failures).toEqual([]);
       expect(summaryLine(r)).toBe(
         // Read from a run on 2026-12-13: Task 1 gave 6 includes, 34 files, 12 steps (workers-d1,
-        // mcp-server); Task 2 gave 10, 41, 23 (workers-postgres, node, bun).
-        "check-init-pages: PASS pages=5 includes=16 files=75 steps=35 pending=0 failures=0",
+        // mcp-server); Task 2 gave 10, 41, 23 (workers-postgres, node, bun). Fix round 1 of
+        // Task 1 added the sample of the mail provider to the two D1 pages: 2 includes more.
+        "check-init-pages: PASS pages=5 includes=18 files=75 steps=35 pending=0 failures=0",
       );
     });
 
