@@ -34,7 +34,8 @@ describe("check-prompt-pages", () => {
   it("case 1: puts each block between What it does and Before you start", () => {
     const r = run(pages);
     expect(r.failures).toEqual([]);
-    expect(r.counts).toEqual({ prompts: 29, blocks: 29, index_rows: 29 });
+    // The second wave adds 26 prompts, each with one block on its own guide: 29 -> 55.
+    expect(r.counts).toEqual({ prompts: 55, blocks: 55, index_rows: 55 });
     for (const row of PROMPTS) {
       const page = pages.find((p) => `/${p.path.replace(/\.mdx?$/, "")}/` === row.host);
       const lines = (page?.source ?? "").split("\n");

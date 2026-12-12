@@ -85,14 +85,14 @@ describe("checkLlms", () => {
     expect(r.failures).toEqual([]);
     // Five pages and eleven root pages, sixteen twins, the MCP server line, the OpenAPI document,
     // and five group files (Task 1 of the agent quickstarts: links 18 -> 23), and 29 prompts
-    // (Task 2: links 23 -> 52).
+    // (Task 2: links 23 -> 52). The second wave of prompts adds 26 (links 52 -> 78).
     expect(r.counts).toEqual({
       pages: 5,
       site: 11,
-      links: 52,
+      links: 78,
       twins: 16,
       groups: 5,
-      prompts: 29,
+      prompts: 55,
     });
     expect(r.exempt).toEqual([
       `${REMOTE_MCP_URL}: the remote MCP server is a live address, not a file of the build`,
@@ -119,10 +119,10 @@ describe("checkLlms", () => {
     ).toEqual({
       pages: 5,
       site: 11,
-      links: 52,
+      links: 78,
       twins: 16,
       groups: 5,
-      prompts: 29,
+      prompts: 55,
     });
 
     const guide: Page = {
@@ -136,14 +136,14 @@ describe("checkLlms", () => {
     const r = checkLlms(b.files(), b.llms, b.full, tree, sidebar, groups, ROOTS);
     expect(r.failures).toEqual([]);
     // One more page, one more link: links stay pages + site + 2 + the group files (19 -> 24),
-    // and the 29 prompts (24 -> 53).
+    // and the 29 prompts (24 -> 53), and the 26 of the second wave (53 -> 79).
     expect(r.counts).toEqual({
       pages: 6,
       site: 11,
-      links: 53,
+      links: 79,
       twins: 17,
       groups: 5,
-      prompts: 29,
+      prompts: 55,
     });
     const item =
       "- [Set up an agent](https://authtempo.com/docs/guides/agents/index.md): Install the MCP server in your editor.";
@@ -438,7 +438,7 @@ describe("checkLlms", () => {
     const b = fresh();
     const part = b.llms.slice(b.llms.indexOf("## Prompts\n"), b.llms.indexOf("\n## Site"));
     const lines = part.split("\n").filter((l) => l.startsWith("- "));
-    expect(lines).toHaveLength(29);
+    expect(lines).toHaveLength(55);
     expect(lines.map((l) => /\]\((\S+)\)/.exec(l)?.[1])).toEqual(
       PROMPTS.map((r) => promptUrl(r.id)),
     );

@@ -23,7 +23,8 @@ describe("buildPromptFiles", () => {
   it("writes the text of the builder with one final line feed for each row", () => {
     const dist = `${mkdtempSync(join(tmpdir(), "prompt-files-"))}/`;
     temps.push(dist);
-    expect(buildPromptFiles(dist)).toEqual({ prompts: 29 });
+    // 29 prompts of the first wave and 26 of the second.
+    expect(buildPromptFiles(dist)).toEqual({ prompts: 55 });
     const texts = promptTexts();
     expect(readdirSync(`${dist}prompts/`).sort()).toEqual(PROMPTS.map((r) => `${r.id}.txt`).sort());
     for (const r of PROMPTS)
@@ -41,7 +42,7 @@ describe("promptItems", () => {
   it("gives one llms.txt line for each row: the title, the URL, and the first line of the text", () => {
     const texts = promptTexts();
     const items = promptItems();
-    expect(items).toHaveLength(29);
+    expect(items).toHaveLength(55);
     expect(items[1]).toBe(
       `- [Add passkeys](${promptUrl("passkeys")}): ${(texts.get("passkeys") ?? "").split("\n")[0]}`,
     );
