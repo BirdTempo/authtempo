@@ -264,21 +264,22 @@ const PASSES: Readonly<Record<Stack, readonly string[]>> = {
   // Plan 12h ruling 13 adds observe-flush.test.ts with two tests to each Workers example.
   // The app-shape test of plan 16a adds app-shape.test.ts with 15 tests: two clients through one handoff.
   // Ruling T11 of the tutorials plan: the one 500 row of the mail transport of each Workers
-  // example became three rows (a local BASE_URL, another BASE_URL, and a Host header).
-  "workers-d1": ["Test Files  4 passed (4)", "Tests  22 passed (22)"],
+  // example became three rows (a local BASE_URL, another BASE_URL, and a Host header), and a
+  // fourth row holds the named exports of the main module to what workerd starts.
+  "workers-d1": ["Test Files  4 passed (4)", "Tests  23 passed (23)"],
   // The plan 12i fix wave adds the after-answer test to sign-in.test.ts of the Postgres example.
   // The move to postgres 4.1.1 adds workerd.test.ts with two tests: the Worker in workerd.
   "workers-postgres": [
     "Test Files  3 passed (3)",
-    "Tests  9 passed (9)",
+    "Tests  10 passed (10)",
     "--dry-run: exiting now.",
   ],
   // The e2e of the node example has 18 checks since ruling T11: six of the mail transport.
   node: ["node-e2e: PASS", "checks=18 failures=0", "bun-e2e: PASS"],
   bun: ["node-e2e: PASS", "checks=18 failures=0", "bun-e2e: PASS"],
-  // The MCP example: its test file has nine tests, and the guarded fetch's file has 44.
-  // Two of the nine put the guard before a tool of the MCP SDK and approve one call.
-  "mcp-server": ["Test Files  2 passed (2)", "Tests  53 passed (53)"],
+  // The MCP example: its test file has ten tests, and the guarded fetch's file has 44.
+  // Two of the ten put the guard before a tool of the MCP SDK and approve one call.
+  "mcp-server": ["Test Files  2 passed (2)", "Tests  54 passed (54)"],
 };
 
 /**

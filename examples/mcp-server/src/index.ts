@@ -8,8 +8,12 @@ export type { Env } from "./auth.js";
 /** The hosts of a local run: the hostname of a URL, as the URL parser writes it. */
 const LOCAL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
-/** The line and the error text of a mail on a BASE_URL that is not local. It holds no user data. */
-export const NO_MAIL_LINE =
+/**
+ * The line and the error text of a mail on a BASE_URL that is not local. It
+ * holds no user data. Not an export: workerd reads each named export of the
+ * main module as an entrypoint, and a string export stops its start.
+ */
+const NO_MAIL_LINE =
   "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)";
 
 /**
@@ -17,7 +21,7 @@ export const NO_MAIL_LINE =
  * class name only, never by its message, because a message can hold a token
  * (appErrorName of @authtempo/core). So the name says which port failed.
  */
-export class NoMailTransportError extends Error {
+class NoMailTransportError extends Error {
   constructor() {
     super(NO_MAIL_LINE);
     this.name = "NoMailTransportError";

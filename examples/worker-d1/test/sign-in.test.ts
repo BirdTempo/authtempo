@@ -1,9 +1,22 @@
 import { createExecutionContext, env } from "cloudflare:test";
 import type { MailMessage } from "@authtempo/core";
 import { describe, expect, it, vi } from "vitest";
-import worker, { createWorker, mailFor, NO_MAIL_LINE } from "../src/index";
+import * as entry from "../src/index";
+import worker, { createWorker, mailFor } from "../src/index";
 
 const BASE = "https://example.test";
+/** The fixed line of mailFor on a BASE_URL that is not local: no user data, the action, and the docs URL. */
+const NO_MAIL_LINE =
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)";
+
+it("exports a function or a handler object only, as workerd needs of the main module", () => {
+  // workerd reads each named export of the main module as an entrypoint: a string
+  // export stops the start with "Incorrect type for map entry" (wrangler 4.148.0).
+  for (const [name, value] of Object.entries(entry))
+    expect(typeof value === "function" || (typeof value === "object" && value !== null), name).toBe(
+      true,
+    );
+});
 const json = (path: string, body: unknown) =>
   new Request(`${BASE}${path}`, {
     method: "POST",

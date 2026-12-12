@@ -6,7 +6,21 @@ import { type McpTool, requireMcpAuth } from "@authtempo/verify/mcp";
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { MCP_SCOPE } from "../src/auth.js";
-import worker, { createApp, mailFor, NO_MAIL_LINE } from "../src/index.js";
+import * as entry from "../src/index.js";
+import worker, { createApp, mailFor } from "../src/index.js";
+
+/** The fixed line of mailFor on a BASE_URL that is not local: no user data, the action, and the docs URL. */
+const NO_MAIL_LINE =
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)";
+
+it("exports a function or a handler object only, as workerd needs of the main module", () => {
+  // workerd reads each named export of the main module as an entrypoint: a string
+  // export stops the start with "Incorrect type for map entry" (wrangler 4.148.0).
+  for (const [name, value] of Object.entries(entry))
+    expect(typeof value === "function" || (typeof value === "object" && value !== null), name).toBe(
+      true,
+    );
+});
 
 // The values of wrangler.jsonc and vitest.config.ts, written out here, so a
 // change on either side fails a test.
