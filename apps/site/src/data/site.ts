@@ -19,6 +19,8 @@ export const SITE = {
   viewMarkdown: "View as Markdown",
   /** The footer link on a root page to the Markdown copy of the page. */
   markdown: "Markdown",
+  /** The accessible name of that link: a list of links reads it out of context. */
+  markdownLabel: "View this page as Markdown",
 } as const;
 
 /**

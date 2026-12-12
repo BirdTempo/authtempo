@@ -128,7 +128,7 @@ export function checkLlms(
       `llms.txt: the H2 order is ${h2s.join(", ")}; the sidebar gives ${expected.join(", ")}`,
     );
 
-  checkGroupFiles(r, groupLines, groupTexts, rootPaths.length > 0, order, groups);
+  checkGroupFiles(r, groupLines, groupTexts, rootPaths.length > 0, order, groups, files, sections);
 
   // Both directions: each page of the tree once, and no twin of a page the tree lacks.
   const once = (path: string) => {
@@ -193,6 +193,8 @@ function checkGroupFiles(
   hasSite: boolean,
   order: readonly string[],
   groups: Readonly<Record<string, string>>,
+  files: ReadonlySet<string>,
+  listedBy: ReadonlyMap<string, readonly string[]>,
 ): void {
   const headings: string[] = hasSite ? [SITE_SECTION] : [];
   for (const path of order) {
@@ -200,6 +202,14 @@ function checkGroupFiles(
     if (h !== null && h !== "Tools" && h !== "Optional" && !headings.includes(h)) headings.push(h);
   }
   if (order.some((path) => headingOf(path, groups) === "Optional")) headings.push("Optional");
+  // An extra group file fails both ways: a line that no H2 list gives, and a file with no line.
+  const expected = headings.map(groupFile);
+  for (const file of lines.keys())
+    if (!expected.includes(file))
+      r.failures.push(`llms.txt lists ${file}, which no H2 list of the sidebar gives`);
+  for (const file of files)
+    if (/^llms-[a-z0-9-]+\.txt$/.test(file) && file !== "llms-full.txt" && !lines.has(file))
+      if (!expected.includes(file)) r.failures.push(`${file} has no line in llms.txt`);
   for (const heading of headings) {
     const file = groupFile(heading);
     const notes = lines.get(file);
@@ -210,6 +220,13 @@ function checkGroupFiles(
     r.counts.groups = (r.counts.groups ?? 0) + 1;
     const text = texts?.get(file);
     if (text === undefined) continue;
+    // The Source list of the file is the list of its H2 in llms.txt, in order. The agents guide
+    // is under Tools and sits in the file of its sidebar group, so it is left out of the compare.
+    const got = [...text.matchAll(/^# .*\n\nSource: (\S+)$/gm)]
+      .map((m) => pathOfTwin(m[1] ?? "") ?? m[1] ?? "")
+      .filter((p) => p !== AGENTS_GUIDE);
+    if (got.join() !== (listedBy.get(heading) ?? []).join())
+      r.failures.push(`llms.txt: the pages of ${file} are not the pages of ## ${heading}`);
     const pagesIn = [...text.matchAll(/^# .*\n\nSource: \S+$/gm)].length;
     const kb = Math.ceil(Buffer.byteLength(text, "utf8") / 1024);
     if (notes !== `${pagesIn} pages, ${kb} KB.`)

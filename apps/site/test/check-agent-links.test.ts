@@ -125,6 +125,8 @@ describe("the built site", () => {
     const footer = page.slice(page.indexOf("<footer"));
     expect(footer).toMatch(/<a [^>]*href="\/agents\/index\.md"[^>]*>Markdown<\/a>/);
     expect(footer).toMatch(/<a [^>]*href="\/llms\.txt"[^>]*>llms\.txt<\/a>/);
+    // The link has a clear accessible name out of context.
+    expect(footer).toMatch(/<a [^>]*aria-label="View this page as Markdown"[^>]*>Markdown<\/a>/);
     // check-script holds the count of scripts, and the site run reads it.
   });
 

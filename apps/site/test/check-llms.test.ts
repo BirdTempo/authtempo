@@ -474,4 +474,49 @@ describe("checkLlms", () => {
     const r = checkLlms(b.files(), llms, b.full, tree, sidebar, grp, ROOTS, texts(b));
     expect(r.failures).toEqual(["llms.txt does not list llms-migration.txt"]);
   });
+
+  // Fix round 1: an extra group file fails in both ways.
+  it("fails on a group line that no H2 list gives", () => {
+    const b = fresh();
+    const line = b.llms.split("\n").find((l) => l.includes("llms-reference.txt)")) ?? "";
+    const extra = "- [Extra in one file](https://authtempo.com/llms-extra.txt): 1 pages, 1 KB.";
+    const llms = b.llms.replace(line, `${line}\n${extra}`);
+    expect(llms).not.toBe(b.llms);
+    const files = new Set([...b.files(), "llms-extra.txt"]);
+    const r = checkLlms(files, llms, b.full, pages, order, groups, ROOTS, texts(b));
+    expect(r.failures).toEqual([
+      "llms.txt lists llms-extra.txt, which no H2 list of the sidebar gives",
+    ]);
+  });
+
+  it("fails on a group file in dist that llms.txt does not list", () => {
+    const b = fresh();
+    const files = new Set([...b.files(), "llms-extra.txt"]);
+    const r = checkLlms(files, b.llms, b.full, pages, order, groups, ROOTS, texts(b));
+    expect(r.failures).toEqual(["llms-extra.txt has no line in llms.txt"]);
+  });
+
+  it("holds the Source list of a group file to its H2 list", () => {
+    const b = fresh();
+    const all = texts(b);
+    const reference = all.get("llms-reference.txt") ?? "";
+    const swapped = reference.replace(
+      "https://authtempo.com/docs/reference/codes/index.md",
+      "https://authtempo.com/docs/reference/codez/index.md",
+    );
+    expect(swapped).not.toBe(reference);
+    const r = checkLlms(
+      b.files(),
+      b.llms,
+      b.full,
+      pages,
+      order,
+      groups,
+      ROOTS,
+      new Map([...all, ["llms-reference.txt", swapped]]),
+    );
+    expect(r.failures).toContain(
+      "llms.txt: the pages of llms-reference.txt are not the pages of ## Reference",
+    );
+  });
 });

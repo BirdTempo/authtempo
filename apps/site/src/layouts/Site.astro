@@ -86,7 +86,7 @@ const license: string = rootLicense() ?? HOME.noLicense;
       <span>{HOME.title} · {license}</span>
       <nav aria-label={SITE.footerNav}>
         {FOOTER_LINKS.map((link) => <a href={link.href} aria-current={current(link.href)}>{link.label}</a>)}
-        <a href={twinHref(Astro.props.path)}>{SITE.markdown}</a>
+        <a href={twinHref(Astro.props.path)} aria-label={SITE.markdownLabel}>{SITE.markdown}</a>
       </nav>
       <span class="mono">{corePackage.version}</span>
     </footer>
