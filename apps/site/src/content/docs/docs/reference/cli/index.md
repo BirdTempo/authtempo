@@ -113,8 +113,8 @@ Warning: a value on the command line goes into the shell history and the process
 | --- | --- |
 | `STACKS` | The stack names of `authtempo init --stack`, in order. |
 | `Stack` | One member of `STACKS`. |
-| `STACK_INFO` | The facts of each stack: its example, page, secrets file, steps, origin, check, sign-in request, and build list. |
-| `StackInfo` | One row of `STACK_INFO`. |
+| `STACK_INFO` | The facts of each stack, one `StackInfo` for each name of `STACKS`. |
+| `StackInfo` | One row of `STACK_INFO`: `example`, `label`, `page`, `secrets`, `before`, `next`, `origin`, `check`, `signIn`, `whoami`, `mailFile`, and `builds`. |
 | `LOCAL_POSTGRES_URL` | The address of the local Postgres that a Postgres stack names. |
 | `LOCAL_POSTGRES_RUN` | The `docker run` command that starts that Postgres on `127.0.0.1`. `init` prints it before the install of a Postgres stack. |
 | `LOCAL_POSTGRES_WAIT` | The `docker exec` command that waits until that Postgres answers, at most 30 seconds. `init` prints it after the install. |
