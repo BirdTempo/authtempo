@@ -1092,8 +1092,8 @@ export const EVENTS = {
       ],
     },
   ),
-  // The report runs but cannot see each hop (plan q2 rulings J26 and J28): one time, at the
-  // start, or when its import fails on Node 22.0 to 22.2. It holds no host and no path.
+  // The report runs but cannot see each hop (plan q2 rulings J26 and J28): one time at each
+  // start of a report, or when its import fails on Node 22.0 to 22.2. It holds no host and no path.
   "outbound.report_limited": fault(
     "warn",
     "authtempo: the key agreement report is limited (<code>)",

@@ -902,6 +902,57 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
     stop();
     expect(hasSubscribers()).toEqual(NONE);
   });
+
+  it("M1: another subscriber of net.client.socket gets the probe socket, and then its close", async () => {
+    const { auth } = reported();
+    const seen: { socket: ClientSocket; closed: boolean }[] = [];
+    const other = (message: unknown) => {
+      const { socket } = message as { socket: ClientSocket };
+      const entry = { socket, closed: false };
+      seen.push(entry);
+      socket.once("close", () => {
+        entry.closed = true;
+      });
+    };
+    const dc = channels as unknown as {
+      subscribe(name: string, f: (m: unknown) => void): void;
+      unsubscribe(name: string, f: (m: unknown) => void): void;
+    };
+    dc.subscribe("net.client.socket", other);
+    try {
+      start(auth);
+      // The close of a destroy comes in a later tick.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } finally {
+      dc.unsubscribe("net.client.socket", other);
+    }
+    expect(seen.map((s) => ({ closed: s.closed, connecting: s.socket.connecting }))).toEqual([
+      { closed: true, connecting: false },
+    ]);
+  });
+
+  it("M4: the notice comes one time at each start of a report: two Auths give one each, and a stop and a new start give a second", async () => {
+    const first = reported();
+    const second = reported();
+    const restore = silenceSocketChannel();
+    try {
+      const stop = reportKeyAgreement(first.auth);
+      reportKeyAgreement(second.auth)();
+      // The same report again: no notice.
+      expect(reportKeyAgreement(first.auth)).toBe(stop);
+      stop();
+      start(first.auth);
+    } finally {
+      restore();
+    }
+    await drained(first.auth);
+    await drained(second.auth);
+    expect(limits(first.events).map((e) => e.code)).toEqual([
+      "socket_channel_silent",
+      "socket_channel_silent",
+    ]);
+    expect(limits(second.events).map((e) => e.code)).toEqual(["socket_channel_silent"]);
+  });
 });
 
 describe("the entry (rows 8, 9, 15)", () => {
@@ -1205,7 +1256,8 @@ describe("children of the build: J15, J22 proxies, J23 require, J24 threads, M1"
     const { code, signal, line } = await child("./fixtures/transport-report-exit-child.mjs");
     expect({ code, signal }).toEqual({ code: 0, signal: null });
     // A flush that does not wait lets the process end with the write cut: settled 0.
-    expect(JSON.parse(line ?? "null")).toEqual({ started: 1, settled: 1 });
+    // A wait whose timer is not cleared leaves 1 timer and holds the process for flushTimeoutMs.
+    expect(JSON.parse(line ?? "null")).toEqual({ started: 1, settled: 1, timersAfterFlush: 0 });
   }, 60_000);
 
   it("J22: a fetch through the SOCKS5 proxy of the environment: one plain hop to the proxy, one fetch hop with the target's own verdict", async () => {

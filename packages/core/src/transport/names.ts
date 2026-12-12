@@ -63,7 +63,8 @@ export type OfferCode = (typeof OFFER_CODES)[number];
 
 /**
  * The code of `outbound.report_limited` (ruling J28, contract "Updates"): the
- * report runs, but it cannot see each hop, and it says so one time.
+ * report runs, but it cannot see each hop, and it says so one time at each
+ * start of a report.
  * `module_refused`: on Node 22.0 to 22.2 the import of a Node.js module of the
  * report failed, so it reports nothing. `socket_channel_silent`: the runtime
  * publishes no client socket on `net.client.socket`, so direct TLS sockets

@@ -38,7 +38,11 @@ const auth = createAuth({
     flushTimeoutMs: 10_000,
   },
 });
-process.on("exit", () => console.log(JSON.stringify({ started, settled })));
+// The timers that are open right after the awaited flush: a timer of a flush that stays holds the
+// process for flushTimeoutMs after its work (review M2). The server is closed then, so a
+// `Timeout` there is a timer of a flush.
+let timersAfterFlush = null;
+process.on("exit", () => console.log(JSON.stringify({ started, settled, timersAfterFlush })));
 
 const server = tls.createServer({ key: KEY, cert: CERT }, (socket) => socket.end("ok"));
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -54,3 +58,4 @@ server.close();
 stop();
 // The end of the app: one normal flush, awaited.
 await auth.observe.flush();
+timersAfterFlush = process.getActiveResourcesInfo().filter((name) => name === "Timeout").length;

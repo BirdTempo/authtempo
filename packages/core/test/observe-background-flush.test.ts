@@ -100,4 +100,21 @@ describe("a normal flush and a background flush (re-review R-M2)", () => {
     expect(done).toBe(true);
     await flushed;
   });
+
+  it("clears the timer of its wait: when the background write settles, no timer of either flush stays (review M2)", async () => {
+    vi.useFakeTimers();
+    const sink = heldSink();
+    const observer = observerOf(sink.write);
+    observer.emit({ name: "passkey.counter_moved" });
+    void observer.flush({ background: true });
+    await vi.advanceTimersByTimeAsync(0);
+    const flushed = observer.flush();
+    await vi.advanceTimersByTimeAsync(0);
+    // The timeout of the background flush, and the bound of the wait.
+    expect(vi.getTimerCount()).toBe(2);
+    sink.releaseAll();
+    await flushed;
+    // A timer that stays holds a Node.js process for flushTimeoutMs after its work.
+    expect(vi.getTimerCount()).toBe(0);
+  });
 });

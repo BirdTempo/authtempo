@@ -343,7 +343,17 @@ const running = new WeakMap<Auth, () => void>();
  * the sink gets one `outbound.report_limited` event with `module_refused`,
  * and each later call throws the runtime text (J28). A runtime that does not
  * publish client sockets gives one `outbound.report_limited` event with
- * `socket_channel_silent` at the start (J26).
+ * `socket_channel_silent` at each start of a report (J26): two `Auth` objects
+ * give one each, and a stop and a new start give one more.
+ *
+ * Call it before the first outbound connection of the thread. A connection
+ * that is open at the call is not reported while it stays open, also when a
+ * pool such as the keep-alive pool of `fetch` or a database pool reuses it
+ * (ruling J29). The report cannot see such a connection at its start: an
+ * idle keep-alive socket of `fetch` or of an `https.Agent` is `unref`, so
+ * `process.getActiveResourcesInfo()` does not list it, and the accepted
+ * socket of a server has the same name there as a client socket (measure of
+ * round 3, Node 26.10.0 and 24.21.0, 2026-12-13).
  */
 export function reportKeyAgreement(auth: Auth): () => void {
   const handle = reportHandleOf(auth);
@@ -610,11 +620,15 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
    * socket keeps only the `end` listener of its constructor). `tls.connect`
    * calls that same method (start fact F7). Node 22.0.0 to 24.0.0 showed no
    * publish for a direct `tls.connect` (CI job `node-versions`, 2026-12-12).
-   * The probe socket is in `taken`, so `onSocket` does not watch it. Another
-   * behaviour never ends the start: a throw of the constructor or of a member
-   * answers by what the probe saw, and a call that does not throw gets its own
-   * socket destroyed, with an `error` listener that keeps a late error from
-   * the process. So `socket_channel_silent` comes only when no publish came.
+   * The probe socket is in `taken`, so `onSocket` does not watch it. After the
+   * call, thrown or not, the report destroys its own probe socket. Another
+   * subscriber of the channel (an APM, for example) then gets its `close`, so
+   * no span or listener of that tool stays open (review M1 of round 3). On
+   * Node 26.10.0 and 24.21.0 that destroy emits `close` only, with no `error`
+   * and no handle. An `error` listener on the probe socket keeps an error of
+   * another runtime from the process. Another behaviour never ends the start:
+   * a throw of the constructor or of a member answers by what the probe saw.
+   * So `socket_channel_silent` comes only when no publish came.
    */
   function socketChannelPublishes(): boolean {
     let probe: object | null = null;
@@ -632,17 +646,13 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
       const socket = new (net.Socket as unknown as new () => ProbeSocket)();
       probe = socket;
       taken.add(socket);
-      const quiet: Listener = () => {};
-      socket.on("error", quiet);
-      let threw = false;
+      socket.on("error", () => {});
       try {
         socket.connect({});
       } catch {
         // ERR_MISSING_ARGS on Node 26.10.0 and 24.21.0: the expected end of the probe.
-        threw = true;
       }
-      if (threw) socket.removeListener("error", quiet);
-      else socket.destroy();
+      socket.destroy();
     } catch {
       // The answer is what the probe saw before the fault.
     } finally {
