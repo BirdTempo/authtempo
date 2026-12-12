@@ -451,6 +451,9 @@ describe("check-workflows", () => {
     const setup = (v: string) =>
       `          node-version: "${v}"\n          package-manager-cache: false\n`;
     const run = (v: string) => `      - run: node scripts/node-versions.mjs ${v}\n`;
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not a template.
+    const GO_ON = "${{ !cancelled() }}";
+    const NOT_ON = `does not run after a failed step: its if is not ${GO_ON}`;
     // The step and its Node come as a pair, in the order of PACKAGE_NODES.
     const job = CI.slice(CI.indexOf(NODES_JOB));
     expect(
@@ -468,7 +471,8 @@ describe("check-workflows", () => {
         `ci.yml: jobs.node-versions: step ${step + 1} is not node scripts/node-versions.mjs ${v}`,
       ]);
       // The steps after it move up, so a setup can also fail at its new place.
-      expect(ciFailures(swapNodes(CI, run(v), ""))).toContain(
+      const wholeRun = k === 0 ? run(v) : `${run(v)}        if: ${GO_ON}\n`;
+      expect(ciFailures(swapNodes(CI, wholeRun, ""))).toContain(
         "ci.yml: jobs.node-versions: 14 steps, not the 15 steps of the rule",
       );
       // A step that fails and does not fail the job proves nothing.
@@ -483,6 +487,27 @@ describe("check-workflows", () => {
       ).toEqual([
         `ci.yml: jobs.node-versions step ${step}: the setup-node cache is on; a cache is never evidence`,
       ]);
+      // Ruling J21 of plan q2: each Node after the first runs and prints also
+      // when an earlier Node failed. The first Node needs no if.
+      const goOnRun = `${run(v)}        if: ${GO_ON}\n`;
+      const goOnSetup = `        if: ${GO_ON}\n        with:\n${setup(v)}`;
+      if (k === 0) {
+        expect(CI).not.toContain(goOnRun);
+        expect(ciFailures(swapNodes(CI, run(v), goOnRun))).toEqual([
+          `ci.yml: jobs.node-versions step ${step + 1}: the key if is not in the rule of the step`,
+        ]);
+        return;
+      }
+      expect(ciFailures(swapNodes(CI, goOnRun, run(v)))).toEqual([
+        `ci.yml: jobs.node-versions: step ${step + 1} ${NOT_ON}`,
+      ]);
+      expect(ciFailures(swapNodes(CI, goOnSetup, `        with:\n${setup(v)}`))).toEqual([
+        `ci.yml: jobs.node-versions: step ${step} ${NOT_ON}`,
+      ]);
+      // always() runs also after a cancel, so a cancelled run holds the runner.
+      expect(
+        ciFailures(swapNodes(CI, goOnRun, goOnRun.replace("!cancelled()", "always()"))),
+      ).toEqual([`ci.yml: jobs.node-versions: step ${step + 1} ${NOT_ON}`]);
     });
     // The build runs on the pinned Node, and that step keeps the floor of the workflows.
     expect(ciFailures(swapNodes(CI, setup("26.10.0"), setup("22.0.0")))).toEqual([

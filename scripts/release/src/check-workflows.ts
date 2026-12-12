@@ -238,7 +238,19 @@ interface Step {
   id?: string;
   /** The env of the step, each value exact. */
   env?: Record<string, string>;
+  /** The step has `if: ${{ !cancelled() }}`: it runs also after a failed step. */
+  goOn?: true;
 }
+
+/**
+ * The if of a step that runs after a failed step (ruling J21 of plan q2,
+ * 2026-12-12). A failed step still fails the job. `!cancelled()` and not
+ * `always()`: always() runs also after a cancel of the run (the status check
+ * functions of GitHub expressions; from the docs of GitHub as known, not read
+ * again on 2026-12-12).
+ */
+// biome-ignore lint/suspicious/noTemplateCurlyInString: a GitHub Actions expression, not a template.
+const GO_ON = "${{ !cancelled() }}";
 
 const checkout = (history: boolean): Step =>
   history ? { uses: "actions/checkout", history: true } : { uses: "actions/checkout" };
@@ -309,7 +321,9 @@ const JOBS: Record<string, Record<string, Job>> = {
     },
     // The built packages on each Node that their engines promise. One job and
     // no matrix: a matrix needs an expression in node-version, and gives a job
-    // name for each version, so the owner must require each one.
+    // name for each version, so the owner must require each one. Each Node
+    // after the first has GO_ON: a failed Node must not hide the line of a
+    // later Node (ruling J21 of plan q2).
     "node-versions": {
       keys: ["runs-on", "timeout-minutes", "steps"],
       steps: [
@@ -318,10 +332,13 @@ const JOBS: Record<string, Record<string, Job>> = {
         NODE,
         { run: "pnpm install --frozen-lockfile" },
         { run: 'pnpm turbo run build --force --filter="./packages/*"' },
-        ...PACKAGE_NODES.flatMap((node): Step[] => [
-          { ...NODE, node },
-          { run: `node scripts/node-versions.mjs ${node}` },
-        ]),
+        ...PACKAGE_NODES.flatMap((node, k): Step[] => {
+          const goOn: Pick<Step, "goOn"> = k === 0 ? {} : { goOn: true };
+          return [
+            { ...NODE, node, ...goOn },
+            { run: `node scripts/node-versions.mjs ${node}`, ...goOn },
+          ];
+        }),
       ],
     },
   },
@@ -643,6 +660,7 @@ function checkJob(
     if (want.copy === true) keys.push("working-directory");
     if (want.id !== undefined) keys.push("id");
     if (want.env !== undefined) keys.push("env");
+    if (want.goOn === true) keys.push("if");
     for (const key of Object.keys(s))
       if (!keys.includes(key))
         fail(`${at} step ${k + 1}: the key ${key} is not in the rule of the step`);
@@ -654,6 +672,8 @@ function checkJob(
       fail(`${at}: the id of step ${k + 1} is not ${want.id}`);
     if (want.env !== undefined && !same(s.env, want.env))
       fail(`${at}: the env of step ${k + 1} is not ${JSON.stringify(want.env)}`);
+    if (want.goOn === true && scalarOf(s.if) !== GO_ON)
+      fail(`${at}: step ${k + 1} does not run after a failed step: its if is not ${GO_ON}`);
   });
 }
 
