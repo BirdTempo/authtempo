@@ -41,8 +41,15 @@ const made: string[] = [];
 afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
+/**
+ * An empty HOME for the bin. The CLI removes each GIT_CONFIG* key from the
+ * env of its git (fix round 2, R2-M4), so its git reads $HOME/.gitconfig: an
+ * empty HOME keeps the config of this machine out of each row.
+ */
+let home = "";
 beforeAll(() => {
   assertFreshBuild();
+  home = fresh();
 });
 
 /** A new empty folder, by its real path (macOS links /var to /private/var). */
@@ -65,7 +72,36 @@ const repo = (ignore = SCAFFOLD_IGNORE) => {
 };
 /** `authtempo secret <args>` of the built bin in `dir`. */
 const secret = (dir: string, args: string[], env: Record<string, string> = {}) =>
-  runBin(["secret", ...args], { cwd: dir, env: { ...GIT_ENV, ...env } });
+  runBin(["secret", ...args], {
+    cwd: dir,
+    env: { ...GIT_ENV, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), ...env },
+  });
+/** The env of a commit in a row: a name and an email of no person. */
+const COMMIT_ENV = {
+  GIT_AUTHOR_NAME: "row",
+  GIT_AUTHOR_EMAIL: "row@example.invalid",
+  GIT_COMMITTER_NAME: "row",
+  GIT_COMMITTER_EMAIL: "row@example.invalid",
+};
+/** Runs git with the commit env, and answers its stdout. */
+const gitOut = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...GIT_ENV, ...COMMIT_ENV },
+  });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+  return r.stdout;
+};
+/** The text of a path in the HEAD commit of a repository, or null when the commit has no such path. */
+const atHead = (cwd: string, path: string) => {
+  const r = spawnSync("git", ["show", `HEAD:${path}`], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...GIT_ENV },
+  });
+  return r.status === 0 ? r.stdout : null;
+};
 /** The value of the one AUTH_SECRET line of a text, or the empty text. */
 const valueIn = (text: string) =>
   /^\s*(?:export\s+)?AUTH_SECRET(?:\s*=\s*|:\s*)([A-Za-z0-9_-]{43})$/m.exec(text)?.[1] ?? "";
@@ -366,5 +402,212 @@ describe("authtempo secret --write-env: each refusal writes nothing and exits 2"
       expect(io.stdout).toEqual([]);
       expect(draws, args.join(" ")).toBe(0);
     }
+  });
+});
+
+// Fix round 2 of Task 5 (task-5-review-2.md). Each row runs the built bin
+// with a real git, as above.
+describe("authtempo secret --write-env: fix round 2", () => {
+  /** A run that must refuse: exit 2, the stop line, and the file as it was. */
+  const refusal = (dir: string, file: string, args: string[], line: string, env = {}) => {
+    const path = join(dir, file);
+    const before = existsSync(path) ? readFileSync(path, "utf8") : null;
+    const r = secret(dir, args, env);
+    expect(r.status, r.stderr).toBe(2);
+    expect(last(r)).toBe(`stopped: ${line}`);
+    expect(existsSync(path) ? readFileSync(path, "utf8") : null).toBe(before);
+  };
+  /** The command of the review in a repository: it stages each change and commits it. */
+  const addAndCommit = (cwd: string) =>
+    spawnSync("sh", ["-c", "git add -A && git commit -qm next"], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, ...GIT_ENV, ...COMMIT_ENV },
+    });
+  /**
+   * An outer repository with a folder web that is a repository of its own.
+   * `tracked` names the files of web that the outer repository tracks, with -f.
+   */
+  const nested = (o: { tracked: string[]; webIgnore?: string; webExclude?: string }) => {
+    const outer = fresh();
+    const web = join(outer, "web");
+    git(outer, "init", "-q");
+    mkdirSync(web);
+    writeFileSync(join(web, ".env"), "AUTH_SECRET=\nVITE_X=1\n");
+    writeFileSync(join(web, "a.txt"), "a\n");
+    if (o.webIgnore !== undefined) writeFileSync(join(web, ".gitignore"), o.webIgnore);
+    for (const path of o.tracked) gitOut(outer, "add", "-f", path);
+    gitOut(outer, "commit", "-qm", "first");
+    git(web, "init", "-q");
+    if (o.webExclude !== undefined) writeFileSync(join(web, ".git/info/exclude"), o.webExclude);
+    return { outer, web };
+  };
+
+  it("R2-I1: refuses a file that an outer repository tracks, so the outer commit takes no value", () => {
+    const { outer, web } = nested({
+      tracked: ["web/.env", "web/.gitignore"],
+      webIgnore: ".env*\n",
+    });
+    refusal(
+      web,
+      ".env",
+      ["--write-env", ".env"],
+      `git of ${outer} tracks ${join(web, ".env")}, so a commit there takes the secret: run git rm --cached on it there`,
+    );
+    addAndCommit(outer);
+    expect(valueIn(atHead(outer, "web/.env") ?? "")).toBe("");
+  });
+
+  it("R2-I1: refuses a file that an outer repository does not ignore, so the outer commit takes no value", () => {
+    // The outer repository tracks a.txt of web, so its git add -A also reads the new files of web.
+    const { outer, web } = nested({ tracked: ["web/a.txt"], webExclude: ".env*\n" });
+    refusal(
+      web,
+      ".env",
+      ["--write-env", ".env"],
+      `git of ${outer} does not ignore ${join(web, ".env")}, so a commit there could take the secret: list it in the .gitignore of that repository`,
+    );
+    addAndCommit(outer);
+    expect(valueIn(atHead(outer, "web/.env") ?? "")).toBe("");
+  });
+
+  it("R2-I1: writes when each outer repository ignores the file, and the outer commit then takes no value", () => {
+    const { outer, web } = nested({
+      tracked: ["web/a.txt", "web/.gitignore"],
+      webIgnore: ".env*\n",
+    });
+    const r = secret(web, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    notShown(r, valueIn(readFileSync(join(web, ".env"), "utf8")));
+    addAndCommit(outer);
+    expect(atHead(outer, "web/.env")).toBeNull();
+  });
+
+  it("R2-M1: refuses the Bun form AUTH_SECRET : value", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".env"), "AUTH_SECRET : an-old-value\n");
+    refusal(
+      dir,
+      ".env",
+      ["--write-env", ".env"],
+      `${join(dir, ".env")} gives AUTH_SECRET a value: the command replaces no secret, because a replaced secret locks out each second-factor user`,
+    );
+  });
+
+  it("R2-M2: asks check-ignore with the case setting of the repository, as git add reads it", () => {
+    const dir = repo(".env*\n!.ENV\n");
+    git(dir, "config", "core.ignorecase", "true");
+    writeFileSync(join(dir, ".env"), "AUTH_SECRET=\n");
+    refusal(
+      dir,
+      ".env",
+      ["--write-env", ".env"],
+      `git does not ignore ${join(dir, ".env")}, so a commit could take the secret: list it in .gitignore first`,
+    );
+  });
+
+  it("R2-M3: refuses a name in another Unicode form than the name on the disk", () => {
+    const nfc = "café.env";
+    const nfd = "café.env";
+    const dir = repo("*.env*\n");
+    git(dir, "config", "core.precomposeunicode", "false");
+    writeFileSync(join(dir, nfc), "AUTH_SECRET=\n");
+    git(dir, "add", "-f", nfc);
+    // A file system that keeps both forms apart has no file of the NFD name: nothing to prove there.
+    if (!existsSync(join(dir, nfd))) return;
+    refusal(
+      dir,
+      nfc,
+      ["--write-env", nfd],
+      `${join(dir, nfd)} is ${nfc} on the disk: give the name as the folder lists it`,
+    );
+  });
+
+  it("R2-M2 and R2-M3: refuses a name that a tracked path equals under case folding, with no file on the disk", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".ENV"), "AUTH_SECRET=\n");
+    git(dir, "add", "-f", ".ENV");
+    rmSync(join(dir, ".ENV"));
+    refusal(
+      dir,
+      ".env",
+      ["--write-env", ".env"],
+      `git tracks ${join(dir, ".ENV")}, and a disk that ignores case or Unicode form reads it as .env: give the name as git lists it`,
+    );
+  });
+
+  // R2-M4: the git keys of the caller's env would point the proof at another
+  // repository or index. With each one, the tracked .env must still refuse.
+  const pointers: [string, (dir: string, other: string) => Record<string, string>][] = [
+    ["GIT_DIR", (_dir, other) => ({ GIT_DIR: join(other, ".git") })],
+    [
+      "GIT_DIR and GIT_WORK_TREE",
+      (_dir, other) => ({ GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other }),
+    ],
+    ["GIT_INDEX_FILE", (dir) => ({ GIT_INDEX_FILE: join(dir, ".git", "no-such-index") })],
+  ];
+  for (const [name, env] of pointers)
+    it(`R2-M4: removes ${name} of the caller's env, so the proof reads the repository of the folder`, () => {
+      const dir = repo();
+      writeFileSync(join(dir, ".env"), "AUTH_SECRET=\n");
+      git(dir, "add", "-f", ".env");
+      refusal(
+        dir,
+        ".env",
+        ["--write-env", ".env"],
+        `git tracks ${join(dir, ".env")}, so a commit takes the secret: run git rm --cached on it, and list it in .gitignore`,
+        env(dir, repo()),
+      );
+    });
+
+  it("R2-M4: removes GIT_CONFIG_COUNT and its keys, so the proof reads no config of the env", () => {
+    // A config key of the env would make a file look ignored that a plain git add takes.
+    const plain = repo("");
+    const excludes = join(fresh(), "excludes");
+    writeFileSync(excludes, ".env*\n");
+    writeFileSync(join(plain, ".env"), "AUTH_SECRET=\n");
+    refusal(
+      plain,
+      ".env",
+      ["--write-env", ".env"],
+      `git does not ignore ${join(plain, ".env")}, so a commit could take the secret: list it in .gitignore first`,
+      {
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.excludesFile",
+        GIT_CONFIG_VALUE_0: excludes,
+      },
+    );
+  });
+
+  it("R2-M4: removes GIT_CEILING_DIRECTORIES, which would hide the repository of the folder", () => {
+    const deep = repo();
+    mkdirSync(join(deep, "sub"));
+    writeFileSync(join(deep, "sub", ".env"), "AUTH_SECRET=\n");
+    const r = secret(join(deep, "sub"), ["--write-env", ".env"], { GIT_CEILING_DIRECTORIES: deep });
+    expect(r.status, r.stderr).toBe(0);
+  });
+
+  it("R2-M5: runs no fsmonitor command of the repository", () => {
+    const dir = repo();
+    const marker = join(fresh(), "fsmonitor-ran");
+    const hook = join(fresh(), "fsmonitor.sh");
+    writeFileSync(hook, `#!/bin/sh\ntouch "${marker}"\n`);
+    chmodSync(hook, 0o755);
+    git(dir, "config", "core.fsmonitor", hook);
+    writeFileSync(join(dir, ".env"), "AUTH_SECRET=\n");
+    const r = secret(dir, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it("R2-M8: refuses a file that starts with a byte order mark", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".env"), "﻿AUTH_SECRET=\nA=1\n");
+    refusal(
+      dir,
+      ".env",
+      ["--write-env", ".env"],
+      `${join(dir, ".env")} starts with a byte order mark, and Node does not read its first line: remove the mark, and run the command again`,
+    );
   });
 });

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { isOperatorSecret } from "@authtempo/core/operator-secret";
 import {
@@ -13,6 +13,7 @@ import {
 import { COMMON_OPTIONS, parseOrUsage } from "../args.js";
 import type { Command } from "../command.js";
 import { Stop, UsageError } from "../errors.js";
+import { firstLine, noRepository, runGit } from "../git.js";
 import { SECRET_HELP, SECRET_REWRAP_HELP, SECRET_STATUS_HELP } from "../help/secret.js";
 import type { SecretJson, SecretRewrapJson, SecretStatusJson } from "../json.js";
 import { baseOf, basePathOf, timeoutOf } from "../net.js";
@@ -367,13 +368,17 @@ async function runRewrap(argv: string[], ctx: Ctx): Promise<number> {
  * scaffolds reads (read 2026-12-12): an optional export word, the name, then
  * `=` with spaces around it, or `:` and a space. wrangler 4.148.0 reads
  * .dev.vars with dotenv 16.3.1 (wrangler-dist/cli.js:169801), which takes the
- * colon form. Bun 1.4.3 takes it too. Node 24 and 26 (`--env-file`) do not,
- * but a broad match only refuses more.
+ * colon form. Bun 1.4.3 takes it too, also with spaces before the colon
+ * (`AUTH_SECRET : value`, fix round 2, R2-M1). Node 24 and 26 (`--env-file`)
+ * do not, but a broad match only refuses more.
  */
-const SECRET_NAME = /^\s*(?:export\s+)?AUTH_SECRET(?:\s*=|:(?=\s|$))/;
+const SECRET_NAME = /^\s*(?:export\s+)?AUTH_SECRET\s*(?:=|:(?=\s|$))/;
 
 /** The name part of any key line, as SECRET_NAME reads it, and the first character of its value. */
-const KEY_LINE = /^\s*(?:export\s+)?[\w.-]+(?:\s*=|:(?=\s|$))\s*(.?)(.*)$/;
+const KEY_LINE = /^\s*(?:export\s+)?[\w.-]+\s*(?:=|:(?=\s|$))\s*(.?)(.*)$/;
+
+/** A name as a disk that ignores case or Unicode form reads it (R2-M2, R2-M3). */
+const folded = (name: string) => name.normalize("NFC").toLowerCase();
 
 /** The quote characters that dotenv, Node, and Bun take around a value. A value in one can span lines. */
 const QUOTES = new Set(['"', "'", "`"]);
@@ -385,13 +390,14 @@ export const TEMP_SUFFIX = ".authtempo-tmp";
 const bare = (line: string) => (line.endsWith("\r") ? line.slice(0, -1) : line);
 
 /**
- * One git command in the folder of the file, with the C locale, so the text
- * of a refusal does not depend on the language of the reader. A missing git
- * stops the command: with no git, nothing proves that git ignores the file.
+ * One git command in a folder, through runGit: the C locale, so the text of
+ * a refusal does not depend on the language of the reader; no git key of the
+ * caller's env; no fsmonitor command. A missing git stops the command: with
+ * no git, nothing proves that git ignores the file.
  */
 async function gitIn(ctx: Ctx, dir: string, base: string, args: string[]) {
   try {
-    return await ctx.run("git", args, { cwd: dir, env: { LC_ALL: "C" } });
+    return await runGit(ctx, dir, args);
   } catch (e) {
     if ((e as { code?: unknown }).code === "ENOENT")
       throw new Stop(
@@ -403,9 +409,23 @@ async function gitIn(ctx: Ctx, dir: string, base: string, args: string[]) {
   }
 }
 
-/** The first line of the stderr of a git run, or its exit code. */
-const firstLine = (r: { status: number; stderr: string }) =>
-  r.stderr.split("\n").find((l) => l.trim() !== "") ?? `exit ${r.status}`;
+/** `git ls-files --error-unmatch` of one path: exact bytes and case, no pattern. */
+const TRACKED = [
+  "--literal-pathspecs",
+  "-c",
+  "core.ignorecase=false",
+  "ls-files",
+  "--error-unmatch",
+];
+
+/**
+ * `git check-ignore -q` of one path, with the case setting of the repository,
+ * as `git add` reads it (R2-M2): a forced core.ignorecase=false could say
+ * "ignored" where `git add` re-includes the file. check-ignore also matches
+ * its argument against the index (a glob name such as [t]racked.env can
+ * match a tracked file); each such answer is "not ignored", so a refusal.
+ */
+const IGNORED = ["check-ignore", "-q"];
 
 /**
  * The git checks of `--write-env` (fix round 1 of Task 5, ruling T4). The
@@ -414,51 +434,108 @@ const firstLine = (r: { status: number; stderr: string }) =>
  * and the temp file. Each other answer stops the command, and nothing is
  * written. Only exit 128 with "not a git repository" means no work tree; any
  * other failure, such as "dubious ownership", is "git could not answer".
- * Each name check runs with core.ignorecase=false, and ls-files with
- * --literal-pathspecs, so a glob or a case does not change the answer.
+ *
+ * Fix round 2 (ruling T6): the proof also holds for each repository around
+ * the nearest one. git 2.54.0, read 2026-12-13 in a scratch repository: an
+ * outer repository that tracks web/.env commits the new value of web/.env
+ * after a `git init` in web; an outer repository that tracks any file of web
+ * also adds a new web/.env that it does not ignore. So each outer work tree
+ * must not track the file, and must ignore the file and the temp file. A
+ * path inside a submodule of the outer repository is the submodule's own:
+ * the outer commit takes the gitlink only.
  */
 async function checkGit(ctx: Ctx, file: string, tmp: string): Promise<void> {
   const dir = dirname(file);
   const base = basename(file);
+  const couldNot = (where: string, r: { status: number; stderr: string }) =>
+    new Stop(`git could not answer for ${where}: ${firstLine(r)}`);
   const inside = await gitIn(ctx, dir, base, ["rev-parse", "--is-inside-work-tree"]);
-  if (inside.status === 128 && inside.stderr.includes("not a git repository"))
+  if (noRepository(inside))
     throw new Stop(
       `no git work tree holds ${dir}, so git cannot prove that it ignores ${base}: run git init in the folder of the app first, or use --out <path> --version 1 and copy the value`,
     );
-  if (inside.status !== 0) throw new Stop(`git could not answer for ${dir}: ${firstLine(inside)}`);
+  if (inside.status !== 0) throw couldNot(dir, inside);
   if (inside.stdout.trim() !== "true")
     throw new Stop(`${dir} is not in a git work tree: give a file in the folder of the app`);
-  // check-ignore reads a path, not a pattern, and refuses --literal-pathspecs (git 2.54.0).
-  const named = (cmd: string[], name: string, literal = false) =>
-    gitIn(ctx, dir, base, [
-      ...(literal ? ["--literal-pathspecs"] : []),
-      "-c",
-      "core.ignorecase=false",
-      ...cmd,
-      "--",
-      name,
-    ]);
-  const tracked = await named(["ls-files", "--error-unmatch"], base, true);
+  const top = await gitIn(ctx, dir, base, ["rev-parse", "--show-toplevel"]);
+  if (top.status !== 0) throw couldNot(dir, top);
+  const tracked = await gitIn(ctx, dir, base, [...TRACKED, "--", base]);
   if (tracked.status === 0)
     throw new Stop(
       `git tracks ${file}, so a commit takes the secret: run git rm --cached on it, and list it in .gitignore`,
     );
-  if (tracked.status !== 1)
-    throw new Stop(`git could not answer for ${dir}: ${firstLine(tracked)}`);
-  const ignored = await named(["check-ignore", "-q"], base);
+  if (tracked.status !== 1) throw couldNot(dir, tracked);
+  // On a disk that ignores case or Unicode form, a tracked .ENV or café.env (NFD) is the same file.
+  const listed = await gitIn(ctx, dir, base, ["ls-files", "-z"]);
+  if (listed.status !== 0) throw couldNot(dir, listed);
+  const twin = listed.stdout
+    .split("\0")
+    .find((n) => n !== "" && !n.includes("/") && n !== base && folded(n) === folded(base));
+  if (twin !== undefined)
+    throw new Stop(
+      `git tracks ${join(dir, twin)}, and a disk that ignores case or Unicode form reads it as ${base}: give the name as git lists it`,
+    );
+  const ignored = await gitIn(ctx, dir, base, [...IGNORED, "--", base]);
   if (ignored.status === 1)
     throw new Stop(
       `git does not ignore ${file}, so a commit could take the secret: list it in .gitignore first`,
     );
-  if (ignored.status !== 0)
-    throw new Stop(`git could not answer for ${dir}: ${firstLine(ignored)}`);
+  if (ignored.status !== 0) throw couldNot(dir, ignored);
   // A run that a kill stops between the write and the rename leaves the temp file with the value.
-  const temp = await named(["check-ignore", "-q"], basename(tmp));
+  const temp = await gitIn(ctx, dir, base, [...IGNORED, "--", basename(tmp)]);
   if (temp.status === 1)
     throw new Stop(
       `git does not ignore ${tmp}, the file that the command writes first: list ${basename(tmp)} in .gitignore`,
     );
-  if (temp.status !== 0) throw new Stop(`git could not answer for ${dir}: ${firstLine(temp)}`);
+  if (temp.status !== 0) throw couldNot(dir, temp);
+  await checkOuter(ctx, file, tmp, top.stdout.trim());
+}
+
+/** True for the answer of git for a path inside a submodule of the repository. */
+const inSubmodule = (r: { stderr: string }) => /is in submodule/.test(r.stderr);
+
+/** The checks of each work tree around the repository whose top folder is `top` (ruling T6). */
+async function checkOuter(ctx: Ctx, file: string, tmp: string, top: string): Promise<void> {
+  const base = basename(file);
+  const real = join(ctx.realpath(dirname(file)), base);
+  let up = dirname(top);
+  while (up !== top) {
+    const r = await gitIn(ctx, up, base, ["rev-parse", "--show-toplevel"]);
+    if (noRepository(r)) return;
+    if (r.status !== 0) throw new Stop(`git could not answer for ${up}: ${firstLine(r)}`);
+    const outer = r.stdout.trim();
+    // Each step goes up: an answer that is no ancestor of the last top folder stops the walk.
+    if (!top.startsWith(`${outer}/`) && outer !== "/")
+      throw new Stop(`git could not answer for ${up}: it names ${outer}, no folder above ${top}`);
+    const rel = relative(outer, real);
+    const relTmp = relative(outer, join(dirname(real), basename(tmp)));
+    const tracked = await gitIn(ctx, outer, base, [...TRACKED, "--", rel]);
+    if (tracked.status === 0)
+      throw new Stop(
+        `git of ${outer} tracks ${file}, so a commit there takes the secret: run git rm --cached on it there`,
+      );
+    if (!inSubmodule(tracked)) {
+      if (tracked.status !== 1)
+        throw new Stop(`git could not answer for ${outer}: ${firstLine(tracked)}`);
+      for (const [path, says] of [
+        [
+          rel,
+          `${file}, so a commit there could take the secret: list it in the .gitignore of that repository`,
+        ],
+        [
+          relTmp,
+          `${tmp}, the file that the command writes first: list it in the .gitignore of that repository`,
+        ],
+      ] as const) {
+        const ignored = await gitIn(ctx, outer, base, [...IGNORED, "--", path]);
+        if (ignored.status === 1) throw new Stop(`git of ${outer} does not ignore ${says}`);
+        if (ignored.status !== 0 && !inSubmodule(ignored))
+          throw new Stop(`git could not answer for ${outer}: ${firstLine(ignored)}`);
+      }
+    }
+    top = outer;
+    up = dirname(outer);
+  }
 }
 
 /**
@@ -468,6 +545,11 @@ async function checkGit(ctx: Ctx, file: string, tmp: string): Promise<void> {
  * with a value: the command replaces no secret.
  */
 function emptySlot(file: string, text: string): number | null {
+  // Node --env-file reads no key on a first line that starts with U+FEFF (R2-M8).
+  if (text.startsWith("﻿"))
+    throw new Stop(
+      `${file} starts with a byte order mark, and Node does not read its first line: remove the mark, and run the command again`,
+    );
   const lines = text.split("\n").map(bare);
   for (const [i, line] of lines.entries()) {
     const m = KEY_LINE.exec(line);
@@ -523,8 +605,10 @@ async function writeEnv(ctx: Ctx, file: string): Promise<{ value: string; bits: 
   const tmp = `${file}${TEMP_SUFFIX}`;
   if (!ctx.exists(dir)) throw new Stop(`the folder ${dir} does not exist`);
   if (ctx.exists(file)) {
-    // On a file system that ignores case, .DEV.VARS opens .dev.vars, and git checks another name.
-    const onDisk = ctx.listDir(dir).find((n) => n.toLowerCase() === base.toLowerCase());
+    // On a file system that ignores case or Unicode form, .DEV.VARS opens .dev.vars, and
+    // café.env (NFD) opens café.env (NFC): git would check another name (R2-M3).
+    const names = ctx.listDir(dir);
+    const onDisk = names.includes(base) ? base : names.find((n) => folded(n) === folded(base));
     if (onDisk !== undefined && onDisk !== base)
       throw new Stop(`${file} is ${onDisk} on the disk: give the name as the folder lists it`);
     if (ctx.realpath(file) !== join(ctx.realpath(dir), base))

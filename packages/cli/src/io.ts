@@ -79,10 +79,19 @@ export interface Io {
    * the outbound check of `authtempo check` (plan q1). It sends no credential.
    */
   databaseKeyAgreement(target: DatabaseProbeTarget): Promise<DatabaseKeyAgreement>;
+  /**
+   * A child process. `unsetEnv` names keys of the process env that the child
+   * does not get; a key that ends in * is a prefix (the git calls of
+   * src/git.ts).
+   */
   run(
     command: string,
     args: readonly string[],
-    options: { cwd: string; env?: Readonly<Record<string, string>> },
+    options: {
+      cwd: string;
+      env?: Readonly<Record<string, string>>;
+      unsetEnv?: readonly string[];
+    },
   ): Promise<RunResult>;
   confirm(question: string): Promise<boolean>;
   /**
@@ -193,10 +202,15 @@ export function nodeIo(): Io {
     databaseKeyAgreement: (target) => probeDatabaseKeyAgreement(target),
     run: (command, args, options) =>
       new Promise((done, fail) => {
+        const env: Record<string, string | undefined> = { ...process.env, ...options.env };
+        const unset = options.unsetEnv ?? [];
+        for (const key of Object.keys(env))
+          if (unset.some((u) => (u.endsWith("*") ? key.startsWith(u.slice(0, -1)) : key === u)))
+            delete env[key];
         // stdin is closed: a child that asks a question reads the end of input.
         const child = spawn(command, [...args], {
           cwd: options.cwd,
-          env: { ...process.env, ...options.env },
+          env,
           stdio: ["ignore", "pipe", "pipe"],
         });
         let stdout = "";

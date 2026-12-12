@@ -246,13 +246,24 @@ describe("authtempo secret (plan 11c2)", () => {
   });
 
   it("holds SecretJson to its key list, with --write-env too", async () => {
-    // The answers of a git work tree that ignores .dev.vars and does not track it.
+    // The answers of a git work tree at /work that ignores .dev.vars and does not track it,
+    // with no repository around it.
+    const answer = (status: number, stdout = "", stderr = "") => ({ status, stdout, stderr });
     const env = fakeIo({
       files: { "/work/.dev.vars": "AUTH_SECRET=\n" },
-      run: async (_cmd, args) =>
-        args.includes("rev-parse")
-          ? { status: 0, stdout: "true\n", stderr: "" }
-          : { status: args.includes("ls-files") ? 1 : 0, stdout: "", stderr: "" },
+      run: async (_cmd, args, cwd) => {
+        if (args.includes("--is-inside-work-tree")) return answer(0, "true\n");
+        if (args.includes("--show-toplevel"))
+          return cwd === "/work"
+            ? answer(0, "/work\n")
+            : answer(
+                128,
+                "",
+                "fatal: not a git repository (or any of the parent directories): .git",
+              );
+        if (args.includes("--error-unmatch")) return answer(1);
+        return answer(0);
+      },
     });
     expect(await main(["secret", "--write-env", ".dev.vars", "--json"], env)).toBe(0);
     expect(Object.keys(docOf(env.stdout)).sort()).toEqual(Object.keys(SECRET_JSON_KEYS).sort());
