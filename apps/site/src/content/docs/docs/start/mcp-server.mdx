@@ -18,14 +18,15 @@ import { Code } from "@astrojs/starlight/components";
 import auth from "../../../../../../../examples/mcp-server/src/auth.ts?raw";
 import worker from "../../../../../../../examples/mcp-server/src/index.ts?raw";
 import mcp from "../../../../../../../examples/mcp-server/src/mcp.ts?raw";
+import mail from "../../../../../samples/start/mail-provider.ts?raw";
 
 **For:** a developer who wants an MCP server whose callers sign in with authtempo.
 
-**What it does:** `authtempo init` writes a Worker on D1 with one MCP tool, `whoami`. An MCP client signs a person in, gets an access token, and calls the tool.
+**What it does:** `authtempo init` writes a Worker on D1 with one MCP tool, `whoami`. You sign in on your machine. After the deploy, an MCP client signs a person in, gets an access token, and calls the tool.
 
 ## Before you start
 
-- Node 22.13 or newer, pnpm 12.8.1, and git.
+- Node 22.13 or newer, pnpm 12.8.1, and git. The CLI needs Node 22.13.
 - A Cloudflare account, for the deploy and the MCP client at the end.
 - A domain on Cloudflare, for the route of the Worker. [Workers on D1](/docs/start/workers-d1/) has the deploy steps.
 
@@ -37,48 +38,55 @@ import mcp from "../../../../../../../examples/mcp-server/src/mcp.ts?raw";
 npx -y @authtempo/cli init my-app --stack mcp-server
 ```
 
-The command writes the files of [the table below](#the-files-that-init-wrote), and prints the next steps. Steps 2 to 6 and step 11 are those steps, in the same order.
+The command writes the files of [the table below](#the-files-that-init-wrote), and prints the next steps. This page gives each printed step in its order. A step that `init` does not print says so.
 
-2. Go into the folder, and make it a git repository. The secret step writes only into a file that git ignores.
+2. Run these two commands. The secret step writes only into a file that git ignores, so the folder must be a git repository.
 
 ```sh
 cd my-app
 git init
 ```
 
-Inside a git repository of your own, `init` prints no `git init`. It prints `No git init: the app is inside the git repository at <top folder>.` in its place. Then skip `git init`.
+Inside a git repository of your own, `init` prints no `git init`. It prints `No git init: the app is inside the git repository at <top folder>.` after the steps. Then skip `git init`.
 
 3. Install the packages with `pnpm install`. The file `pnpm-workspace.yaml` lets pnpm run the install scripts of `esbuild` and `workerd`.
-4. Copy the example secrets file with `cp .dev.vars.example .dev.vars`. Its `AUTH_SECRET` line has no value.
-5. Fill `AUTH_SECRET` with `pnpm exec authtempo secret --write-env .dev.vars`. The command prints no value.
-
-The command writes only when git proves that the file is safe. A git work tree must hold the file, and git must ignore it and not track it. [authtempo secret](/docs/reference/cli/secret/#the-env-file) gives each check. The file then has mode 0600.
-
-6. Apply the migrations to the local D1 database with `pnpm exec authtempo migrate --target d1`. It prints each migration that it applied.
-7. Read `src/auth.ts`. It turns on the OAuth provider with one resource, the scope `mcp:tools`, no dynamic registration, and the guarded fetch.
-
-<Code code={auth} lang="ts" title="src/auth.ts" />
-
-8. Read `src/index.ts`. It mounts the metadata documents, the auth routes, and the MCP route. `requireMcpAuth` lets a request reach the tool only with a token for `/mcp` that holds `mcp:tools`.
-
-<Code code={worker} lang="ts" title="src/index.ts" />
-
-9. Read `src/mcp.ts`. It is the one file that imports the MCP SDK. The tool `whoami` answers the token subject, the client id, and the scopes of the caller. The token subject is the user id for a public client, and the pairwise subject for a pairwise client.
-
-<Code code={mcp} lang="ts" title="src/mcp.ts" />
-
-10. This step is not in the list of `init`. Run the tests with `pnpm test`. They play the MCP client on a local D1 database.
+4. This step is not in the list of `init`. Run the tests with `pnpm test`. They play the MCP client on a local D1 database.
 
 The test signs a person in by magic link. Then it sends the authorize request with the URL of a client metadata document and PKCE, allows the consent, and exchanges the code. Last, it calls `whoami` with the access token.
 
-11. Start the Worker with `pnpm dev`. It runs in the foreground on port 8787.
+5. Copy the example secrets file with `cp .dev.vars.example .dev.vars`. The copy has an empty `AUTH_SECRET` line and `BASE_URL=http://localhost:8787`.
+6. Fill `AUTH_SECRET` with `pnpm exec authtempo secret --write-env .dev.vars`. The command prints no value.
+
+The command writes only when git proves that the file is safe. A git work tree must hold the file, and git must ignore it and not track it. Else the command stops with exit 2, writes nothing, and names the cause. [authtempo secret](/docs/reference/cli/secret/#the-env-file) gives each check. The file then has mode 0600.
+
+7. Apply the migrations to the local D1 database with `pnpm exec authtempo migrate --target d1`. It prints each migration that it applied.
+8. Read `src/auth.ts`. It turns on the OAuth provider with one resource, the scope `mcp:tools`, no dynamic registration, and the guarded fetch.
+
+<Code code={auth} lang="ts" title="src/auth.ts" />
+
+9. Read `src/index.ts`. It mounts the metadata documents, the auth routes, and the MCP route. `mailFor` is its mail transport.
+
+`requireMcpAuth` lets a request reach the tool only with a token for `/mcp` that holds `mcp:tools`.
+
+<Code code={worker} lang="ts" title="src/index.ts" />
+
+10. Read `src/mcp.ts`. It is the one file that imports the MCP SDK. The tool `whoami` answers the caller.
+
+The answer holds the token subject, the client id, and the scopes. The token subject is the user id for a public client, and the pairwise subject for a pairwise client.
+
+<Code code={mcp} lang="ts" title="src/mcp.ts" />
+
+11. Start the Worker with `pnpm dev`. It runs in the foreground on `http://localhost:8787`.
+
+If the start stops with `Address already in use`, another process holds port 8787. Then run `pnpm dev --port <port>`, set `BASE_URL` of `.dev.vars` to that port, and use that port in each request below.
+
 12. In a second terminal, send the check that `init` prints.
 
 ```sh
 curl -i http://localhost:8787/auth/health
 ```
 
-The Worker answers `200` with the body `{"status":"ok"}`. If another process holds port 8787, run `pnpm dev --port <port>`, and use that port in each request.
+The Worker answers `200` with the body `{"status":"ok"}`.
 
 13. This step is not in the list of `init`. Call the MCP route with no token.
 
@@ -89,40 +97,78 @@ curl -i -X POST http://localhost:8787/mcp
 The Worker answers `401` with the body `{"error":"unauthorized"}` and this header:
 
 ```text
-WWW-Authenticate: Bearer resource_metadata="https://example.test/.well-known/oauth-protected-resource/mcp", scope="mcp:tools"
+WWW-Authenticate: Bearer resource_metadata="http://localhost:8787/.well-known/oauth-protected-resource/mcp", scope="mcp:tools"
 ```
 
-The header names `BASE_URL` of `wrangler.jsonc`. An MCP client reads the resource metadata there, and then asks for a token with the scope `mcp:tools`.
+The header names `BASE_URL` of `.dev.vars`. An MCP client reads the resource metadata there, and then asks for a token with the scope `mcp:tools`.
 
-14. In `wrangler.jsonc`, add a route or a custom domain for your origin, and set `BASE_URL` to that origin. The `workers.dev` address is off, so the Worker has no other address.
-15. Deploy the Worker as in steps 12 to 18 of [Workers on D1](/docs/start/workers-d1/).
-16. In your MCP client, add the server URL, such as `https://app.example.com/mcp`. The app has no dynamic registration, so the client must have a client metadata document.
-17. Let the client connect. The first request gets 401, with the URL of the resource metadata in `WWW-Authenticate`.
-18. Sign in by magic link on the page that the client opens, and allow the client on the consent page.
-19. Ask the client to call the tool `whoami`.
+14. Ask for a sign-in link with the request that `init` prints. On this server, the person signs in at its auth app.
 
-The test passes. After step 19 the tool answers the token subject, the URL of the client metadata document as the client id, and `mcp:tools`. The client of this guide is public, so the token subject is your user id.
+```sh
+curl -i -X POST http://localhost:8787/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"you@example.com"}'
+```
+
+The Worker answers `200` with `{"sent":true}`. An MCP client sends the person to the same sign-in before the consent page.
+
+15. In the first terminal, find the line that starts with `my-app: local development mail, not for a deploy:`. Copy the token of its link: the text after `token=`.
+16. Send the token in place of `<token>`.
+
+```sh
+curl -i -X POST http://localhost:8787/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'
+```
+
+The Worker answers `200` with a `set-cookie` line for `__Host-tempo_session`. Its value starts with `ts_`.
+
+17. Read the session. Put the `ts_` value in place of `<value>`.
+
+```sh
+curl -i http://localhost:8787/auth/session -H 'cookie: __Host-tempo_session=<value>'
+```
+
+The Worker answers `200` with the session. Its `user` holds `"email":"you@example.com"`. Steps 14 to 17 are the part "Sign in on this machine" of `README.md`.
+
+:::caution
+Warning: the mail line is for this machine only. It holds a sign-in link, which is a credential, so keep that terminal out of shared logs. A deploy needs a mail provider in place of `mailFor` of `src/index.ts`, as step 20 tells.
+:::
+
+`mailFor` writes a mail to the terminal only when `BASE_URL` is a local origin. `wrangler deploy` reads `BASE_URL` of `wrangler.jsonc`, not of `.dev.vars`. On another origin, a sign-in request answers `500`. The log then holds a line that starts with `my-app: no mail transport:`, and the error name `NoMailTransportError`. So step 20 gives the app a mail provider before the deploy. [Deploy](/docs/operations/deploy/) gives each step of a deploy.
+
+18. In `wrangler.jsonc`, add a route or a custom domain for your origin. The `workers.dev` address is off, so the Worker has no other address.
+19. Set `BASE_URL` in `wrangler.jsonc` to that origin.
+20. Add the function of the example to `src/index.ts`. Replace `mailFor(env.BASE_URL)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)`.
+
+<Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
+
+The example is not a file of `init`. Take the URL, the body, and the header from the API of your own mail provider. Add `MAIL_API_URL` and `MAIL_API_KEY` to `Env` in `src/auth.ts`. Put the URL in `vars` of `wrangler.jsonc`, and store the key with `pnpm exec wrangler secret put MAIL_API_KEY`.
+
+21. Deploy the Worker as in steps 16, 17, 18, 21, and 22 of [Workers on D1](/docs/start/workers-d1/).
+22. In your MCP client, add the server URL, such as `https://app.example.com/mcp`. The client must have a client metadata document, because the app has no dynamic registration.
+23. Let the client connect. The first request gets 401, with the URL of the resource metadata in `WWW-Authenticate`.
+24. Sign in by magic link on the page that the client opens, and allow the client on the consent page.
+25. Ask the client to call the tool `whoami`.
+
+The tests pass, and the local server signs a person in. After step 25 the tool answers the token subject, the URL of the client metadata document as the client id, and `mcp:tools`. The client of this guide is public, so the token subject is your user id.
 
 ## The files that init wrote
 
 | File | What it holds |
 | --- | --- |
-| `.dev.vars.example` | The secrets of `wrangler dev`, with an empty `AUTH_SECRET` line. Step 4 copies it. |
+| `.dev.vars.example` | The values of `wrangler dev`: an empty `AUTH_SECRET` line, and `BASE_URL` of the local origin. Step 5 copies it. |
 | `.gitignore` | `node_modules`, `.wrangler/`, each copy of the secrets file, and `dist`. It keeps `.dev.vars.example`. |
-| `README.md` | The next steps, the check, and the links. |
+| `README.md` | The next steps, the check, the sign-in on this machine, and the links. |
 | `package.json` | The name `my-app`, the scripts `dev`, `typecheck`, and `test`, and each `@authtempo` package at the exact version of the CLI. |
 | `pnpm-workspace.yaml` | The list `allowBuilds`, so pnpm runs the install scripts of `esbuild` and `workerd`. Other package managers do not read it. |
-| `src/auth.ts` | The config of authtempo and of the OAuth provider. Step 7 shows it. |
+| `src/auth.ts` | The config of authtempo and of the OAuth provider, and the type `Env`. Step 8 shows it. |
 | `src/fetch.ts` | The guarded fetch of client metadata documents. It refuses a host whose name resolves to a private address. |
-| `src/index.ts` | The Worker. Step 8 shows it. |
-| `src/mcp.ts` | The MCP server and its tool `whoami`. Step 9 shows it. |
+| `src/index.ts` | The Worker and its mail transport `mailFor`. Step 9 shows it. |
+| `src/mcp.ts` | The MCP server and its tool `whoami`. Step 10 shows it. |
 | `test/env.d.ts` | The types of the bindings of the tests. |
 | `test/fetch.test.ts` | The tests of the guarded fetch. |
-| `test/mcp.test.ts` | The test of step 10, and the answers `401` and `403` of the MCP route. |
+| `test/mcp.test.ts` | The test of step 4, the answers `401` and `403` of the MCP route, and the tests of `mailFor`. |
 | `tsconfig.base.json` | A copy of the base config of authtempo. Each `tsconfig*.json` of the app extends it. |
 | `tsconfig.json` | The config of `pnpm typecheck`, with the types of Workers and of the test pool. |
 | `vitest.config.ts` | The test pool of Workers. Each outbound fetch of the tests gets a local answer, so no test reaches the network. |
-| `wrangler.jsonc` | The config of the Worker, with `workers.dev` off. Step 14 adds the route. |
+| `wrangler.jsonc` | The config of the Worker, with `workers.dev` off. Step 18 adds the route. |
 
 ## Next
 
