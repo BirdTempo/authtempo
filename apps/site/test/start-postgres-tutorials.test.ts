@@ -86,8 +86,9 @@ describe("the Postgres tutorials", () => {
     const build = await loadCliBuild();
     expect(build).not.toBeNull();
     if (build === null) return;
-    const pending = INIT_PENDING.filter((s) => !MINE.includes(s));
-    const r = checkInitPages(realInitPagesInput(docsPages(), pending, build));
+    // The real pending list, as the site run gives it.
+    for (const stack of MINE) expect(INIT_PENDING).not.toContain(stack);
+    const r = checkInitPages(realInitPagesInput(docsPages(), INIT_PENDING, build));
     expect(r.failures).toEqual([]);
     for (const stack of MINE)
       expect(fenceLines(section(pageOf(stack).source, "## Steps"))[0]).toBe(initCommand(stack));
@@ -102,14 +103,15 @@ describe("the Postgres tutorials", () => {
     const r = checkNpmOnly({ pages, rules: NPM_ONLY_RULES, allow: [], pending: [] });
     expect(r.failures).toEqual([]);
     expect(r.counts.hits).toBe(0);
-    // The real lists pass with the three pages out of the pending list.
-    const rest = NPM_ONLY_PENDING.filter((p) => !pages.some((page) => page.path === p.page));
+    // The real lists: no page of the three is pending, and the whole tree passes.
+    const pendingPages = NPM_ONLY_PENDING.map((p) => p.page);
+    for (const page of pages) expect(pendingPages).not.toContain(page.path);
     expect(
       checkNpmOnly({
         pages: docsPages(),
         rules: NPM_ONLY_RULES,
         allow: NPM_ONLY_ALLOW,
-        pending: rest,
+        pending: NPM_ONLY_PENDING,
       }).failures,
     ).toEqual([]);
     for (const page of pages) {

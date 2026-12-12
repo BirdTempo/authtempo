@@ -1,19 +1,24 @@
 // The start tutorials of plan 2026-12-12-tutorials-from-init (Task 1: workers-d1 and
 // mcp-server). Each page starts from `authtempo init`, does the steps that init prints, and
-// fills the secret before the start. The rows run the real checks on the real pages, with a
-// pending list that does not hold the stacks of these pages. So the rows do not depend on the
-// shared pending lists, which the controller merges.
+// fills the secret before the start. The rows run the real checks on the real pages, with the
+// real pending lists, so they hold the state that the site run checks.
 import { readFileSync } from "node:fs";
-import { STACK_INFO, STACKS, type Stack } from "@authtempo/cli/stacks";
+import { STACK_INFO, type Stack } from "@authtempo/cli/stacks";
 import { describe, expect, it } from "vitest";
 import { nextSteps } from "../../../packages/cli/dist/templates.js";
-import { checkInitPages, type InitPagesInput } from "../scripts/check-init-pages.ts";
+import { checkInitPages, INIT_PENDING, type InitPagesInput } from "../scripts/check-init-pages.ts";
 import { checkNpmOnly } from "../scripts/check-npm-only.ts";
+import { loadCliBuild, realInitPagesInput } from "../scripts/lib/init-input.ts";
 import { docsPages } from "../scripts/lib/load.ts";
 import type { Page } from "../scripts/lib/markdown.ts";
 import { tableRows } from "../scripts/lib/md-table.ts";
 import { REPO } from "../scripts/lib/paths.ts";
-import { initCommand, NPM_ONLY_RULES } from "../src/data/npm-only.ts";
+import {
+  initCommand,
+  NPM_ONLY_ALLOW,
+  NPM_ONLY_PENDING,
+  NPM_ONLY_RULES,
+} from "../src/data/npm-only.ts";
 
 type Templates = InitPagesInput["templates"];
 
@@ -61,17 +66,14 @@ function placeOf(section: string, text: string): number {
 }
 
 describe("the D1 tutorials (Task 1)", () => {
-  it.each(D1)("case 1: %s passes each rule of check-init-pages", (stack) => {
-    const r = checkInitPages({
-      pages: docsPages(),
-      templates: REAL,
-      info: STACK_INFO,
-      next: (s) => nextSteps(s, true),
-      read: (abs) => readFileSync(abs, "utf8"),
-      // Each other stack stays pending here, so only this page decides.
-      pending: STACKS.filter((s) => s !== stack),
-    });
-    expect(r.failures.filter((f) => f.startsWith(`${pathOf(stack)}`))).toEqual([]);
+  it.each(D1)("case 1: %s passes each rule of check-init-pages", async (stack) => {
+    const build = await loadCliBuild();
+    expect(build).not.toBeNull();
+    if (build === null) return;
+    // The real input and the real pending list, as the site run gives them.
+    expect(INIT_PENDING).not.toContain(stack);
+    const r = checkInitPages(realInitPagesInput(docsPages(), INIT_PENDING, build));
+    expect(r.failures).toEqual([]);
   });
 
   it("case 1: the first sh fence of workers-d1 is the init command", () => {
@@ -89,6 +91,15 @@ describe("the D1 tutorials (Task 1)", () => {
     });
     expect(r.failures).toEqual([]);
     expect(r.counts.hits).toBe(0);
+    // The real lists: the page is not pending, and the whole tree passes.
+    expect(NPM_ONLY_PENDING.map((p) => p.page)).not.toContain(pathOf(stack));
+    const real = checkNpmOnly({
+      pages: docsPages(),
+      rules: NPM_ONLY_RULES,
+      allow: NPM_ONLY_ALLOW,
+      pending: NPM_ONLY_PENDING,
+    });
+    expect(real.failures).toEqual([]);
   });
 
   it.each(D1)("case 3: %s fills the secret before the start, with the printed step", (stack) => {

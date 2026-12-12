@@ -206,6 +206,8 @@ describe("check-unpublished", () => {
     };
     const r = checkUnpublished({
       ...BASE,
+      // The init pages of the real run, as check.ts gives them.
+      ...initInstallInputs(),
       version: core.version,
       pages: docsPages(),
       listed: UNPUBLISHED_PAGES,

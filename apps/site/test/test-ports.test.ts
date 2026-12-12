@@ -111,6 +111,12 @@ const EXEMPT: { file: string; line?: RegExp }[] = [
     file: "apps/site/src/content/docs/docs/reference/cli/init.md",
     line: /^(docker run -d --name my-app-postgres |export DATABASE_URL='postgres:)/,
   },
+  // The same steps in the Postgres tutorials (Task 2), and the test step of each one, which
+  // names the same database. start-postgres-tutorials.test.ts ties each line to the shared names.
+  ...["workers-hyperdrive", "node", "bun"].map((page) => ({
+    file: `apps/site/src/content/docs/docs/start/${page}.mdx`,
+    line: /^(docker run -d --name my-app-postgres |export DATABASE_URL='postgres:|TEMPO_AUTH_PG_URL='postgres:)/,
+  })),
   // The fake packed CLI of the smoke test gives the same two values, as the real stacks entry does.
   {
     file: "scripts/release/test/smoke.test.ts",
@@ -180,6 +186,22 @@ describe("the machine checks of the test servers", () => {
     expect(portLines([{ file: "examples/worker-postgres/wrangler.jsonc", text }]).length).toBe(3);
   });
 
+  it("finds a test port on a docs page outside its exempt lines", () => {
+    // The helper scan skips docs pages; this scan does not.
+    const pg = `${54}${39}`;
+    const url = `postgres://tempo:tempo@127.0.0.1:${pg}/tempo_auth`;
+    const file = "apps/site/src/content/docs/docs/start/node.mdx";
+    const text = [
+      `export DATABASE_URL='${url}'`,
+      `TEMPO_AUTH_PG_URL='${url}' pnpm test`,
+      `Set DATABASE_URL to ${url} in .env.`,
+    ].join("\n");
+    expect(portLines([{ file, text }])).toEqual([`${file}:3: Set DATABASE_URL to ${url} in .env.`]);
+    // A page with no exempt entry gets no exempt line.
+    const other = "apps/site/src/content/docs/docs/start/x.mdx";
+    expect(portLines([{ file: other, text }]).length).toBe(3);
+  });
+
   it("ties each copy of serverUrl and its message to scripts/test-ports.mjs", () => {
     // One fact in many files: each helper copies serverUrl, because a package
     // cannot import scripts/. This scan keeps each copy equal to the one text.
@@ -200,8 +222,12 @@ describe("the machine checks of the test servers", () => {
     const helpers: string[] = [];
     for (const file of SOURCES) {
       // The two files of the tutorial names hold TEST_URL_NAME as text for a reader, not a helper.
+      // So does a docs page: the test step of a Postgres tutorial names the variable (Task 2).
+      // A page runs in no test, so it is no helper. The port scan above still reads each page,
+      // and only the exempt lines of a page may hold the port (the row below proves it).
       if (
         file.startsWith("scripts/") ||
+        file.startsWith("apps/site/src/content/docs/") ||
         file === "apps/site/test/test-ports.test.ts" ||
         file === "apps/site/src/data/npm-only.ts" ||
         file === "apps/site/test/check-npm-only.test.ts"

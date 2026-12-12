@@ -12,8 +12,9 @@ export function initCommand(stack: string): string {
   return `${INIT_COMMAND}${stack}`;
 }
 
-/** The command that makes the secret. The reader copies the value into AUTH_SECRET, then deletes the file. */
-export const SECRET_COMMAND = "pnpm exec authtempo secret --version 1 --out secret.txt";
+// No name here for the secret step. Its one source is `next` of STACK_INFO in
+// @authtempo/cli/stacks (`authtempo secret --write-env <file>`, the file by stack).
+// check-init-pages holds each tutorial to the steps that init prints from it.
 
 /**
  * The database that the scaffold of a Postgres stack names. The same text as
@@ -205,11 +206,5 @@ export const NPM_ONLY_ALLOW: readonly {
  * `start/index.md` and each page outside `start/`.
  */
 export const NPM_ONLY_PENDING: readonly { page: string; task: 1 | 2 | 3 }[] = [
-  // Task 1: the D1 tutorials.
-  { page: "docs/start/workers-d1.mdx", task: 1 },
-  { page: "docs/start/mcp-server.mdx", task: 1 },
-  // Task 2: the Postgres tutorials.
-  { page: "docs/start/workers-hyperdrive.mdx", task: 2 },
-  { page: "docs/start/node.mdx", task: 2 },
-  { page: "docs/start/bun.mdx", task: 2 },
+  // Empty: Tasks 1, 2, and 3 cleared each page. Task 7 of the plan holds the list empty.
 ];

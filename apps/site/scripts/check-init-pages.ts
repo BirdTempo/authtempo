@@ -19,8 +19,11 @@ export const INIT_PAGES: Readonly<Record<Stack, string>> = Object.fromEntries(
   STACKS.map((s) => [s, `docs/start/${STACK_INFO[s].page}.mdx`]),
 ) as Record<Stack, string>;
 
-/** The stacks whose page a later task fixes. Each task removes its stacks. */
-export const INIT_PENDING: readonly Stack[] = [...STACKS];
+/**
+ * The stacks whose page a later task fixes. Each task removes its stacks.
+ * Empty: Tasks 1 and 2 wrote the five pages from init. Task 7 of the plan holds it empty.
+ */
+export const INIT_PENDING: readonly Stack[] = [];
 
 export interface InitPagesInput {
   pages: readonly Page[];

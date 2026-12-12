@@ -12,7 +12,6 @@ import {
   NPM_ONLY_PENDING,
   NPM_ONLY_RULES,
   type NpmOnlyRuleId,
-  SECRET_COMMAND,
   TEST_URL_NAME,
 } from "../src/data/npm-only.ts";
 
@@ -39,7 +38,6 @@ describe("the shared names", () => {
   it("holds the exact text that five tasks consume", () => {
     expect(INIT_COMMAND).toBe("npx -y @authtempo/cli init my-app --stack ");
     expect(initCommand("node")).toBe("npx -y @authtempo/cli init my-app --stack node");
-    expect(SECRET_COMMAND).toBe("pnpm exec authtempo secret --version 1 --out secret.txt");
     expect(LOCAL_POSTGRES_URL).toBe("postgres://tempo:tempo@127.0.0.1:5439/tempo_auth");
     expect(LOCAL_POSTGRES_RUN).toBe(
       "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine",
@@ -378,7 +376,10 @@ describe("checkNpmOnly", () => {
       });
       expect(r.failures).toEqual([]);
       // 152 at the base. Task 3 fixed 37 lines: 5 index, 5 add, 11 wrangler, 8 titles, 8 single lines.
-      expect(r.counts.hits).toBe(115);
+      // Task 1 fixed 17 (11 on start/workers-d1.mdx, 6 on start/mcp-server.mdx), and Task 2
+      // fixed 32 on the three Postgres tutorials. Each hit left is an allowed one.
+      expect(r.counts.hits).toBe(66);
+      expect(r.counts.allowed).toBe(66);
       expect(r.counts.pending).toBe(NPM_ONLY_PENDING.length);
     });
 
@@ -442,9 +443,9 @@ describe("checkNpmOnly", () => {
 
     it("gives each start page to the task that owns it", () => {
       const owner = (page: string) => NPM_ONLY_PENDING.find((p) => p.page === page)?.task;
-      for (const p of ["workers-d1", "mcp-server"]) expect(owner(`docs/start/${p}.mdx`)).toBe(1);
-      for (const p of ["workers-hyperdrive", "node", "bun"])
-        expect(owner(`docs/start/${p}.mdx`)).toBe(2);
+      // Tasks 1 and 2 have no page left: they cleared the five start tutorials.
+      for (const p of ["workers-d1", "mcp-server", "workers-hyperdrive", "node", "bun"])
+        expect(owner(`docs/start/${p}.mdx`)).toBeUndefined();
       // Task 3 has no page left: it cleared start/index.md and each page outside start/.
       expect(owner("docs/start/index.md")).toBeUndefined();
       expect(NPM_ONLY_PENDING.filter((x) => !x.page.startsWith("docs/start/"))).toEqual([]);

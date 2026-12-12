@@ -130,8 +130,8 @@ describe("INIT_PAGES and INIT_PENDING", () => {
     });
   });
 
-  it("starts with the five stacks", () => {
-    expect([...INIT_PENDING].sort()).toEqual([...STACKS].sort());
+  it("holds no stack: Tasks 1 and 2 wrote the five pages from init", () => {
+    expect(INIT_PENDING).toEqual([]);
   });
 });
 
@@ -500,7 +500,7 @@ describe("checkInitPages", () => {
   });
 
   describe("the real tree", () => {
-    it("case 10: passes while the five stacks are pending", () => {
+    it("case 10: passes with the real pending list", () => {
       const r = checkInitPages({
         pages: docsPages(),
         templates: REAL,
@@ -511,7 +511,9 @@ describe("checkInitPages", () => {
       });
       expect(r.failures).toEqual([]);
       expect(summaryLine(r)).toBe(
-        "check-init-pages: PASS pages=5 includes=0 files=0 steps=0 pending=5 failures=0",
+        // Read from a run on 2026-12-13: Task 1 gave 6 includes, 34 files, 12 steps (workers-d1,
+        // mcp-server); Task 2 gave 10, 41, 23 (workers-postgres, node, bun).
+        "check-init-pages: PASS pages=5 includes=16 files=75 steps=35 pending=0 failures=0",
       );
     });
 
