@@ -43,8 +43,16 @@ export function promptBlock(row: PromptRow, text: string): string {
   ].join("\n");
 }
 
-/** The index of the first line after `from` that is an H2 outside a fence, or `lines.length`. */
-function nextHeading(lines: readonly string[], from: number): number {
+/**
+ * The index of the first line from `from` that is outside a fence and that
+ * `test` accepts, or -1. A line inside a fence never counts, so a fenced
+ * example of a heading is not a heading.
+ */
+function findOutsideFence(
+  lines: readonly string[],
+  from: number,
+  test: (line: string) => boolean,
+): number {
   let fence: string | null = null;
   for (let i = from; i < lines.length; i++) {
     const line = lines[i] ?? "";
@@ -52,9 +60,28 @@ function nextHeading(lines: readonly string[], from: number): number {
     if (fence !== null) {
       if (open && line.startsWith(fence) && line.trim() === fence) fence = null;
     } else if (open) fence = open[1] ?? null;
-    else if (line.startsWith("## ")) return i;
+    else if (test(line)) return i;
   }
-  return lines.length;
+  return -1;
+}
+
+/** The index of the first line after `from` that is an H2 outside a fence, or `lines.length`. */
+function nextHeading(lines: readonly string[], from: number): number {
+  const at = findOutsideFence(lines, from, (l) => l.startsWith("## "));
+  return at < 0 ? lines.length : at;
+}
+
+/**
+ * The page with its prompt block removed, from the heading to the line before
+ * the next `## ` heading. A page with no block comes back as it is. A person
+ * runs this through write-prompts.ts for a page that no row names.
+ */
+export function withoutBlock(source: string): string {
+  const lines = source.split("\n");
+  const at = findOutsideFence(lines, 0, (l) => l === BLOCK_HEADING);
+  if (at < 0) return source;
+  lines.splice(at, nextHeading(lines, at + 1) - at);
+  return lines.join("\n");
 }
 
 /**
@@ -65,16 +92,38 @@ function nextHeading(lines: readonly string[], from: number): number {
 export function withBlock(source: string, block: string): string {
   const lines = source.split("\n");
   const blockLines = [...block.split("\n"), ""];
-  const at = lines.indexOf(BLOCK_HEADING);
+  const at = findOutsideFence(lines, 0, (l) => l === BLOCK_HEADING);
   if (at >= 0) {
     lines.splice(at, nextHeading(lines, at + 1) - at, ...blockLines);
     return lines.join("\n");
   }
-  const before = lines.indexOf(BEFORE);
+  const before = findOutsideFence(lines, 0, (l) => l === BEFORE);
   if (before < 0) throw new Error(`the page has no ${BLOCK_HEADING} and no ${BEFORE}`);
   lines.splice(before, 0, ...blockLines);
   return lines.join("\n");
 }
+
+/**
+ * The pages that hold a block and that no row names, each with its source
+ * after the block goes. `pages` has the path under the docs folder, as
+ * `docsPages()` gives it. write-prompts.ts writes the result.
+ */
+export function staleBlocks(
+  pages: readonly { path: string; source: string }[],
+  rows: readonly PromptRow[],
+): Map<string, string> {
+  const hosts = new Set(rows.map((r) => r.host));
+  const out = new Map<string, string>();
+  for (const p of pages) {
+    if (hosts.has(`/${p.path.replace(/\.mdx?$/, "")}/`)) continue;
+    const next = withoutBlock(p.source);
+    if (next !== p.source) out.set(p.path, next);
+  }
+  return out;
+}
+
+/** The command that writes each block and the index page. The checks name it in a failure. */
+export const WRITE_COMMAND = "node scripts/write-prompts.ts";
 
 /** The row of the prompts table: the title, the guide, and the text file. */
 function tableRow(row: PromptRow): string {

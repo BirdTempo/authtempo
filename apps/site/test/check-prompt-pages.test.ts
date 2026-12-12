@@ -56,7 +56,7 @@ describe("check-prompt-pages", () => {
       s.replace("Read the guide", "Skim the guide"),
     );
     expect(run(list).failures).toEqual([
-      "guides/passkeys.mdx: the prompt block differs from its source; run write-prompts",
+      "guides/passkeys.mdx: the prompt block differs from its source; run `node scripts/write-prompts.ts` in apps/site",
     ]);
   });
 
@@ -65,7 +65,7 @@ describe("check-prompt-pages", () => {
     if (row === undefined) throw new Error("the row passkeys is missing");
     const list = edited("docs/guides/hooks.mdx", (s) => withBlock(s, promptBlock(row, "x")));
     expect(run(list).failures).toEqual([
-      "guides/hooks.mdx holds a prompt block, and no row names the page",
+      "guides/hooks.mdx holds a prompt block, and no row names the page; run `node scripts/write-prompts.ts` in apps/site to remove it",
     ]);
   });
 
@@ -88,7 +88,7 @@ describe("check-prompt-pages", () => {
     expect(run(gone).failures).toEqual(["scim: no page /docs/guides/scim/ holds the prompt"]);
     const index = edited("docs/reference/prompts.md", (s) => `${s}\nA stray line.\n`);
     expect(run(index).failures).toEqual([
-      "reference/prompts.md differs from its source; run write-prompts",
+      "reference/prompts.md differs from its source; run `node scripts/write-prompts.ts` in apps/site",
     ]);
   });
 

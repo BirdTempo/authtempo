@@ -64,18 +64,19 @@ The agent does eight steps in order. It tells you the result of each step in one
 | 2 | It reads the version of `@authtempo/core` and compares it with the docs. |
 | 3 | It finds your runtime, your database, and your framework. |
 | 4 | It adds authtempo to your app, or it writes a new project with `authtempo init`. |
-| 5 | It makes the secret, runs the migration, and sets up the mail. |
+| 5 | It makes the secret, runs the migration, and connects `mail.send`. |
 | 6 | It adds a sign-in page and one protected route, with one test. |
 | 7 | It runs the tests, and it runs `authtempo check` on the local app. |
 | 8 | It lists the work that needs you. |
 
 ## What needs you
 
-The agent cannot do these items. It gives each one with its docs page, for the items that apply.
+The agent cannot do these items. It lists the items that apply, and gives the docs page of an item when one exists.
 
+- The approval of the MCP server, and a new session of the agent. [The agents guide](/docs/guides/agents/) tells how.
 - The sign-in to Cloudflare, and the deploy. [Deploy](/docs/operations/deploy/) gives the steps.
 - The production database. [Schema and migrations](/docs/reference/schema/) covers D1 and Postgres.
-- The mail provider with its DNS records. [Magic link](/docs/guides/magic-link/) shows the mail port.
+- The mail provider with its DNS records. [The config](/docs/reference/config/#top-level) shows the `mail` key.
 - The domain of the API.
 - The production value of `AUTH_SECRET`. [Secrets](/docs/operations/secrets/) tells how.
 

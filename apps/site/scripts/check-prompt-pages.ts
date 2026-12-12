@@ -1,7 +1,16 @@
 import { PROMPTS_PAGE, type PromptRow } from "../src/data/prompts.ts";
 import type { Page } from "./lib/markdown.ts";
-import { BLOCK_HEADING, promptBlock, promptsIndexMarkdown, textPath } from "./lib/prompt-blocks.ts";
+import {
+  BLOCK_HEADING,
+  promptBlock,
+  promptsIndexMarkdown,
+  textPath,
+  WRITE_COMMAND,
+} from "./lib/prompt-blocks.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
+
+/** The fix that a failure names: the full command, and the folder to run it in. */
+const FIX = `run \`${WRITE_COMMAND}\` in apps/site`;
 
 /** The URL path of a page source: `docs/guides/x.mdx` is `/docs/guides/x/`. */
 function urlOf(path: string): string {
@@ -81,7 +90,7 @@ export function checkPromptPages(input: {
     }
     const expected = promptBlock(row, text);
     if ((blocks[0] ?? []).join("\n") !== expected)
-      r.failures.push(`${name}: the prompt block differs from its source; run write-prompts`);
+      r.failures.push(`${name}: the prompt block differs from its source; ${FIX}`);
     const lines = page.source.split("\n");
     const what = lines.findIndex((l) => l.startsWith("**What it does:**"));
     const head = lines.indexOf(BLOCK_HEADING);
@@ -93,7 +102,9 @@ export function checkPromptPages(input: {
   for (const page of input.pages) {
     if (hosts.has(urlOf(page.path))) continue;
     if (blocksOf(page.source).length > 0)
-      r.failures.push(`${shortOf(page.path)} holds a prompt block, and no row names the page`);
+      r.failures.push(
+        `${shortOf(page.path)} holds a prompt block, and no row names the page; ${FIX} to remove it`,
+      );
   }
   const index = byUrl.get(PROMPTS_PAGE);
   if (index === undefined) r.failures.push(`${PROMPTS_PAGE} has no page`);
@@ -111,7 +122,7 @@ export function checkPromptPages(input: {
       }
     }
     if (missing === 0 && index.source !== promptsIndexMarkdown(input.rows))
-      r.failures.push(`${name} differs from its source; run write-prompts`);
+      r.failures.push(`${name} differs from its source; ${FIX}`);
   }
   return requireCounts(r, ["prompts", "blocks", "index_rows"]);
 }

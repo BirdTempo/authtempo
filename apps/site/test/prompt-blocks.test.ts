@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { promptBlock, promptsIndexMarkdown, withBlock } from "../scripts/lib/prompt-blocks.ts";
+import {
+  promptBlock,
+  promptsIndexMarkdown,
+  staleBlocks,
+  WRITE_COMMAND,
+  withBlock,
+  withoutBlock,
+} from "../scripts/lib/prompt-blocks.ts";
 import { promptTexts } from "../scripts/lib/prompts.ts";
 import { PROMPT_HEADING, PROMPTS } from "../src/data/prompts.ts";
 
@@ -78,8 +85,41 @@ describe("withBlock", () => {
     expect(edited).not.toContain("not a heading");
   });
 
+  it("takes the heading outside a fence, not a fenced example of it", () => {
+    const fenced = PAGE.replace(
+      "## Before you start",
+      "```text\n## Ask your agent\nexample\n```\n\n## Before you start",
+    );
+    const out = withBlock(fenced, block);
+    expect(out).toContain("```text\n## Ask your agent\nexample\n```");
+    expect(out.indexOf(block)).toBeGreaterThan(out.indexOf("example"));
+    expect(withBlock(out, block)).toBe(out);
+  });
+
   it("throws when the page has neither the heading nor Before you start", () => {
     expect(() => withBlock("**For:** x\n", block)).toThrow(/Before you start/);
+  });
+});
+
+describe("withoutBlock and staleBlocks", () => {
+  const block = promptBlock(ROW, "text one");
+
+  it("removes the block and keeps the rest", () => {
+    expect(withoutBlock(withBlock(PAGE, block))).toBe(PAGE);
+    expect(withoutBlock(PAGE)).toBe(PAGE);
+  });
+
+  it("gives the pages that no row names, and only those", () => {
+    const host = { path: "docs/guides/passkeys.mdx", source: withBlock(PAGE, block) };
+    const stray = { path: "docs/guides/hooks.mdx", source: withBlock(PAGE, block) };
+    const clean = { path: "docs/guides/other.mdx", source: PAGE };
+    const out = staleBlocks([host, stray, clean], PROMPTS);
+    expect([...out.keys()]).toEqual(["docs/guides/hooks.mdx"]);
+    expect(out.get("docs/guides/hooks.mdx")).toBe(PAGE);
+  });
+
+  it("names the full command of the generator", () => {
+    expect(WRITE_COMMAND).toBe("node scripts/write-prompts.ts");
   });
 });
 
