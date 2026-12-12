@@ -42,9 +42,9 @@ afterAll(() => {
   for (const dir of made) rmSync(dir, { recursive: true, force: true });
 });
 /**
- * An empty HOME for the bin. The CLI removes each GIT_CONFIG* key from the
- * env of its git (fix round 2, R2-M4), so its git reads $HOME/.gitconfig: an
- * empty HOME keeps the config of this machine out of each row.
+ * An empty HOME for the bin. The CLI keeps GIT_CONFIG_GLOBAL (ruling T7),
+ * and each row sets it to /dev/null, but it removes GIT_CONFIG_NOSYSTEM: an
+ * empty HOME also keeps $HOME/.gitconfig of this machine out of each row.
  */
 let home = "";
 beforeAll(() => {
@@ -559,6 +559,27 @@ describe("authtempo secret --write-env: fix round 2", () => {
         env(dir, repo()),
       );
     });
+
+  it("T7: reads the user's global config, so its excludes file is part of the proof", () => {
+    // git 2.54.0, read 2026-12-13: `git add -A` with this global config does not take
+    // a file that only its excludes file ignores. So accepting the file is right.
+    const dir = repo("");
+    const excludes = join(fresh(), "excludes");
+    writeFileSync(excludes, ".env*\n");
+    const global = join(fresh(), "gitconfig");
+    writeFileSync(global, `[core]\n\texcludesFile = ${excludes}\n`);
+    writeFileSync(join(dir, ".env"), "AUTH_SECRET=\n");
+    const r = secret(dir, ["--write-env", ".env"], { GIT_CONFIG_GLOBAL: global });
+    expect(r.status, r.stderr).toBe(0);
+    notShown(r, valueIn(readFileSync(join(dir, ".env"), "utf8")));
+    const commit = spawnSync("sh", ["-c", "git add -A && git commit -qm next"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, ...COMMIT_ENV, GIT_CONFIG_GLOBAL: global, GIT_CONFIG_NOSYSTEM: "1" },
+    });
+    expect(commit.status, commit.stderr).toBe(0);
+    expect(atHead(dir, ".env")).toBeNull();
+  });
 
   it("R2-M4: removes GIT_CONFIG_COUNT and its keys, so the proof reads no config of the env", () => {
     // A config key of the env would make a file look ignored that a plain git add takes.

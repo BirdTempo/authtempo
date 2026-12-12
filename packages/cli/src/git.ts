@@ -2,12 +2,18 @@ import type { Io, RunResult } from "./io.js";
 
 /**
  * The keys of the env that point git at another repository, another index,
- * or another config (fix round 2 of Task 5, R2-M4). A git hook sets
- * GIT_DIR and GIT_INDEX_FILE, and a dotfiles shell sets GIT_DIR and
- * GIT_WORK_TREE. With them, the proof of `secret --write-env` reads another
- * repository than the folder of the file, and `init` reads another work
- * tree. A key that ends in * is a prefix: each GIT_CONFIG* key, so also
- * GIT_CONFIG_GLOBAL, GIT_CONFIG_COUNT, and GIT_CONFIG_PARAMETERS.
+ * or a config of one call (fix round 2 of Task 5, R2-M4, and ruling T7). A
+ * git hook sets GIT_DIR and GIT_INDEX_FILE, and a dotfiles shell sets
+ * GIT_DIR and GIT_WORK_TREE. With them, the proof of `secret --write-env`
+ * reads another repository than the folder of the file, and `init` reads
+ * another work tree. A key that ends in * is a prefix.
+ *
+ * The trust limit: the user's own git config files are trusted, and the
+ * caller's overrides of one call are not. So GIT_CONFIG_GLOBAL and
+ * GIT_CONFIG_SYSTEM stay: they name the config files that the user's own
+ * `git add` reads, with its core.excludesFile. The inline keys go:
+ * GIT_CONFIG_COUNT with each GIT_CONFIG_KEY_<n> and GIT_CONFIG_VALUE_<n>,
+ * GIT_CONFIG_PARAMETERS, and GIT_CONFIG_NOSYSTEM.
  */
 export const GIT_UNSET_ENV: readonly string[] = [
   "GIT_DIR",
@@ -18,12 +24,16 @@ export const GIT_UNSET_ENV: readonly string[] = [
   "GIT_COMMON_DIR",
   "GIT_NAMESPACE",
   "GIT_CEILING_DIRECTORIES",
-  "GIT_CONFIG*",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_KEY_*",
+  "GIT_CONFIG_VALUE_*",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_NOSYSTEM",
 ];
 
 /**
  * The config of each git call: no fsmonitor command (R2-M5). A repository
- * config can name a command in core.fsmonitor, and ls-files and check-ignore
+ * config, or the user's global config, can name a command in core.fsmonitor, and ls-files and check-ignore
  * run it (read 2026-12-13 with git 2.54.0: 6 runs in one proof). Hooks run
  * for no subcommand that `init` and `secret` call (rev-parse, ls-files,
  * check-ignore), so core.hooksPath needs no key.
