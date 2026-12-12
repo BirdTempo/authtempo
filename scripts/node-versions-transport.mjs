@@ -37,8 +37,11 @@
 import { randomBytes } from "node:crypto";
 import diagnostics from "node:diagnostics_channel";
 import { readFileSync } from "node:fs";
-import { createServer } from "node:https";
+import http from "node:http";
+import http2 from "node:http2";
+import https, { createServer } from "node:https";
 import { createRequire } from "node:module";
+import net from "node:net";
 import { join, resolve } from "node:path";
 import tls from "node:tls";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -85,6 +88,7 @@ const line = {
   limited: [],
   hybrid: null,
   classical: null,
+  hops: null,
 };
 
 const { net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
@@ -111,9 +115,139 @@ const onMessage = (message, name) => {
       order.push("secureConnect");
       queueMicrotask(() => order.push("microtask"));
     });
+  // A plain socket: the report judges it in a microtask after its connect.
+  else if (name === NET && socket instanceof net.Socket)
+    socket.once("connect", () => {
+      order.push("connect");
+      queueMicrotask(() => order.push("microtask"));
+    });
 };
 
+/** The key data and the protocol of a TLS socket. Call it only after its handshake (J15). */
+const readTls = (socket) => ({
+  keyInfo: socket.getEphemeralKeyInfo(),
+  protocol: socket.getProtocol(),
+});
+
 const servers = [];
+/** Listens on 127.0.0.1 with a free port, and keeps the server to close at the end. */
+async function listen(server) {
+  servers.push(server);
+  await new Promise((done, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", done);
+  });
+  return server.address().port;
+}
+
+/**
+ * The other kinds of client socket (round four of Task 4, review I2, 2026-12-13).
+ * Each makes one socket to a server of its own on 127.0.0.1, so the port names
+ * its events, and answers the port and the raw TLS read (null with no TLS).
+ * The TLS servers take the group only when the runtime has it, as the hybrid
+ * server. Each waits for its socket to close, so no hop runs into the next.
+ */
+const MORE_HOPS = {
+  /** A plain `net.connect` to a TCP listener: the socket of a driver with no TLS. */
+  net: async () => {
+    const port = await listen(net.createServer((s) => s.end()));
+    await new Promise((done, fail) => {
+      const socket = net.connect(port, "127.0.0.1");
+      socket.once("error", fail);
+      socket.once("connect", () => socket.end());
+      socket.once("close", done);
+      socket.resume();
+    });
+    return { port, raw: null };
+  },
+  /** `http.request` with an agent of its own, to a local HTTP server. */
+  http: async () => {
+    const server = http.createServer((_q, a) => {
+      a.writeHead(200, { connection: "close" });
+      a.end("ok");
+    });
+    const port = await listen(server);
+    const agent = new http.Agent();
+    await new Promise((done, fail) => {
+      const req = http.request({ host: "127.0.0.1", port, agent }, (res) => {
+        res.resume();
+        res.once("end", done);
+      });
+      req.once("error", fail);
+      req.end();
+    });
+    agent.destroy();
+    return { port, raw: null };
+  },
+  /** `https.request` with an `https.Agent` of its own. */
+  https: async (tlsOptions) => {
+    const server = https.createServer(tlsOptions, (_q, a) => {
+      a.writeHead(200, { connection: "close" });
+      a.end("ok");
+    });
+    const port = await listen(server);
+    const agent = new https.Agent();
+    let raw = null;
+    await new Promise((done, fail) => {
+      const req = https.request({ host: "127.0.0.1", port, agent }, (res) => {
+        res.resume();
+        res.once("end", done);
+      });
+      req.once("socket", (socket) =>
+        socket.once("secureConnect", () => {
+          raw = readTls(socket);
+        }),
+      );
+      req.once("error", fail);
+      req.end();
+    });
+    agent.destroy();
+    return { port, raw };
+  },
+  /**
+   * The driver shape: `net.connect`, then TLS over that socket with
+   * `tls.connect({ socket })`, as `postgres` and `mysql2` do (start fact F9).
+   */
+  driver: async (tlsOptions) => {
+    const port = await listen(tls.createServer(tlsOptions, (s) => s.end()));
+    const raw = await new Promise((done, fail) => {
+      const plain = net.connect(port, "127.0.0.1");
+      plain.once("error", fail);
+      plain.once("connect", () => {
+        // host names the address that the certificate of the fixture holds.
+        const wrap = tls.connect({ socket: plain, host: "127.0.0.1" });
+        wrap.once("error", fail);
+        wrap.once("secureConnect", () => {
+          const read = readTls(wrap);
+          wrap.end();
+          done(read);
+        });
+      });
+    });
+    return { port, raw };
+  },
+  /** `http2.connect` to a local HTTP/2 server over TLS. */
+  http2: async (tlsOptions) => {
+    const server = http2.createSecureServer(tlsOptions, (_q, a) => a.end("ok"));
+    const port = await listen(server);
+    const raw = await new Promise((done, fail) => {
+      let read = null;
+      const session = http2.connect(`https://127.0.0.1:${port}`);
+      session.once("error", fail);
+      session.once("connect", (_s, socket) => {
+        read = readTls(socket);
+      });
+      const req = session.request({ ":path": "/" });
+      req.once("error", fail);
+      req.resume();
+      req.once("end", () => {
+        session.close();
+        done(read);
+      });
+    });
+    return { port, raw };
+  },
+};
 /** An https server with the curve `curve`, or its defaults, and its port. */
 async function serve(key, cert, curve) {
   const server = createServer(
@@ -233,6 +367,25 @@ try {
     const socketHop = hopOf(socketPort, socketError);
     line[side] = { server: curve ?? "default", raw, fetch: fetchHop, socket: socketHop };
   }
+
+  const curve = runtimeHasGroup ? TRANSPORT_GROUP : null;
+  const tlsOptions = { key, cert, ...(curve === null ? {} : { ecdhCurve: curve }) };
+  line.hops = {};
+  for (const [name, run] of Object.entries(MORE_HOPS)) {
+    stage = `hops.${name}`;
+    trace = [];
+    order = [];
+    let port = null;
+    let raw = null;
+    let error = null;
+    try {
+      ({ port, raw } = await run(tlsOptions));
+    } catch (fault) {
+      error = String(fault?.code ?? fault);
+    }
+    await settle();
+    line.hops[name] = { ...hopOf(port, error), raw };
+  }
   stop();
 } catch (error) {
   line.error = `${stage}: ${String(error?.stack ?? error).split("\n")[0]}`;
@@ -242,6 +395,7 @@ line.limited = events.filter((e) => e.name === "outbound.report_limited").map((e
 for (const name of CHANNELS) diagnostics.unsubscribe(name, onMessage);
 console.log(JSON.stringify(line));
 for (const server of servers) {
-  server.closeAllConnections();
+  // A net, tls, or http2 server has no closeAllConnections; each hop closed its socket.
+  server.closeAllConnections?.();
   server.close();
 }

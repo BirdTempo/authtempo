@@ -45,8 +45,8 @@ export const ML_DSA_FLOOR = "24.7.0";
  *   80 + 48 + 4 + 3 + 1.
  *
  * Node 22.12.x has require(esm) and the row of 22.0.0, so a run there counts
- * 77, not 76, and fails. No step of the job runs 22.12.x, and the test of
- * this table allows no row that the job does not run.
+ * 77. The table allows no row that the job does not run, so verdictOf adds
+ * the require check there (review M5).
  */
 export const REQUIRED_CHECKS = [
   { from: "22.0.0", packages: 22, entries: 54, checks: 76 },
@@ -112,8 +112,15 @@ export function verdictOf(run, required) {
       failures.push(`the run read ${run.packages} packages, not ${required.packages}`);
     if (run.entries !== required.entries)
       failures.push(`the run loaded ${run.entries} entries, not ${required.entries}`);
-    if (run.checks !== required.checks)
-      failures.push(`the run made ${run.checks} checks, not ${required.checks}`);
+    // Review M5: a row below REQUIRE_ESM_FLOOR does not count the require check,
+    // and a Node from that floor (22.12.x under the row of 22.0.0) runs it.
+    const requireCheck =
+      compareVersions(run.version, REQUIRE_ESM_FLOOR) >= 0 &&
+      compareVersions(required.from, REQUIRE_ESM_FLOOR) < 0
+        ? 1
+        : 0;
+    const checks = required.checks + requireCheck;
+    if (run.checks !== checks) failures.push(`the run made ${run.checks} checks, not ${checks}`);
   }
   const word = failures.length === 0 ? "PASS" : "FAIL";
   return {
@@ -133,8 +140,9 @@ export const TRANSPORT_GROUP = "X25519MLKEM768";
 
 /**
  * The value of a row that no run has measured. Only the hard rules hold it.
- * The first CI run (2026-12-12) pinned each value of the job rows; only the
- * OpenSSL of a local build stays open.
+ * The CI runs of 2026-12-12 pinned each value of the job rows. Round four
+ * (2026-12-13) adds the hops of MORE_HOPS, MEASURE on the job rows until the
+ * next CI run; node-versions.test.ts lists them, and allows no other.
  */
 export const MEASURE = "measure";
 
@@ -161,7 +169,32 @@ const NOW = "now";
 const X25519_KEY = { type: "ECDH", name: "X25519", size: 253 };
 /** Where the CI run of 2026-12-12 comes from: the job node-versions, the official build of nodejs.org. */
 const ON_CI =
-  "Measured on CI 2026-12-12, official build (.superpowers/sdd/2026-12-12-q2/ci-node-versions-run1.log).";
+  "Measured on CI 2026-12-12, official build (.superpowers/sdd/2026-12-12-q2/ci-node-versions-run1.log; the notice in run2.log).";
+/**
+ * The other kinds of client socket of round four (review I2, 2026-12-13), by
+ * the name of the line: a plain `net.connect`, `http.request`, `https.request`
+ * with an agent, the driver shape (`net.connect`, then `tls.connect({ socket
+ * })`), and `http2.connect`. Each is one socket to a server of its own.
+ */
+export const MORE_HOPS = ["net", "http", "https", "driver", "http2"];
+/** Each hop of MORE_HOPS still to measure on CI. */
+const HOPS_TO_MEASURE = Object.fromEntries(MORE_HOPS.map((name) => [name, MEASURE]));
+const MEASURED_PLAIN = {
+  channels: [NET],
+  order: ["connect", "microtask"],
+  events: 1,
+  error: null,
+  source: "socket",
+  answer: "unknown loopback",
+};
+const MEASURED_TLS = {
+  channels: [NET],
+  order: ["secureConnect", "microtask"],
+  events: 1,
+  error: null,
+  source: "socket",
+  answer: "yes",
+};
 /**
  * The codes of `outbound.report_limited` (REPORT_LIMIT_CODES of
  * packages/core/src/transport/names.ts; node-versions.test.ts holds the two
@@ -178,6 +211,7 @@ const SILENT = "socket_channel_silent";
  * own socket, so it sends `socket_channel_silent` one time (J26).
  */
 const OPENSSL_3_0 = {
+  hops: HOPS_TO_MEASURE,
   limited: [SILENT],
   start: NOW,
   runtimeHasGroup: false,
@@ -191,10 +225,10 @@ const OPENSSL_3_0 = {
   socketChannels: [],
   socketEvents: 0,
 };
-const OPENSSL_3_0_REASON = `has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. This runtime does not publish client sockets: net.client.socket fired for neither the fetch socket nor the tls.connect socket. So the fetch hop comes through connected only, and a direct TLS socket gives 0 events. ${ON_CI} The notice: the probe of the start calls the same Socket.prototype.connect as tls.connect, so it sees no publish and the report sends socket_channel_silent one time (code of f25a25898, socketChannelPublishes; the second CI run measures it).`;
+const OPENSSL_3_0_REASON = `has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. This runtime does not publish client sockets: net.client.socket fired for neither the fetch socket nor the tls.connect socket. So the fetch hop comes through connected only, and a direct TLS socket gives 0 events. ${ON_CI} The notice: the probe of the start calls the same Socket.prototype.connect as tls.connect, so it sees no publish and the report sends socket_channel_silent one time (code of f25a25898, socketChannelPublishes; CI run 2 showed it).`;
 /** A row of a local Node that measure.md read (Homebrew builds, OpenSSL 3.6.5, 2026-12-12). */
 const MEASURED_HERE = {
-  openssl: MEASURE,
+  openssl: "3.6.",
   start: NOW,
   runtimeHasGroup: true,
   offer: null,
@@ -207,9 +241,18 @@ const MEASURED_HERE = {
   socketChannels: [NET],
   socketEvents: 1,
   limited: [],
+  // Each socket shows on net.client.socket. A plain socket is unknown, loopback;
+  // the driver gives one event for its plain socket, and its TLS wrap no event.
+  hops: {
+    net: MEASURED_PLAIN,
+    http: MEASURED_PLAIN,
+    https: MEASURED_TLS,
+    driver: MEASURED_PLAIN,
+    http2: MEASURED_TLS,
+  },
 };
 const MEASURED_HERE_REASON =
-  "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires net.client.socket, then connected in the secureConnect of undici, before the microtask of the judge; tls.connect fires net.client.socket. The OpenSSL of an official build differs, so it stays open.";
+  "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires net.client.socket, then connected in the secureConnect of undici, before the microtask of the judge; tls.connect fires net.client.socket. The hops of MORE_HOPS: measured with node-versions-transport.mjs on 2026-12-13. The OpenSSL is that of the Homebrew build (3.6): an official build of this version links another OpenSSL and fails this pin, because the row is a measure of one build.";
 
 /**
  * What the report says on each Node, with the reason. A field is an exact
@@ -276,6 +319,7 @@ export const TRANSPORT_EXPECTED = [
     socketEvents: 1,
     // CI run 1 saw net.client.socket for each socket, so the probe sees its publish: no notice.
     limited: [],
+    hops: HOPS_TO_MEASURE,
     reason: `OpenSSL 3.5.2 has the group, so the offer check passes and the hybrid server takes the group. The key data of the hybrid hop is {}: this Node names no TLSGroup (F2), so the hybrid hop is unknown, group_not_named. connected comes after the microtask of the judge, so the fetch hop is one socket hop. ${ON_CI}`,
   },
   { node: "24.21.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
@@ -425,5 +469,56 @@ export function transportFailures(line, version) {
       pin(`${where} answer`, answerOf(hop), row?.[side]);
     }
   }
+
+  // The hops of MORE_HOPS (review I2). Until a row pins a hop, the hard rules
+  // hold: the parent holds no crash and no hang; here at most one event for
+  // its one socket, a valid answer, and the yes rule. An error of the hop is
+  // printed, and fails only where a row pins the hop.
+  const more = line.hops;
+  if (!isObject(more)) failures.push("hops: the line has no part");
+  else
+    for (const name of MORE_HOPS) {
+      const where = `hops.${name}`;
+      const hop = more[name];
+      if (!isObject(hop)) {
+        failures.push(`${where}: the line has no hop`);
+        continue;
+      }
+      if (hop.events !== 0 && hop.events !== 1)
+        failures.push(`${where}: the report named the socket ${hop.events} times, not 0 or 1`);
+      const answer = hop.events === 1 ? answerOf(hop) : null;
+      pin(
+        where,
+        {
+          channels: hop.channels,
+          order: hop.order,
+          events: hop.events,
+          error: hop.error,
+          source: hop.source,
+          answer,
+        },
+        row?.hops?.[name],
+      );
+      if (hop.events !== 1) continue;
+      const pq = hop.postQuantum;
+      if (!["yes", "no", "unknown"].includes(pq) || (pq === "yes") !== (hop.code === null)) {
+        failures.push(`${where}: postQuantum ${show(pq)} with code ${show(hop.code)}`);
+        continue;
+      }
+      if (pq !== "yes") continue;
+      const raw = isObject(hop.raw) ? hop.raw : {};
+      const rawName = isObject(raw.keyInfo) ? raw.keyInfo.name : null;
+      const named =
+        hop.tlsVersion === "TLSv1.3" &&
+        fold(hop.group) === fold(TRANSPORT_GROUP) &&
+        raw.protocol === "TLSv1.3" &&
+        fold(rawName) === fold(TRANSPORT_GROUP);
+      if (!named)
+        failures.push(
+          `${where}: says yes, and the socket did not name TLSv1.3 and ${TRANSPORT_GROUP}`,
+        );
+      if (hasGroup === false)
+        failures.push(`${where}: says yes, and this runtime has no ${TRANSPORT_GROUP}`);
+    }
   return failures;
 }

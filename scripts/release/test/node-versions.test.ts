@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
+  answerOf,
   compareVersions,
   floorOf,
   MEASURE,
@@ -16,6 +17,7 @@ import {
   TRANSPORT_CHANNELS,
   TRANSPORT_EXPECTED,
   TRANSPORT_GROUP,
+  type TransportRow,
   transportFailures,
   verdictOf,
 } from "../../node-versions-plan.mjs";
@@ -135,6 +137,21 @@ describe("scripts/node-versions.mjs", () => {
       line: "node-versions: FAIL node=20.0.0 packages=2 entries=3 checks=10 failures=1",
       failures: ["no row of REQUIRED_CHECKS covers Node 20.0.0"],
     });
+  });
+
+  // Review M5: the row of 22.0.0 covers 22.12.x, where require(esm) adds 1 check.
+  it("adds the require check to a row below REQUIRE_ESM_FLOOR on a Node at or above it", () => {
+    const row = { from: "22.0.0", packages: 22, entries: 54, checks: 76 };
+    const run = (version: string, checks: number) =>
+      verdictOf({ version, packages: 22, entries: 54, checks, failures: [] }, row);
+    expect(run("22.12.0", 77).code).toBe(0);
+    expect(run("22.12.0", 76).failures).toEqual(["the run made 76 checks, not 77"]);
+    expect(run("22.11.0", 76).code).toBe(0);
+    expect(run("22.11.0", 77).failures).toEqual(["the run made 77 checks, not 76"]);
+    // A row from the floor or above counts the check already.
+    const above = { from: "22.13.0", packages: 27, entries: 80, checks: 126 };
+    const atAbove = { version: "22.13.0", packages: 27, entries: 80, checks: 126, failures: [] };
+    expect(verdictOf(atAbove, above).code).toBe(0);
   });
 
   it("stops when the running Node is not the version of the argument", () => {
@@ -309,7 +326,10 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     limited: string[];
     hybrid: Side;
     classical: Side;
+    /** The other kinds of client socket of round four (review I2), by name. */
+    hops: Record<string, MoreHop>;
   }
+  type MoreHop = Hop & { raw: { keyInfo: unknown; protocol: unknown } | null };
   const { net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
   const FETCH = [NET, CONNECTED];
   /** The order on Node 26.10.0 and 24.21.0: undici publishes connected before the microtask of the judge. */
@@ -365,6 +385,24 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     fetch: hop("fetch", "X25519", fetchChannels),
     socket,
   });
+  /** A plain socket that net.client.socket showed: `unknown`, `loopback` on 127.0.0.1. */
+  const plainHop = (raw: MoreHop["raw"] = null): MoreHop => ({
+    ...hop("socket", null, [NET]),
+    order: ["connect", "microtask"],
+    code: "loopback",
+    tlsVersion: null,
+    raw,
+  });
+  const HYBRID_RAW = { keyInfo: HYBRID_KEY, protocol: "TLSv1.3" };
+  /** The other hops on Node 26.10.0 and 24.21.0 (Homebrew, measured 2026-12-13). */
+  const moreHops26 = (): Record<string, MoreHop> => ({
+    net: plainHop(),
+    http: plainHop(),
+    https: { ...hop("socket", "X25519MLKEM768", [NET]), raw: HYBRID_RAW },
+    // The driver shape: the plain socket gives the one event; its TLS wrap is hybrid and unseen.
+    driver: plainHop(HYBRID_RAW),
+    http2: { ...hop("socket", "X25519MLKEM768", [NET]), raw: HYBRID_RAW },
+  });
   /** Node 26.10.0 (Homebrew, OpenSSL 3.6.5): the values of measure.md M1, M2, and M5. */
   const line26 = (node = "26.10.0"): Line => ({
     node,
@@ -383,6 +421,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       socket: hop("socket", "X25519MLKEM768", [NET]),
     },
     classical: classical(FETCH, hop("socket", "X25519", [NET])),
+    hops: moreHops26(),
   });
   /**
    * Node 22.0.0 with OpenSSL 3.0, as the CI run of 2026-12-12 printed it: no
@@ -408,6 +447,13 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       socket: unseen([]),
     },
     classical: classical([CONNECTED], unseen([])),
+    // Not measured yet (round four): a socket that no channel shows has no event.
+    hops: Object.fromEntries(
+      ["net", "http", "https", "driver", "http2"].map((name) => [
+        name,
+        { ...unseen([]), raw: null },
+      ]),
+    ),
   });
   /** The order of Node 24.7.0: connected after the microtask of the judge, so a fetch hop is a socket hop. */
   const LATE_ORDER = ["secureConnect", "microtask", "connected"];
@@ -783,12 +829,11 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     const rows = new Map(TRANSPORT_EXPECTED.map((r) => [r.node, r]));
     for (const version of PACKAGE_NODES) expect(rows.get(version)?.node, version).toBe(version);
     for (const row of TRANSPORT_EXPECTED) expect(row.reason.length, row.node).toBeGreaterThan(40);
-    // The CI run of 2026-12-12 pinned each value of the rows of the job, with its source.
-    for (const version of PACKAGE_NODES) {
-      const row = rows.get(version);
-      expect(Object.values(row ?? {}), version).not.toContain(MEASURE);
-      expect(row?.reason, version).toContain("Measured on CI 2026-12-12, official build");
-    }
+    // The CI runs of 2026-12-12 pinned each value of the rows of the job, with its source.
+    for (const version of PACKAGE_NODES)
+      expect(rows.get(version)?.reason, version).toContain(
+        "Measured on CI 2026-12-12, official build",
+      );
     // Each row with no event of a direct socket says why.
     for (const row of TRANSPORT_EXPECTED.filter((r) => r.socketEvents === 0))
       expect(row.reason, row.node).toContain("This runtime does not publish client sockets");
@@ -812,6 +857,172 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     expect(names).toContain(`export const POST_QUANTUM_GROUP = "${TRANSPORT_GROUP}";`);
     expect(names).toContain(
       `export const REPORT_LIMIT_CODES = ${JSON.stringify(REPORT_LIMIT_CODES).replaceAll(",", ", ")} as const;`,
+    );
+  });
+
+  // Review M3: a row cannot be loosened with no failed test.
+  /**
+   * The only values that may be MEASURE, each a new hop of round four of Task 4
+   * (2026-12-13), only on a row of the job. Round five pins them from the CI
+   * log and removes this list.
+   */
+  const OPEN_UNTIL_ROUND_FIVE = {
+    date: "2026-12-13",
+    paths: ["hops.net", "hops.http", "hops.https", "hops.driver", "hops.http2"],
+  };
+  /** Each path of a row whose value is MEASURE: a field, or a hop of `hops`. */
+  const measuredLater = (row: object): string[] =>
+    Object.entries(row).flatMap(([key, value]) =>
+      value === MEASURE
+        ? [key]
+        : key === "hops" && typeof value === "object" && value !== null
+          ? Object.entries(value)
+              .filter(([, v]) => v === MEASURE)
+              .map(([name]) => `hops.${name}`)
+          : [],
+    );
+
+  it("allows MEASURE only for the new hops of round four, and only on a row of the job", () => {
+    expect(OPEN_UNTIL_ROUND_FIVE.date).toBe("2026-12-13");
+    for (const row of TRANSPORT_EXPECTED) {
+      const open = measuredLater(row);
+      if ((PACKAGE_NODES as readonly string[]).includes(row.node))
+        for (const path of open)
+          expect(OPEN_UNTIL_ROUND_FIVE.paths, `${row.node} ${path}`).toContain(path);
+      // A local row is a measure of this machine: each value is pinned.
+      else expect(open, row.node).toEqual([]);
+    }
+    // The test reads a nested MEASURE too.
+    expect(measuredLater({ hybrid: MEASURE, hops: { net: MEASURE, http: {} } })).toEqual([
+      "hybrid",
+      "hops.net",
+    ]);
+  });
+
+  it("holds the OpenSSL of each row to a full major.minor. form", () => {
+    for (const row of TRANSPORT_EXPECTED) expect(row.openssl, row.node).toMatch(/^\d+\.\d+\./);
+  });
+
+  it("holds each row of the job to the values of the CI runs of 2026-12-12", () => {
+    // A literal copy of the lines of ci-node-versions-run1.log and run2.log. A
+    // change of a row must change this copy in the same commit.
+    const X25519 = { type: "ECDH", name: "X25519", size: 253 };
+    const old = (openssl: string, start: string) => ({
+      openssl,
+      start,
+      runtimeHasGroup: false,
+      offer: "runtime_no_ml_kem",
+      hybrid: "no post_quantum_off",
+      hybridKeyInfo: X25519,
+      classical: "no post_quantum_off",
+      fetchSource: "fetch",
+      fetchChannels: [CONNECTED],
+      fetchOrder: ["connected"],
+      socketChannels: [],
+      socketEvents: 0,
+      limited: ["socket_channel_silent"],
+    });
+    const pinned = (version: string) => {
+      const {
+        node: _node,
+        reason: _reason,
+        hops: _hops,
+        ...rest
+      } = TRANSPORT_EXPECTED.find((r) => r.node === version) ?? ({} as TransportRow);
+      return rest;
+    };
+    expect(pinned("22.0.0")).toEqual(old("3.0.13", "later"));
+    expect(pinned("22.13.0")).toEqual(old("3.0.15", "now"));
+    expect(pinned("23.4.0")).toEqual(old("3.0.15", "now"));
+    expect(pinned("24.0.0")).toEqual(old("3.0.16", "now"));
+    expect(pinned("24.7.0")).toEqual({
+      openssl: "3.5.2",
+      start: "now",
+      runtimeHasGroup: true,
+      offer: null,
+      hybrid: "unknown group_not_named",
+      hybridKeyInfo: {},
+      classical: "no post_quantum_off",
+      fetchSource: "socket",
+      fetchChannels: [NET, CONNECTED],
+      fetchOrder: LATE_ORDER,
+      socketChannels: [NET],
+      socketEvents: 1,
+      limited: [],
+    });
+  });
+
+  it("holds each other hop to one event at most, and to the yes rule", () => {
+    // Until round five pins them on CI, the hard rules hold: no crash, no
+    // hang (the parent), and at most one event for each socket.
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("hops.net.events", 2),
+      "hops.net: the report named the socket 2 times, not 0 or 1",
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      (l) => void Reflect.deleteProperty(l, "hops"),
+      "hops: the line has no part",
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      (l) => void Reflect.deleteProperty(l.hops, "http2"),
+      "hops.http2: the line has no hop",
+    );
+    // A yes needs the group in the event and in the raw read of its own socket.
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("hops.https.raw", { keyInfo: {}, protocol: "TLSv1.3" }),
+      `hops.https: ${SAYS_YES}`,
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("hops.net", { ...hop("socket", "X25519MLKEM768", [NET]), raw: null }),
+      `hops.net: ${SAYS_YES}`,
+    );
+    fails(
+      published(line22("22.5.0")),
+      "22.5.0",
+      set("hops.https", { ...hop("socket", "X25519MLKEM768", [NET]), raw: HYBRID_RAW }),
+      `hops.https: says yes, and this runtime has no ${TRANSPORT_GROUP}`,
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("hops.net.code", null),
+      'hops.net: postQuantum "unknown" with code null',
+    );
+    // On a row of the job the hop is MEASURE: an error is printed, not a failure, for this run.
+    expect(
+      transportFailures(
+        {
+          ...line22(),
+          hops: { ...line22().hops, http2: { ...unseen([]), raw: null, error: "ERR_X" } },
+        },
+        "22.0.0",
+      ),
+    ).toEqual([]);
+    // A local row pins each hop.
+    const summary = (h: MoreHop) => ({
+      channels: h.channels,
+      order: h.order,
+      events: h.events,
+      error: h.error,
+      source: h.source,
+      answer: h.events === 1 ? answerOf({ postQuantum: h.postQuantum ?? "", code: h.code }) : null,
+    });
+    const net = plainHop();
+    fails(
+      line26(),
+      "26.10.0",
+      set("hops.net.order", []),
+      `the row of 26.10.0: hops.net is ${JSON.stringify(summary({ ...net, order: [] }))}, not ${JSON.stringify(summary(net))}`,
     );
   });
 });
