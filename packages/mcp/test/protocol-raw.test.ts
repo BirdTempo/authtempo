@@ -202,6 +202,7 @@ describe("the stdio server on the wire", () => {
       [
         ...STACKS.map((s) => (s === "mcp-server" ? "protect-mcp-server" : `integrate-${s}`)),
         "integrate-binding",
+        "integrate-existing-app",
         ...PROVIDERS.map((p) => `migrate-${p}`),
         "migrate-better-auth",
         "check-deployment",
