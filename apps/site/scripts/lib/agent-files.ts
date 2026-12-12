@@ -79,7 +79,7 @@ const H1 = "# authtempo";
 const SUMMARY =
   "> An auth engine for TypeScript on Workers, Node, and Bun. The docs are under https://authtempo.com/docs/.";
 const INTRO =
-  "These docs are the source of every fact about authtempo. This file lists every page, and /llms-full.txt holds the text of every page. An agent can also read the docs through the MCP server: run `authtempo mcp --claude-code` or another target in your project.";
+  "These docs are the source of every fact about authtempo. This file lists every page, and /llms-full.txt holds the text of every page. An agent can also read the docs through the MCP server: run `npx -y @authtempo/cli mcp --claude-code` or another target in your project.";
 
 /** The file of dist that holds the .md twin of a page, such as docs/start/index.md. */
 export function twinFile(path: string): string {

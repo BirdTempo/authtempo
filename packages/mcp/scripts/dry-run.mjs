@@ -34,6 +34,16 @@ const ENTRY = "worker.js";
 /** The path comment of a bundled module of packages/cli (the workspace link or the store). */
 const CLI_MODULE = /^\/\/ \S*\bcli\/dist\//m;
 
+/**
+ * A bundled or an imported module of the CLI package: the path comment of the
+ * store form, or an import specifier. Final review B-M2 (2026-12-12): the
+ * intro of the docs index names the command `npx -y @authtempo/cli mcp`, so
+ * the plain text "@authtempo/cli" is docs text in the bundle, not a module.
+ * This rule looks for a module only. CLI_MODULE keeps the workspace form.
+ */
+const CLI_PACKAGE =
+  /^\/\/ \S*@authtempo[/+]cli\b|(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*)["']@authtempo\/cli(?:\/[^"']*)?["']/m;
+
 /** The stdio module of the SDK (2.3.1): the Worker serves HTTP only. */
 const STDIO_MODULE = "@modelcontextprotocol/server/dist/stdio.mjs";
 
@@ -63,8 +73,7 @@ try {
     const text = readFileSync(join(out, f), "utf8");
     bytes += statSync(join(out, f)).size;
     // esbuild names a workspace module by its path ("// ../cli/dist/args.js"), not by its package.
-    if (text.includes("@authtempo/cli") || CLI_MODULE.test(text))
-      failures.push(`${f} holds @authtempo/cli`);
+    if (CLI_PACKAGE.test(text) || CLI_MODULE.test(text)) failures.push(`${f} holds @authtempo/cli`);
     if (text.includes("node:child_process")) failures.push(`${f} holds node:child_process`);
     // esbuild writes the path of each bundled module as a comment line.
     if (text.includes(STDIO_MODULE)) failures.push(`${f} holds the stdio module of the SDK`);
