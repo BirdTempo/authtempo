@@ -8,7 +8,7 @@
  */
 import { describe, expect, it } from "vitest";
 import { type ModelName, schema } from "../src/schema.js";
-import { createMemoryAdapter, normCalls, uniqueKeyOf } from "../src/storage/memory.js";
+import { createMemoryAdapter, normCalls, rowVisits, uniqueKeyOf } from "../src/storage/memory.js";
 import { type StorageAdapter, StorageError, type Op as WhereOp } from "../src/storage/port.js";
 import { createReferenceAdapter, sameUniqueKey } from "./storage-memory-reference.js";
 
@@ -520,13 +520,31 @@ describe("uniqueKeyOf", () => {
     [1],
     "[1]",
     ["a", "b"],
+    // No tag: the adapter cannot store these (structuredClone refuses them), and uniqueKeyOf throws.
+    Symbol("x"),
+    Symbol("x"),
+    () => 1,
   ];
+  const storable = (v: unknown) => typeof v !== "symbol" && typeof v !== "function";
+  const STORABLE = VALUES.filter(storable);
+
+  it("throws a TypeError for a value with no tag, such as a Symbol, also in a composite key", () => {
+    expect(() => uniqueKeyOf(["f"], { f: Symbol("x") })).toThrow(TypeError);
+    expect(() => uniqueKeyOf(["f"], { f: () => 1 })).toThrow(TypeError);
+    expect(() => uniqueKeyOf(["f", "g"], { f: "a", g: Symbol("x") })).toThrow(TypeError);
+  });
 
   it("gives two rows one key exactly when the old compare finds a clash: each pair of one field", () => {
     for (const x of VALUES) {
       for (const y of VALUES) {
         const a = { f: x };
         const b = { f: y };
+        if (!storable(x) || !storable(y)) {
+          // The key text refuses the value; it never claims a clash or no clash.
+          const bad = storable(x) ? b : a;
+          expect(() => uniqueKeyOf(["f"], bad)).toThrow(TypeError);
+          continue;
+        }
         const ka = uniqueKeyOf(["f"], a);
         const same = ka !== null && ka === uniqueKeyOf(["f"], b);
         expect(same, `${String(x)} and ${String(y)}`).toBe(sameUniqueKey(["f"], a, b));
@@ -537,12 +555,12 @@ describe("uniqueKeyOf", () => {
   it("gives two rows one key exactly when the old compare finds a clash: 20 000 pairs of two fields", () => {
     const r = rand(7);
     for (let i = 0; i < 20_000; i++) {
-      const a = { f: pick(r, VALUES), g: pick(r, VALUES) };
+      const a = { f: pick(r, STORABLE), g: pick(r, STORABLE) };
       // Half the pairs share a field, so a clash is common.
       const b =
         r() < 0.5
-          ? { f: a.f, g: r() < 0.5 ? a.g : pick(r, VALUES) }
-          : { f: pick(r, VALUES), g: pick(r, VALUES) };
+          ? { f: a.f, g: r() < 0.5 ? a.g : pick(r, STORABLE) }
+          : { f: pick(r, STORABLE), g: pick(r, STORABLE) };
       const ka = uniqueKeyOf(["f", "g"], a);
       const same = ka !== null && ka === uniqueKeyOf(["f", "g"], b);
       expect(same).toBe(sameUniqueKey(["f", "g"], a, b));
@@ -552,59 +570,94 @@ describe("uniqueKeyOf", () => {
 
 /**
  * The cost, counted and not timed, so a loaded machine cannot make it flake.
- * `normCalls` counts each read of a value by `norm`, the one reader of each
- * compare of memory.ts. The old full scan read about n squared values for a
- * seed of n rows. The key of agentReceipt has two fields, and a write reads
- * each field of each unique key once: 2 reads a row. The bound allows 4.
+ * Two test hooks of memory.ts:
+ * - `normCalls` counts each read of a value by `norm`, the one reader of each
+ *   compare. The key of agentReceipt has two fields, and a write reads each
+ *   field of each unique key once: 2 reads a row. The bound allows 4.
+ * - `rowVisits` counts each row that a walk of a table visits. The rows of a
+ *   table are a private field, and `Table.scan` is the one walk. So a scan
+ *   with no `norm` call (an id compare, or a select with no where) counts too.
+ * The old full scan read about n squared values for a seed of n rows.
  */
 describe("memory unique index: the cost of a write does not grow with the table", () => {
   const N = 20_000;
   const PER_ROW = 4;
   const receipt = (i: number) =>
     rowOf("agentReceipt", `r${i}`, { grantId: `g${i % 100}`, seq: Math.floor(i / 100) });
-  const reads = async (f: () => Promise<unknown>) => {
-    const before = normCalls.count;
+  /** The reads by `norm` and the row visits of `f`. */
+  const cost = async (f: () => Promise<unknown>) => {
+    const reads = normCalls.count;
+    const visits = rowVisits.count;
     await f();
-    return normCalls.count - before;
+    return { reads: normCalls.count - reads, visits: rowVisits.count - visits };
+  };
+  const seeded = async () => {
+    const db = createMemoryAdapter();
+    await db.createMany("agentReceipt", Array.from({ length: N }, (_, i) => receipt(i)) as never);
+    return db;
   };
 
-  it(`a seed of ${N} rows by create reads at most ${PER_ROW} values a row`, {
+  it(`a seed of ${N} rows by create reads at most ${PER_ROW} values a row and visits no row`, {
     timeout: 120_000,
   }, async () => {
     const db = createMemoryAdapter();
-    const n = await reads(async () => {
+    const c = await cost(async () => {
       for (let i = 0; i < N; i++) await db.create("agentReceipt", receipt(i) as never);
     });
-    expect(n).toBeLessThanOrEqual(PER_ROW * N);
+    expect(c.reads).toBeLessThanOrEqual(PER_ROW * N);
     // The count is live: each row reads its key.
-    expect(n).toBeGreaterThanOrEqual(N);
+    expect(c.reads).toBeGreaterThanOrEqual(N);
+    expect(c.visits).toBe(0);
   });
 
-  it(`a seed of ${N} rows by one createMany reads at most ${PER_ROW} values a row, and so does a second batch into the full table`, {
+  it(`a seed of ${N} rows by one createMany reads at most ${PER_ROW} values a row, and so does a second batch into the full table; neither visits a row`, {
     timeout: 120_000,
   }, async () => {
     const db = createMemoryAdapter();
     const rows = Array.from({ length: N }, (_, i) => receipt(i));
-    const n = await reads(() => db.createMany("agentReceipt", rows as never));
-    expect(n).toBeLessThanOrEqual(PER_ROW * N);
-    expect(n).toBeGreaterThanOrEqual(N);
+    const c = await cost(() => db.createMany("agentReceipt", rows as never));
+    expect(c.reads).toBeLessThanOrEqual(PER_ROW * N);
+    expect(c.reads).toBeGreaterThanOrEqual(N);
+    expect(c.visits).toBe(0);
     const more = Array.from({ length: 1000 }, (_, i) => receipt(N + i));
-    const m = await reads(() => db.createMany("agentReceipt", more as never));
-    expect(m).toBeLessThanOrEqual(PER_ROW * 1000);
+    const m = await cost(() => db.createMany("agentReceipt", more as never));
+    expect(m.reads).toBeLessThanOrEqual(PER_ROW * 1000);
+    expect(m.visits).toBe(0);
   });
 
-  it(`one create into a table of ${N} rows reads at most ${PER_ROW} values, also when it is refused`, {
+  it(`one create into a table of ${N} rows reads at most ${PER_ROW} values and visits no row, also when it is refused`, {
     timeout: 120_000,
   }, async () => {
-    const db = createMemoryAdapter();
-    await db.createMany("agentReceipt", Array.from({ length: N }, (_, i) => receipt(i)) as never);
-    expect(await reads(() => db.create("agentReceipt", receipt(N) as never))).toBeLessThanOrEqual(
-      PER_ROW,
-    );
+    const db = await seeded();
+    const c = await cost(() => db.create("agentReceipt", receipt(N) as never));
+    expect(c.reads).toBeLessThanOrEqual(PER_ROW);
+    expect(c.visits).toBe(0);
     const twin = { ...receipt(5), id: "twin" };
-    const n = await reads(() =>
+    const t = await cost(() =>
       refused(db.create("agentReceipt", twin as never), "agentReceipt", ["grantId", "seq"]),
     );
-    expect(n).toBeLessThanOrEqual(PER_ROW);
+    expect(t.reads).toBeLessThanOrEqual(PER_ROW);
+    expect(t.visits).toBe(0);
+  });
+
+  it(`one update by id in a table of ${N} rows visits each row once, for its select, and no more, also when it is refused`, {
+    timeout: 120_000,
+  }, async () => {
+    const db = await seeded();
+    const where = [{ field: "id" as const, op: "eq" as const, value: "r7" }];
+    // A new key: the select reads 2 values a row (the field and the where value), and the check
+    // reads the key of the one next row.
+    const c = await cost(() => db.update("agentReceipt", where, { seq: 999 }));
+    expect(c.visits).toBe(N);
+    expect(c.reads).toBeLessThanOrEqual(2 * N + PER_ROW * 2);
+    // The key of another row: refused, and still one walk.
+    const t = await cost(() =>
+      refused(db.update("agentReceipt", where, { grantId: "g8", seq: 0 }), "agentReceipt", [
+        "grantId",
+        "seq",
+      ]),
+    );
+    expect(t.visits).toBe(N);
+    expect(t.reads).toBeLessThanOrEqual(2 * N + PER_ROW * 2);
   });
 });

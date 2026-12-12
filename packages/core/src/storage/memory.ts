@@ -21,6 +21,14 @@ type Store = Map<ModelName, Table>;
  */
 export const normCalls = { count: 0 };
 
+/**
+ * A test hook: the count of rows that a walk of a table visits. `Table.scan`
+ * is the one walk, so a scan that reads no value through `norm` counts too.
+ * The cost tests hold a create at zero visits. It is not exported from the
+ * package.
+ */
+export const rowVisits = { count: 0 };
+
 function norm(v: unknown): string | number | boolean | null {
   normCalls.count++;
   if (v === undefined || v === null) return null;
@@ -89,13 +97,18 @@ const TAG: Record<string, string> = { string: "s", number: "n", boolean: "b", bi
  * - NaN never clashes, because NaN === NaN is false.
  * - -0 and 0 clash, because String(-0) is "0" and -0 === 0.
  * JSON.stringify of the list of parts keeps two parts apart.
+ * A value with no tag (a Symbol or a function) throws a TypeError: its text
+ * could equal the text of another value. The adapter cannot store such a
+ * value, because structuredClone refuses it before a key is read.
  */
 export function uniqueKeyOf(key: readonly string[], row: Row): string | null {
   const parts: string[] = [];
   for (const f of key) {
     const v = norm(row[f]);
     if (v === null || Number.isNaN(v)) return null;
-    parts.push((TAG[typeof v] ?? typeof v) + String(v));
+    const tag = TAG[typeof v];
+    if (tag === undefined) throw new TypeError(`uniqueKeyOf: no key text for a ${typeof v}`);
+    parts.push(tag + String(v));
   }
   return JSON.stringify(parts);
 }
@@ -108,9 +121,11 @@ export function uniqueKeyOf(key: readonly string[], row: Row): string | null {
  * a delete puts its row back with no check, and an outside caller can take
  * the key while the transaction runs. The old full scan kept that state as
  * well, and a third row with the key still fails.
+ * The rows are a private field. `scan` is the one walk, and it counts each
+ * row it visits (`rowVisits`), so a test sees each scan of the table.
  */
 class Table {
-  readonly rows = new Map<string, Row>();
+  readonly #rows = new Map<string, Row>();
   /** The unique keys of the model, in schema order: the order of each check. */
   readonly unique: readonly (readonly string[])[];
   private readonly index: Map<string, Set<string>>[];
@@ -118,6 +133,16 @@ class Table {
   constructor(model: ModelName) {
     this.unique = schema[model].unique as readonly (readonly string[])[];
     this.index = this.unique.map(() => new Map());
+  }
+
+  has(id: string): boolean {
+    return this.#rows.has(id);
+  }
+
+  /** Each row, in table order. The one walk of the rows: it counts each visit. */
+  scan(): Row[] {
+    rowVisits.count += this.#rows.size;
+    return [...this.#rows.values()];
   }
 
   /** The key text of `row` for each unique key, in schema order. */
@@ -140,9 +165,9 @@ class Table {
    */
   put(row: Row, keys: (string | null)[] = this.keysOf(row)): void {
     const id = row.id as string;
-    const prior = this.rows.get(id);
+    const prior = this.#rows.get(id);
     if (prior) this.drop(prior, id);
-    this.rows.set(id, row);
+    this.#rows.set(id, row);
     keys.forEach((text, i) => {
       if (text === null) return;
       const index = this.index[i] as Map<string, Set<string>>;
@@ -156,10 +181,10 @@ class Table {
   }
 
   remove(id: string): void {
-    const prior = this.rows.get(id);
+    const prior = this.#rows.get(id);
     if (!prior) return;
     this.drop(prior, id);
-    this.rows.delete(id);
+    this.#rows.delete(id);
   }
 
   /** Takes the keys of `row` out of the index. An empty set goes, so `holds` reads no empty set. */
@@ -275,7 +300,7 @@ function adapterOn(
     );
     // Before the filter, so an empty table refuses a bad prefix as SQL does.
     assertPrefixes(model, where);
-    return [...t.rows.values()].filter((r) => matches(r, where));
+    return t.scan().filter((r) => matches(r, where));
   };
 
   // The statements of D1, so a call counts as a D1 call does (rulings 57 and 84 of plan 12d).
@@ -304,7 +329,7 @@ function adapterOn(
       const t = table(model);
       assertFields(model, Object.keys(data));
       const row = clone(data as unknown as Row);
-      if (t.rows.has(row.id as string)) throw new StorageError("unique_violation", model, ["id"]);
+      if (t.has(row.id as string)) throw new StorageError("unique_violation", model, ["id"]);
       // A lookup for each unique key, so the cost does not grow with the table.
       const keys = t.keysOf(row);
       const clash = clashOf(t, keys, []);
@@ -330,7 +355,7 @@ function adapterOn(
         // Set.has finds a NaN id, and === does not. An id is a string, so
         // the two agree; the NaN term keeps the === of the old check.
         const twin = addedIds.has(row.id) && !Number.isNaN(row.id);
-        if (t.rows.has(row.id as string) || twin)
+        if (t.has(row.id as string) || twin)
           throw new StorageError("unique_violation", model, ["id"]);
         const keys = t.keysOf(row);
         const clash = clashOf(t, keys, batch);
