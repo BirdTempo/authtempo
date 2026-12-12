@@ -101,7 +101,7 @@ export const SIGN_IN_EMAIL = "you@example.com";
  * src of each example app). test/init.test.ts holds each scaffold to it, and
  * the release smoke reads the link of the sign-in from that line.
  */
-export const LOCAL_MAIL_LINE = "my-app: local development mail, not for a deploy:";
+export const LOCAL_MAIL_LINE = "my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:";
 
 /**
  * The session cookie of core: DEFAULT_COOKIE_NAME of @authtempo/core/credentials.

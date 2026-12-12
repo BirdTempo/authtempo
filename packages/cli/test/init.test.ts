@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { createAuth, createMemoryAdapter } from "@authtempo/core";
 import { DEFAULT_COOKIE_NAME } from "@authtempo/core/credentials";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // The rules of check-npm-only of the site (one source). The file imports no
@@ -499,7 +500,7 @@ const signInRequest = (stack: Stack) =>
 const signInLines = (stack: Stack) => [
   "Sign in, in the second terminal:",
   `  ${signInRequest(stack)}`,
-  'The first terminal then prints a line that starts with "my-app: local development mail, not for a deploy:" and holds the link. README.md gives the next two steps.',
+  'The first terminal then prints a line that starts with "my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:" and holds the link. README.md, part "Sign in on this machine", gives the steps after it.',
 ];
 
 /** The text of one file of a stack at the version of this package. */
@@ -640,7 +641,25 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
       );
   });
 
-  it("gives a first sign-in on the local origin: the secrets file, the mail line, and the README steps (ruling T11)", () => {
+  it("gives a first sign-in on the local origin: the secrets file, the mail line, and the README steps (ruling T11)", async () => {
+    // The life of a link, from the default mail text of core (core exports no constant of it).
+    const sent: string[] = [];
+    const auth = createAuth({
+      baseURL: "https://api.example.com",
+      secret: "0123456789abcdef0123456789abcdef",
+      trustedOrigins: ["https://api.example.com"],
+      storage: createMemoryAdapter(),
+      mail: { send: async (m) => void sent.push(m.text) },
+    });
+    await auth.handle(
+      new Request("https://api.example.com/auth/magic-link/request", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ email: "life@example.com" }),
+      }),
+    );
+    const minutes = /valid for (\d+) minutes/.exec(sent.join("\n"))?.[1];
+    expect(minutes).toBe("15");
     for (const stack of STACKS) {
       const { origin, whoami, mail } = SIGN_IN[stack];
       expect(STACK_INFO[stack].check, stack).toBe(`curl -i ${origin}/auth/health`);
@@ -650,25 +669,52 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
       expect(fileText(stack, STACK_INFO[stack].secrets), stack).toContain(`\nBASE_URL=${origin}\n`);
       // The mail transport of the scaffold writes the line that the README names.
       const code = fileText(stack, mail);
-      expect(code, stack).toContain("export function mailFor(baseURL: string): MailPort {");
+      // Ruling T12: a local run needs a local BASE_URL and a second local sign.
+      expect(code, stack).toContain(
+        "export function mailFor(baseURL: string, servedLocally: boolean): MailPort {",
+      );
       expect(code, stack).toContain(
         `console.log(\`${LOCAL_MAIL_LINE} to \${message.to}: \${text}\`)`,
       );
       expect(code, stack).toContain('new Set(["localhost", "127.0.0.1", "[::1]"])');
+      expect(code, stack).toContain("(https://authtempo.com/docs/guides/mail-transport/)");
       const readme = fileText(stack, "README.md");
       const at = readme.indexOf("\n## Sign in on this machine\n");
       expect(at, stack).toBeGreaterThan(0);
       const part = readme.slice(at, readme.indexOf("\n## ", at + 1));
-      for (const line of [
+      const steps = [
         `1. Run \`${signInRequest(stack)}\`. It answers 200 with \`{"sent":true}\`.`,
         `2. In the first terminal, find the line that starts with \`${LOCAL_MAIL_LINE}\`. Copy the token of its link: the text after \`token=\`.`,
         `3. Run \`curl -i -X POST ${origin}/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'\`. It answers 200 with a \`set-cookie\` line.`,
         `4. Run \`curl -i ${origin}${whoami} -H 'cookie: __Host-tempo_session=<value>'\`, with the \`ts_\` value of that line. It answers 200 with \`you@example.com\`.`,
-      ])
-        expect(part, `${stack}: ${line}`).toContain(`\n${line}\n`);
+      ];
+      for (const line of steps) expect(part, `${stack}: ${line}`).toContain(`\n${line}\n`);
+      // F2: the printed line names this part; its first step is the printed request, and
+      // the steps after it are each numbered step of the part, with no other.
+      expect(
+        [...part.matchAll(/^(\d+)\. /gm)].map((m) => m[1]),
+        stack,
+      ).toEqual(["1", "2", "3", "4"]);
       expect(part, stack).toContain(`\`mailFor\` of \`${mail}\``);
+      const sentences =
+        STACK_INFO[stack].secrets === ".dev.vars.example"
+          ? [
+              "The transport writes the link only when `BASE_URL` is local and the request comes to a local host. A deployed Worker gets the host that Cloudflare routed, so it writes no link, also with a local `BASE_URL`.",
+              "With a route in `wrangler.jsonc`, `wrangler dev` gives the Worker the host of the route, and the sign-in request answers 500. Then run `pnpm dev --local-upstream localhost:8787`.",
+              `\`wrangler dev\` also writes the line to a log file in the \`logs\` folder of its config folder, such as \`~/Library/Preferences/.wrangler/logs/\` on macOS. On an error it names the file: "Logs were written to …". A link works once and for ${minutes} minutes: do not share that file in that time.`,
+            ]
+          : [
+              "The transport writes the link only when `BASE_URL` is local and the server listens on a loopback address (`HOST`, `127.0.0.1` by default). At the start, the server then prints `main: LOCAL DEV MAIL is on`.",
+              `A proxy on the same machine can still reach such a server. Never run it with a local \`BASE_URL\` where others can reach it, also not through a proxy. A link works once and for ${minutes} minutes.`,
+            ];
+      for (const s of sentences) expect(part, `${stack}: ${s}`).toContain(`\n${s}\n`);
     }
-    expect(LOCAL_MAIL_LINE).toBe("my-app: local development mail, not for a deploy:");
+    // M1: the start line of the node and bun server when the local transport is on.
+    for (const stack of ["node", "bun"] as const)
+      expect(fileText(stack, "src/main.ts"), stack).toContain(
+        '"main: LOCAL DEV MAIL is on: each sign-in link goes to this console. Never run this server where others can reach it, also not through a proxy."',
+      );
+    expect(LOCAL_MAIL_LINE).toBe("my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:");
     // The cookie that README step 4 names is the session cookie of core.
     expect(SESSION_COOKIE).toBe(DEFAULT_COOKIE_NAME);
   });

@@ -265,21 +265,23 @@ const PASSES: Readonly<Record<Stack, readonly string[]>> = {
   // The app-shape test of plan 16a adds app-shape.test.ts with 15 tests: two clients through one handoff.
   // Ruling T11 of the tutorials plan: the one 500 row of the mail transport of each Workers
   // example became three rows (a local BASE_URL, another BASE_URL, and a Host header), and a
-  // fourth row holds the named exports of the main module to what workerd starts.
-  "workers-d1": ["Test Files  4 passed (4)", "Tests  23 passed (23)"],
+  // fourth row holds the named exports of the main module to what workerd starts. Ruling T12
+  // adds two rows: a local BASE_URL with a request URL that is not local, and a forged Host.
+  "workers-d1": ["Test Files  4 passed (4)", "Tests  25 passed (25)"],
   // The plan 12i fix wave adds the after-answer test to sign-in.test.ts of the Postgres example.
   // The move to postgres 4.1.1 adds workerd.test.ts with two tests: the Worker in workerd.
   "workers-postgres": [
     "Test Files  3 passed (3)",
-    "Tests  10 passed (10)",
+    "Tests  12 passed (12)",
     "--dry-run: exiting now.",
   ],
-  // The e2e of the node example has 18 checks since ruling T11: six of the mail transport.
-  node: ["node-e2e: PASS", "checks=18 failures=0", "bun-e2e: PASS"],
-  bun: ["node-e2e: PASS", "checks=18 failures=0", "bun-e2e: PASS"],
-  // The MCP example: its test file has ten tests, and the guarded fetch's file has 44.
-  // Two of the ten put the guard before a tool of the MCP SDK and approve one call.
-  "mcp-server": ["Test Files  2 passed (2)", "Tests  54 passed (54)"],
+  // The e2e of the node example has 21 checks: six of the mail transport since ruling T11,
+  // and three of the listen address since ruling T12.
+  node: ["node-e2e: PASS", "checks=21 failures=0", "bun-e2e: PASS"],
+  bun: ["node-e2e: PASS", "checks=21 failures=0", "bun-e2e: PASS"],
+  // The MCP example: its test file has twelve tests, and the guarded fetch's file has 44.
+  // Two of the twelve put the guard before a tool of the MCP SDK and approve one call.
+  "mcp-server": ["Test Files  2 passed (2)", "Tests  56 passed (56)"],
 };
 
 /**

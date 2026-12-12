@@ -131,7 +131,7 @@ export const initCommand: Command = {
     say("Sign in, in the second terminal:");
     say(`  ${STACK_INFO[stack].signIn}`);
     say(
-      `The first terminal then prints a line that starts with "${LOCAL_MAIL_LINE}" and holds the link. README.md gives the next two steps.`,
+      `The first terminal then prints a line that starts with "${LOCAL_MAIL_LINE}" and holds the link. README.md, part "Sign in on this machine", gives the steps after it.`,
     );
     if (STACK_INFO[stack].before.includes(LOCAL_POSTGRES_RUN))
       for (const line of POSTGRES_WARNINGS) say(line);

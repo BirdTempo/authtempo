@@ -175,6 +175,13 @@ const BUILD_REASONS: Readonly<Record<string, string>> = {
   bun: "its install script links the Bun binary that pnpm exec bun runs",
 };
 
+/**
+ * The life of a magic link in minutes: the default of core (magicLink.ttlMinutes).
+ * Core exports no constant of it, so test/init.test.ts reads it from the default
+ * mail text of core and holds this value to it.
+ */
+const LINK_MINUTES = 15;
+
 /** The name of the container of the local Postgres, from the one command (stacks.ts). */
 const CONTAINER = /--name (\S+) /.exec(LOCAL_POSTGRES_RUN)?.[1] ?? "";
 
@@ -233,6 +240,24 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
     `2. In the first terminal, find the line that starts with \`${LOCAL_MAIL_LINE}\`. Copy the token of its link: the text after \`token=\`.`,
     `3. Run \`curl -i -X POST ${info.origin}/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'\`. It answers 200 with a \`set-cookie\` line.`,
     `4. Run \`curl -i ${info.origin}${info.whoami} -H 'cookie: ${SESSION_COOKIE}=<value>'\`, with the \`ts_\` value of that line. It answers 200 with \`${SIGN_IN_EMAIL}\`.`,
+    "",
+    // Ruling T12: the second local sign of each kind of stack, and where the line goes.
+    ...(info.secrets === ".dev.vars.example"
+      ? [
+          "The transport writes the link only when `BASE_URL` is local and the request comes to a local host. A deployed Worker gets the host that Cloudflare routed, so it writes no link, also with a local `BASE_URL`.",
+          "",
+          // wrangler 4.148.0: with a route, dev mode takes the host of the route as the
+          // origin (--local-upstream, "defaults to dev.host or route"), run 2026-12-13.
+          "With a route in `wrangler.jsonc`, `wrangler dev` gives the Worker the host of the route, and the sign-in request answers 500. Then run `pnpm dev --local-upstream localhost:8787`.",
+          "",
+          // wrangler writes each logger line to <global config folder>/logs and keeps it 30 days.
+          `\`wrangler dev\` also writes the line to a log file in the \`logs\` folder of its config folder, such as \`~/Library/Preferences/.wrangler/logs/\` on macOS. On an error it names the file: "Logs were written to …". A link works once and for ${LINK_MINUTES} minutes: do not share that file in that time.`,
+        ]
+      : [
+          "The transport writes the link only when `BASE_URL` is local and the server listens on a loopback address (`HOST`, `127.0.0.1` by default). At the start, the server then prints `main: LOCAL DEV MAIL is on`.",
+          "",
+          `A proxy on the same machine can still reach such a server. Never run it with a local \`BASE_URL\` where others can reach it, also not through a proxy. A link works once and for ${LINK_MINUTES} minutes.`,
+        ]),
     "",
   ];
   const readme = [
