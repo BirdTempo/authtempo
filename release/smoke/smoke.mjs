@@ -28,21 +28,26 @@
 // of the tutorials plan, 2026-12-12): `authtempo init <tmp>/<stack> --stack
 // <stack> --json`, the checks of the scaffold, and each step that init
 // prints, in order. After the install it runs `pnpm typecheck`. The start
-// step must answer GET /auth/health with 200 and a session read with 401.
+// step must answer the path of the printed check (GET /auth/health) with 200
+// and a session read with 401.
 // A printed step with no rule in runStep fails the stack, so a new step of
 // init fails here until the smoke can run it. The line counts cli=<help and
 // each init>, scaffolds, typecheck, and started. Each of the last three must
 // be the count of STACKS.
 //
-// What the smoke does beyond the printed steps is what a reader must also do,
-// and the tutorials say it. Each item has its reason at its code:
-// - pnpm install gets --allow-build for the build scripts of the stack
-//   (ALLOW_BUILDS), and --offline because the smoke sends no request;
-// - after the copy of the secrets file, the secret of the tutorial
-//   (SECRET_STEP) goes into AUTH_SECRET;
-// - a Postgres stack gets a new database on the Postgres of the run
-//   (TEMPO_AUTH_PG_URL), and the .env of a server stack gets its address;
+// The smoke runs each printed step as printed (ruling Q3 of the tutorials
+// plan, Task 5). It changes only what the release machine needs, and each
+// item has its reason at its code:
+// - the docker run step: a new database on the Postgres of the run
+//   (TEMPO_AUTH_PG_URL) stands in for the container, and each later place
+//   that names the address of that step (LOCAL_POSTGRES_URL of the packed
+//   CLI) gets the address of the new database, after a check that it names it;
+// - pnpm install gets --offline, and the overrides that name the tarballs go
+//   at the end of the scaffold's own pnpm-workspace.yaml, whose allowBuilds
+//   stays as init wrote it (a scaffold with no such file gets ALLOW_BUILDS);
 // - each start gets a free port in place of the default port.
+// The check request of the packed CLI (STACK_INFO[stack].check) is the first
+// request of the start. No reader step is missing from this list.
 //
 // In the apps phase, it also starts the packed MCP server as an editor starts
 // it: `authtempo-mcp --root <a new folder>` on stdio. It sends initialize, one
@@ -62,6 +67,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire } from "node:module";
@@ -248,13 +254,10 @@ const initFiles = new Map();
 
 /**
  * The build scripts that pnpm 12.8.1 refuses to run unless the install
- * allows them. With none allowed, `pnpm install` of each scaffold exits 1
- * with ERR_PNPM_IGNORED_BUILDS (read 2026-12-12 on the tarballs of 0.11.0).
- * The names and the reason of each are the allowBuilds of the root
- * pnpm-workspace.yaml: esbuild and workerd link their binary, bun links its
- * binary. A reader gives the same --allow-build flags, as the tutorial says.
- * A stack with no entry installs with no flag, and its install then fails
- * with the names that it needs.
+ * allows them (read 2026-12-12 on the tarballs of 0.11.0). Since Task 5 each
+ * scaffold of init holds them in the allowBuilds of its own
+ * pnpm-workspace.yaml, and the install then gets no flag. This list is only
+ * for a scaffold with no such file: the flags of the tutorials before Task 5.
  */
 const ALLOW_BUILDS = {
   "workers-d1": ["esbuild", "workerd"],
@@ -265,12 +268,11 @@ const ALLOW_BUILDS = {
 };
 
 /**
- * The secret step of the tutorials (SECRET_COMMAND of the site). No step of
- * init fills AUTH_SECRET, and core refuses an empty secret, so a reader runs
- * this step after the copy of the secrets file. The value never reaches the
- * output of the smoke.
+ * The origin of wrangler dev with no flag: port 8787 on localhost (wrangler
+ * 4.148.0, wrangler-dist/cli.js, read 2026-12-12). The check request of a
+ * Worker stack must name it, as a reader runs `pnpm dev` with no flag.
  */
-const SECRET_STEP = ["exec", "authtempo", "secret", "--version", "1", "--out", "secret.txt"];
+const WRANGLER_ORIGIN = "http://localhost:8787";
 
 /**
  * The limits of the children of the scaffold part, in ms. Each one ends the
@@ -566,15 +568,16 @@ async function get(url, headers, ms) {
 }
 
 /**
- * Starts the app with the start step, waits for GET /auth/health to answer,
- * and sends the two requests. /auth/ready is off in each scaffold
- * (observe.readiness is false by default, packages/core/src/observe/config.ts),
- * so the second request is a session read with a bearer of the right form.
- * Core reads the session table for it, so it answers 401 only after the
- * migration, and 500 before it. Then the smoke ends the process group and
- * waits for the port to close. Answers true when each part passed.
+ * Starts the app with the start step, waits for the path of the printed
+ * check (GET /auth/health) to answer, and sends the two requests.
+ * /auth/ready is off in each scaffold (observe.readiness is false by
+ * default, packages/core/src/observe/config.ts), so the second request is a
+ * session read with a bearer of the right form. Core reads the session table
+ * for it, so it answers 401 only after the migration, and 500 before it.
+ * Then the smoke ends the process group and waits for the port to close.
+ * Answers true when each part passed.
  */
-async function startApp(stack, app, cmd, args, env, port) {
+async function startApp(stack, app, cmd, args, env, port, path) {
   if (ending) return false;
   const label = [cmd, ...args].join(" ");
   const child = spawn(cmd, args, {
@@ -604,20 +607,20 @@ async function startApp(stack, app, cmd, args, env, port) {
     const end = Date.now() + LIMITS.start;
     let health = null;
     while (exit === null && Date.now() < end) {
-      health = await get(`${base}/auth/health`, {}, 2_000);
+      health = await get(`${base}${path}`, {}, 2_000);
       if (health !== null) break;
       await sleep(250);
     }
     if (health === null) {
       if (exit !== null)
         failures.push(
-          `${stack}: ${label} exited ${exit} before it answered /auth/health: ${nonEmpty(output)[0] ?? "no output"}`,
+          `${stack}: ${label} exited ${exit} before it answered ${path}: ${nonEmpty(output)[0] ?? "no output"}`,
         );
-      else failures.push(`${stack}: no answer from /auth/health in ${limitText(LIMITS.start)}`);
+      else failures.push(`${stack}: no answer from ${path} in ${limitText(LIMITS.start)}`);
       return false;
     }
     if (health !== 200) {
-      failures.push(`${stack}: GET /auth/health answered ${health}, not 200`);
+      failures.push(`${stack}: GET ${path} answered ${health}, not 200`);
       return false;
     }
     // A session token of the form of core, made at run time: ts_ and 43 characters.
@@ -730,9 +733,52 @@ async function runCli() {
   }
 
   /**
-   * Runs one printed step in the app, as the tutorial does. Answers false
-   * when the stack must stop. `state` holds the env of the later steps, the
-   * port of the start, and the times.
+   * The facts of the packed CLI (@authtempo/cli/stacks): the check request of
+   * each stack, and the address and the command of the local Postgres.
+   */
+  let facts = null;
+
+  /**
+   * The env file of a server stack before its start, as the start reads it.
+   * DATABASE_URL must name the address of the docker run step, and BASE_URL
+   * the origin of the printed check. The smoke then gives the new database,
+   * a free port, and BASE_URL of that port. Answers false after a failure.
+   */
+  function prepareEnvFile(stack, app, state) {
+    const file = join(app, ".env");
+    let text = readFileSync(file, "utf8");
+    const db = /^DATABASE_URL=(.*)$/m.exec(text)?.[1];
+    const base = /^BASE_URL=(.*)$/m.exec(text)?.[1];
+    if (db !== facts.url) {
+      failures.push(
+        `${stack}: DATABASE_URL of .env is ${db ?? "missing"}, not the address of the docker run step ${facts.url}`,
+      );
+      return false;
+    }
+    if (base !== state.origin) {
+      failures.push(
+        `${stack}: BASE_URL of .env is ${base ?? "missing"}, not the origin of the check ${state.origin}`,
+      );
+      return false;
+    }
+    if (state.db === null) {
+      failures.push(`${stack}: the start came before the docker run step`);
+      return false;
+    }
+    text = setKey(text, "DATABASE_URL", state.db);
+    text = setKey(text, "BASE_URL", `http://127.0.0.1:${state.port}`);
+    text = setKey(text, "PORT", String(state.port));
+    writeFileSync(file, text);
+    // node --env-file and Bun keep a key of the env over the line of the file,
+    // so the start gets no key that the file sets.
+    state.fileKeys = [...text.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map((m) => m[1]);
+    return true;
+  }
+
+  /**
+   * Runs one printed step in the app, as the reader does. Answers false when
+   * the stack must stop. `state` holds the env of the later steps, the
+   * database, the port of the start, and the times.
    */
   async function runStep(stack, app, step, state) {
     const cd = /^cd (.+)$/.exec(step);
@@ -742,6 +788,13 @@ async function runCli() {
         return false;
       }
       return true;
+    }
+    if (step === facts.run) {
+      // The reader's container listens on port 5439 of the reader's machine.
+      // The smoke starts no container: a new database on the Postgres of the
+      // run stands in for it. Each later place that names facts.url gets it.
+      state.db = await newDatabase(stack);
+      return state.db !== null;
     }
     if (step === "pnpm install") {
       // The overrides of the smoke install name the tarballs, because the
@@ -770,6 +823,7 @@ async function runCli() {
           ? []
           : (ALLOW_BUILDS[stack] ?? []).map((name) => `--allow-build=${name}`);
       let at = Date.now();
+      // --offline: the smoke sends no request to a registry.
       if (!(await pnpmStep(stack, app, ["install", "--offline", ...flags], appEnv, LIMITS.install)))
         return false;
       state.times.push(`install ${seconds(Date.now() - at)} s`);
@@ -802,25 +856,31 @@ async function runCli() {
     if (cp !== null) {
       const [, from = "", to = ""] = cp;
       copyFileSync(join(app, from), join(app, to));
-      if (to !== ".dev.vars" && to !== ".env") return true;
-      // The secret of the tutorial, never printed.
-      if (!(await pnpmStep(stack, app, SECRET_STEP, appEnv, LIMITS.step))) return false;
-      const secret = readFileSync(join(app, "secret.txt"), "utf8").trim();
-      rmSync(join(app, "secret.txt"));
-      let text = setKey(readFileSync(join(app, to), "utf8"), "AUTH_SECRET", secret);
-      // The .env of a server stack lists DATABASE_URL, BASE_URL, and the port of the server.
-      if (/^DATABASE_URL=/m.test(text)) {
-        const url = await newDatabase(stack);
-        if (url === null) return false;
-        state.port = await freePort();
-        text = setKey(text, "DATABASE_URL", url);
-        text = setKey(text, "BASE_URL", `http://127.0.0.1:${state.port}`);
-        text = setKey(text, "PORT", String(state.port));
+      return true;
+    }
+    const secret = /^pnpm exec authtempo secret --env-file (\S+)$/.exec(step);
+    if (secret !== null) {
+      // As printed. The value goes into the file only: no line of the step may
+      // hold it, and the smoke never prints it.
+      const r = await pnpmStep(stack, app, step.split(" ").slice(1), appEnv, LIMITS.step);
+      if (r === null) return false;
+      const file = join(app, secret[1]);
+      const value = existsSync(file)
+        ? /^AUTH_SECRET=([A-Za-z0-9_-]{43})$/m.exec(readFileSync(file, "utf8"))?.[1]
+        : undefined;
+      if (value === undefined) {
+        failures.push(`${stack}: ${step} wrote no AUTH_SECRET of 43 characters into ${secret[1]}`);
+        return false;
       }
-      writeFileSync(join(app, to), text);
-      // node --env-file and Bun keep a key of the env over the line of the file,
-      // so the start gets no key that the file sets.
-      state.fileKeys = [...text.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map((m) => m[1]);
+      if (`${r.stdout}${r.stderr}`.includes(value)) {
+        failures.push(`${stack}: ${step} printed the value of AUTH_SECRET`);
+        return false;
+      }
+      const mode = statSync(file).mode & 0o777;
+      if (mode !== 0o600) {
+        failures.push(`${stack}: ${secret[1]} has mode ${mode.toString(8)} after ${step}, not 600`);
+        return false;
+      }
       return true;
     }
     const exported = /^export DATABASE_URL=(.+)$/.exec(step);
@@ -841,8 +901,16 @@ async function runCli() {
         );
         return false;
       }
-      // The smoke gives the address of a new database in place of the reader's.
-      const url = await newDatabase(stack);
+      // A real address must also be that of the docker run step (Task 5).
+      if (!printed.includes("…") && printed !== facts.url) {
+        failures.push(
+          `${stack}: the step ${step} names ${printed}, not the address of the docker run step ${facts.url}`,
+        );
+        return false;
+      }
+      // The database of the docker run step, or, with no such step, a new one
+      // in place of the reader's.
+      const url = state.db ?? (await newDatabase(stack));
       if (url === null) return false;
       state.env.DATABASE_URL = url;
       return true;
@@ -861,51 +929,72 @@ async function runCli() {
     }
     let start = null;
     if (step === "pnpm dev") {
+      if (state.origin !== WRANGLER_ORIGIN) {
+        failures.push(
+          `${stack}: the check names the origin ${state.origin}, not ${WRANGLER_ORIGIN} of pnpm dev`,
+        );
+        return false;
+      }
       state.port = await freePort();
       const env = { ...appEnv, ...state.env };
       // wrangler 4.148.0 reads the local address of a Hyperdrive binding from
       // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_<binding> before the
       // localConnectionString of wrangler.jsonc (read 2026-12-12 in
       // wrangler-dist/cli.js, applyHyperdriveEnvVars). The scaffold names the
-      // port 5439 of the reader's Postgres; the Postgres of the run has another.
+      // address of the docker run step; the database of the run has another.
       // The key stands for that address only: the export step above holds the
       // reader's migration to the same address as the reader's pnpm dev.
       const config = existsSync(join(app, "wrangler.jsonc"))
         ? readFileSync(join(app, "wrangler.jsonc"), "utf8")
         : "";
       const binding = /"hyperdrive"\s*:\s*\[[\s\S]*?"binding"\s*:\s*"(\w+)"/.exec(config)?.[1];
-      if (binding !== undefined && state.env.DATABASE_URL !== undefined)
+      if (binding !== undefined) {
+        const local = /"localConnectionString"\s*:\s*"([^"]*)"/.exec(config)?.[1];
+        // The migration ran on the export address. The app must run on the same one.
+        if (local !== facts.url || state.env.DATABASE_URL === undefined) {
+          failures.push(
+            `${stack}: localConnectionString of wrangler.jsonc is ${local ?? "missing"}, and the export step names ${facts.url}: pnpm dev would run on another database`,
+          );
+          return false;
+        }
         env[`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`] = state.env.DATABASE_URL;
+      }
       start = ["pnpm", ["dev", "--port", String(state.port), "--ip", "127.0.0.1"], env];
-    } else if (/^node \S/.test(step)) start = ["node", step.split(" ").slice(1), appEnv];
-    // A reader with Bun on the PATH runs bun; the smoke runs the bun of the scaffold.
-    else if (/^bun \S/.test(step)) start = ["pnpm", ["exec", ...step.split(" ")], appEnv];
+    } else if (/^node \S/.test(step) || /^pnpm exec bun \S/.test(step)) {
+      // As printed: node, or the bun of the scaffold through pnpm exec.
+      const [cmd = "", ...args] = step.split(" ");
+      state.port = await freePort();
+      if (!prepareEnvFile(stack, app, state)) return false;
+      start = [cmd, args, appEnv];
+    }
     if (start === null) {
       failures.push(`${stack}: the smoke has no rule for the printed step ${step}`);
-      return false;
-    }
-    if (state.port === null) {
-      failures.push(`${stack}: the start step ${step} came before the .env gave a port`);
       return false;
     }
     const env = { ...start[2] };
     for (const key of state.fileKeys) delete env[key];
     const at = Date.now();
     state.started = true;
-    await startApp(stack, app, start[0], start[1], env, state.port);
+    await startApp(stack, app, start[0], start[1], env, state.port, state.path);
     state.times.push(`start ${seconds(Date.now() - at)} s`);
     return false;
   }
 
   let stacks;
   try {
-    ({ STACKS: stacks } = await import("@authtempo/cli/stacks"));
+    const m = await import("@authtempo/cli/stacks");
+    stacks = m.STACKS;
+    facts = { info: m.STACK_INFO, url: m.LOCAL_POSTGRES_URL, run: m.LOCAL_POSTGRES_RUN };
   } catch (error) {
     failures.push(`@authtempo/cli/stacks does not load: ${String(error).split("\n")[0]}`);
     return;
   }
   if (!Array.isArray(stacks) || stacks.length === 0) {
     failures.push("@authtempo/cli/stacks names no stack");
+    return;
+  }
+  if (typeof facts.url !== "string" || typeof facts.run !== "string") {
+    failures.push("@authtempo/cli/stacks gives no LOCAL_POSTGRES_URL or LOCAL_POSTGRES_RUN");
     return;
   }
   // The real path: wrangler starts workerd by its real path, and macOS links
@@ -928,7 +1017,23 @@ async function runCli() {
       initFiles.set(stack, init.out.files);
       // --no-scaffolds: init and its checks only. The summary line says skipped.
       if (NO_SCAFFOLDS) continue;
-      const state = { tmp, env: {}, port: null, fileKeys: [], times: [], started: false };
+      // The printed check: `curl -i <url>`. The start must answer its path.
+      const check = /^curl -i (http:\/\/[^\s/]+)(\/\S*)$/.exec(facts.info?.[stack]?.check ?? "");
+      if (check === null) {
+        failures.push(`${stack}: @authtempo/cli/stacks gives no check of the form curl -i <url>`);
+        continue;
+      }
+      const state = {
+        tmp,
+        env: {},
+        db: null,
+        port: null,
+        origin: check[1],
+        path: check[2],
+        fileKeys: [],
+        times: [],
+        started: false,
+      };
       const next = init.out.next;
       for (const [i, step] of next.entries()) {
         if (await runStep(stack, init.app, step, state)) continue;

@@ -258,8 +258,21 @@ describe("the packed MCP server in the apps phase", () => {
 /** The version of the fake packed CLI. */
 const CLI = "0.1.0";
 
-/** The steps that `authtempo init <dir> --stack node` prints after `cd <dir>`. */
-const NODE_STEPS = ["pnpm install", "cp .env.example .env", "node --env-file=.env src/main.ts"];
+/** The local Postgres of the fake packed CLI: the values of @authtempo/cli/stacks. */
+const LOCAL_URL = "postgres://tempo:tempo@localhost:5439/tempo_auth";
+const LOCAL_RUN =
+  "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 5439:5432 postgres:17-alpine";
+/** The check of the node stack of the fake packed CLI. */
+const NODE_CHECK = "curl -i http://127.0.0.1:3000/auth/health";
+
+/** The steps that `authtempo init <dir> --stack node` prints after `cd <dir>` (ruling Q3). */
+const NODE_STEPS = [
+  LOCAL_RUN,
+  "pnpm install",
+  "cp .env.example .env",
+  "pnpm exec authtempo secret --env-file .env",
+  "node --env-file=.env src/main.ts",
+];
 
 /** How the fixture scaffold goes wrong, or "ok". "hyperdrive" and "differ" give the stack workers-postgres. */
 type Mode =
@@ -275,8 +288,14 @@ type Mode =
   | "after"
   | "version"
   | "yaml"
+  | "no-yaml"
   | "hyperdrive"
-  | "differ";
+  | "differ"
+  | "url"
+  | "shown"
+  | "export"
+  | "local-other"
+  | "wide";
 
 /** The Postgres port of a reader, built from parts: a port of the test servers is for scripts/test-ports.mjs only. */
 const READER_PORT = `${54}${39}`;
@@ -375,7 +394,22 @@ const withCli =
       }),
     );
     const stack = mode === "hyperdrive" || mode === "differ" ? "workers-postgres" : "node";
-    file(join(cli, "stacks.js"), `export const STACKS = [${JSON.stringify(stack)}];\n`);
+    // The facts of the stacks entry that the smoke reads: the check of each stack and the local Postgres.
+    const WORKER_CHECK = "curl -i http://localhost:8787/auth/health";
+    const checks = {
+      node: mode === "local-other" ? WORKER_CHECK : NODE_CHECK,
+      "workers-postgres": WORKER_CHECK,
+    };
+    file(
+      join(cli, "stacks.js"),
+      [
+        `export const STACKS = [${JSON.stringify(stack)}];`,
+        `export const STACK_INFO = { node: { check: ${JSON.stringify(checks.node)} }, "workers-postgres": { check: ${JSON.stringify(checks["workers-postgres"])} } };`,
+        `export const LOCAL_POSTGRES_URL = ${JSON.stringify(LOCAL_URL)};`,
+        `export const LOCAL_POSTGRES_RUN = ${JSON.stringify(LOCAL_RUN)};`,
+        "",
+      ].join("\n"),
+    );
     // The overrides that the dry run writes beside smoke.mjs.
     file(join(app, "pnpm-workspace.yaml"), OVERRIDES);
     // The driver of the CLI, which the smoke uses to make and drop its database.
@@ -424,8 +458,20 @@ if (existsSync("TYPE_ERROR")) {
     );
     file(
       join(scaffold, ".env.example"),
-      "# The settings of the server.\nAUTH_SECRET=\nDATABASE_URL=\nBASE_URL=http://127.0.0.1:3000\n",
+      `# The settings of the server.\nAUTH_SECRET=\nDATABASE_URL=${mode === "url" ? "postgres://tempo:tempo@localhost:5432/other" : LOCAL_URL}\nBASE_URL=http://127.0.0.1:3000\n`,
     );
+    // The build list of the scaffold, as init writes it since Task 5: the smoke keeps it,
+    // and adds its overrides after it. Mode no-yaml is a scaffold from before Task 5.
+    if (mode !== "no-yaml")
+      file(join(scaffold, "pnpm-workspace.yaml"), "allowBuilds:\n  bun: true\n");
+    if (mode === "shown") file(join(scaffold, "SHOWN"), "");
+    if (mode === "wide") file(join(scaffold, "WIDE"), "");
+    // A Worker whose wrangler dev reads another database than the migration.
+    if (mode === "local-other")
+      file(
+        join(scaffold, "wrangler.jsonc"),
+        '{ "hyperdrive": [{ "binding": "HYPERDRIVE", "localConnectionString": "postgres://tempo:tempo@localhost:5432/other" }] }\n',
+      );
     file(join(scaffold, "src/main.ts"), MAIN);
     const marker = {
       install: "FAIL_INSTALL",
@@ -459,6 +505,7 @@ if (existsSync("TYPE_ERROR")) {
     );
     file(join(worker, "dev.mjs"), DEV);
     const exported = mode === "differ" ? READER_URL.replace("tempo_auth", "other") : "postgres://…";
+    const exportStep = (url: string) => `export DATABASE_URL='${url}'`;
     const steps =
       stack === "workers-postgres"
         ? [
@@ -472,11 +519,18 @@ if (existsSync("TYPE_ERROR")) {
           ? [...NODE_STEPS.slice(0, 2), "deno run main.ts"]
           : mode === "after"
             ? [...NODE_STEPS, "curl http://127.0.0.1:3000/auth/health"]
-            : NODE_STEPS;
+            : mode === "export"
+              ? [
+                  ...NODE_STEPS.slice(0, 4),
+                  exportStep("postgres://tempo:tempo@localhost:5432/other"),
+                ]
+              : mode === "local-other"
+                ? [...NODE_STEPS.slice(0, 4), exportStep(LOCAL_URL), "pnpm dev"]
+                : NODE_STEPS;
     file(
       join(app, "node_modules/.bin/authtempo"),
       `#!/usr/bin/env node
-import { appendFileSync, cpSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { join, relative, resolve } from "node:path";
 const args = process.argv.slice(2);
@@ -497,7 +551,12 @@ if (args[0] === "init") {
   process.exit(0);
 }
 if (args[0] === "secret") {
-  writeFileSync(args[args.indexOf("--out") + 1], randomBytes(32).toString("base64url") + "\\n", { mode: 0o600, flag: "wx" });
+  // --env-file: the value into the AUTH_SECRET line, mode 0600, and no value on screen.
+  const file = args[args.indexOf("--env-file") + 1];
+  const value = randomBytes(32).toString("base64url");
+  writeFileSync(file, readFileSync(file, "utf8").replace(/^AUTH_SECRET=$/m, "AUTH_SECRET=" + value), { mode: 0o600 });
+  chmodSync(file, existsSync("WIDE") ? 0o644 : 0o600);
+  if (existsSync("SHOWN")) console.error("wrote " + value);
   process.exit(0);
 }
 if (args[0] === "migrate") {
@@ -518,6 +577,8 @@ const record = process.env.SMOKE_TEST_RECORD;
 appendFileSync(record + "/calls.log", "pnpm " + args.join(" ") + "\\n");
 const run = (cmd, rest) => process.exit(spawnSync(cmd, rest, { stdio: "inherit" }).status ?? 1);
 if (args[0] === "install") {
+  // The workspace file that the install reads, for the test to compare.
+  appendFileSync(process.env.SMOKE_TEST_RECORD + "/workspace.yaml", readFileSync("pnpm-workspace.yaml", "utf8"));
   if (existsSync("FAIL_INSTALL")) {
     console.error("Error: ERR_PNPM_NO_OFFLINE_TARBALL");
     console.error("  Failed to fetch tarball for left-pad@1.3.0");
@@ -600,16 +661,22 @@ describe("the scaffold part of the apps phase", () => {
     const run = scaffoldRun("ok");
     expect(nodeLines(run.failures)).toEqual([]);
     expect(run.lines[0]).toMatch(/ cli=2 mcp=0 scaffolds=1 typecheck=1 started=1 failures=\d+$/);
-    // The printed steps, with what a reader adds: the offline install with the
-    // build scripts of the stack, and the secret of the tutorial before the start.
+    // The printed steps as printed (ruling Q3): the install adds --offline only,
+    // and the secret step is the one that init printed.
     const app = /^authtempo init (\S+) --stack node --json$/.exec(run.read("calls.log")[1] ?? "");
     expect(run.read("calls.log")).toEqual([
       "authtempo --help",
       `authtempo init ${app?.[1]} --stack node --json`,
-      "pnpm install --offline --allow-build=bun",
+      "pnpm install --offline",
       "pnpm typecheck",
-      "pnpm exec authtempo secret --version 1 --out secret.txt",
-      "authtempo secret --version 1 --out secret.txt",
+      "pnpm exec authtempo secret --env-file .env",
+      "authtempo secret --env-file .env",
+    ]);
+    // The install read the build list of the scaffold, with the overrides after it.
+    expect(run.read("workspace.yaml")).toEqual([
+      "allowBuilds:",
+      "  bun: true",
+      ...OVERRIDES.split("\n").filter(Boolean),
     ]);
     // The .env of the start: the secret of the CLI, a new database, and a free port.
     const env = JSON.parse(readFileSync(join(run.record, "main-env.json"), "utf8")) as Record<
@@ -656,7 +723,7 @@ describe("the scaffold part of the apps phase", () => {
   it("fails an install that exits with an error, with the first lines of the error", () => {
     const run = scaffoldRun("install");
     expect(nodeLines(run.failures)).toEqual([
-      "  node: pnpm install --offline --allow-build=bun exited 1: Error: ERR_PNPM_NO_OFFLINE_TARBALL | Failed to fetch tarball for left-pad@1.3.0",
+      "  node: pnpm install --offline exited 1: Error: ERR_PNPM_NO_OFFLINE_TARBALL | Failed to fetch tarball for left-pad@1.3.0",
     ]);
     expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=0 started=0 /);
   });
@@ -674,8 +741,40 @@ describe("the scaffold part of the apps phase", () => {
     expect(nodeLines(run.failures)).toEqual([
       "  TEMPO_AUTH_PG_URL is not set, so no Postgres stack can start",
     ]);
-    expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=1 started=0 /);
+    // The docker run step comes first, so the stack stops before its install.
+    expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=0 started=0 /);
     expect(run.read("sql.log")).toEqual([]);
+  });
+
+  it("fails an env file whose DATABASE_URL is not the address of the docker run step", () => {
+    const run = scaffoldRun("url");
+    expect(nodeLines(run.failures)).toEqual([
+      `  node: DATABASE_URL of .env is postgres://tempo:tempo@localhost:5432/other, not the address of the docker run step ${LOCAL_URL}`,
+    ]);
+    expect(run.lines[0]).toMatch(/ started=0 /);
+  });
+
+  it("fails an export step or a wrangler.jsonc that names another database than the docker run step", () => {
+    expect(nodeLines(scaffoldRun("export").failures)).toEqual([
+      `  node: the step export DATABASE_URL='postgres://tempo:tempo@localhost:5432/other' names postgres://tempo:tempo@localhost:5432/other, not the address of the docker run step ${LOCAL_URL}`,
+    ]);
+    // The migration would run on the export address, and pnpm dev on localConnectionString.
+    // The check of Task 6 at the export step finds it first.
+    expect(nodeLines(scaffoldRun("local-other").failures)).toEqual([
+      `  node: the printed DATABASE_URL names ${LOCAL_URL}, and pnpm dev connects to the localConnectionString postgres://tempo:tempo@localhost:5432/other of wrangler.jsonc: the app would run on another database than the migration`,
+    ]);
+  });
+
+  it("fails a secret step that prints the value", () => {
+    const run = scaffoldRun("shown");
+    expect(nodeLines(run.failures)).toEqual([
+      "  node: pnpm exec authtempo secret --env-file .env printed the value of AUTH_SECRET",
+    ]);
+    // The failure line names the step, never the value.
+    expect(run.lines.join("\n")).not.toMatch(/[A-Za-z0-9_-]{43}/);
+    expect(nodeLines(scaffoldRun("wide").failures)).toEqual([
+      "  node: .env has mode 644 after pnpm exec authtempo secret --env-file .env, not 600",
+    ]);
   });
 
   it("ends a server that never answers at its limit, with each process of its group", () => {
@@ -718,7 +817,10 @@ describe("the scaffold part of the apps phase", () => {
       `allowBuilds:\n  bun: true\n${OVERRIDES}`,
     );
     // With no file of its own, the scaffold gets the overrides of the smoke only.
-    expect(readFileSync(join(scaffoldRun("ok").record, "install-yaml"), "utf8")).toBe(OVERRIDES);
+    // Since Task 5 the scaffold of the ok row has the file too, so mode no-yaml stands for one without it.
+    expect(readFileSync(join(scaffoldRun("no-yaml").record, "install-yaml"), "utf8")).toBe(
+      OVERRIDES,
+    );
   });
 
   it("runs the migration and the app of workers-postgres on one database", () => {
@@ -877,7 +979,7 @@ describe("the scaffold part of the apps phase", () => {
       return env;
     });
     expect(mcpLines(lines)).toEqual([
-      "  authtempo-mcp: scaffold wrote 1 files for the node stack, and authtempo init wrote 4",
+      "  authtempo-mcp: scaffold wrote 1 files for the node stack, and authtempo init wrote 5",
     ]);
   });
 });
