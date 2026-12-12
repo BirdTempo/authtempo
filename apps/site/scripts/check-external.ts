@@ -89,8 +89,9 @@ function scriptHosts(text: string): string[] {
  * (plan 2026-12-12-site-analytics Task 1). The count tag_loads shows each
  * one. Another container, another form of the URL, or the URL in another
  * element fails. The text of an inline script names no host of another
- * origin, so a script cannot load a file that this check does not see; the
- * CSP is the control in the browser. The tag stores cookies in the browser in
+ * origin. This rule is a tripwire, not a control: a script that builds a URL
+ * from parts, such as 'ht' + 'tps://x', passes it. The CSP is the control in
+ * the browser. The tag stores cookies in the browser in
  * some regions (the page Analytics on this site); the server sets none, so a
  * Set-Cookie line in dist/_headers fails. An `<a href>` to another origin
  * passes, and the count external_links shows each one. `styles` is each .css

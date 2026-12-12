@@ -244,8 +244,10 @@ export function checkCsp(
   // Plan 2026-12-12-site-analytics Task 1: after the two keywords, script-src
   // holds the hosts of CSP_HOSTS.script and hashes, and nothing else. So
   // 'unsafe-inline', 'unsafe-eval', 'strict-dynamic', a nonce, a wildcard, or
-  // a scheme fails here. A Custom HTML tag of the container needs one of them
-  // to run (U3), so this rule keeps the container to Google tags.
+  // a scheme fails here. This keeps inline script and eval refused: a Custom
+  // HTML tag that writes an inline script (U3, not verified) and a Custom
+  // JavaScript variable (P4) do not run. It does not stop a custom template
+  // or a second container from the tag host; the template comment names them.
   const script = policy.get("script-src") ?? [];
   if (script[0] !== "'self'" || script[1] !== "'wasm-unsafe-eval'")
     r.failures.push("script-src does not start with 'self' 'wasm-unsafe-eval'");

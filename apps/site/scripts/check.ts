@@ -511,7 +511,8 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         rootPages: rootPages(),
       }),
   },
-  // Plan 11b Task 3: no page loads a file of another origin, and the site sets no cookie.
+  // Plan 11b Task 3 and plan 2026-12-12-site-analytics Task 1: no page loads a file of
+  // another origin but the one tag container script, and _headers sets no cookie.
   {
     name: "check-external",
     run: () =>

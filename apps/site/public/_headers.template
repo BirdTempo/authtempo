@@ -26,9 +26,20 @@
 # a refused request adds one exact host here, with its reason (ruling Q3).
 # No frame-src: the site has no noscript iframe of Tag Manager (plan decision 2, ruling Q4).
 # The iframe gives Google Analytics 4 no data, and it would send a request with no consent default.
-# script-src holds no 'unsafe-inline', no 'unsafe-eval', no 'strict-dynamic', and no nonce. So a
-# Custom HTML tag or a Custom JavaScript variable of the container cannot run (plan decision 5).
-# check-csp fails each of these sources. Preview Mode of Tag Manager does not work on this site (fact P4).
+# A frame falls back to child-src, then to default-src 'self', so a frame of a Google host is refused.
+# No worker-src: a worker falls back to child-src, then to script-src, then to default-src. So
+# script-src admits a worker URL on the tag host. A browser starts a worker or a service worker from
+# a URL of the page origin only, so a worker of the tag host does not start. Pagefind starts its
+# worker from /pagefind/pagefind-worker.js, a URL of the site. The policy keeps its 9 directives.
+# script-src holds no 'unsafe-inline', no 'unsafe-eval', no 'strict-dynamic', and no nonce, and
+# check-csp fails each of these sources. So inline script and eval are refused: a Custom HTML tag
+# that writes an inline script (U3, not verified) and a Custom JavaScript variable that needs eval
+# (fact P4) do not run. Preview Mode of Tag Manager does not work on this site (fact P4).
+# What this CSP does NOT stop: another container or gtag file from https://www.googletagmanager.com
+# (the host source admits each path); a sandboxed custom template that runs inside gtm.js; and a
+# send of page data to another Google Analytics property through the allowed hosts. The controls
+# for these are outside the code: one user with the Publish permission of the container, 2-step
+# verification of the Google account, and no custom template in the container.
 /*
   Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com {{SCRIPT_HASHES}}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://www.googletagmanager.com https://*.google-analytics.com; connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   Referrer-Policy: no-referrer
