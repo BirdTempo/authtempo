@@ -354,6 +354,8 @@ What the report sees depends on the Node version. Each row is a measure of 2026-
 | 24.7.0 | the official build, CI job `node-versions` | Each client socket. A `fetch` hop has `source` `socket`: undici names it after the report judges it. A hop with `X25519MLKEM768` is `unknown`, `group_not_named`: the runtime gives no group name. |
 | 24.21.0, 26.10.0 | Homebrew builds with OpenSSL 3.6.5 | Each client socket. A `fetch` hop has `source` `fetch`. A hop with `X25519MLKEM768` is `yes`. |
 
+At its start the report checks, with a socket of its own and no network, whether this Node publishes client sockets. When it does not, the sink gets one `outbound.report_limited` event with `socket_channel_silent`. On a runtime that sends this event, direct TLS sockets and database driver sockets are not seen: only `fetch` hops are reported. `module_refused` in the same event says that the report could not load a Node.js module and reports nothing.
+
 | Export | What it is |
 | --- | --- |
 | `reportKeyAgreement` | Starts the report of an `Auth` and answers the stop function. Each new hop sends one `outbound.key_agreement` event to the sink. On Node 22.0 to 22.2, which have no `process.getBuiltinModule`, the call answers at once and the report starts a few ticks later. It throws a `TypeError` for an object that `createAuth` did not make, on a runtime that is not Node.js, and with no `observe.sink`. |

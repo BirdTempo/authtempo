@@ -90,6 +90,11 @@ interface ClientSocket {
   on(event: string, listener: Listener): unknown;
   removeListener(event: string, listener: Listener): unknown;
 }
+/** The socket of the probe of J26: the report's own, never one of the app. */
+interface ProbeSocket extends ClientSocket {
+  connect(options: object): unknown;
+  destroy(): unknown;
+}
 interface TlsClientSocket extends ClientSocket {
   readonly servername?: unknown;
   getProtocol(): unknown;
@@ -166,18 +171,20 @@ function loadNow(): NodeModules | null {
   }
 }
 
-/** The modules by a dynamic import, on Node 22.0.0 to 22.2.x. Its default export is the CommonJS object. */
-async function loadLater(): Promise<NodeModules | null> {
-  try {
-    const loaded = new Map<string, unknown>();
-    for (const specifier of [CHANNELS_MODULE, TLS_MODULE, NET_MODULE]) {
-      const module = (await import(/* @vite-ignore */ specifier)) as { default?: unknown };
-      loaded.set(specifier, module.default);
-    }
-    return modulesOf((specifier) => loaded.get(specifier));
-  } catch {
-    return null;
+/**
+ * The modules by a dynamic import, on Node 22.0.0 to 22.2.x. Its default
+ * export is the CommonJS object. It throws when an import fails, as under a
+ * loader hook or a policy that refuses a built-in module.
+ */
+async function loadLater(): Promise<NodeModules> {
+  const loaded = new Map<string, unknown>();
+  for (const specifier of [CHANNELS_MODULE, TLS_MODULE, NET_MODULE]) {
+    const module = (await import(/* @vite-ignore */ specifier)) as { default?: unknown };
+    loaded.set(specifier, module.default);
   }
+  const modules = modulesOf((specifier) => loaded.get(specifier));
+  if (modules === null) throw new TypeError("a Node.js module of the report has no default export");
+  return modules;
 }
 
 /**
@@ -185,17 +192,26 @@ async function loadLater(): Promise<NodeModules | null> {
  * module with one cannot load through `require()` (`ERR_REQUIRE_ASYNC_MODULE`,
  * Node 26.10.0 and 24.21.0, review of Task 3, 2026-12-12). With
  * `process.getBuiltinModule` the modules load now. Else the import starts now
- * and `NODE` is set when it ends.
+ * and `NODE` is set when it ends; it ends with null when an import failed. A
+ * failed import sets `NODE_REFUSED`: each later call throws the runtime text
+ * (re-review R-M1).
  */
 let NODE: NodeModules | null = null;
+let NODE_REFUSED = false;
 let NODE_LOADING: Promise<NodeModules | null> | null = null;
 if (onNode()) {
   NODE = loadNow();
   if (NODE === null)
-    NODE_LOADING = loadLater().then((modules) => {
-      NODE = modules;
-      return modules;
-    });
+    NODE_LOADING = loadLater().then(
+      (modules) => {
+        NODE = modules;
+        return modules;
+      },
+      () => {
+        NODE_REFUSED = true;
+        return null;
+      },
+    );
 }
 
 const TEXT_AUTH = "reportKeyAgreement takes an Auth from createAuth";
@@ -323,12 +339,17 @@ const running = new WeakMap<Auth, () => void>();
  * make, on a runtime that is not Node.js (J7), and for an `auth` with no
  * `observe.sink` (J6). On Node 22.0 to 22.2 (no `process.getBuiltinModule`)
  * the call answers at once and the report starts when its import ends, a few
- * ticks later; a hop of those ticks gives no event.
+ * ticks later; a hop of those ticks gives no event. When that import fails,
+ * the sink gets one `outbound.report_limited` event with `module_refused`,
+ * and each later call throws the runtime text (J28). A runtime that does not
+ * publish client sockets gives one `outbound.report_limited` event with
+ * `socket_channel_silent` at the start (J26).
  */
 export function reportKeyAgreement(auth: Auth): () => void {
   const handle = reportHandleOf(auth);
   if (handle === undefined) throw new TypeError(TEXT_AUTH);
-  if ((NODE === null && NODE_LOADING === null) || !onNode()) throw new TypeError(TEXT_RUNTIME);
+  if (NODE_REFUSED || (NODE === null && NODE_LOADING === null) || !onNode())
+    throw new TypeError(TEXT_RUNTIME);
   if (!handle.sink) throw new TypeError(TEXT_SINK);
   const known = running.get(auth);
   if (known !== undefined) return known;
@@ -343,7 +364,13 @@ export function reportKeyAgreement(auth: Auth): () => void {
   return stop;
 }
 
-/** The report of Node 22.0 to 22.2: it starts when the import of the modules ends. A stop before then cancels it. */
+/**
+ * The report of Node 22.0 to 22.2: it starts when the import of the modules
+ * ends. A stop before then cancels it. A failed import sends one
+ * `outbound.report_limited` event with `module_refused` to the sink, so the
+ * report is never silent where it seems to run (re-review R-M1, J28), and the
+ * report forgets the `auth`.
+ */
 function startLater(
   loading: Promise<NodeModules | null>,
   handle: ReportHandle,
@@ -353,7 +380,15 @@ function startLater(
   let started: (() => void) | null = null;
   loading
     .then((modules) => {
-      if (!stopped && modules !== null) started = startReport(modules, handle, () => {});
+      if (stopped) return;
+      if (modules !== null) {
+        started = startReport(modules, handle, () => {});
+        return;
+      }
+      stopped = true;
+      forget();
+      handle.observe.emit({ name: "outbound.report_limited", code: "module_refused" });
+      handle.flush().catch(() => {});
     })
     .catch(() => {});
   return function stop(): void {
@@ -565,6 +600,67 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
     [CONNECTED, onConnected],
   ];
   for (const [name, onMessage] of subscriptions) channels.subscribe(name, onMessage);
+
+  /**
+   * True when this runtime publishes a client socket on `net.client.socket`
+   * (ruling J26): a behaviour probe, not a version table. It calls
+   * `connect({})` on a socket of the report's own. Node 26.10.0 and 24.21.0
+   * publish in `Socket.prototype.connect` first, then throw `ERR_MISSING_ARGS`
+   * before any handle, lookup, timer, or packet (probe of 2026-12-12; the
+   * socket keeps only the `end` listener of its constructor). `tls.connect`
+   * calls that same method (start fact F7). Node 22.0.0 to 24.0.0 showed no
+   * publish for a direct `tls.connect` (CI job `node-versions`, 2026-12-12).
+   * The probe socket is in `taken`, so `onSocket` does not watch it. Another
+   * behaviour never ends the start: a throw of the constructor or of a member
+   * answers by what the probe saw, and a call that does not throw gets its own
+   * socket destroyed, with an `error` listener that keeps a late error from
+   * the process. So `socket_channel_silent` comes only when no publish came.
+   */
+  function socketChannelPublishes(): boolean {
+    let probe: object | null = null;
+    let seen = false;
+    const onProbe: OnMessage = (message) => {
+      try {
+        if (probe !== null && (message as { socket?: unknown } | null)?.socket === probe)
+          seen = true;
+      } catch {
+        // A message that the probe cannot read is not its own socket.
+      }
+    };
+    try {
+      channels.subscribe(NET_SOCKET, onProbe);
+      const socket = new (net.Socket as unknown as new () => ProbeSocket)();
+      probe = socket;
+      taken.add(socket);
+      const quiet: Listener = () => {};
+      socket.on("error", quiet);
+      let threw = false;
+      try {
+        socket.connect({});
+      } catch {
+        // ERR_MISSING_ARGS on Node 26.10.0 and 24.21.0: the expected end of the probe.
+        threw = true;
+      }
+      if (threw) socket.removeListener("error", quiet);
+      else socket.destroy();
+    } catch {
+      // The answer is what the probe saw before the fault.
+    } finally {
+      try {
+        channels.unsubscribe(NET_SOCKET, onProbe);
+      } catch {
+        // A subscriber that stays sees only the probe socket, which no one connects.
+      }
+    }
+    return seen;
+  }
+
+  try {
+    if (!socketChannelPublishes())
+      send({ name: "outbound.report_limited", code: "socket_channel_silent" });
+  } catch {
+    // The notice is a fact for the operator: its fault does not stop the report.
+  }
   try {
     const offer = offerFault(tls);
     if (offer !== null) send({ name: "outbound.offer_classical", code: offer });

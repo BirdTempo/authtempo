@@ -135,6 +135,8 @@ const families = LIMIT_FAMILIES.filter((family) => hit.has(family));
 const MAY_REJECT: Partial<Record<EventName, readonly string[]>> = {
   "outbound.key_agreement": ["unscoped", "host"],
   "outbound.offer_classical": ["unscoped"],
+  // The start-up notice of a limited report (ruling J28): also outside each request.
+  "outbound.report_limited": ["unscoped"],
 };
 const rejected = records.filter((r) =>
   (r.event.rejected ?? []).some((name) => !(MAY_REJECT[r.event.name]?.includes(name) ?? false)),

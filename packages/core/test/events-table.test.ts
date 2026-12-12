@@ -140,6 +140,8 @@ const START_LIST: readonly string[] = [
   "authtempo: the sweep agent trip signals step stopped",
   // Plan q2 Task 0: the process offers no post-quantum group (contract 2.4).
   "authtempo: this process offers no post-quantum key agreement (<code>)",
+  // Plan q2 Task 3 (rulings J26 and J28): the report runs but cannot see each hop.
+  "authtempo: the key agreement report is limited (<code>)",
 ];
 
 /** Field names that can hold a secret, a credential, or free text (spec 31 item 8). */
@@ -170,6 +172,8 @@ const CODE_LISTS: Readonly<Record<string, string>> = {
     "the hop codes of contract 2.3 of plan q2 name a key agreement, not an error of a route",
   "outbound.offer_classical":
     "the offer codes of contract 2.3 of plan q2 name a fact of the TLS library, not an error of a route",
+  "outbound.report_limited":
+    "the limit codes of ruling J28 of plan q2 name what the report cannot see, not an error of a route",
 };
 
 const ENTRIES = Object.entries(EVENTS) as [string, EventSpec][];
@@ -183,11 +187,12 @@ describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
     // Plan 13b Task 9 adds 1. Plan 14a Task 13 adds 1. Plan 14a ruling O-R7 adds 1.
     // Plan 16a Task 5 adds 1. Plan 14b Task 4 (ruling C27) adds 1. Plan 14b Task 6 (C35) adds 1.
     // Plan 14b Task 9 adds 2. Plan 14c Task 0 adds 2. Plan q2 Task 0 adds 1: 98 to 99.
+    // Plan q2 Task 3 (ruling J28) adds 1: 99 to 100.
     expect(START_LIST).toHaveLength(
-      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2 + 1,
+      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2 + 1 + 1,
     );
     expect(texts).toHaveLength(
-      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2 + 1,
+      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2 + 1 + 1,
     );
     expect(new Set(texts)).toEqual(new Set(START_LIST));
   });

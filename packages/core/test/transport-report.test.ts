@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AuthConfig } from "../src/config.js";
 import { createAuth } from "../src/create-auth.js";
+import { validateEvent } from "../src/observe/events.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
 import { reportKeyAgreement } from "../src/transport-report.js";
@@ -790,6 +791,119 @@ describe("proxies, the order of the channels, and the key (J22, M2)", () => {
   });
 });
 
+/**
+ * Makes `net.client.socket` publish nothing, as on Node 22.0.0, 22.13.0,
+ * 23.4.0, and 24.0.0 for a direct `tls.connect` (CI job `node-versions`,
+ * 2026-12-12). An own `publish` of the channel object hides the method of its
+ * prototype; the answer puts the method back.
+ */
+function silenceSocketChannel(): () => void {
+  const channel = channels.channel("net.client.socket") as unknown as Record<string, unknown>;
+  channel.publish = () => {};
+  return () => {
+    delete channel.publish;
+  };
+}
+
+/** The `outbound.report_limited` events of a sink. */
+const limits = (events: AuthEvent[]) => events.filter((e) => e.name === "outbound.report_limited");
+
+describe("the start-up notice of a limited report (J26, J28)", () => {
+  it("J26: a runtime that publishes client sockets gives no report_limited event", async () => {
+    const { auth, events } = reported();
+    start(auth);
+    await drained(auth);
+    expect(limits(events)).toEqual([]);
+  });
+
+  it("J26: a runtime with no socket publish gives one socket_channel_silent event; a fetch hop still gives its event, a direct TLS socket none", async () => {
+    const { auth, events, until, settled } = reported();
+    const secure = await world(httpsServer({ ecdhCurve: HYBRID }));
+    const direct = await world(tlsServer({ ecdhCurve: HYBRID }));
+    const restore = silenceSocketChannel();
+    try {
+      start(auth);
+      // A second call of the same auth answers the same report: no second notice.
+      start(auth);
+      await (await fetch(`https://localhost:${secure.port}/`)).text();
+      await dialed(direct);
+      expect((await until(secure.port, 1)).map(fieldsOf)).toEqual([
+        expect.objectContaining({ host: "localhost", source: "fetch", postQuantum: "yes" }),
+      ]);
+      expect(await settled(direct.port)).toEqual([]);
+    } finally {
+      restore();
+    }
+    const [notice, ...more] = limits(events);
+    expect(more).toEqual([]);
+    expect(notice).toMatchObject({
+      name: "outbound.report_limited",
+      level: "warn",
+      code: "socket_channel_silent",
+      rejected: ["unscoped"],
+    });
+    // The notice holds no host and no path.
+    expect(notice).not.toHaveProperty("host");
+    expect(JSON.stringify(notice)).not.toContain("/");
+  });
+
+  it("J28: the event passes validateEvent with each code, and refuses another code", () => {
+    for (const code of ["module_refused", "socket_channel_silent"])
+      expect(validateEvent("outbound.report_limited", { code })).toEqual({
+        fields: { code },
+        rejected: [],
+      });
+    expect(validateEvent("outbound.report_limited", { code: "no_channel", host: "h" })).toEqual({
+      fields: {},
+      rejected: ["code", "host"],
+    });
+  });
+
+  it("J26: a probe call that throws another error and publishes nothing: the start goes on, with socket_channel_silent", async () => {
+    const { auth, events } = reported();
+    const socketClass = net.Socket as unknown as {
+      prototype: { connect(...a: unknown[]): unknown };
+    };
+    const spy = vi.spyOn(socketClass.prototype, "connect").mockImplementation(() => {
+      throw new RangeError("another runtime");
+    });
+    expect(() => start(auth)).not.toThrow();
+    spy.mockRestore();
+    await drained(auth);
+    expect(limits(events).map((e) => e.code)).toEqual(["socket_channel_silent"]);
+  });
+
+  it("J26: a probe call that neither throws nor publishes: the start goes on, and the probe socket is destroyed", async () => {
+    const { auth, events } = reported();
+    const socketClass = net.Socket as unknown as {
+      prototype: { connect(...a: unknown[]): unknown; destroy(): unknown };
+    };
+    const connect = vi.spyOn(socketClass.prototype, "connect").mockImplementation(function (
+      this: unknown,
+    ) {
+      return this;
+    });
+    const destroy = vi.spyOn(socketClass.prototype, "destroy");
+    expect(() => start(auth)).not.toThrow();
+    expect(destroy).toHaveBeenCalledTimes(1);
+    connect.mockRestore();
+    destroy.mockRestore();
+    await drained(auth);
+    expect(limits(events).map((e) => e.code)).toEqual(["socket_channel_silent"]);
+  });
+
+  it("J26: the probe leaves no active resource, no subscriber, and no throw", () => {
+    const { auth } = reported();
+    const resources = () =>
+      (runner as unknown as { getActiveResourcesInfo(): string[] }).getActiveResourcesInfo().sort();
+    const before = resources();
+    const stop = reportKeyAgreement(auth);
+    expect(resources()).toEqual(before);
+    stop();
+    expect(hasSubscribers()).toEqual(NONE);
+  });
+});
+
 describe("the entry (rows 8, 9, 15)", () => {
   it("J23: with no process.getBuiltinModule (Node 22.0 to 22.2), the call answers at once and the report starts when its import ends", async () => {
     const proc = runner as unknown as { getBuiltinModule?: unknown };
@@ -1044,6 +1158,46 @@ describe("children of the build: J15, J22 proxies, J23 require, J24 threads, M1"
     expect(JSON.parse(line ?? "null")).toEqual({
       writes: 1,
       dropped: { buffer_full: 0, sink_timeout: 0, sink_threw: 0 },
+    });
+  }, 60_000);
+
+  it("J26: a child with no socket publish gives one socket_channel_silent notice and still its fetch hop; with the publish, no notice", async () => {
+    const run = async (mode: string) => {
+      const { code, signal, line, stderr } = await child(
+        "./fixtures/transport-report-silent-child.mjs",
+        {},
+        [mode],
+      );
+      expect({ code, signal, stderr }).toEqual({ code: 0, signal: null, stderr: "" });
+      return JSON.parse(line ?? "null");
+    };
+    expect(await run("silent")).toEqual({
+      notices: [{ level: "warn", code: "socket_channel_silent" }],
+      fetch: [{ source: "fetch", postQuantum: "yes" }],
+      direct: [],
+    });
+    expect(await run("published")).toEqual({
+      notices: [],
+      fetch: [{ source: "fetch", postQuantum: "yes" }],
+      direct: [{ source: "socket", postQuantum: "yes" }],
+    });
+  }, 60_000);
+
+  it("J28: a failed import of a built-in module (Node 22.0 to 22.2) gives one module_refused notice, and a later call throws the runtime text", async () => {
+    const { code, signal, line } = await child("./fixtures/transport-report-refused-child.mjs");
+    expect({ code, signal }).toEqual({ code: 0, signal: null });
+    expect(JSON.parse(line ?? "null")).toEqual({
+      first: "function",
+      events: [
+        {
+          name: "outbound.report_limited",
+          level: "warn",
+          code: "module_refused",
+          rejected: ["unscoped"],
+        },
+      ],
+      later: `TypeError: ${TEXTS.runtime}`,
+      subscribed: [false, false],
     });
   }, 60_000);
 

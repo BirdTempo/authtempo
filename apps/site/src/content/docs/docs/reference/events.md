@@ -205,6 +205,7 @@ Each event has these fields too:
 | `sso.domain_unverified` | error | `port: name`, `domainId: id` | `authtempo: sso domain unverified` |
 | `sso.domain_lost` | error | `rowId: id` | `authtempo: sso domain lost` |
 | `outbound.offer_classical` | warn | `code: enum` | `authtempo: this process offers no post-quantum key agreement (<code>)` |
+| `outbound.report_limited` | warn | `code: enum` | `authtempo: the key agreement report is limited (<code>)` |
 
 `agents.trip_failed` names a row in `rowId`. For a canary value it is the canary, once the lookup read its row; a fault before that read has no `rowId`. For a decoy tool call it is the grant of the call. Use it to find the grant tree.
 
@@ -301,6 +302,7 @@ An enum field takes only the values of its list. A long list names its count and
 | `outbound.key_agreement.tlsVersion` | `TLSv1.3`, `TLSv1.2`, `TLSv1.1`, `TLSv1` |
 | `outbound.key_agreement.code` | `post_quantum_off`, `no_tls`, `group_not_named`, `loopback`, `socket_unseen` |
 | `outbound.offer_classical.code` | `runtime_no_ml_kem`, `curve_list` |
+| `outbound.report_limited.code` | `module_refused`, `socket_channel_silent` |
 
 ## The field kinds
 

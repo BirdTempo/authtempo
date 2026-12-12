@@ -73,6 +73,7 @@ import {
   HOP_SOURCES,
   OFFER_CODES,
   POST_QUANTUM_ANSWERS,
+  REPORT_LIMIT_CODES,
   TLS_VERSIONS,
 } from "../transport/names.js";
 import type { AuthEvent } from "./port.js";
@@ -1090,6 +1091,14 @@ export const EVENTS = {
         filled("authtempo: this process offers no post-quantum key agreement (<code>)", e),
       ],
     },
+  ),
+  // The report runs but cannot see each hop (plan q2 rulings J26 and J28): one time, at the
+  // start, or when its import fails on Node 22.0 to 22.2. It holds no host and no path.
+  "outbound.report_limited": fault(
+    "warn",
+    "authtempo: the key agreement report is limited (<code>)",
+    { code: enumOf(REPORT_LIMIT_CODES) },
+    { args: (e) => [filled("authtempo: the key agreement report is limited (<code>)", e)] },
   ),
 } as const satisfies Readonly<Record<string, EventSpec>>;
 

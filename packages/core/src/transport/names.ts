@@ -62,6 +62,17 @@ export const OFFER_CODES = ["runtime_no_ml_kem", "curve_list"] as const;
 export type OfferCode = (typeof OFFER_CODES)[number];
 
 /**
+ * The code of `outbound.report_limited` (ruling J28, contract "Updates"): the
+ * report runs, but it cannot see each hop, and it says so one time.
+ * `module_refused`: on Node 22.0 to 22.2 the import of a Node.js module of the
+ * report failed, so it reports nothing. `socket_channel_silent`: the runtime
+ * publishes no client socket on `net.client.socket`, so direct TLS sockets
+ * and driver sockets are not seen, and only `fetch` hops are reported (J26).
+ */
+export const REPORT_LIMIT_CODES = ["module_refused", "socket_channel_silent"] as const;
+export type ReportLimitCode = (typeof REPORT_LIMIT_CODES)[number];
+
+/**
  * The most keys of host, port, and group or code that one report holds
  * (ruling J8). The host of a CIMD client comes from an agent, so the set of
  * hosts has no bound. The oldest key leaves first, and a key that left is
