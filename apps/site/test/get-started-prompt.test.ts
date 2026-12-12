@@ -47,16 +47,29 @@ describe("prompts/get-started.txt", () => {
     ).toHaveLength(1);
   });
 
-  // Fix round 1, review I1: a remote database gets the dry run and an ask, never a silent run.
+  // Fix round 1, review I1, and fix round 2, N6: the dry run of a remote target connects to
+  // that database too, so the ask comes before the dry run and again before the second run.
   it("keeps the migration on this machine, and asks before a remote one", () => {
     const step = steps[4] ?? "";
-    expect(step).toContain("Use a database on this machine.");
+    expect(step).toContain("Use a database on this machine when the app has one.");
     expect(step).toContain("Never pass `--remote` to `authtempo migrate`.");
     const ask = step.indexOf(
-      "If the database is not on this machine, wait for my yes after the dry run.",
+      "If the app has only a remote database, ask me before the dry run, and again before the second run.",
     );
-    expect(ask).toBeGreaterThan(step.indexOf("--dry-run`, and show me the list."));
-    expect(ask).toBeLessThan(step.indexOf("Then run the command again with no `--dry-run`."));
+    expect(ask).toBeGreaterThan(-1);
+    expect(ask).toBeLessThan(step.indexOf("Run `authtempo migrate --target <target> --dry-run`"));
+  });
+
+  // Fix round 2, N2: another product can read AUTH_SECRET, so the agent never removes the line.
+  it("stops at an AUTH_SECRET line that the env file has", () => {
+    const step = steps[4] ?? "";
+    const stop = step.indexOf(
+      "If the env file has an `AUTH_SECRET` line, stop and ask me. Do not remove or replace it.",
+    );
+    expect(stop).toBeGreaterThan(step.indexOf("Run `grep -c AUTH_SECRET= .env`"));
+    expect(stop).toBeLessThan(step.indexOf("Then copy the value"));
+    expect(step).not.toMatch(/\bRemove\b/);
+    expect(step).toContain("If the project is not a git repository, tell me and stop.");
   });
 
   // Fix round 1, review I2: the agent proves that git ignores each file before it writes the secret.
@@ -73,13 +86,18 @@ describe("prompts/get-started.txt", () => {
     expect(ignore).toBeLessThan(step.indexOf("Then copy the value"));
   });
 
-  // Fix round 1, review M4: the copy runs in the shell, so the value never enters the transcript.
-  // The command was run on 2026-12-12 in sh, bash, zsh, and dash on macOS, and in Debian and Alpine.
-  it("copies the secret with a shell command", () => {
-    expect(steps[4]).toContain(
-      'Then copy the value with a shell command, such as `echo "AUTH_SECRET=$(cat <file>)" >> .env`.',
+  // Fix round 1, review M4, and fix round 2, N3 and N4: the copy runs in the shell, so the value
+  // never enters the transcript. The first echo ends a last line with no newline. The command was
+  // run on 2026-12-12 in sh, bash, zsh, and dash on macOS, and in Debian and Alpine, on a file
+  // with a final newline and on one without.
+  it("copies the secret with a shell command, then deletes the secret file", () => {
+    const step = steps[4] ?? "";
+    const copy = step.indexOf(
+      'Then copy the value with a shell command, such as `(echo; echo "AUTH_SECRET=$(cat <file>)") >> .env`.',
     );
-    expect(steps[4]).toContain("Do not read the secret file with a tool that shows it.");
+    expect(copy).toBeGreaterThan(-1);
+    expect(step).toContain("Do not read the secret file with a tool that shows it.");
+    expect(step.indexOf("Delete the secret file after the copy.")).toBeGreaterThan(copy);
   });
 
   // Fix round 1, review M1, M2, M3.
