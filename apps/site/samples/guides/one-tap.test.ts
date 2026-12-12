@@ -1,7 +1,13 @@
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 import { call, harness, sessionCookieOf } from "../support/harness.ts";
-import { createOneTapAuth } from "./one-tap.ts";
+import { createOneTapAuth, type OneTapEnv } from "./one-tap.ts";
+
+/** Test values, not secrets: the client id is the audience of the test token. */
+const ENV: OneTapEnv = {
+  GOOGLE_CLIENT_ID: "web-client.apps.googleusercontent.com",
+  GOOGLE_CLIENT_SECRET: "test-only-google-client-secret",
+};
 
 // A test key set in place of Google's. No test calls Google.
 const { publicKey, privateKey } = await generateKeyPair("RS256");
@@ -31,7 +37,7 @@ function oneTapToken(nonce: string): Promise<string> {
 
 describe("sign in with Google One Tap", () => {
   it("signs in once with the token and the raw nonce", async () => {
-    const auth = createOneTapAuth(harness(), googleKeys);
+    const auth = createOneTapAuth(harness(), ENV, googleKeys);
     const res = await call(auth, "POST", "/auth/social/google/id-token/nonce", {});
     const { nonce, providerNonce } = (await res.json()) as {
       nonce: string;
@@ -49,7 +55,7 @@ describe("sign in with Google One Tap", () => {
   });
 
   it("refuses a token with the raw nonce in it", async () => {
-    const auth = createOneTapAuth(harness(), googleKeys);
+    const auth = createOneTapAuth(harness(), ENV, googleKeys);
     const res = await call(auth, "POST", "/auth/social/google/id-token/nonce", {});
     const { nonce } = (await res.json()) as { nonce: string };
     const idToken = await oneTapToken(nonce);

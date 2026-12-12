@@ -1,7 +1,15 @@
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 import { call, harness } from "../support/harness.ts";
-import { createNativeAppleAuth } from "./native-apple.ts";
+import { createNativeAppleAuth, type NativeAppleEnv } from "./native-apple.ts";
+
+/** Test values, not secrets: no test calls Apple. */
+const ENV: NativeAppleEnv = {
+  APPLE_SERVICES_ID: "com.example.web",
+  APPLE_TEAM_ID: "TEAMID1234",
+  APPLE_KEY_ID: "KEYID12345",
+  APPLE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\n…\n-----END PRIVATE KEY-----",
+};
 
 // A test key set in place of Apple's. No test calls Apple.
 const { publicKey, privateKey } = await generateKeyPair("ES256");
@@ -36,7 +44,7 @@ async function nonceOf(auth: ReturnType<typeof createNativeAppleAuth>) {
 
 describe("sign in with the native Apple sheet", () => {
   it("signs in, and the name of the sheet fills the new user", async () => {
-    const auth = createNativeAppleAuth(harness(), appleKeys);
+    const auth = createNativeAppleAuth(harness(), ENV, appleKeys);
     const { nonce, providerNonce } = await nonceOf(auth);
     // The app sets request.nonce = providerNonce on the ASAuthorizationAppleIDRequest.
     const idToken = await sheetToken({ nonce: providerNonce });
@@ -51,7 +59,7 @@ describe("sign in with the native Apple sheet", () => {
   });
 
   it("refuses a token posted with no nonce", async () => {
-    const auth = createNativeAppleAuth(harness(), appleKeys);
+    const auth = createNativeAppleAuth(harness(), ENV, appleKeys);
     // requireNonce is on by default, so even a token without nonce_supported needs the nonce.
     const idToken = await sheetToken({ nonce_supported: false });
     const res = await call(auth, "POST", "/auth/social/apple/id-token", { idToken });

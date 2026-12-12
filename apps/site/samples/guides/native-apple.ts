@@ -1,6 +1,9 @@
 import { createAuth, type MailPort, type StorageAdapter } from "@authtempo/core";
 
-/** The Apple values. Read them from your secret store. The placeholders only build the config. */
+/**
+ * The Apple values. Read each one from your secret store, such as the env
+ * file of the app. `env` has no default, so a call without it fails to compile.
+ */
 export interface NativeAppleEnv {
   APPLE_SERVICES_ID: string;
   APPLE_TEAM_ID: string;
@@ -9,19 +12,12 @@ export interface NativeAppleEnv {
   APPLE_PRIVATE_KEY: string;
 }
 
-const PLACEHOLDERS: NativeAppleEnv = {
-  APPLE_SERVICES_ID: "com.example.web",
-  APPLE_TEAM_ID: "TEAMID1234",
-  APPLE_KEY_ID: "KEYID12345",
-  APPLE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\n…\n-----END PRIVATE KEY-----",
-};
-
 /** Sign in with Apple on the web, and from the native sheet of the iOS app. */
 export function createNativeAppleAuth(
   deps: { storage: StorageAdapter; mail: MailPort; secret: string },
+  env: NativeAppleEnv,
   // Tests serve their own key set through this fetch. An app leaves it out.
   fetchFn?: typeof fetch,
-  env: NativeAppleEnv = PLACEHOLDERS,
 ) {
   return createAuth({
     baseURL: "https://api.example.com",
