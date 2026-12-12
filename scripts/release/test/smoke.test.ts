@@ -315,6 +315,7 @@ type Mode =
   | "version"
   | "yaml"
   | "no-yaml"
+  | "yaml-no-allow"
   | "hyperdrive"
   | "differ"
   | "url"
@@ -487,7 +488,9 @@ if (existsSync("TYPE_ERROR")) {
     );
     // The build list of the scaffold, as init writes it since Task 5: the smoke keeps it,
     // and adds its overrides after it. Mode no-yaml is a scaffold from before Task 5.
-    if (mode !== "no-yaml")
+    // Mode yaml-no-allow is a pnpm-workspace.yaml with no allowBuilds (R3-M7).
+    if (mode === "yaml-no-allow") file(join(scaffold, "pnpm-workspace.yaml"), "packages: []\n");
+    else if (mode !== "no-yaml")
       file(join(scaffold, "pnpm-workspace.yaml"), "allowBuilds:\n  bun: true\n");
     if (mode === "shown") file(join(scaffold, "SHOWN"), "");
     if (mode === "wide") file(join(scaffold, "WIDE"), "");
@@ -882,6 +885,15 @@ describe("the scaffold part of the apps phase", () => {
     // Review 2, R2-M9: the smoke gives no --allow-build flag of its own. Since Task 5
     // each scaffold of init has the file, so mode no-yaml stands for one without it.
     const run = scaffoldRun("no-yaml");
+    expect(nodeLines(run.failures)).toEqual([
+      "  node: the scaffold has no allowBuilds, so the printed pnpm install fails",
+    ]);
+    expect(run.read("calls.log").filter((l) => l.startsWith("pnpm install"))).toEqual([]);
+    expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=0 started=0 /);
+  });
+
+  it("fails a scaffold whose pnpm-workspace.yaml has no allowBuilds (R3-M7)", () => {
+    const run = scaffoldRun("yaml-no-allow");
     expect(nodeLines(run.failures)).toEqual([
       "  node: the scaffold has no allowBuilds, so the printed pnpm install fails",
     ]);
