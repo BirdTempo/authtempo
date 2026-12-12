@@ -152,7 +152,7 @@ What the report sees depends on the Node version. Where the runtime names no gro
 ### The limits of the report
 
 - **The database hop.** A database driver that connects in plain and then upgrades to TLS, as the Postgres wire protocol does, is judged by its plain socket only. Its answer is `unknown`, with `socket_unseen`, on each Node. The report cannot see the upgrade. This is the main limit of the hop to the database. `authtempo check --outbound` with `--target` is its evidence.
-- **From the start.** Call `reportKeyAgreement` before the first outbound connection of the thread. A connection that is open at the call, such as a keep-alive socket or a database pool made at boot, is not reported while it stays open. The report cannot tell, so no notice comes.
+- **From the start.** Call `reportKeyAgreement` before the first outbound connection of the thread. A connection that is open at the call is not reported while it stays open. Examples are a keep-alive socket and a database pool made at boot. The report cannot tell, so no notice comes.
 - **One thread.** The report covers the thread that calls it. A diagnostics channel belongs to its thread, so each `worker_threads` Worker must call it too.
 - **Outside `node:net`.** A socket that a native addon or a child process opens gives no event and no notice.
 - **TLS sockets on some Nodes.** Where the runtime does not show a socket that `tls.connect` makes, that socket gives no event. The report then sends `tls_sockets_unseen` at each start of a report.

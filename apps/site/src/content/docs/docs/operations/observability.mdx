@@ -155,7 +155,7 @@ On Node, `reportKeyAgreement` of `@authtempo/core/transport-report` sends the ke
 
 <Code code={keyAgreement} lang="ts" title="The key agreement report" />
 
-The order of steps 2 to 4 is the main rule of the report. A connection that is open at the call, such as a keep-alive socket or a database pool made at boot, is not reported while it stays open. The report cannot tell that such a connection exists, so no notice comes. Call the report in each thread that makes outbound calls.
+The order of steps 2 to 4 is the main rule of the report. A connection that is open at the call is not reported while it stays open. Examples are a keep-alive socket and a database pool made at boot. The report cannot tell that such a connection exists, so no notice comes. Call the report in each thread that makes outbound calls.
 
 Step 5 is the control of the report. The report reads two diagnostics channels of Node. If a Node release stops a channel, the report sends no event for that source. The event of your own request shows that the report sees `fetch` hops.
 

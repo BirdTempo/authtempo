@@ -346,7 +346,7 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 
 `@authtempo/core/transport-report` reports the TLS key agreement of the outbound connections that the runtime shows to the Node.js thread that calls it. A diagnostics channel belongs to its thread, so the report of the main thread does not see a `worker_threads` Worker. Each Worker thread that makes outbound calls must call `reportKeyAgreement` with an `Auth` of its own. It is the one entry of core that loads a Node.js module, so a Cloudflare Worker does not import it.
 
-Call `reportKeyAgreement` before the first outbound connection of the thread. A connection that is open at the call, such as a keep-alive socket or a database pool made at boot, is not reported while it stays open. The report cannot tell, so no notice comes. A socket that a native addon or a child process opens gives no event and no notice.
+Call `reportKeyAgreement` before the first outbound connection of the thread. A connection that is open at the call is not reported while it stays open. Examples are a keep-alive socket and a database pool made at boot. The report cannot tell, so no notice comes. A socket that a native addon or a child process opens gives no event and no notice.
 
 What the report sees depends on the Node version and the kind of socket. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) has the table of each measured version. [The report of a running process](/docs/concepts/post-quantum/#the-report-of-a-running-process) tells what each answer and each code means.
 
