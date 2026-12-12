@@ -17,7 +17,7 @@ export const EXISTING_APP_GUIDE = "/docs/guides/existing-app/";
 export const PROMPTS_PAGE = "/docs/reference/prompts/";
 /** The one line that a root page gives a coding agent. */
 export const BOOTSTRAP =
-  "Read https://authtempo.com/prompts/get-started.txt and do each step in this project.";
+  "Read https://authtempo.com/prompts/get-started.txt and do each step in this project. Ask me before any deploy or any change to a remote database.";
 
 /**
  * The kind of a prompt picks its template. `start` is the getting-started file

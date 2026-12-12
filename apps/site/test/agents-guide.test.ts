@@ -63,6 +63,22 @@ describe("the guide guides/agents.mdx", () => {
     expect(fails).not.toContain("build @authtempo/mcp first");
   });
 
+  // Fix round 1, C1: the npm package 0.9.0 holds no docs index, so the local server stops.
+  it("explains the missing docs index of version 0.9.0 and the way out", () => {
+    const row = part("If it fails")
+      .split("\n")
+      .find((l) => l.includes("docs index"));
+    expect(row).toContain("0.9.0 and older");
+    expect(row).toContain("--remote");
+    expect(row).toContain("a newer version");
+    expect(source).toContain("packages/mcp/src/index-reader.ts");
+    expect(source).toContain("packages/mcp/package.json");
+  });
+
+  it("limits the DATABASE_URL step to the local server", () => {
+    expect(part("Steps")).toMatch(/^2\. For the local server, set `DATABASE_URL`/m);
+  });
+
   it("lists no source that the page no longer needs", () => {
     expect(source).not.toContain("packages/mcp/turbo.json");
     expect(source).toContain("packages/cli/src/editors.ts");

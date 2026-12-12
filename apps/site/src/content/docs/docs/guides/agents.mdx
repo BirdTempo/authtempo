@@ -6,6 +6,8 @@ sources:
   - packages/cli/src/editors.ts
   - packages/cli/src/commands/mcp.ts
   - packages/mcp/src/bin/authtempo-mcp.ts
+  - packages/mcp/src/index-reader.ts
+  - packages/mcp/package.json
   - packages/mcp/skills/authtempo-check-deployment/SKILL.md
 ---
 
@@ -32,7 +34,7 @@ To set up the sign-in with one prompt, read [Start with your coding agent](/docs
 
    When the app has the CLI as a dev dependency, run `pnpm exec authtempo mcp --claude-code` in place of it. The other flags are `--cursor`, `--codex`, `--opencode`, and `--vscode`. With `--manual`, the command prints each entry and writes no file.
 
-2. Set `DATABASE_URL` in the environment that starts the editor, if the agent must import users or migrate the schema. The entry holds the name of the variable, never its value. `--url-env <NAME>` names another variable.
+2. For the local server, set `DATABASE_URL` in the environment that starts the editor. Do this if the agent must import users or migrate the schema. The entry holds the name of the variable, never its value. `--url-env <NAME>` names another variable. With `--remote`, `--url-env` is a usage error, because the remote server reads no database.
 
 3. Open the project in the editor, and approve the `authtempo` server. Claude Code asks for approval before it uses a server from `.mcp.json`. Codex reads `.codex/config.toml` only in a trusted project.
 
@@ -63,6 +65,7 @@ Give the agent the URL `https://authtempo.com/llms.txt`. It lists every page wit
 ## If it fails
 
 - The session does not show the tools: the editor has not loaded the server. Approve the `authtempo` server in the editor, and start a new session. Then ask the agent to call `version`.
+- "the docs index … is missing": the local server stops at its start, because version 0.9.0 and older of `@authtempo/mcp` hold no docs index. Use a newer version, or run the command again with `--remote`. The remote server has the docs tools only.
 - Another `authtempo` entry: the config file of the editor has an `authtempo` entry that differs. The command prints both entries and writes nothing. Remove the old entry or edit it by hand, then run the command again. [A file that exists](/docs/reference/cli/mcp/#a-file-that-exists) tells the rule.
 
 ## Next

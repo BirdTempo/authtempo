@@ -366,6 +366,10 @@ describe("the data of the home page (plan 11b1)", () => {
     const pres = [...section.matchAll(/<pre\b[\s\S]*?<\/pre>/g)].map((m) => m[0]);
     expect(pres).toHaveLength(1);
     expect((pres[0] ?? "").replace(/<[^>]+>/g, "").trim()).toBe(BOOTSTRAP);
+    // Fix round 1, M4: the line guards a deploy and a remote database before the file is read.
+    expect(BOOTSTRAP).toBe(
+      "Read https://authtempo.com/prompts/get-started.txt and do each step in this project. Ask me before any deploy or any change to a remote database.",
+    );
     expect([...section.matchAll(new RegExp(`href="${START_PAGE}"`, "g"))]).toHaveLength(1);
     expect(section).toContain(`>${HOME.agentLink}</a>`);
     expect(section).toContain(HOME.agentLine);
