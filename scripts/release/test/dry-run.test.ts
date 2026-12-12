@@ -849,7 +849,8 @@ describe("dry run", () => {
     const parent = {
       PATH: "/bin",
       NPM_TOKEN: "FAKE-TEST-TOKEN",
-      TEMPO_AUTH_PG_URL: "postgres://tempo:tempo@localhost:20050/tempo_auth",
+      // An address where nothing listens: a port of the test servers is for scripts/test-ports.mjs only.
+      TEMPO_AUTH_PG_URL: "postgres://tempo:tempo@127.0.0.1:1/tempo_auth",
     };
     const { report, calls } = await passingRun(parent);
     expect(report.exit).toBe(0);

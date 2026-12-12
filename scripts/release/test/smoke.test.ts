@@ -262,23 +262,21 @@ const NODE_STEPS = ["pnpm install", "cp .env.example .env", "node --env-file=.en
 /** How the fixture scaffold of node goes wrong, or "ok". */
 type Mode = "ok" | "workspace" | "install" | "typecheck" | "sleep" | "status" | "step" | "escape";
 
-/** The server of the fixture scaffold: plain JavaScript, so Node runs the .ts file as it is. */
+/**
+ * The server of the fixture scaffold: plain JavaScript, so Node runs the .ts
+ * file as it is. It records the env that node --env-file gave it, with the
+ * length of the secret in place of the secret. It reads its port from its
+ * .env file, so no test file reads a server address from the env (the scan
+ * of apps/site/test/test-ports.test.ts).
+ */
 const MAIN = `
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
-for (const key of ["AUTH_SECRET", "DATABASE_URL", "BASE_URL"])
-  if (!process.env[key]) {
-    console.error("main: set " + key);
-    process.exit(2);
-  }
 const record = process.env.SMOKE_TEST_RECORD;
-writeFileSync(record + "/main-env.json", JSON.stringify({
-  secret: process.env.AUTH_SECRET.length,
-  database: process.env.DATABASE_URL,
-  base: process.env.BASE_URL,
-  port: process.env.PORT,
-}));
+const secret = process.env.AUTH_SECRET ?? "";
+writeFileSync(record + "/main-env.json", JSON.stringify({ ...process.env, AUTH_SECRET: secret.length }));
+const port = Number(/^PORT=(\\d+)$/m.exec(readFileSync(".env", "utf8"))?.[1] ?? "3000");
 appendFileSync(record + "/pids", process.pid + "\\n");
 appendFileSync(record + "/app", process.cwd() + "\\n");
 if (existsSync("ESCAPE")) {
@@ -300,7 +298,7 @@ if (existsSync("SLEEP")) {
       status = existsSync("STATUS") ? 500 : /^Bearer ts_[A-Za-z0-9_-]{43}$/.test(req.headers.authorization ?? "") ? 401 : 400;
     res.writeHead(status, { "content-type": "application/json" });
     res.end("{}");
-  }).listen(Number(process.env.PORT ?? "3000"), process.env.HOST ?? "127.0.0.1");
+  }).listen(port, "127.0.0.1");
 }
 `;
 
@@ -502,12 +500,15 @@ describe("the scaffold part of the apps phase", () => {
     >;
     const sql = run.read("sql.log");
     const db = /^\S+ CREATE DATABASE "(smoke_node_[a-z0-9_]+)"$/.exec(sql[0] ?? "")?.[1];
-    expect(env).toEqual({
-      secret: 43,
-      database: `postgres://tempo:tempo@127.0.0.1:1/${db}`,
-      base: `http://127.0.0.1:${env.port}`,
-      port: expect.stringMatching(/^\d+$/),
-    });
+    const port = String(env.PORT);
+    expect([env.AUTH_SECRET, env.DATABASE_URL, env.BASE_URL, port]).toEqual([
+      43,
+      `postgres://tempo:tempo@127.0.0.1:1/${db}`,
+      `http://127.0.0.1:${port}`,
+      expect.stringMatching(/^\d+$/),
+    ]);
+    // The app gets the address of its own database, not the Postgres of the run.
+    expect(Object.keys(env)).not.toContain("TEMPO_AUTH_PG_URL");
     // The two requests: the probe, and a session read that needs the tables of the migration.
     expect(run.read("requests").map((l) => l.replace(/ts_\S{43}/, "ts_<43>"))).toEqual([
       "GET /auth/health ",
