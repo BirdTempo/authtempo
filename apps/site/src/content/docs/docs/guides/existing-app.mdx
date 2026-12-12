@@ -59,11 +59,13 @@ Use the package manager of your app. Run each CLI command through it, such as `p
 Run the commands below in order. The first two check the env file before any write:
 
 - `git check-ignore .env` must print `.env`. If it prints nothing, git does not ignore the file. Add `.env` to `.gitignore` first.
-- `grep -c AUTH_SECRET= .env` must print 0, or find no file. If the file has an `AUTH_SECRET` line, stop. Do not replace it: read [Secrets](/docs/operations/secrets/) first.
+- `grep -c '^AUTH_SECRET=.' .env` must print 0, or find no file. If it prints more than 0, the file has an `AUTH_SECRET` line with a value: stop. Do not replace it: read [Secrets](/docs/operations/secrets/) first.
+- The third command removes an empty `AUTH_SECRET=` line. It keeps the mode and the link of the file. Run it only when the count is 0.
 
 ```sh
 git check-ignore .env
-grep -c AUTH_SECRET= .env
+grep -c '^AUTH_SECRET=.' .env
+t=$(mktemp); grep -v '^AUTH_SECRET=$' .env > "$t" || true; cat "$t" > .env; rm "$t"
 pnpm exec authtempo secret --version 1 --out /tmp/authtempo-secret.txt
 (echo; echo "AUTH_SECRET=$(cat /tmp/authtempo-secret.txt)") >> .env
 rm /tmp/authtempo-secret.txt

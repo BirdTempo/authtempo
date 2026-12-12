@@ -168,9 +168,14 @@ describe("the guide for an existing app", () => {
     // The commands of the step, in the order of its sh fence.
     const open = block.indexOf("```sh");
     const fence = open < 0 ? [] : block.slice(open + 1, block.indexOf("```", open + 1));
+    // Fix round 1 of Task 5 (ruling Q3): the rule of apps/site/prompts/get-started.txt.
+    // Only a line with a value stops the step; an empty placeholder line goes.
+    const count = "grep -c '^AUTH_SECRET=.' .env";
+    const removal = `t=$(mktemp); grep -v '^AUTH_SECRET=$' .env > "$t" || true; cat "$t" > .env; rm "$t"`;
     const order = [
       "git check-ignore .env",
-      "grep -c AUTH_SECRET= .env",
+      count,
+      removal,
       "authtempo secret --version 1 --out",
       ">> .env",
       "rm /tmp/",
@@ -180,7 +185,14 @@ describe("the guide for an existing app", () => {
       order.join(","),
     ).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(block.join("\n")).toMatch(/`AUTH_SECRET` line.*stop/);
+    expect(block.join("\n")).toMatch(/`AUTH_SECRET` line with a value.*stop/);
+    expect(block.join("\n")).toContain("removes an empty `AUTH_SECRET=` line");
+    // The same commands as the getting-started prompt, so the two texts give one rule.
+    const prompt = readFileSync(`${SITE}prompts/get-started.txt`, "utf8");
+    for (const command of [count, removal]) {
+      expect(fence, command).toContain(command);
+      expect(prompt, command).toContain(`\`${command}\``);
+    }
     expect(step(2).join("\n")).toContain("`node --env-file=.env`");
     const sample = read(SAMPLE);
     expect(sample).toContain("secret: AUTH_SECRET");

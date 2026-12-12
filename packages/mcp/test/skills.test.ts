@@ -310,6 +310,52 @@ describe("the skill pack", () => {
     );
   });
 
+  // Fix round 1 of Task 5, Important 1: the remote surface serves each prompt
+  // too, and it has the docs tools only. This skill has no scaffold or import
+  // step, so it gives the shell command of the CLI beside each tool that the
+  // remote lacks, and its description promises no such tool.
+  it("gives a shell command beside each local-only tool of the existing-app skill", () => {
+    const f = files.find((x) => x.folder === "authtempo-integrate-existing-app");
+    expect(f).toBeDefined();
+    const localOnly = TOOLS.filter((t) => !t.surfaces.includes("remote"));
+    expect(localOnly.map((t) => t.name)).toContain("check");
+    const description = frontmatter(f?.source ?? "").top.description ?? "";
+    let calls = 0;
+    for (const tool of localOnly) {
+      expect(description, `the description names ${tool.name}`).not.toContain(`${tool.name} tool`);
+      const call = new RegExp(`\\b[Cc]all \`${tool.name.replace(".", "\\.")}\``);
+      for (const line of (f?.body ?? "").split("\n").filter((l) => call.test(l))) {
+        calls++;
+        const shell = `authtempo ${tool.wraps?.command ?? ""}`;
+        expect(
+          spans(line).some((s) => s === shell || s.startsWith(`${shell} `)),
+          `${line}: no ${shell} beside ${tool.name}`,
+        ).toBe(true);
+      }
+    }
+    expect(calls).toBeGreaterThan(0);
+  });
+
+  // Fix round 1 of Task 5, Important 2 (ruling Q3): one rule for an AUTH_SECRET
+  // line. The skill gives the commands of the getting-started prompt, in order.
+  it("checks the env file of the existing-app skill with the commands of the getting-started prompt", () => {
+    const body = files.find((x) => x.folder === "authtempo-integrate-existing-app")?.body ?? "";
+    const prompt = readFileSync(join(REPO, "apps/site/prompts/get-started.txt"), "utf8");
+    const commands = [
+      "git check-ignore .env",
+      "grep -c '^AUTH_SECRET=.' .env",
+      `t=$(mktemp); grep -v '^AUTH_SECRET=$' .env > "$t" || true; cat "$t" > .env; rm "$t"`,
+      "authtempo secret --version 1 --out <file>",
+    ];
+    const at = commands.map((c) => body.indexOf(`\`${c}\``));
+    for (const [i, c] of commands.entries()) {
+      expect(prompt, c).toContain(`\`${c}\``);
+      expect(at[i], `the skill lacks ${c}`).toBeGreaterThan(-1);
+    }
+    expect([...at].sort((a, b) => a - b)).toEqual(at);
+    expect(body).toContain("If the count is above 0, stop and ask the person.");
+  });
+
   it("links each check code of the CLI once in the check skill, and no other code", () => {
     // ALL_CHECK_CODES is the one list of the codes. The skill is a hand list,
     // so this test ties it to the list both ways (ruling 16 of plan 11c2).
