@@ -1,0 +1,143 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import { textOfHtml } from "../scripts/check-facts.ts";
+import { checkFrontmatter } from "../scripts/check-frontmatter.ts";
+import { checkSentences } from "../scripts/check-sentences.ts";
+import { checkTerms } from "../scripts/check-terms.ts";
+import { distPages, docsPages, rootPages } from "../scripts/lib/load.ts";
+import { DIST, DOCS, REPO } from "../scripts/lib/paths.ts";
+import { COMPARE_ROWS } from "../src/data/compare.ts";
+import { FOOTER_LINKS } from "../src/data/site.ts";
+import {
+  ANALYTICS_PAGE,
+  ANALYTICS_STORAGE,
+  CLIENT_CLASSES,
+  CSP_HOSTS,
+  DENIED_REGIONS,
+  MEASUREMENT_ID,
+  TAG_CONTAINER_ID,
+} from "../src/data/site-analytics.ts";
+
+// Task 5 of plan 2026-12-12-site-analytics: the page "Analytics on this site"
+// and the two corrected sentences. `pnpm test` runs `astro build` and
+// `build-agent` before vitest, so dist is newer than the change.
+
+const PAGE_PATH = "docs/site-analytics.md";
+const BUILT = "docs/site-analytics/index.html";
+const TWIN = `${DIST}docs/site-analytics/index.md`;
+const source = () => readFileSync(`${DOCS}${PAGE_PATH}`, "utf8");
+/** The text of the built page, tags removed, white space joined. */
+const builtText = () => {
+  const html = distPages().get(BUILT);
+  if (html === undefined) throw new Error(`dist has no ${BUILT}`);
+  return textOfHtml(html).replace(/\s+/g, " ");
+};
+/** The row Telemetry of /compare/ that the page links. Its anchor is `cmp-<id>`. */
+const telemetryRow = () =>
+  COMPARE_ROWS.find((r) => r.topic === "Telemetry" && r.side === "authtempo");
+
+describe("the page Analytics on this site", () => {
+  // Case 1.
+  it("states the ids, the hosts, the consent choice, the opt-out, and the count of client classes", () => {
+    const text = builtText();
+    expect(text).toContain(TAG_CONTAINER_ID);
+    expect(text).toContain(MEASUREMENT_ID);
+    // The cookie of the stream: `_ga_` and the stream id without `G-`.
+    expect(text).toContain(`_ga_${MEASUREMENT_ID.slice(2)}`);
+    const hosts = new Set([...CSP_HOSTS.script, ...CSP_HOSTS.img, ...CSP_HOSTS.connect]);
+    expect(hosts.size).toBe(3);
+    for (const host of hosts) expect(text).toContain(host);
+    expect(text).toContain("no consent banner");
+    expect(text).toContain("Global Privacy Control");
+    expect(text).toContain("IP address");
+    expect(text).toContain(`${CLIENT_CLASSES.length} names`);
+  });
+
+  // Case 2.
+  it("follows the data: the count of regions, the places, and the mode", () => {
+    const text = builtText();
+    expect(text).toContain(`${DENIED_REGIONS.length} places`);
+    for (const place of ["European Economic Area", "United Kingdom", "Switzerland"])
+      expect(text).toContain(place);
+    // The page describes regions, so the mode must be by-region. A new mode needs a new page.
+    expect(ANALYTICS_STORAGE).toBe("by-region");
+    // Ruling Q5: the site does not honour Global Privacy Control, and the page says it in one sentence.
+    expect(text).toContain("The site does not honour the Global Privacy Control signal.");
+    expect(text).toContain("Google Analytics opt-out browser add-on");
+    expect(text).toContain("content blocker");
+    // The help page of Google "Google Analytics opt-out browser add-on", read 2026-12-12:
+    // support.google.com/analytics/answer/181881 (the download page is tools.google.com/dlpage/gaoptout).
+    expect(source()).toContain("](https://support.google.com/analytics/answer/181881)");
+  });
+
+  // Case 3.
+  it("keeps the product fact apart and links the compare row", () => {
+    const sentence = "The library sends no telemetry.";
+    expect(source().split(sentence)).toHaveLength(2);
+    expect(builtText()).toContain(sentence);
+    const row = telemetryRow();
+    if (row === undefined) throw new Error("COMPARE_ROWS has no Telemetry row of authtempo");
+    expect(source()).toContain(`](/compare/#cmp-${row.id})`);
+    // The link must land: the built /compare/ holds the anchor.
+    expect(distPages().get("compare/index.html")).toContain(`id="cmp-${row.id}"`);
+    expect(source()).toContain("](/docs/reference/mcp/#the-rules)");
+    // The count "vendors in the path" of the home is about core, not about the site.
+    expect(source()).toContain("vendors in the path");
+  });
+
+  // Case 4.
+  it("has one link in the footer of each root page", () => {
+    expect(FOOTER_LINKS).toContainEqual({ label: "Analytics", href: ANALYTICS_PAGE });
+    const labels = FOOTER_LINKS.map((l) => l.label);
+    expect(labels.indexOf("Analytics")).toBe(labels.indexOf("Security") + 1);
+    const pages = rootPages();
+    expect(pages.size).toBeGreaterThan(5);
+    for (const [path, html] of pages) {
+      const footer = /<footer\b[\s\S]*?<\/footer>/.exec(html)?.[0] ?? "";
+      expect(footer.split(`href="${ANALYTICS_PAGE}"`).length - 1, path).toBe(1);
+    }
+  });
+
+  // Case 5, for this page. The site run holds the whole tree.
+  it("keeps the docs rules", () => {
+    const pages = docsPages().filter((p) => p.path === PAGE_PATH);
+    expect(pages).toHaveLength(1);
+    const exists = (repoPath: string) => {
+      try {
+        return readFileSync(`${REPO}${repoPath}`, "utf8");
+      } catch {
+        return null;
+      }
+    };
+    expect(checkFrontmatter(pages, exists).failures).toEqual([]);
+    expect(
+      checkTerms([...pages, ...docsPages().filter((p) => p.path.endsWith("glossary.md"))]).failures,
+    ).toEqual([]);
+    expect(checkSentences(pages).failures).toEqual([]);
+  });
+
+  // Case 6.
+  it("corrects the two sentences", () => {
+    const openapi = readFileSync(`${DOCS}docs/reference/openapi.md`, "utf8");
+    expect(openapi).not.toContain("no request from the docs");
+    expect(openapi).toContain(
+      "The site has no console and no schema browser, and no docs page sends a request to a deployment.",
+    );
+    // The README wraps its lines, so join each run of white space.
+    const readme = readFileSync(`${REPO}README.md`, "utf8").replace(/\s+/g, " ");
+    expect(readme).not.toContain("The site sets no cookie");
+    expect(readme).toContain("The demo loads nothing from another origin and sets no tracker.");
+    expect(readme).toContain(
+      "The site loads one Google Tag Manager container for Google Analytics 4, and its CSP refuses each other script.",
+    );
+    expect(readme).toContain("The page Analytics on this site states what it measures.");
+  });
+
+  // Case 7.
+  it("has a clean twin", () => {
+    const twin = readFileSync(TWIN, "utf8");
+    expect(twin).toContain(TAG_CONTAINER_ID);
+    expect(twin).toContain(MEASUREMENT_ID);
+    expect(twin).not.toContain("<script");
+  });
+});

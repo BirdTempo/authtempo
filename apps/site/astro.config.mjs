@@ -49,6 +49,8 @@ const sidebar = [
       { label: "Changelog", slug: "docs/changelog" },
       // Plan 12j Task 13 (owner decision 6 of 2026-10-14): after the changelog.
       { label: "Resources", slug: "docs/resources" },
+      // Plan 2026-12-12-site-analytics Task 5: what the site measures.
+      { label: "Analytics on this site", slug: "docs/site-analytics" },
     ],
   },
 ];

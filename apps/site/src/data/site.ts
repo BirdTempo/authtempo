@@ -48,6 +48,8 @@ export const FOOTER_LINKS: readonly { label: string; href: string }[] = [
   { label: "Post-quantum", href: "/post-quantum/" },
   { label: "Pricing", href: "/pricing/" },
   { label: "Security", href: "/security/" },
+  // The page that states what the site measures (plan 2026-12-12-site-analytics, Task 5).
+  { label: "Analytics", href: "/docs/site-analytics/" },
   { label: "Changelog", href: `${SITE.docs}changelog/` },
   { label: "Feed", href: FEED_PATH },
   // The index of the docs for an agent (Task 1 of the agent quickstarts).

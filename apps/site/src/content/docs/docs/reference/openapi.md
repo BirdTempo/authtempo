@@ -32,7 +32,7 @@ The file has one operation for each route. The operations follow the order of `R
 
 A local tool, such as Scalar, Swagger UI, Postman, or Insomnia, opens the file on your machine. Set its server to your deployment.
 
-The site has no console, no schema browser, and no request from the docs. A tool on another origin reads the file with no credential. An origin in `trustedOrigins` gets credentialed CORS headers on every route of a deployment, so the origin of a docs tool does not belong there.
+The site has no console and no schema browser, and no docs page sends a request to a deployment. A tool on another origin reads the file with no credential. An origin in `trustedOrigins` gets credentialed CORS headers on every route of a deployment, so the origin of a docs tool does not belong there.
 
 ## Security schemes
 
