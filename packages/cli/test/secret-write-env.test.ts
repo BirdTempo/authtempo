@@ -144,12 +144,15 @@ describe("authtempo secret --write-env: the writes", () => {
     notShown(r, valueIn(text));
   });
 
-  it("fills each empty form that dotenv, Node, and Bun read, and keeps its name part", () => {
+  it("fills each empty form, and writes it as NAME=value, which dotenv, Node, and Bun each read", () => {
+    // Fix round 3, R3-M5: Node 24 and 26 read no colon form (measured 2026-12-13), so
+    // the written line is always the = form, with its export word and its indent.
     const forms: [string, RegExp][] = [
       ['export AUTH_SECRET=""', /^export AUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
-      ["AUTH_SECRET = ''", /^AUTH_SECRET =[A-Za-z0-9_-]{43}\n$/],
+      ["AUTH_SECRET = ''", /^AUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
       ["\tAUTH_SECRET=``", /^\tAUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
-      ["AUTH_SECRET:", /^AUTH_SECRET: [A-Za-z0-9_-]{43}\n$/],
+      ["AUTH_SECRET:", /^AUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
+      ["AUTH_SECRET :", /^AUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
       ["AUTH_SECRET=   ", /^AUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
     ];
     for (const [line, after] of forms) {
@@ -465,7 +468,7 @@ describe("authtempo secret --write-env: fix round 2", () => {
       web,
       ".env",
       ["--write-env", ".env"],
-      `git of ${outer} does not ignore ${join(web, ".env")}, so a commit there could take the secret: list it in the .gitignore of that repository`,
+      `git of ${outer} would add ${join(web, ".env")}, so a commit there could take the secret: list it in the .gitignore of that repository`,
     );
     addAndCommit(outer);
     expect(valueIn(atHead(outer, "web/.env") ?? "")).toBe("");
@@ -623,12 +626,189 @@ describe("authtempo secret --write-env: fix round 2", () => {
 
   it("R2-M8: refuses a file that starts with a byte order mark", () => {
     const dir = repo();
-    writeFileSync(join(dir, ".env"), "﻿AUTH_SECRET=\nA=1\n");
+    // The mark by its code point, so no editor or formatter hides it.
+    writeFileSync(join(dir, ".env"), `${String.fromCodePoint(0xfeff)}AUTH_SECRET=\nA=1\n`);
     refusal(
       dir,
       ".env",
       ["--write-env", ".env"],
       `${join(dir, ".env")} starts with a byte order mark, and Node does not read its first line: remove the mark, and run the command again`,
     );
+  });
+});
+
+// Fix round 3 of Task 5 (task-5-review-3.md, ruling T8): the proof asks git
+// the outcome question (`git add --dry-run`) with the path as the disk holds it.
+describe("authtempo secret --write-env: fix round 3", () => {
+  const refusal = (dir: string, file: string, args: string[], line: string) => {
+    const path = join(dir, file);
+    const before = existsSync(path) ? readFileSync(path, "utf8") : null;
+    const r = secret(dir, args);
+    expect(r.status, r.stderr).toBe(2);
+    expect(last(r)).toBe(`stopped: ${line}`);
+    expect(existsSync(path) ? readFileSync(path, "utf8") : null).toBe(before);
+  };
+  const addAndCommit = (cwd: string) =>
+    spawnSync("sh", ["-c", "git add -A && git commit -qm next"], {
+      cwd,
+      encoding: "utf8",
+      env: { ...process.env, ...GIT_ENV, ...COMMIT_ENV },
+    });
+  /** The review state of R2-I1: the outer tracks web/.env, web ignores .env*, then git init in web. */
+  const tracksWeb = () => {
+    const outer = fresh();
+    const web = join(outer, "web");
+    git(outer, "init", "-q");
+    mkdirSync(web);
+    writeFileSync(join(web, ".env"), "AUTH_SECRET=\nVITE_X=1\n");
+    writeFileSync(join(web, ".gitignore"), ".env*\n");
+    gitOut(outer, "add", "-A");
+    gitOut(outer, "add", "-f", "web/.env");
+    gitOut(outer, "commit", "-qm", "first");
+    git(web, "init", "-q");
+    return { outer, web };
+  };
+
+  it("R3-I1 input 1: refuses WEB/.env for a folder web, so the outer commit takes no value", () => {
+    const { outer, web } = tracksWeb();
+    // A file system that tells the case apart has no folder WEB: nothing to prove there.
+    if (!existsSync(join(outer, "WEB"))) return;
+    refusal(
+      outer,
+      "web/.env",
+      ["--write-env", "WEB/.env"],
+      `git of ${outer} tracks ${join(web, ".env")}, so a commit there takes the secret: run git rm --cached on it there`,
+    );
+    addAndCommit(outer);
+    expect(valueIn(atHead(outer, "web/.env") ?? "")).toBe("");
+  });
+
+  it("R3-I1 input 2: refuses .ENV when the outer tracks web/.env and the file is gone, so the outer commit takes no value", () => {
+    const { outer, web } = tracksWeb();
+    rmSync(join(web, ".env"));
+    refusal(
+      web,
+      ".ENV",
+      ["--write-env", ".ENV"],
+      `git of ${outer} tracks ${join(web, ".env")}, and a disk that ignores case or Unicode form reads it as .ENV: give the name as git lists it`,
+    );
+    expect(existsSync(join(web, ".ENV"))).toBe(false);
+    addAndCommit(outer);
+    expect(valueIn(atHead(outer, "web/.env") ?? "")).toBe("");
+  });
+
+  it("R3-M1: walks past a .git file whose gitdir is missing, to the repository above", () => {
+    const top = fresh();
+    const mid = join(top, "J2");
+    const web = join(mid, "web");
+    git(top, "init", "-q");
+    mkdirSync(web, { recursive: true });
+    writeFileSync(join(web, ".env"), "AUTH_SECRET=\n");
+    writeFileSync(join(web, "a.txt"), "a\n");
+    gitOut(top, "add", "-f", "J2/web/.env", "J2/web/a.txt");
+    gitOut(top, "commit", "-qm", "first");
+    writeFileSync(join(mid, ".git"), `gitdir: ${join(top, "no-such-gitdir")}\n`);
+    git(web, "init", "-q");
+    writeFileSync(join(web, ".gitignore"), ".env*\n");
+    refusal(
+      web,
+      ".env",
+      ["--write-env", ".env"],
+      `git of ${top} tracks ${join(web, ".env")}, so a commit there takes the secret: run git rm --cached on it there`,
+    );
+    addAndCommit(top);
+    expect(valueIn(atHead(top, "J2/web/.env") ?? "")).toBe("");
+  });
+
+  it("R3-M2: writes when the outer tracks nothing in the inner repository, and the outer commit takes no value", () => {
+    const outer = fresh();
+    const web = join(outer, "web");
+    git(outer, "init", "-q");
+    writeFileSync(join(outer, "r.txt"), "r\n");
+    gitOut(outer, "add", "-A");
+    gitOut(outer, "commit", "-qm", "first");
+    mkdirSync(web);
+    git(web, "init", "-q");
+    writeFileSync(join(web, ".git/info/exclude"), ".env*\n");
+    writeFileSync(join(web, "x.txt"), "x\n");
+    gitOut(web, "add", "-A");
+    gitOut(web, "commit", "-qm", "web");
+    const r = secret(web, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    notShown(r, valueIn(readFileSync(join(web, ".env"), "utf8")));
+    addAndCommit(outer);
+    expect(atHead(outer, "web/.env")).toBeNull();
+  });
+
+  it("R3-M5: fills an empty colon slot in the = form, which node --env-file reads", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".env"), "AUTH_SECRET :\nA=1\n");
+    const r = secret(dir, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    const read = spawnSync(
+      process.execPath,
+      [
+        "--env-file=.env",
+        "-e",
+        "process.stdout.write(String((process.env.AUTH_SECRET ?? '').length))",
+      ],
+      { cwd: dir, encoding: "utf8" },
+    );
+    expect(read.stdout).toBe("43");
+  });
+
+  it("R3-M6: walks past a bare repository above the project", () => {
+    const top = fresh();
+    const bare = join(top, "I.git");
+    git(top, "init", "-q", "--bare", "I.git");
+    const proj = join(bare, "proj");
+    mkdirSync(proj);
+    git(proj, "init", "-q");
+    writeFileSync(join(proj, ".gitignore"), ".env*\n");
+    const r = secret(proj, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+  });
+
+  it("T8: refuses when an outer repository would add the temp file, which holds the value before the rename", () => {
+    const outer = fresh();
+    const web = join(outer, "web");
+    git(outer, "init", "-q");
+    mkdirSync(web);
+    writeFileSync(join(web, "a.txt"), "a\n");
+    writeFileSync(join(outer, ".gitignore"), "web/.env\n");
+    gitOut(outer, "add", "-A");
+    gitOut(outer, "commit", "-qm", "first");
+    git(web, "init", "-q");
+    writeFileSync(join(web, ".git/info/exclude"), ".env*\n");
+    writeFileSync(join(web, ".env"), "AUTH_SECRET=\n");
+    refusal(
+      web,
+      ".env",
+      ["--write-env", ".env"],
+      `git of ${outer} would add ${join(web, ".env.authtempo-tmp")}, the file that the command writes first: list it in the .gitignore of that repository`,
+    );
+    expect(existsSync(join(web, ".env.authtempo-tmp"))).toBe(false);
+  });
+
+  it("T8: refuses a new file when an outer repository ignores only its temp file, so the outer commit takes no value", () => {
+    const outer = fresh();
+    const web = join(outer, "web");
+    git(outer, "init", "-q");
+    mkdirSync(web);
+    writeFileSync(join(web, "a.txt"), "a\n");
+    writeFileSync(join(outer, ".gitignore"), "*.authtempo-tmp\n");
+    gitOut(outer, "add", "-A");
+    gitOut(outer, "commit", "-qm", "first");
+    git(web, "init", "-q");
+    // The outer repository reads web/.gitignore too, but not web/.git/info/exclude.
+    writeFileSync(join(web, ".git/info/exclude"), ".env*\n");
+    refusal(
+      web,
+      ".env",
+      ["--write-env", ".env"],
+      `git of ${outer} ignores ${join(web, ".env")} and its temp file ${join(web, ".env.authtempo-tmp")} in two ways: list both in the .gitignore of that repository`,
+    );
+    addAndCommit(outer);
+    expect(atHead(outer, "web/.env")).toBeNull();
   });
 });

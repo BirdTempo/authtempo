@@ -42,7 +42,11 @@ export interface Io {
   readFile(path: string): string;
   readStdin(): string;
   exists(path: string): boolean;
-  /** The path with each link resolved. The path must exist. */
+  /**
+   * The path with each link resolved, and each name as the disk holds it
+   * (realpathSync.native: on a disk that ignores case, WEB becomes web). The
+   * path must exist.
+   */
   realpath(path: string): string;
   /** The mode bits of a file (mode & 0o777). The path must exist. */
   fileMode(path: string): number;
@@ -62,11 +66,16 @@ export interface Io {
    * `authtempo secret --write-env` only (Task 5 of the tutorials plan). It
    * creates `tmp` with O_EXCL and mode 0600 first: the lock. A second run
    * then stops with EEXIST, also when a killed run left `tmp`. Then it reads
-   * `path` (null when missing), writes `make(old)` into `tmp`, and renames
+   * `path` (null when missing), waits for `make(old)` (the git proof runs
+   * there, with `tmp` on the disk), writes its text into `tmp`, and renames
    * `tmp` over `path`. A throw of `make` or of the write removes `tmp`.
    * Optional: an io with no such write (the MCP server) cannot run the flag.
    */
-  replaceLocked?(path: string, tmp: string, make: (old: string | null) => string): void;
+  replaceLocked?(
+    path: string,
+    tmp: string,
+    make: (old: string | null) => Promise<string>,
+  ): Promise<void>;
   /** `n` bytes of the Web Crypto source (plan 11c2): the value of `authtempo secret`. */
   randomBytes(n: number): Uint8Array;
   /** The Node version, the platform, and the architecture of the process (plan 11c2): the runtime part of `authtempo info`. */
@@ -156,7 +165,7 @@ export function nodeIo(): Io {
     readFile: (path) => readFileSync(path, "utf8"),
     readStdin: () => readFileSync(0, "utf8"),
     exists: (path) => existsSync(path),
-    realpath: (path) => realpathSync(path),
+    realpath: (path) => realpathSync.native(path),
     fileMode: (path) => statSync(path).mode & 0o777,
     listDir: (path) => readdirSync(path),
     writeNew(path, text) {
@@ -174,14 +183,14 @@ export function nodeIo(): Io {
     writeNewPrivate: (path, text) => {
       writeFileSync(path, text, { flag: "wx", mode: 0o600 });
     },
-    replaceLocked(path, tmp, make) {
+    async replaceLocked(path, tmp, make) {
       // The lock: O_EXCL, mode 0600. The temp file is in the folder of the
       // file, so the rename stays on one device and is atomic.
       const fd = openSync(tmp, "wx", 0o600);
       let renamed = false;
       try {
         const old = existsSync(path) ? readFileSync(path, "utf8") : null;
-        writeFileSync(fd, make(old));
+        writeFileSync(fd, await make(old));
         closeSync(fd);
         renameSync(tmp, path);
         renamed = true;

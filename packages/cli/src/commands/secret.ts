@@ -427,28 +427,170 @@ const TRACKED = [
  */
 const IGNORED = ["check-ignore", "-q"];
 
+/** A stop for an answer of git that the proof cannot read. */
+const couldNot = (where: string, r: { status: number; stderr: string }) =>
+  new Stop(`git could not answer for ${where}: ${firstLine(r)}`);
+
+/** True for the answer of git for a path inside a submodule or gitlink of the repository. */
+const inSubmodule = (r: { stderr: string }) => /is in submodule/.test(r.stderr);
+
 /**
- * The git checks of `--write-env` (fix round 1 of Task 5, ruling T4). The
- * command writes only when git proves that the file is safe: a git work tree
- * holds the folder, git does not track the file, and git ignores the file
- * and the temp file. Each other answer stops the command, and nothing is
- * written. Only exit 128 with "not a git repository" means no work tree; any
- * other failure, such as "dubious ownership", is "git could not answer".
- *
- * Fix round 2 (ruling T6): the proof also holds for each repository around
- * the nearest one. git 2.54.0, read 2026-12-13 in a scratch repository: an
- * outer repository that tracks web/.env commits the new value of web/.env
- * after a `git init` in web; an outer repository that tracks any file of web
- * also adds a new web/.env that it does not ignore. So each outer work tree
- * must not track the file, and must ignore the file and the temp file. A
- * path inside a submodule of the outer repository is the submodule's own:
- * the outer commit takes the gitlink only.
+ * True for the answer of git in a folder that no repository holds, here or
+ * above: the walk ends there. A `.git` file whose gitdir is missing gives
+ * "not a git repository: <path>" with no such end, and the walk goes on
+ * above it (fix round 3, R3-M1).
  */
-async function checkGit(ctx: Ctx, file: string, tmp: string): Promise<void> {
+const noRepositoryAbove = (r: { status: number; stderr: string }) =>
+  r.status === 128 &&
+  /not a git repository \(or any (?:of the parent directories|parent up to mount point)/.test(
+    r.stderr,
+  );
+
+/**
+ * The answer of `git add --dry-run` for one path of a repository: git adds
+ * it, git ignores it, git adds nothing, or the path is in a submodule. Ruling
+ * T8 of Task 5: the proof asks git the outcome question. Measured 2026-12-13
+ * with git 2.54.0 against `git add -A` in each state of the three reviews
+ * (the table is in the report of Task 5): with the path as the disk holds it,
+ * the dry run answers as `add -A` acts; with another case or Unicode form it
+ * answers nothing. A tracked file that has not changed yet also answers
+ * nothing, so the tracked proof stays beside it.
+ */
+async function dryAdd(
+  ctx: Ctx,
+  top: string,
+  base: string,
+  path: string,
+): Promise<"adds" | "ignored" | "none" | "submodule"> {
+  const r = await gitIn(ctx, top, base, ["--literal-pathspecs", "add", "--dry-run", "--", path]);
+  if (r.status === 0) return /^add '/m.test(r.stdout) ? "adds" : "none";
+  if (r.status === 1 && r.stderr.includes("are ignored by one of your .gitignore files"))
+    return "ignored";
+  if (inSubmodule(r)) return "submodule";
+  throw couldNot(top, r);
+}
+
+/**
+ * The proof in one repository whose top folder is `top`, for the canonical
+ * path `file` (each name as the disk holds it) and its temp file, which is on
+ * the disk now. `nearest` is the repository that holds the folder of the file.
+ * Answers false when the path is in a submodule of the repository: the
+ * repository then commits the gitlink only.
+ *
+ * 1. Tracked: `ls-files --error-unmatch` of the exact path, and the twin
+ *    check (a tracked name that a disk which ignores case or Unicode form
+ *    reads as the same file).
+ * 2. The nearest repository must ignore the file and the temp file
+ *    (check-ignore), as fix round 1 asks: the second proof.
+ * 3. The outcome: `git add --dry-run` of the file when it exists, and of the
+ *    temp file. When the file does not exist, check-ignore must answer the
+ *    same for the file and for the temp file, so the dry run of the temp file
+ *    stands for the file.
+ */
+async function proveIn(
+  ctx: Ctx,
+  top: string,
+  file: string,
+  tmp: string,
+  exists: boolean,
+  nearest: boolean,
+): Promise<boolean> {
+  const base = basename(file);
+  const rel = relative(top, file);
+  const relTmp = relative(top, tmp);
+  const relDir = relative(top, dirname(file));
+  const of = nearest ? "git" : `git of ${top}`;
+  const there = nearest ? "" : " there";
+  const tracked = await gitIn(ctx, top, base, [...TRACKED, "--", rel]);
+  if (tracked.status === 0)
+    throw new Stop(
+      nearest
+        ? `git tracks ${file}, so a commit takes the secret: run git rm --cached on it, and list it in .gitignore`
+        : `git of ${top} tracks ${file}, so a commit there takes the secret: run git rm --cached on it there`,
+    );
+  if (inSubmodule(tracked)) return false;
+  if (tracked.status !== 1) throw couldNot(top, tracked);
+  // On a disk that ignores case or Unicode form, a tracked .ENV or café.env (NFD) is the same file.
+  const listed = await gitIn(ctx, top, base, [
+    "--literal-pathspecs",
+    "ls-files",
+    "-z",
+    "--",
+    relDir === "" ? "." : `${relDir}/`,
+  ]);
+  if (inSubmodule(listed)) return false;
+  if (listed.status !== 0) throw couldNot(top, listed);
+  const folder = relDir === "" ? "." : relDir;
+  const twin = listed.stdout
+    .split("\0")
+    .find((n) => n !== "" && dirname(n) === folder && n !== rel && folded(n) === folded(rel));
+  if (twin !== undefined)
+    throw new Stop(
+      `${of} tracks ${join(top, twin)}, and a disk that ignores case or Unicode form reads it as ${base}: give the name as git lists it`,
+    );
+  const ignoredBy = async (path: string) => {
+    const r = await gitIn(ctx, top, base, [...IGNORED, "--", path]);
+    if (r.status === 0 || r.status === 1) return r.status === 0;
+    if (inSubmodule(r)) return null;
+    throw couldNot(top, r);
+  };
+  if (nearest) {
+    if ((await ignoredBy(rel)) === false)
+      throw new Stop(
+        `git does not ignore ${file}, so a commit could take the secret: list it in .gitignore first`,
+      );
+    // A run that a kill stops between the write and the rename leaves the temp file with the value.
+    if ((await ignoredBy(relTmp)) === false)
+      throw new Stop(
+        `git does not ignore ${tmp}, the file that the command writes first: list ${basename(tmp)} in .gitignore`,
+      );
+  }
+  if (exists) {
+    const answer = await dryAdd(ctx, top, base, rel);
+    if (answer === "submodule") return false;
+    if (answer === "adds")
+      throw new Stop(
+        `${of} would add ${file}, so a commit${there} could take the secret: list it in the .gitignore of that repository`,
+      );
+  }
+  const temp = await dryAdd(ctx, top, base, relTmp);
+  if (temp === "submodule") return false;
+  if (temp === "adds")
+    throw new Stop(
+      `${of} would add ${tmp}, the file that the command writes first: list it in the .gitignore of that repository`,
+    );
+  if (!exists) {
+    const [forFile, forTemp] = [await ignoredBy(rel), await ignoredBy(relTmp)];
+    if (forFile === null || forTemp === null) return false;
+    if (forFile !== forTemp)
+      throw new Stop(
+        `${of} ignores ${file} and its temp file ${tmp} in two ways: list both in the .gitignore of that repository`,
+      );
+  }
+  return true;
+}
+
+/**
+ * The git proof of `--write-env` (fix round 1 of Task 5, ruling T4; round 2,
+ * ruling T6; round 3, ruling T8). The command writes only when git proves
+ * that the file is safe. A git work tree must hold the folder; then each
+ * repository from the nearest one up to the last one above it must not take
+ * the file or its temp file (proveIn). Each other answer stops the command,
+ * and nothing is written. Only exit 128 with "not a git repository" means no
+ * work tree; any other failure, such as "dubious ownership", is "git could
+ * not answer". `file` is canonical: each name as the disk holds it.
+ *
+ * The walk (round 2): git 2.54.0, read 2026-12-13 in scratch repositories:
+ * an outer repository that tracks web/.env commits the new value after a
+ * `git init` in web; an outer repository that tracks another file of web
+ * also adds a new web/.env that it does not ignore; an outer repository that
+ * tracks nothing in web adds a gitlink only. The walk goes on above a `.git`
+ * file whose gitdir is missing (R3-M1), and above a bare repository, which
+ * has no work tree to commit from (R3-M6).
+ */
+async function checkGit(ctx: Ctx, file: string, tmp: string, exists: boolean): Promise<void> {
   const dir = dirname(file);
   const base = basename(file);
-  const couldNot = (where: string, r: { status: number; stderr: string }) =>
-    new Stop(`git could not answer for ${where}: ${firstLine(r)}`);
   const inside = await gitIn(ctx, dir, base, ["rev-parse", "--is-inside-work-tree"]);
   if (noRepository(inside))
     throw new Stop(
@@ -457,84 +599,31 @@ async function checkGit(ctx: Ctx, file: string, tmp: string): Promise<void> {
   if (inside.status !== 0) throw couldNot(dir, inside);
   if (inside.stdout.trim() !== "true")
     throw new Stop(`${dir} is not in a git work tree: give a file in the folder of the app`);
-  const top = await gitIn(ctx, dir, base, ["rev-parse", "--show-toplevel"]);
-  if (top.status !== 0) throw couldNot(dir, top);
-  const tracked = await gitIn(ctx, dir, base, [...TRACKED, "--", base]);
-  if (tracked.status === 0)
-    throw new Stop(
-      `git tracks ${file}, so a commit takes the secret: run git rm --cached on it, and list it in .gitignore`,
-    );
-  if (tracked.status !== 1) throw couldNot(dir, tracked);
-  // On a disk that ignores case or Unicode form, a tracked .ENV or café.env (NFD) is the same file.
-  const listed = await gitIn(ctx, dir, base, ["ls-files", "-z"]);
-  if (listed.status !== 0) throw couldNot(dir, listed);
-  const twin = listed.stdout
-    .split("\0")
-    .find((n) => n !== "" && !n.includes("/") && n !== base && folded(n) === folded(base));
-  if (twin !== undefined)
-    throw new Stop(
-      `git tracks ${join(dir, twin)}, and a disk that ignores case or Unicode form reads it as ${base}: give the name as git lists it`,
-    );
-  const ignored = await gitIn(ctx, dir, base, [...IGNORED, "--", base]);
-  if (ignored.status === 1)
-    throw new Stop(
-      `git does not ignore ${file}, so a commit could take the secret: list it in .gitignore first`,
-    );
-  if (ignored.status !== 0) throw couldNot(dir, ignored);
-  // A run that a kill stops between the write and the rename leaves the temp file with the value.
-  const temp = await gitIn(ctx, dir, base, [...IGNORED, "--", basename(tmp)]);
-  if (temp.status === 1)
-    throw new Stop(
-      `git does not ignore ${tmp}, the file that the command writes first: list ${basename(tmp)} in .gitignore`,
-    );
-  if (temp.status !== 0) throw couldNot(dir, temp);
-  await checkOuter(ctx, file, tmp, top.stdout.trim());
-}
-
-/** True for the answer of git for a path inside a submodule of the repository. */
-const inSubmodule = (r: { stderr: string }) => /is in submodule/.test(r.stderr);
-
-/** The checks of each work tree around the repository whose top folder is `top` (ruling T6). */
-async function checkOuter(ctx: Ctx, file: string, tmp: string, top: string): Promise<void> {
-  const base = basename(file);
-  const real = join(ctx.realpath(dirname(file)), base);
+  const nearest = await gitIn(ctx, dir, base, ["rev-parse", "--show-toplevel"]);
+  if (nearest.status !== 0) throw couldNot(dir, nearest);
+  let top = nearest.stdout.trim();
+  await proveIn(ctx, top, file, tmp, exists, true);
+  if (top === dirname(top)) return;
   let up = dirname(top);
-  while (up !== top) {
+  for (;;) {
     const r = await gitIn(ctx, up, base, ["rev-parse", "--show-toplevel"]);
-    if (noRepository(r)) return;
-    if (r.status !== 0) throw new Stop(`git could not answer for ${up}: ${firstLine(r)}`);
-    const outer = r.stdout.trim();
-    // Each step goes up: an answer that is no ancestor of the last top folder stops the walk.
-    if (!top.startsWith(`${outer}/`) && outer !== "/")
-      throw new Stop(`git could not answer for ${up}: it names ${outer}, no folder above ${top}`);
-    const rel = relative(outer, real);
-    const relTmp = relative(outer, join(dirname(real), basename(tmp)));
-    const tracked = await gitIn(ctx, outer, base, [...TRACKED, "--", rel]);
-    if (tracked.status === 0)
-      throw new Stop(
-        `git of ${outer} tracks ${file}, so a commit there takes the secret: run git rm --cached on it there`,
-      );
-    if (!inSubmodule(tracked)) {
-      if (tracked.status !== 1)
-        throw new Stop(`git could not answer for ${outer}: ${firstLine(tracked)}`);
-      for (const [path, says] of [
-        [
-          rel,
-          `${file}, so a commit there could take the secret: list it in the .gitignore of that repository`,
-        ],
-        [
-          relTmp,
-          `${tmp}, the file that the command writes first: list it in the .gitignore of that repository`,
-        ],
-      ] as const) {
-        const ignored = await gitIn(ctx, outer, base, [...IGNORED, "--", path]);
-        if (ignored.status === 1) throw new Stop(`git of ${outer} does not ignore ${says}`);
-        if (ignored.status !== 0 && !inSubmodule(ignored))
-          throw new Stop(`git could not answer for ${outer}: ${firstLine(ignored)}`);
-      }
+    if (r.status === 0) {
+      const outer = r.stdout.trim();
+      // Each step goes up: an answer that is no ancestor of the last top folder stops the walk.
+      if (!top.startsWith(`${outer}/`) && outer !== "/")
+        throw new Stop(`git could not answer for ${up}: it names ${outer}, no folder above ${top}`);
+      await proveIn(ctx, outer, file, tmp, exists, false);
+      top = outer;
+      up = outer;
+    } else if (noRepositoryAbove(r)) return;
+    else if (!noRepository(r)) {
+      // A bare repository has no work tree, so no commit there takes the file.
+      const bare = await gitIn(ctx, up, base, ["rev-parse", "--is-bare-repository"]);
+      if (bare.status !== 0 || bare.stdout.trim() !== "true") throw couldNot(up, r);
     }
-    top = outer;
-    up = dirname(outer);
+    // Here up is a repository top, a broken .git file, or a bare repository: go on above it.
+    if (up === dirname(up)) return;
+    up = dirname(up);
   }
 }
 
@@ -546,7 +635,8 @@ async function checkOuter(ctx: Ctx, file: string, tmp: string, top: string): Pro
  */
 function emptySlot(file: string, text: string): number | null {
   // Node --env-file reads no key on a first line that starts with U+FEFF (R2-M8).
-  if (text.startsWith("﻿"))
+  // The mark by its code point, so no editor or formatter hides it.
+  if (text.startsWith(String.fromCodePoint(0xfeff)))
     throw new Stop(
       `${file} starts with a byte order mark, and Node does not read its first line: remove the mark, and run the command again`,
     );
@@ -588,40 +678,51 @@ function withSecret(text: string | null, slot: number | null, value: string): st
     return `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}AUTH_SECRET=${value}\n`;
   const lines = text.split("\n");
   const line = lines[slot] ?? "";
-  // The name part stays as it is, with an export word; the colon form keeps its space; a CRLF line keeps its CR.
-  const head = SECRET_NAME.exec(bare(line))?.[0] ?? "AUTH_SECRET=";
-  lines[slot] = `${head}${head.endsWith(":") ? " " : ""}${value}${line.endsWith("\r") ? "\r" : ""}`;
+  // The line becomes <indent><export word>AUTH_SECRET=<value>: dotenv 16.3.1 of wrangler,
+  // Node 24 and 26, and Bun 1.4.3 each read that form; Node reads no colon form (R3-M5,
+  // measured 2026-12-13). A CRLF line keeps its CR.
+  const lead = /^(\s*(?:export\s+)?)AUTH_SECRET/.exec(bare(line))?.[1] ?? "";
+  lines[slot] = `${lead}AUTH_SECRET=${value}${line.endsWith("\r") ? "\r" : ""}`;
   return lines.join("\n");
 }
 
 /**
- * `--write-env <path>`: the checks, then the write under the temp file as a
- * lock. Each check runs before the draw, so a refusal draws no value and
- * writes nothing. Answers the value and its estimate.
+ * `--write-env <path>`: the canonical path, the lock, the git proof with the
+ * temp file on the disk, then the write. Each check runs before the draw, so
+ * a refusal draws no value, and the lock goes with no byte written. Answers
+ * the value and its estimate.
+ *
+ * The canonical path (ruling T8 of Task 5): the folder by its real path, with
+ * each name as the disk holds it, and the base name as the folder lists it.
+ * So WEB/.env on a disk that ignores case is web/.env, and each git call gets
+ * that one path. A name that exists in another case or Unicode form stops.
  */
 async function writeEnv(ctx: Ctx, file: string): Promise<{ value: string; bits: number }> {
-  const dir = dirname(file);
+  const typedDir = dirname(file);
   const base = basename(file);
-  const tmp = `${file}${TEMP_SUFFIX}`;
-  if (!ctx.exists(dir)) throw new Stop(`the folder ${dir} does not exist`);
-  if (ctx.exists(file)) {
+  if (!ctx.exists(typedDir)) throw new Stop(`the folder ${typedDir} does not exist`);
+  const dir = ctx.realpath(typedDir);
+  const canon = join(dir, base);
+  const exists = ctx.exists(canon);
+  if (exists) {
     // On a file system that ignores case or Unicode form, .DEV.VARS opens .dev.vars, and
     // café.env (NFD) opens café.env (NFC): git would check another name (R2-M3).
     const names = ctx.listDir(dir);
     const onDisk = names.includes(base) ? base : names.find((n) => folded(n) === folded(base));
     if (onDisk !== undefined && onDisk !== base)
       throw new Stop(`${file} is ${onDisk} on the disk: give the name as the folder lists it`);
-    if (ctx.realpath(file) !== join(ctx.realpath(dir), base))
+    if (ctx.realpath(canon) !== canon)
       throw new Stop(`${file} is a link: the command follows no link`);
   }
-  await checkGit(ctx, file, tmp);
+  const tmp = `${canon}${TEMP_SUFFIX}`;
   const replace = ctx.replaceLocked;
   if (replace === undefined) throw new Stop("this io cannot write an env file");
-  // The draw runs inside the write, after the read of the file under the lock.
+  // The proof and the draw run inside the write: after the lock, with the temp file on the disk.
   const got: { drawn?: { value: string; bits: number } } = {};
   try {
-    replace(file, tmp, (old) => {
-      const slot = old === null ? null : emptySlot(file, old);
+    await replace(canon, tmp, async (old) => {
+      await checkGit(ctx, canon, tmp, exists);
+      const slot = old === null ? null : emptySlot(canon, old);
       const drawn = draw(ctx);
       got.drawn = drawn;
       return withSecret(old, slot, drawn.value);
@@ -630,12 +731,12 @@ async function writeEnv(ctx: Ctx, file: string): Promise<{ value: string; bits: 
     if (e instanceof Stop) throw e;
     if ((e as { code?: unknown }).code === "EEXIST")
       throw new Stop(
-        `${tmp} exists: another run writes ${file} now, or a run stopped before its end. Remove ${tmp} when no run is active`,
+        `${tmp} exists: another run writes ${canon} now, or a run stopped before its end. Remove ${tmp} when no run is active`,
       );
-    throw new Stop(`cannot write ${file}`);
+    throw new Stop(`cannot write ${canon}`);
   }
-  if (got.drawn === undefined) throw new Stop(`cannot write ${file}`);
-  ctx.err(`wrote AUTH_SECRET into ${file} with mode 0600`);
+  if (got.drawn === undefined) throw new Stop(`cannot write ${canon}`);
+  ctx.err(`wrote AUTH_SECRET into ${canon} with mode 0600`);
   return got.drawn;
 }
 
