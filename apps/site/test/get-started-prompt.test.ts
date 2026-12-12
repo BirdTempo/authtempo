@@ -104,7 +104,7 @@ describe("prompts/get-started.txt", () => {
     for (const gone of ["grep -cE", "mktemp", "--out <file>", "the count", "secret file"])
       expect(step, gone).not.toContain(gone);
     expect(steps[3]).toContain(
-      "Do each next step that it prints, but the secret, the migration, and the start: steps 5 and 7 do them.",
+      "Do each step that it prints, but the secret, the migration, and the start: steps 5 and 7 do them.",
     );
   });
 

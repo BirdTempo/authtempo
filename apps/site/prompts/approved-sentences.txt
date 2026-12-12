@@ -187,8 +187,8 @@ Connect Entra ID SSO
 Connect Google Workspace SSO
 Connect Okta SSO
 Core answers the secret of a client once, at run time.	RUN_TIME
-Do each next step that it prints, but the secret, the migration, and the start: steps 5 and 7 do them.	START
 Do each step of the guide in this app.
+Do each step that it prints, but the secret, the migration, and the start: steps 5 and 7 do them.	START
 Do not ask me for a value or a secret of a customer, and never write one into a file.	FIXED
 Do not invent one.
 Do not remove the auth that the app has now.

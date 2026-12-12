@@ -65,7 +65,7 @@ const STEP_MARKS = [
   "`@authtempo/cli`",
   "`createAuth`",
   "`auth.handle`",
-  "`authtempo secret --version 1 --out",
+  "`authtempo secret --write-env .env`",
   "`authtempo migrate --target",
   "`mail.send`",
   "`auth.session`",
@@ -172,41 +172,34 @@ describe("the guide for an existing app", () => {
       return open < 0 ? [] : block.slice(open + 1, block.indexOf("```", open + 1));
     };
     // Final review B-I1: the checks and the write are two blocks, so a paste of the checks
-    // cannot run the write after a failed check. Fix round 1 of Task 5 (ruling Q3): the rule of
-    // apps/site/prompts/get-started.txt. Only a line with a value stops the step.
+    // cannot run the write after a failed check. Task 7 of the tutorials plan: the write is the
+    // secret step that init prints. It refuses a line with a value, a tracked file, and a file
+    // that git does not ignore, so the count, the removal, and the copy by hand are gone.
     const checks = fenceAt(0);
     const write = fenceAt(1);
     const tracked = "git ls-files --error-unmatch .env";
-    const count =
-      "grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env";
-    const removal = `t=$(mktemp); grep -vE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$' .env > "$t" || true; cat "$t" > .env; rm "$t"`;
-    expect(checks).toEqual([tracked, "git check-ignore .env", count]);
-    const order = [removal, "authtempo secret --version 1 --out", ">> .env", "rm /tmp/"].map((t) =>
-      lineOf(write, t),
-    );
-    expect(
-      order.every((i) => i > -1),
-      order.join(","),
-    ).toBe(true);
-    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    const ignore = "git check-ignore .env";
+    const secret = "pnpm exec authtempo secret --write-env .env";
+    expect(checks).toEqual([tracked, ignore]);
+    expect(write).toEqual([secret]);
     const between = block.slice(
       block.indexOf("```", block.indexOf("```sh") + 1),
       block.lastIndexOf("```sh"),
     );
     expect(between.join("\n")).toContain(
-      "Run the next block only when the first command printed an error, the second printed `.env`, and the third printed 0.",
+      "Run the next command only when the first command printed an error and the second printed `.env`.",
     );
     const text = block.join("\n");
     expect(text).toContain("If it prints `.env`, git tracks the file: stop.");
     expect(text).toContain("run `git check-ignore .env` again");
-    expect(text).toMatch(/`AUTH_SECRET` line with a value.*stop/);
-    expect(text).toContain("removes an empty `AUTH_SECRET` line");
+    expect(text).toContain(
+      "It also refuses an `AUTH_SECRET` line with a value, and replaces no secret",
+    );
+    expect(text).not.toMatch(/grep -cE|mktemp|--out|\/tmp\//);
     // The same commands as the getting-started prompt, so the two texts give one rule.
     const prompt = readFileSync(`${SITE}prompts/get-started.txt`, "utf8");
-    for (const command of [tracked, count, removal]) {
-      expect([...checks, ...write], command).toContain(command);
-      expect(prompt, command).toContain(`\`${command}\``);
-    }
+    for (const command of [tracked, ignore]) expect(prompt, command).toContain(`\`${command}\``);
+    expect(prompt).toContain("`authtempo secret --write-env <file>`");
     expect(step(2).join("\n")).toContain("`node --env-file=.env`");
     const sample = read(SAMPLE);
     expect(sample).toContain("secret: AUTH_SECRET");
