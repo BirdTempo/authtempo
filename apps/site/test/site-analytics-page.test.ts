@@ -406,6 +406,20 @@ describe("the page Analytics on this site", () => {
       "It fails when a setting of this list is on, or when an event that this page does not name is on. It also fails when the container collects user-provided data.",
     );
     expect(part).not.toContain("an event outside this list");
+    // Third review M-3: the other causes of a refusal, each a failure of the code.
+    expect(part).toContain(
+      "It also fails when the container holds no Google tag, names another destination, lacks its own id, or cannot be read.",
+    );
+    const reader = readFileSync(`${SITE}scripts/lib/container.ts`, "utf8");
+    for (const cause of [
+      "the container holds no Google tag (__googtag)",
+      "; it names only ",
+      "the container text lacks ",
+      "the GET of ",
+      " answered ",
+      "no answer in ",
+    ])
+      expect(reader, cause).toContain(cause);
     // Second review M-4: the deploy check and the retention are two paragraphs.
     expect(source()).toMatch(
       /stops when it fails\.\n\nThe owner sets in Google Analytics how long/,

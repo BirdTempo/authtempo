@@ -37,7 +37,7 @@ The owner decided on 2026-12-13 that the settings of enhanced measurement below 
 - Form interactions (`form_start`, `form_submit`)
 - Video engagement (`video_start`, `video_progress`, `video_complete`)
 
-The owner also decided that user-provided data collection is off. These are settings in the Google account, and this repository cannot set them. The script `probe-container` reads the published container. It fails when a setting of this list is on, or when an event that this page does not name is on. It also fails when the container collects user-provided data. Each deploy of this site runs this check and stops when it fails.
+The owner also decided that user-provided data collection is off. These are settings in the Google account, and this repository cannot set them. The script `probe-container` reads the published container. It fails when a setting of this list is on, or when an event that this page does not name is on. It also fails when the container collects user-provided data. It also fails when the container holds no Google tag, names another destination, lacks its own id, or cannot be read. Each deploy of this site runs this check and stops when it fails.
 
 The owner sets in Google Analytics how long Google keeps the data. This page states no value, because Google holds that setting.
 

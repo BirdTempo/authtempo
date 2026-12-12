@@ -878,4 +878,21 @@ describe("RUNBOOK.md, the steps of the site analytics", () => {
       "Do not deploy with another config file or with a changed environment to pass it.",
     );
   });
+
+  // Third review M-4: step 7 tells the two refusals of the container apart,
+  // each by the start of its last line, as the code prints it.
+  it("tells a failed probe from a container that the guard cannot read", () => {
+    const guard = read("scripts/lib/guard.ts");
+    const probe = "the page Analytics on this site";
+    const fetchFault = "the guard cannot read";
+    expect(constant("scripts/lib/guard.ts", "CONTAINER_HINT").startsWith(probe)).toBe(true);
+    expect(guard).toContain(`export const CONTAINER_FETCH_HINT = \`${fetchFault} the published`);
+    const step7 = mine.find((l) => title(l) === "Deploy the site.") ?? "";
+    expect(step7).toContain(
+      `If it starts with \`guard-deploy: FAIL ${probe}\`, go back to step 1.`,
+    );
+    expect(step7).toContain(
+      `If it starts with \`guard-deploy: FAIL ${fetchFault}\`, deploy again when a GET of the container answers.`,
+    );
+  });
 });
