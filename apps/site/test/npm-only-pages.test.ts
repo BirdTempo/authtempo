@@ -53,6 +53,29 @@ describe("the single-line fixes of Task 3", () => {
     expect(index).not.toContain("Example app");
   });
 
+  it("runs no bare authtempo command on a page that says the CLI is a dev dependency", () => {
+    // A dev dependency is not on the PATH. A page with the banner "run each command as
+    // `pnpm exec authtempo …`" sets the form for its bare lines, so only a page with no banner counts.
+    const verbs =
+      "init|migrate|import|check|keys|secret|generate|upgrade|mcp|create-admin|users|sessions|audit|info";
+    const bare = new RegExp(`^\\s*(?:\\d+\\.\\s+.*\\b(?:Run|run) \`|)authtempo (?:${verbs})\\b`);
+    const banner = /[Rr]un each (?:`authtempo` |CLI )?command (?:as|through)/;
+    // A step that names the command and gives the real form within six lines is honest.
+    const form = /pnpm exec authtempo|npx -y @authtempo\/cli/;
+    const found: string[] = [];
+    for (const page of pages) {
+      if (!/dev dependency|pnpm add -D @authtempo\/cli/.test(page.source)) continue;
+      if (banner.test(page.source)) continue;
+      const lines = page.source.split("\n");
+      for (const [i, line] of lines.entries()) {
+        if (!bare.test(line)) continue;
+        if (form.test(lines.slice(Math.max(0, i - 6), i + 7).join("\n"))) continue;
+        found.push(`${page.path}:${i + 1}`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
+
   it("gives the npm form of each wrangler and add command", () => {
     for (const path of [
       "docs/operations/backups.md",

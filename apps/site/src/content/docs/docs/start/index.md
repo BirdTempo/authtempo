@@ -35,7 +35,7 @@ You can also give the work to a coding agent. [Start with your coding agent](/do
 
 ## The packages today
 
-The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`.
+The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`. A scaffold of `authtempo init` already holds the CLI.
 
 | Package | Role |
 | --- | --- |

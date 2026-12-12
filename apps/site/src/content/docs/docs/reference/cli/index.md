@@ -17,7 +17,7 @@ sidebar:
 ## Before you start
 
 - Node 22.13 or newer. The `engines` field of `@authtempo/cli` gives this floor.
-- The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`. [Choose your stack](/docs/start/) tells how to start an app.
+- The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`. A scaffold of `authtempo init` already holds the CLI. [Choose your stack](/docs/start/) tells how to start an app.
 
 ## Run it from this repo
 
