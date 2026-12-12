@@ -290,7 +290,7 @@ describe("the docs of the key agreement report", () => {
     );
     expect(CHANGESET).toContain("It sees no socket that `tls.connect` makes");
     expect(CHANGESET).toContain(
-      "On Node 22.24.0 and 24.7.0 (OpenSSL 3.5) it sees each measured kind of socket, but it gets no group name, so a hybrid hop is `unknown`.",
+      "On Node 22.24.0 and 24.7.0 (OpenSSL 3.5) it sees each measured kind of socket. It gets no group name there, so a hybrid hop is `unknown`.",
     );
     expect(CHANGESET).toContain(
       "On Node 24.21.0 and 26.10.0 (OpenSSL 3.5.8) a hybrid hop is `yes`.",
