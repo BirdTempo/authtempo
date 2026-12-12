@@ -648,19 +648,29 @@ describe("verify-published", () => {
       date,
       reason,
     });
-    expect(INDEXED_FROM).toBe("0.9.1");
-    expect(unindexedFaults([row("@authtempo/mcp@0.9.0"), row("@authtempo/mcp@0.8.4")])).toEqual([]);
+    // Ruling Q6 of the final review: 0.10.0 is the first release that holds
+    // the index. A patch of an older line, such as 0.9.1 from release/0.9,
+    // ports the fix or gets a row with its reason (runbook step 11).
+    expect(INDEXED_FROM).toBe("0.10.0");
     expect(
       unindexedFaults([
+        row("@authtempo/mcp@0.9.0"),
+        row("@authtempo/mcp@0.8.4"),
         row("@authtempo/mcp@0.9.1"),
+        row("@authtempo/mcp@0.9.12"),
+      ]),
+    ).toEqual([]);
+    expect(
+      unindexedFaults([
+        row("@authtempo/mcp@0.10.0"),
         row("@authtempo/mcp@1.0.0"),
         row("@authtempo/core@0.9.0"),
         row("@authtempo/mcp@0.9.0", "2026-02-30", " "),
         row("@authtempo/mcp@0.9.0"),
       ]),
     ).toEqual([
-      `${UNINDEXED_FILE} entry 1: the version 0.9.1 is at or above 0.9.1, the first release that can hold the index`,
-      `${UNINDEXED_FILE} entry 2: the version 1.0.0 is at or above 0.9.1, the first release that can hold the index`,
+      `${UNINDEXED_FILE} entry 1: the version 0.10.0 is at or above 0.10.0, the first release that holds the index`,
+      `${UNINDEXED_FILE} entry 2: the version 1.0.0 is at or above 0.10.0, the first release that holds the index`,
       `${UNINDEXED_FILE} entry 3: the package @authtempo/core@0.9.0 is not @authtempo/mcp`,
       `${UNINDEXED_FILE} entry 4: the date 2026-02-30 is not a real YYYY-MM-DD`,
       `${UNINDEXED_FILE} entry 4: it has no reason`,

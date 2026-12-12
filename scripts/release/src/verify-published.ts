@@ -65,13 +65,16 @@ const COUNTS = ["packages", "attested", "fallback", "indexed", "unindexed"] as c
 export const UNINDEXED_FILE = "release/unindexed-published.json";
 
 /**
- * The lowest version that a release with the index can carry: the next patch
- * after 0.9.0. Each release that main cuts after the fix holds the index, and
- * its job check fails a tarball with none. A row at or above this version
- * fails, so the record cannot grow to hide a new fault. A patch of an older
- * line below it can get a row (docs/release/RUNBOOK.md, step 11).
+ * The first release that holds the index: 0.10.0, the first minor whose
+ * release build runs the index task (ruling Q6 of the final review of the
+ * agent docs plan). The job check of each release of that line or a later one
+ * fails a tarball with no index. A row at or above this version fails
+ * verify-published, so the record cannot grow to hide a new fault. A patch of
+ * an older line, such as 0.9.1 from release/0.9, ports the fix or gets a row
+ * with its reason (docs/release/RUNBOOK.md, step 11). Each such version still
+ * needs its own row, so none passes in silence.
  */
-export const INDEXED_FROM = "0.9.1";
+export const INDEXED_FROM = "0.10.0";
 
 /** -1, 0, or 1 as `a` is below, equal to, or above `b`, two <major>.<minor>.<patch> versions. */
 function compareVersions(a: string, b: string): number {
@@ -215,7 +218,7 @@ export function unindexedFaults(entries: readonly FallbackEntry[]): string[] {
     const version = spec.slice(at + 1);
     if (name !== DOCS_INDEX_PACKAGE) return `the package ${spec} is not ${DOCS_INDEX_PACKAGE}`;
     if (compareVersions(version, INDEXED_FROM) >= 0)
-      return `the version ${version} is at or above ${INDEXED_FROM}, the first release that can hold the index`;
+      return `the version ${version} is at or above ${INDEXED_FROM}, the first release that holds the index`;
     return null;
   });
 }
