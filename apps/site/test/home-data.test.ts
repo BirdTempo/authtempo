@@ -11,6 +11,7 @@ import { DIST, REPO } from "../scripts/lib/paths.ts";
 import { FEATURES, featureOrder } from "../src/data/features.ts";
 import { HOME } from "../src/data/home.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
+import { BOOTSTRAP, START_PAGE } from "../src/data/prompts.ts";
 import { FOOTER_LINKS, NAV_LINKS, SITE } from "../src/data/site.ts";
 import {
   DOCUMENTATION_HOSTS,
@@ -345,6 +346,37 @@ describe("the data of the home page (plan 11b1)", () => {
       expect(section).toContain(`href="${d.href}"`);
       expect(section).toContain(d.line);
     }
+  });
+
+  // Plan "agent docs and quickstarts" Task 6, ruling Q1 of the owner: the home
+  // shows the one line BOOTSTRAP and a link. The full prompt is on /agents/.
+  it("gives the home the line for a coding agent and the link to the start page", () => {
+    expect(HOME.agentLine).toBe("Or give this line to your coding agent.");
+    expect(HOME.agentLink).toBe("Start with your coding agent");
+    const body = parseFrontmatter(homeProsePage().source)?.body ?? "";
+    expect(body).toContain(HOME.agentLine);
+    expect(body).toContain(HOME.agentLink);
+  });
+
+  it("shows BOOTSTRAP in one pre and one link to the start page in the section Start", () => {
+    const html = existsSync(`${DIST}index.html`) ? readFileSync(`${DIST}index.html`, "utf8") : "";
+    const from = html.indexOf('id="start-title"');
+    expect(from).toBeGreaterThan(0);
+    const section = html.slice(from, html.indexOf("</section>", from));
+    const pres = [...section.matchAll(/<pre\b[\s\S]*?<\/pre>/g)].map((m) => m[0]);
+    expect(pres).toHaveLength(1);
+    expect((pres[0] ?? "").replace(/<[^>]+>/g, "").trim()).toBe(BOOTSTRAP);
+    expect([...section.matchAll(new RegExp(`href="${START_PAGE}"`, "g"))]).toHaveLength(1);
+    expect(section).toContain(`>${HOME.agentLink}</a>`);
+    expect(section).toContain(HOME.agentLine);
+  });
+
+  it("names no editor in the prose of the built home, outside each pre", () => {
+    const html = existsSync(`${DIST}index.html`) ? readFileSync(`${DIST}index.html`, "utf8") : "";
+    const main = /<main\b[\s\S]*?<\/main>/.exec(html)?.[0] ?? "";
+    expect(main).not.toBe("");
+    const prose = main.replace(/<pre\b[\s\S]*?<\/pre>/g, "").replace(/<[^>]+>/g, " ");
+    expect(prose).not.toMatch(/Claude Code|Cursor|Codex|OpenCode|VS Code/);
   });
 
   it("names the home prose in a term failure", () => {

@@ -31,6 +31,9 @@ export const HOME = {
   cta: "Read the docs",
   /** The heading of the stacks of `authtempo init` (spec 24 item 2; plan 11b Task 5). */
   start: "Start",
+  /** The sentence before the one-line prompt of the section Start, and the link after it (plan "agent docs and quickstarts" Task 6). */
+  agentLine: "Or give this line to your coding agent.",
+  agentLink: "Start with your coding agent",
   featuresTitle: "Every piece, drawn to one grid.",
   /** The heading of the section after Features, and its two links (brand spec 9, amended 2026-12-11). */
   inDepth: "In depth",

@@ -40,7 +40,17 @@ A canary is a trap value or a decoy tool that a real task never needs. So a use 
 
 `requireMcpAuth` of `@authtempo/verify` lets a request reach a tool only with a valid token for the MCP resource. With a `tools` map, it asks the use check at each `tools/call` of an agent token. Without the map, it refuses each agent token ([Agent tokens](/docs/guides/mcp-server/#agent-tokens)).
 
+## Your coding agent sets up the sign-in.
+
+Paste this prompt into your coding agent, and it sets up the sign-in from the install to a proven result.
+
+{prompt}
+
+[Start with your coding agent](/docs/start/agent/) tells how it works. [Prompts for a coding agent](/docs/reference/prompts/) lists a prompt for each guide.
+
 ## Your coding agent reads the docs.
+
+Run `authtempo mcp` with the flag of your editor. With no install of the CLI, run `npx -y @authtempo/cli mcp`. The command adds the authtempo MCP server to the config of your project. The remote server at `https://mcp.authtempo.com/mcp` has the docs tools only, and needs no install ([Set up an agent](/docs/guides/agents/)).
 
 Give a coding agent the URL of [llms.txt](/llms.txt). It lists each docs page with a link to its Markdown copy, such as [the copy of the agent grants guide](/docs/guides/agent-grants/index.md). [llms-full.txt](/llms-full.txt) holds the text of each docs page in one file ([An agent with no MCP](/docs/guides/agents/#an-agent-with-no-mcp)).
 

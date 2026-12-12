@@ -6,8 +6,6 @@ sources:
   - packages/cli/src/editors.ts
   - packages/cli/src/commands/mcp.ts
   - packages/mcp/src/bin/authtempo-mcp.ts
-  - packages/mcp/src/index-reader.ts
-  - packages/mcp/turbo.json
   - packages/mcp/skills/authtempo-check-deployment/SKILL.md
 ---
 
@@ -19,39 +17,32 @@ This page is about a coding agent that works on your project. For the grants of 
 
 ## Before you start
 
-- Node 22.18 or newer, and pnpm 12.8.1.
-- A clone of the authtempo repo with the CLI built. [Run it from this repo](/docs/reference/cli/#run-it-from-this-repo) tells how.
+- Node 22.13 or newer. The `@authtempo` packages are on npm, so you need no copy of the repo and no build.
 - One of five editors: Claude Code, Cursor, Codex, OpenCode, or VS Code. [authtempo mcp](/docs/reference/cli/mcp/) lists the file of each.
+
+To set up the sign-in with one prompt, read [Start with your coding agent](/docs/start/agent/). [Prompts for a coding agent](/docs/reference/prompts/) lists a prompt for each guide.
 
 ## Steps
 
-1. In the repo, build the server and its docs index:
+1. In the folder of your app, run `authtempo mcp` with the flag of your editor:
 
    ```sh
-   pnpm turbo run index --filter=@authtempo/mcp
+   npx -y @authtempo/cli mcp --claude-code
    ```
 
-   The command builds `@authtempo/mcp` and the site, and copies the docs index next to the server. Without the index, the server stops at its start.
+   When the app has the CLI as a dev dependency, run `pnpm exec authtempo mcp --claude-code` in place of it. The other flags are `--cursor`, `--codex`, `--opencode`, and `--vscode`. With `--manual`, the command prints each entry and writes no file.
 
-2. In the folder of your app, run `authtempo mcp` with the flag of your editor:
+2. Set `DATABASE_URL` in the environment that starts the editor, if the agent must import users or migrate the schema. The entry holds the name of the variable, never its value. `--url-env <NAME>` names another variable.
 
-   ```sh
-   authtempo mcp --claude-code
-   ```
+3. Open the project in the editor, and approve the `authtempo` server. Claude Code asks for approval before it uses a server from `.mcp.json`. Codex reads `.codex/config.toml` only in a trusted project.
 
-   The other flags are `--cursor`, `--codex`, `--opencode`, and `--vscode`. With `--manual`, the command prints each entry and writes no file.
+4. Ask the agent to call the `version` tool. The answer holds the versions of core, the CLI, the server, and the docs index.
 
-3. Set `DATABASE_URL` in the environment that starts the editor, if the agent must import users or migrate the schema. The entry holds the name of the variable, never its value. `--url-env <NAME>` names another variable.
-
-4. Open the project in the editor, and approve the `authtempo` server. Claude Code asks for approval before it uses a server from `.mcp.json`. Codex reads `.codex/config.toml` only in a trusted project.
-
-5. Ask the agent to call the `version` tool. The answer holds the versions of core, the CLI, the server, and the docs index.
-
-For the docs tools only, add `--remote`. The entry then names the remote server at `https://mcp.authtempo.com/mcp`, which needs no build. It is live since 2026-12-12.
+For the docs tools only, add `--remote`. The entry then names the remote server at `https://mcp.authtempo.com/mcp`, which needs no install. It is live since 2026-12-12.
 
 ## The skill pack
 
-The folder `packages/mcp/skills/` holds one skill for each prompt of the server. Each skill is a folder with a `SKILL.md` file in the agentskills.io layout. The server serves each skill as a prompt with the same text, so an editor that shows MCP prompts needs no copy.
+The package `@authtempo/mcp` holds one skill for each prompt of the server. After `pnpm add -D @authtempo/mcp`, the skills are in the folder `node_modules/@authtempo/mcp/skills/`. Each skill is a folder with a `SKILL.md` file in the agentskills.io layout. The server serves each skill as a prompt with the same text, so an editor that shows MCP prompts needs no copy.
 
 To give an editor the skills as files, copy each skill folder whole into a project folder of the editor. Keep the folder name, because the `name` of each `SKILL.md` must equal it. Each row comes from the page of the editor, read on 2026-10-17.
 
@@ -67,12 +58,11 @@ To give an editor the skills as files, copy each skill folder whole into a proje
 
 ## An agent with no MCP
 
-Give the agent the URL `https://authtempo.com/llms.txt`. It lists every page with a link to its markdown copy. `https://authtempo.com/llms-full.txt` holds every page in one file. In this repo both files are in `apps/site/dist/` after a site build.
+Give the agent the URL `https://authtempo.com/llms.txt`. It lists every page with a link to its markdown copy. `https://authtempo.com/llms-full.txt` holds every page in one file.
 
 ## If it fails
 
-- "build @authtempo/mcp first": `authtempo mcp` found no built server. Run the command of step 1 in the repo, then run `authtempo mcp` again. [A file that exists](/docs/reference/cli/mcp/#a-file-that-exists) lists each stop of the command.
-- "the docs index … is missing": the server stops at its start, because its docs index is not next to it. Run the command of step 1.
+- The session does not show the tools: the editor has not loaded the server. Approve the `authtempo` server in the editor, and start a new session. Then ask the agent to call `version`.
 - Another `authtempo` entry: the config file of the editor has an `authtempo` entry that differs. The command prints both entries and writes nothing. Remove the old entry or edit it by hand, then run the command again. [A file that exists](/docs/reference/cli/mcp/#a-file-that-exists) tells the rule.
 
 ## Next

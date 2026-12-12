@@ -6,9 +6,11 @@ import { checkSentences } from "../scripts/check-sentences.ts";
 import { checkTerms } from "../scripts/check-terms.ts";
 import { hrefsOf, idsOf } from "../scripts/lib/html.ts";
 import { DIST, SITE_CONTENT } from "../scripts/lib/paths.ts";
+import { promptText } from "../scripts/lib/prompts.ts";
 import { prosePages } from "../scripts/lib/prose.ts";
 import { otherNames } from "../src/data/compare.ts";
 import { routeCount, routeLabel } from "../src/data/features.ts";
+import { PROMPTS, PROMPTS_PAGE, START_PAGE } from "../src/data/prompts.ts";
 
 // Task 1 of the site update of 2026-12-11: the page /agents/. `pnpm test`
 // runs `astro build` before vitest, so dist is newer than the change.
@@ -16,6 +18,27 @@ import { routeCount, routeLabel } from "../src/data/features.ts";
 const PAGE = "agents/index.html";
 const ENTRY = `${SITE_CONTENT}agents.md`;
 const GRANTS = "/docs/guides/agent-grants/";
+/** The section of Task 6, before the section of the docs: one sentence and the whole prompt. */
+const SETUP = "Your coding agent sets up the sign-in.";
+
+/** The text of the getting-started prompt, from the one builder. */
+const startPrompt = () =>
+  promptText(PROMPTS.find((p) => p.id === "get-started") ?? PROMPTS[0] ?? failNoPrompt());
+function failNoPrompt(): never {
+  throw new Error("PROMPTS has no row");
+}
+
+/** The five named entities and the numeric ones that the HTML writer makes, read back. */
+function decode(text: string): string {
+  return text
+    .replace(/&#x([0-9a-f]+);/gi, (_m, h: string) => String.fromCodePoint(Number.parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_m, d: string) => String.fromCodePoint(Number(d)))
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
 
 /** Each section of the page, in order: its title, its claim row, and the guide links it must hold. */
 const SECTIONS: readonly { title: string; claim: string; links: readonly string[] }[] = [
@@ -51,6 +74,7 @@ const SECTIONS: readonly { title: string; claim: string; links: readonly string[
     claim: "A9",
     links: ["/docs/guides/mcp-server/#agent-tokens"],
   },
+  { title: SETUP, claim: "T6", links: [START_PAGE, PROMPTS_PAGE] },
   {
     title: "Your coding agent reads the docs.",
     claim: "A10",
@@ -58,6 +82,7 @@ const SECTIONS: readonly { title: string; claim: string; links: readonly string[
       "/llms.txt",
       "/llms-full.txt",
       "/docs/guides/agent-grants/index.md",
+      "/docs/guides/agents/",
       "/docs/guides/agents/#an-agent-with-no-mcp",
     ],
   },
@@ -109,8 +134,8 @@ function sectionText(title: string): string {
 }
 
 describe("the page /agents/", () => {
-  // Case 1: ten sections, in the order of the claims A2 to A11, each with its guide link.
-  it("has the ten sections in the order of the claims", () => {
+  // Case 1: eleven sections, in the order of the claims A2 to A11 with the section of Task 6, each with its guide link.
+  it("has the eleven sections in the order of the claims", () => {
     expect(sections().map((s) => s.title)).toEqual(SECTIONS.map((s) => s.title));
   });
 
@@ -191,20 +216,57 @@ describe("the page /agents/", () => {
     expect(own(checkSentences(pages).failures)).toEqual([]);
   });
 
-  it("names no remote MCP URL (ruling Q4)", () => {
-    expect(main()).not.toContain("mcp.authtempo.com");
+  // Ruling Q4 of 2026-12-11 kept the remote URL off this page, because the
+  // server was not live. Changed 2026-12-12: the server is live at this URL
+  // since that day (the MCP route change), so the page names it.
+  it("names the remote MCP URL in the section of the docs, and no --remote flag", () => {
+    expect(sectionText("Your coding agent reads the docs.")).toContain(
+      "https://mcp.authtempo.com/mcp",
+    );
     expect(readFileSync(ENTRY, "utf8")).not.toContain("--remote");
   });
 
-  // Fix round 1, I2 and ruling S3: the page offers only what a reader can use
-  // from published things. @authtempo/mcp is private, and the repo is not public.
-  it("names no authtempo mcp command and no clone of the repo (ruling S3)", () => {
+  // Ruling S3 of 2026-12-11 removed `authtempo mcp` from this page, on the
+  // premise that @authtempo/mcp was private. Changed 2026-12-12: @authtempo/cli
+  // and @authtempo/mcp are on npm at 0.9.0, so the command is back. The page
+  // still offers no clone of the repo, which no reader can use.
+  it("names authtempo mcp and the guide, and no clone of the repo (ruling S3, changed)", () => {
     const text = textOf(main());
-    expect(text).not.toContain("authtempo mcp");
+    const docs = sectionText("Your coding agent reads the docs.");
+    expect(docs).toContain("npx -y @authtempo/cli mcp");
+    expect(docs).toContain("authtempo mcp");
+    expect(docs).toMatch(/Give a coding agent the URL of llms\.txt\./);
+    expect(
+      hrefsOf(sections().find((s) => s.title === "Your coding agent reads the docs.")?.html ?? ""),
+    ).toContain("/docs/guides/agents/");
     expect(text).not.toMatch(/\bclone\b/i);
-    expect(sectionText("Your coding agent reads the docs.")).toMatch(
-      /Give a coding agent the URL of llms\.txt\./,
-    );
+  });
+
+  // Task 6, case 3: the section shows the whole prompt, as the one builder writes it.
+  it("shows the whole getting-started prompt in one pre, equal to the builder text", () => {
+    const html = sections().find((s) => s.title === SETUP)?.html ?? "";
+    const pres = [...html.matchAll(/<pre\b[\s\S]*?<\/pre>/g)].map((m) => m[0]);
+    expect(pres).toHaveLength(1);
+    // textOf joins the spaces, so the exact text is read with the tags removed only.
+    expect(decode((pres[0] ?? "").replace(/<[^>]+>/g, "")).trim()).toBe(startPrompt());
+  });
+
+  it("holds the same prompt in a fence of the Markdown copy", () => {
+    const twin = read("agents/index.md");
+    expect(twin).not.toBe("");
+    // The twin builder writes a pre as a fence with no language name (site-twins.ts).
+    expect(twin).toContain(`\`\`\`\n${startPrompt()}\n\`\`\``);
+  });
+
+  // Task 6, case 6: the flags of the five editors stand in the prompt only.
+  it("names no editor in the prose of the page, outside each pre", () => {
+    const prose = textOf(main().replace(/<pre\b[\s\S]*?<\/pre>/g, ""));
+    expect(prose).not.toMatch(/Claude Code|Cursor|Codex|OpenCode|VS Code/);
+  });
+
+  it("holds the token {prompt} one time in the entry, and none on the page", () => {
+    expect(readFileSync(ENTRY, "utf8").split("{prompt}").length - 1).toBe(1);
+    expect(main()).not.toContain("{prompt}");
   });
 
   // Fix round 1, I1, M1, and M2: the receipts, as the guide and agent-use.ts state them.
@@ -227,7 +289,9 @@ describe("the page /agents/", () => {
     expect(description.length).toBeLessThan(160);
     expect(readFileSync(ENTRY, "utf8")).not.toContain("[The limits of each mode]");
     const faq = readFileSync(`${SITE_CONTENT}../docs/docs/faq.md`, "utf8");
-    expect(faq).not.toContain("](/docs/guides/agents/)");
+    // Changed 2026-12-12: the guide no longer needs the private repo, because
+    // its steps use the npm packages, so the FAQ links the whole guide.
+    expect(faq).toContain("](/docs/guides/agents/)");
     expect(faq).toContain("](/docs/guides/agents/#an-agent-with-no-mcp)");
   });
 

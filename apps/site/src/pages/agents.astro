@@ -8,6 +8,7 @@
 // The page states no number by hand: the entry holds the token {routes} one
 // time, and the page puts the route count of `agents` from ROUTES in its place.
 import { getEntry } from "astro:content";
+import startPrompt from "../../prompts/get-started.txt?raw";
 import PageHero from "../components/PageHero.astro";
 import { entryParts, sectionOf } from "../data/entry.ts";
 import { routeCount, routeLabel } from "../data/features.ts";
@@ -18,11 +19,26 @@ const where = "src/content/site/agents.md";
 const entry = await getEntry("site", "agents");
 if (entry === undefined) throw new Error(`agents.astro: ${where} is missing`);
 const ROUTES_TOKEN = "{routes}";
+// Task 6 of the plan "agent docs and quickstarts": the token {prompt} stands for the
+// whole getting-started prompt, in a plain text fence (no script on a root page).
+const PROMPT_TOKEN = "{prompt}";
 const body = entry.body ?? "";
 // A lost or a second token stops the build, so the count never goes stale or vanishes.
-if (body.split(ROUTES_TOKEN).length !== 2)
-  throw new Error(`agents.astro: ${where} must hold ${ROUTES_TOKEN} exactly one time`);
-const parts = entryParts(body.replace(ROUTES_TOKEN, routeLabel(routeCount("agents"))));
+for (const token of [ROUTES_TOKEN, PROMPT_TOKEN])
+  if (body.split(token).length !== 2)
+    throw new Error(`agents.astro: ${where} must hold ${token} exactly one time`);
+// The file prompts/get-started.txt is the source of the prompt: the start row of
+// scripts/lib/prompts.ts returns this file as it is, less its last line feed.
+// The fence is one backtick longer than the longest run, so the text cannot close it.
+const promptText = startPrompt.replace(/\n$/, "");
+const marks = "`".repeat(
+  Math.max(3, ...[...promptText.matchAll(/`+/g)].map((m) => (m[0] ?? "").length + 1)),
+);
+const parts = entryParts(
+  body
+    .replace(ROUTES_TOKEN, routeLabel(routeCount("agents")))
+    .replace(PROMPT_TOKEN, () => `${marks}text\n${promptText}\n${marks}`),
+);
 const sections = parts.sections.map((s) => sectionOf(parts, s.heading, where));
 ---
 <Site title={entry.data.title} description={entry.data.description} path={entry.data.page}>
