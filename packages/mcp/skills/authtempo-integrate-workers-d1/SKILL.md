@@ -9,7 +9,7 @@ metadata:
 
 **For:** a coding agent that writes a new Cloudflare Worker with authtempo on a D1 database for a person.
 
-**What it does:** the `scaffold` tool writes the app of the tutorial. You then run its next steps, and a person signs in with a magic link.
+**What it does:** the `scaffold` tool writes the app of the tutorial, and gives its next steps. You run those steps, and a person signs in with a magic link.
 
 ## Before you start
 
@@ -17,16 +17,20 @@ metadata:
 - Node 22.18 or newer, and pnpm 12.8.1.
 - The `@authtempo` packages are on npm, so the app installs them with `pnpm install`.
 - A Cloudflare account, for the deploy at the end.
+- Never ask the person to paste a secret into the chat. Never print a secret, and never write one into a file that git tracks.
 
 ## Steps
 
 1. Call `docs.read` with the path `/docs/start/workers-d1/`. Read the page before you write a file.
 2. Call `scaffold` with the stack `workers-d1`. Its dir is {dir}. It writes new files and overwrites no file.
-3. Show the person the `files` and the `next` list of the answer.
-4. In the new folder, run each command of the `next` list in the shell, in order.
-5. The list holds `authtempo migrate --target d1`. It applies the migrations to the local D1 database.
-6. Do the deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person.
-7. Ask the person to sign in once with a mailed link.
+3. With no `scaffold` tool, run `npx -y @authtempo/cli init <dir> --stack workers-d1` in the shell, with that dir as `<dir>`. It prints the same steps.
+4. Show the person the `files` and the `next` list of the answer. The `README.md` of the app gives the same steps, and the check after the start.
+5. The tool cannot ask git, so its `next` list always holds `git init`. Run `git rev-parse --show-toplevel` in the new folder. If it prints a path, skip `git init`.
+6. Run each other command of the `next` list in the shell, in order, in the new folder.
+7. The step `authtempo secret --write-env .dev.vars` writes the secret into `.dev.vars`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
+8. The last command starts the app and does not stop. Run it in the background. Then do the check of the `README.md`.
+9. Do the deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person.
+10. Ask the person to sign in once with a mailed link.
 
 ## If it fails
 

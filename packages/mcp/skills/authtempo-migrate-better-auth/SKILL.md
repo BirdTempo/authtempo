@@ -15,7 +15,7 @@ metadata:
 
 - The authtempo MCP server runs in this project.
 - An app on Better Auth 1.7, on Postgres through postgres.js or on D1.
-- The packages of authtempo in the pnpm workspace of the repo.
+- The packages of authtempo from npm.
 
 ## Steps
 

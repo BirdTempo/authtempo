@@ -2,11 +2,18 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ALL_CHECK_CODES } from "@authtempo/cli";
 import { COMMANDS, PROVIDERS } from "@authtempo/cli/program";
+import { STACK_INFO, STACKS, type Stack } from "@authtempo/cli/stacks";
 import { beforeAll, describe, expect, it } from "vitest";
+import { checkNpmOnly } from "../../../apps/site/scripts/check-npm-only.ts";
 import { checkSentences } from "../../../apps/site/scripts/check-sentences.ts";
 import { checkTerms } from "../../../apps/site/scripts/check-terms.ts";
 import { idsOf } from "../../../apps/site/scripts/lib/html.ts";
 import type { Page } from "../../../apps/site/scripts/lib/markdown.ts";
+import {
+  initCommand,
+  NPM_ONLY_ALLOW,
+  NPM_ONLY_RULES,
+} from "../../../apps/site/src/data/npm-only.ts";
 import type { AgentIndex } from "../src/index-format.js";
 import { parseSkill } from "../src/prompts.js";
 import { TOOLS } from "../src/tools.js";
@@ -61,6 +68,35 @@ function frontmatter(source: string): {
 
 /** The text of each code span of a body. */
 const spans = (body: string): string[] => [...body.matchAll(/`([^`\n]+)`/g)].map((m) => m[1] ?? "");
+
+/** The skill of a stack of `authtempo init`. The stack mcp-server has the skill protect-mcp-server. */
+const skillOf = (stack: string): string =>
+  stack === "mcp-server" ? "authtempo-protect-mcp-server" : `authtempo-integrate-${stack}`;
+
+/**
+ * The secret rule of the skills: no skill tells an agent to ask the person
+ * for a secret in the chat, to show or print a secret, or to write one into
+ * a tracked file. A line with a secret word is held. Each sentence of it
+ * with a request fails, unless the sentence starts with "Never" or "Do not".
+ */
+const SECRET_WORD =
+  /\b(?:secrets?|passwords?|passphrases?|credentials?|connection strings?|api keys?|tokens?)\b|\b(?:AUTH_SECRET|DATABASE_URL|AUTHTEMPO_OPERATOR_SECRET)\b/i;
+const SECRET_REQUEST =
+  /\bask (?:the person|me|the user) (?:for|to)\b|\bpaste\b|\breply with\b|\blet me know\b|\bsend (?:me|it)\b|\bprint (?:it|the|a|its)\b|\bshow (?:the person |me )?(?:the|its) value\b|\bcommit\b|\b(?:write|copy)\b[^.]*\binto (?:a|the) tracked file\b/i;
+const FORBIDS = /^(?:Never|Do not)\b/;
+
+/** Each sentence of a text that asks for a secret or shows one, with its line number. */
+function secretRequests(text: string): string[] {
+  const out: string[] = [];
+  text.split("\n").forEach((line, i) => {
+    if (!SECRET_WORD.test(line)) return;
+    const item = line.replace(/^\s*(?:[-*]|\d+\.)\s+/, "");
+    for (const sentence of item.split(/(?<=[.!?])\s+(?=[A-Z`[])/))
+      if (SECRET_REQUEST.test(sentence) && !FORBIDS.test(sentence))
+        out.push(`${i + 1}: ${sentence}`);
+  });
+  return out;
+}
 
 let files: SkillFile[];
 let index: AgentIndex;
@@ -359,6 +395,121 @@ describe("the skill pack", () => {
     expect(body).toContain("If the count is above 0, stop and ask the person.");
     expect(body).toContain("If it exits 0, git tracks the file: stop and ask the person.");
     expect(body).toContain("and run `git check-ignore` again");
+  });
+
+  // Task 4 of the tutorials plan: an app comes from npm. The rules and the
+  // allow entry for each page are those of the site check (one source).
+  it("names no clone, workspace, turbo task, or folder of the repo, by the rules of check-npm-only", () => {
+    const pages: Page[] = files.map((f) => ({
+      path: `skills/${f.folder}/SKILL.md`,
+      source: f.source,
+    }));
+    const report = checkNpmOnly({
+      pages,
+      rules: NPM_ONLY_RULES,
+      allow: NPM_ONLY_ALLOW.filter((a) => a.page === "*"),
+      pending: [],
+    });
+    expect(report.failures).toEqual([]);
+    // The one hit is the rule line "Never use a `workspace:*` version" of the existing-app skill.
+    expect(report.counts.hits).toBe(1);
+    expect(report.counts.allowed).toBe(1);
+  });
+
+  // Task 4 of the tutorials plan, after Task 5: init prints the steps of each
+  // stack, and the skill tells the agent to run them. A command that the steps
+  // of a skill name is a step of STACK_INFO of the CLI, so the two cannot drift.
+  it("gives the init command of each stack, and names only the steps that init prints for it", () => {
+    const printed = (stack: Stack): string[] => [
+      ...STACK_INFO[stack].before,
+      "pnpm install",
+      ...STACK_INFO[stack].next,
+    ];
+    // The first word of each printed step and check: git, docker, pnpm, cp, curl, and so on.
+    const words = new Set(
+      STACKS.flatMap((s) => [...printed(s), STACK_INFO[s].check].map((c) => c.split(" ")[0] ?? "")),
+    );
+    // The one command of a skill that init does not print: does a git repository hold the app?
+    const own = ["git rev-parse --show-toplevel"];
+    let held = 0;
+    for (const stack of STACKS) {
+      const where = `skills/${skillOf(stack)}`;
+      const body = files.find((x) => x.folder === skillOf(stack))?.body ?? "";
+      const steps = body.slice(body.indexOf("## Steps"), body.indexOf("## If it fails"));
+      expect(steps.length, `${where} has a Steps part`).toBeGreaterThan(0);
+      // The command of the tutorials, with the folder of the prompt in place of my-app.
+      const init = initCommand(stack).replace(" my-app ", " <dir> ");
+      expect(init).toBe(`npx -y @authtempo/cli init <dir> --stack ${stack}`);
+      expect(spans(steps), `${where} lacks ${init}`).toContain(init);
+      // The secret step of the stack, as STACK_INFO gives it.
+      const secret = STACK_INFO[stack].next.find((s) => s.startsWith("authtempo secret "));
+      expect(secret, stack).toBeDefined();
+      expect(spans(steps), `${where} lacks ${secret}`).toContain(secret);
+      const allowed = new Set([
+        ...printed(stack).flatMap((s) =>
+          s.startsWith("authtempo ") ? [s, `pnpm exec ${s}`] : [s],
+        ),
+        STACK_INFO[stack].check,
+        ...own,
+      ]);
+      // A command has a word after the program. A bare word, such as the stack node, is a value.
+      for (const span of spans(steps)) {
+        if (!span.includes(" ") || !words.has(span.split(" ")[0] ?? "")) continue;
+        held++;
+        expect(
+          allowed.has(span),
+          `${where}: ${span} is no step that init prints for ${stack}`,
+        ).toBe(true);
+      }
+    }
+    expect(held).toBeGreaterThan(0);
+  });
+
+  // The secret rule of the prompts: the person keeps each secret out of the chat.
+  it("asks for no secret in the chat, and shows, prints, or commits none", () => {
+    // The wordings that the rule refuses, and the forms that it keeps.
+    const refused = [
+      "5. The list sets `DATABASE_URL` in the shell. Ask the person for the value, and write it in no file.",
+      "Ask the person to paste the secret here.",
+      "Print the value of `AUTH_SECRET` to check it.",
+      "Show the person the value of the secret.",
+      "Write the secret into a tracked file.",
+      "Commit `.dev.vars` with the secret.",
+    ];
+    for (const line of refused) expect(secretRequests(line), line).toHaveLength(1);
+    const kept = [
+      "- Never ask the person to paste a secret into the chat.",
+      "19. Do not read the secret file with a tool that shows it. Do not show the value to the person.",
+      "7. The step `authtempo secret --write-env .env` writes the secret into `.env`, and prints no value. If it refuses, show the person its message and stop.",
+    ];
+    for (const line of kept) expect(secretRequests(line), line).toEqual([]);
+    // The whole file, so the description is held too, and each number is a line of SKILL.md.
+    for (const f of files) expect(secretRequests(f.source), `skills/${f.folder}`).toEqual([]);
+    // Each stack skill gives the rule, and the stop when the secret step refuses.
+    for (const stack of STACKS) {
+      const body = files.find((x) => x.folder === skillOf(stack))?.body ?? "";
+      expect(body, stack).toContain("Never ask the person to paste a secret into the chat.");
+      expect(body, stack).toContain("If it refuses, show the person its message and stop.");
+    }
+  });
+
+  // Ruling P11 of the prompts (CLI_RULE of apps/site/src/data/prompts.ts on main):
+  // `npx authtempo` and `yarn authtempo` pass each flag to the CLI, as `pnpm exec
+  // authtempo` does. `npm exec authtempo` drops them (npm 11.19.1, 2026-12-12).
+  it("runs the CLI through the package manager of an existing app, and never through npm exec", () => {
+    const body = files.find((x) => x.folder === "authtempo-integrate-existing-app")?.body ?? "";
+    // The sentence of the prompt rule, cut in two for the step limit of 20 words.
+    expect(body).toContain(
+      "Run each `authtempo` command through the package manager of the app: `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`. Never use `npm exec authtempo`, which drops flags.",
+    );
+    expect(body).toContain("With another package manager, ask the person for the form.");
+    let named = 0;
+    for (const f of files)
+      for (const line of f.body.split("\n").filter((l) => /(?<!p)npm exec authtempo/.test(l))) {
+        named++;
+        expect(line, `skills/${f.folder}`).toMatch(/Never use `npm exec authtempo`/);
+      }
+    expect(named).toBeGreaterThan(0);
   });
 
   it("links each check code of the CLI once in the check skill, and no other code", () => {

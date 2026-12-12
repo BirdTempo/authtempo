@@ -80,15 +80,16 @@ type SlotInfo =
   | { kind: "page" };
 
 const SLOTS: Readonly<Record<string, SlotInfo>> = {
-  // The docs put a new app under examples/ while the packages are not on a
-  // registry, so pnpm links the workspace packages (start/index.md).
+  // The packages are on npm, so a new app needs no clone and no folder
+  // examples/. The tool scaffold takes each relative path inside the server
+  // root (insideRoot in local-tools.ts), so the slot names any new folder there.
   dir: {
     kind: "free",
     tool: "scaffold",
     key: "dir",
-    description: "A relative path of a new folder under examples/, such as examples/my-app.",
+    description: "A relative path of a new folder inside the server root, such as my-app.",
     required: false,
-    absent: "a new folder under examples/, such as examples/my-app",
+    absent: "a new folder inside the server root, such as my-app",
   },
   base_url: {
     kind: "free",

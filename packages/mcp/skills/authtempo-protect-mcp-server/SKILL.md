@@ -17,21 +17,28 @@ metadata:
 - Node 22.18 or newer, and pnpm 12.8.1.
 - The `@authtempo` packages are on npm, so the app installs them with `pnpm install`.
 - A Cloudflare account and a domain on Cloudflare, for the deploy.
+- Never ask the person to paste a secret into the chat. Never print a secret, and never write one into a file that git tracks.
 
 ## Steps
 
 1. Call `docs.read` with the path `/docs/guides/mcp-server/`. Read the whole page.
-2. Ask the person if the MCP server exists. For a new server, do steps 3 and 4. Else do steps 5 to 7.
-3. Call `scaffold` with the stack `mcp-server`. Its dir is {dir}. It writes the app of `examples/mcp-server`.
-4. Do the steps of the tutorial [An MCP server on Workers with D1](/docs/start/mcp-server/) from its step 2. Then go to step 8.
-5. Do step 1 of the guide: turn on `oauth` in the config of core, with each option of that step.
-6. Do step 2 of the guide: answer each path under `/.well-known/` with the documents of core.
-7. Do step 3 of the guide: wrap the handler of the MCP route in `requireMcpAuth` of `@authtempo/verify/mcp`.
-8. Ask the person to connect an MCP client, to sign in, and to call a tool of the server.
+2. Ask the person if the MCP server exists. For a new server, do steps 3 to 9. Else do steps 10 to 12.
+3. Call `scaffold` with the stack `mcp-server`. Its dir is {dir}. It writes the app of the tutorial.
+4. With no `scaffold` tool, run `npx -y @authtempo/cli init <dir> --stack mcp-server` in the shell, with that dir as `<dir>`. It prints the same steps.
+5. Show the person the `files` and the `next` list of the answer. The `README.md` of the app gives the same steps, and the check after the start.
+6. The tool cannot ask git, so its `next` list always holds `git init`. Run `git rev-parse --show-toplevel` in the new folder. If it prints a path, skip `git init`.
+7. Run each other command of the `next` list in the shell, in order, in the new folder.
+8. The step `authtempo secret --write-env .dev.vars` writes the secret into `.dev.vars`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
+9. The last command starts the app and does not stop. Run it in the background. Then do the check of the `README.md`, and go to step 13.
+10. Do step 1 of the guide: turn on `oauth` in the config of core, with each option of that step.
+11. Do step 2 of the guide: answer each path under `/.well-known/` with the documents of core.
+12. Do step 3 of the guide: wrap the handler of the MCP route in `requireMcpAuth` of `@authtempo/verify/mcp`.
+13. Ask the person to connect an MCP client, to sign in, and to call a tool of the server.
 
 ## If it fails
 
 - The answer of `scaffold` has `isError` and an `exists:` line: a file of the folder exists. Call `scaffold` with a new folder.
+- A command of the list exits 2 and prints a `stopped:` line. [The exit codes](/docs/reference/cli/#the-exit-codes) give each code.
 - [`invalid_token`](/docs/reference/errors/#oauth-invalid_token): the token is expired, of another resource, or not an OAuth access token.
 - [`insufficient_scope`](/docs/reference/errors/#oauth-insufficient_scope): the token lacks the scope of the challenge. The client must ask for that scope.
 - [`invalid_client`](/docs/reference/errors/#oauth-invalid_client): the client id is unknown. It must be the URL of a metadata document that the guarded fetch accepts.

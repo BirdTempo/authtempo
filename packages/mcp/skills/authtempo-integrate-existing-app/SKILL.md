@@ -33,7 +33,7 @@ metadata:
 6. Do step 1 of the guide with the package manager of the app. Install each package from npm by its name.
 7. Never use a `workspace:*` version. Install only `@authtempo/*` packages and the packages of the stack of the app.
 8. If a page names another package, ask the person first.
-9. Run each `authtempo` command through the package manager, such as `pnpm exec authtempo`.
+9. Run each `authtempo` command through the package manager of the app: `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`. Never use `npm exec authtempo`, which drops flags. With another package manager, ask the person for the form.
 10. Do step 2 of the guide. Write one module that calls `createAuth`, with the adapter of the database of the app.
 11. Do step 3 of the guide. Serve each request under `/auth` with `auth.handle`, as the page of the framework tells.
 12. Do step 4 of the guide. The env file is `.env` on Node and Bun, and `.dev.vars` on Workers.
