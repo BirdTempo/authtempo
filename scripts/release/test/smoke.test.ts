@@ -271,6 +271,7 @@ type Mode =
   | "status"
   | "step"
   | "escape"
+  | "escape-sleep"
   | "after"
   | "version"
   | "yaml"
@@ -313,9 +314,11 @@ createServer((req, res) => {
  */
 const MAIN = `
 import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 const record = process.env.SMOKE_TEST_RECORD;
+// A folder in the TMPDIR of the app, as wrangler writes its miniflare-* folders.
+mkdirSync(process.env.TMPDIR + "/miniflare-fixture", { recursive: true });
 const secret = process.env.AUTH_SECRET ?? "";
 writeFileSync(record + "/main-env.json", JSON.stringify({ ...process.env, AUTH_SECRET: secret.length }));
 const port = Number(/^PORT=(\\d+)$/m.exec(readFileSync(".env", "utf8"))?.[1] ?? "3000");
@@ -385,7 +388,13 @@ const withCli =
       `import { appendFileSync } from "node:fs";
 export default function postgres(url) {
   return {
-    unsafe: async (q) => { appendFileSync(process.env.SMOKE_TEST_RECORD + "/sql.log", url + " " + q + "\\n"); return []; },
+    // A query takes 200 ms, as a real one takes time: an exit during it loses the line.
+    unsafe: async (q) => {
+      appendFileSync(process.env.SMOKE_TEST_RECORD + "/sql-start.log", q + "\\n");
+      await new Promise((done) => setTimeout(done, 200));
+      appendFileSync(process.env.SMOKE_TEST_RECORD + "/sql.log", url + " " + q + "\\n");
+      return [];
+    },
     end: async () => {},
   };
 }
@@ -422,11 +431,13 @@ if (existsSync("TYPE_ERROR")) {
       install: "FAIL_INSTALL",
       typecheck: "TYPE_ERROR",
       sleep: "SLEEP",
+      "escape-sleep": "SLEEP",
       status: "STATUS",
       version: "WRONG_VERSION",
     }[mode as string];
     if (marker !== undefined) file(join(scaffold, marker), "");
-    if (mode === "escape") file(join(scaffold, "ESCAPE"), "setInterval(() => {}, 1000);\n");
+    if (mode === "escape" || mode === "escape-sleep")
+      file(join(scaffold, "ESCAPE"), "setInterval(() => {}, 1000);\n");
     // A scaffold with its own pnpm-workspace.yaml, such as a fix of the install of Task 5.
     if (mode === "yaml") file(join(scaffold, "pnpm-workspace.yaml"), "allowBuilds:\n  bun: true\n");
     // The scaffold of workers-postgres: the Hyperdrive binding of the reader's Postgres.
@@ -616,6 +627,9 @@ describe("the scaffold part of the apps phase", () => {
     ]);
     // The app gets the address of its own database, not the Postgres of the run.
     expect(Object.keys(env)).not.toContain("TEMPO_AUTH_PG_URL");
+    // Its TMPDIR is in the temp folder of the smoke, so the removal of that folder
+    // removes what the app writes there (R2 of the re-review).
+    expect(String(env.TMPDIR)).toMatch(/\/authtempo-smoke-[^/]+\/\.tmp$/);
     // The two requests: the probe, and a session read that needs the tables of the migration.
     expect(run.read("requests").map((l) => l.replace(/ts_\S{43}/, "ts_<43>"))).toEqual([
       "GET /auth/health ",
@@ -742,11 +756,20 @@ describe("the scaffold part of the apps phase", () => {
     expect(run.read("calls.log").filter((l) => l.startsWith("pnpm "))).toEqual([]);
   });
 
-  it("ends each child, the folders, and the databases on SIGINT", async () => {
+  /**
+   * Starts the smoke as a child of this test in `mode`, waits until the app
+   * recorded `pids` pids, and sends SIGINT to the smoke, the child of this
+   * test, by its pid. Answers the exit code, the failure lines, and the record.
+   */
+  async function sigintRun(
+    mode: Mode,
+    pids: number,
+    ready = (run: ReturnType<typeof recordOf>) => expect(run.read("pids")).toHaveLength(pids),
+  ) {
     let temp = "";
     const { app, args, env } = appsSetup((dir, t) => {
       temp = t;
-      return withCli("sleep")(dir, t);
+      return withCli(mode)(dir, t);
     }, []);
     const child = spawn(process.execPath, args, {
       cwd: app,
@@ -759,19 +782,61 @@ describe("the scaffold part of the apps phase", () => {
     });
     const exited = new Promise<number | null>((done) => child.once("exit", (code) => done(code)));
     const run = recordOf(temp);
-    // The app and its second process have started: the start waits for a health answer.
-    await vi.waitFor(() => expect(run.read("pids")).toHaveLength(2), { timeout: 20_000 });
+    // By default: the app and its other processes have started, and the start waits for a health answer.
+    await vi.waitFor(() => ready(run), { timeout: 20_000 });
     child.kill("SIGINT");
-    expect(await exited).toBe(130);
-    expect(stdout.split("\n").filter((l) => l.startsWith("  the smoke"))).toEqual([
-      "  the smoke ended on SIGINT",
-    ]);
+    const code = await exited;
+    // The lines of the signal path. The fixture smoke app installs no package, so it has others.
+    const failures = stdout
+      .split("\n")
+      .filter((l) => l.startsWith("  the smoke") || l.includes("processes of the scaffold folder"));
+    return { code, failures, temp, ...run };
+  }
+
+  it("ends each child, the folders, and the databases on SIGINT", async () => {
+    const run = await sigintRun("sleep", 2);
+    expect(run.code).toBe(130);
+    expect(run.failures).toEqual(["  the smoke ended on SIGINT"]);
     expect(run.read("pids").map(Number).filter(alive)).toEqual([]);
-    expect(readdirSync(join(temp, "tmp"))).toEqual([]);
+    // No folder stays: also no miniflare-* folder of an app (R2 of the re-review).
+    expect(readdirSync(join(run.temp, "tmp"))).toEqual([]);
+    // The DROP ends before the exit (R1 of the re-review): the fake query takes 200 ms.
     expect(run.read("sql.log").map((l) => l.split(" ").slice(1, 3).join(" "))).toEqual([
       "CREATE DATABASE",
       "DROP DATABASE",
     ]);
+  });
+
+  it("ends the DROP that the main flow started before it exits on SIGINT", async () => {
+    // R1 of the re-review: the main flow took the names, and the cleanup exited
+    // before that DROP ended. The signal comes when the DROP has started.
+    const run = await sigintRun("ok", 0, (r) =>
+      expect(r.read("sql-start.log").some((l) => l.startsWith("DROP DATABASE"))).toBe(true),
+    );
+    expect(run.code).toBe(130);
+    expect(run.read("sql.log").map((l) => l.split(" ").slice(1, 3).join(" "))).toEqual([
+      "CREATE DATABASE",
+      "DROP DATABASE",
+    ]);
+  });
+
+  it("reports a process in a group of its own on SIGINT, by its pid, and stops it not", async () => {
+    // R3 of the re-review: the cleanup of a signal reads ps for the scaffold folder.
+    const run = await sigintRun("escape-sleep", 3);
+    const [, escaped] = run.read("pids").map(Number);
+    if (escaped === undefined) throw new Error("the fixture recorded no escaped pid");
+    try {
+      expect(run.code).toBe(130);
+      expect(run.failures).toEqual([
+        "  the smoke ended on SIGINT",
+        `  1 processes of the scaffold folder lived after the stop: ${escaped} ${process.execPath} ${run.read("app")[0]}/ESCAPE idle`,
+      ]);
+      // Its own children are gone; the process of the fixture lives.
+      expect(run.read("pids").map(Number).filter(alive)).toEqual([escaped]);
+    } finally {
+      // This test ends the process of its fixture by the pid that the fixture recorded.
+      if (alive(escaped)) process.kill(escaped, "SIGKILL");
+    }
   });
 
   it("ends itself at its total limit, before the step limit of the dry run", () => {

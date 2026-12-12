@@ -206,6 +206,10 @@ describe("docs/release/RUNBOOK.md", () => {
     expect(stepOf(TEXT, "At each release", 7)).toContain(
       `run the workflow \`${DRY_RUN_FILE}\` on the version branch`,
     );
+    // R4 of the re-review: no check links the run to the tag, so the pull request records it.
+    expect(stepOf(TEXT, "At each release", 7)).toContain(
+      "Write the run id of the `release-dry-run` run in the version pull request.",
+    );
     expect(stepOf(TEXT, "Once, before the first release", 3)).toContain(
       `Require a pull request and the job \`check\` of \`${CI_FILE}\`.`,
     );

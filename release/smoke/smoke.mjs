@@ -56,6 +56,7 @@ import { randomBytes } from "node:crypto";
 import {
   copyFileSync,
   existsSync,
+  mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
@@ -489,41 +490,69 @@ async function newDatabase(stack) {
     pgReported = true;
     return null;
   }
+  if (ending) return null;
   const name = `smoke_${stack.replaceAll("-", "_")}_${process.pid}_${Date.now().toString(36)}`;
-  try {
-    const postgres = await pgDriver();
-    const sql = postgres(PG_URL, { max: 1 });
+  // The name goes to the list before the CREATE, and the drop waits for each
+  // CREATE in flight, so a signal during a CREATE leaves no database.
+  databases.push(name);
+  const create = (async () => {
     try {
-      await sql.unsafe(`CREATE DATABASE "${name}"`);
-    } finally {
-      await sql.end({ timeout: 5 });
+      const postgres = await pgDriver();
+      const sql = postgres(PG_URL, { max: 1 });
+      try {
+        await sql.unsafe(`CREATE DATABASE "${name}"`);
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+      return null;
+    } catch (error) {
+      return String(error).split("\n")[0];
     }
-  } catch (error) {
-    failures.push(`${stack}: CREATE DATABASE failed: ${String(error).split("\n")[0]}`);
+  })();
+  creating.add(create);
+  const error = await create;
+  creating.delete(create);
+  if (error !== null) {
+    failures.push(`${stack}: CREATE DATABASE failed: ${error}`);
     return null;
   }
-  databases.push(name);
   const url = new URL(PG_URL);
   url.pathname = `/${name}`;
   return url.toString();
 }
 
-/** Drops each database of the scaffold part, also when a connection to it is open. A failure goes to `sink`. */
-async function dropDatabases(sink = failures) {
-  if (databases.length === 0) return;
-  try {
-    const postgres = await pgDriver();
-    const sql = postgres(PG_URL, { max: 1 });
+/** Each CREATE DATABASE in flight. */
+const creating = new Set();
+/** The one drop of the run, or null before it starts. */
+let dropping = null;
+
+/**
+ * Drops each database of the scaffold part, also when a connection to it is
+ * open. Answers the failure lines of the drop. The end of the scaffold part
+ * and the cleanup of a signal both call it, and both await one promise: on
+ * 2026-12-12 a review saw the main flow take the names, and the cleanup exit
+ * before the DROP ended, so the databases stayed.
+ */
+const dropDatabases = () => {
+  dropping ??= (async () => {
+    await Promise.all(creating);
+    if (databases.length === 0) return [];
     try {
-      for (const name of databases.splice(0))
-        await sql.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
-    } finally {
-      await sql.end({ timeout: 5 });
+      const postgres = await pgDriver();
+      const sql = postgres(PG_URL, { max: 1 });
+      try {
+        for (const name of databases.splice(0))
+          await sql.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+      return [];
+    } catch (error) {
+      return [`DROP DATABASE failed: ${String(error).split("\n")[0]}`];
     }
-  } catch (error) {
-    sink.push(`DROP DATABASE failed: ${String(error).split("\n")[0]}`);
-  }
-}
+  })();
+  return dropping;
+};
 
 /** Answers the status of one GET, or null when no answer came in `ms`. */
 async function get(url, headers, ms) {
@@ -883,6 +912,13 @@ async function runCli() {
   // /var to /private/var. processesOf then finds each process of an app.
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-smoke-")));
   scaffoldTmp = tmp;
+  scaffoldRoot = tmp;
+  // Each child of the scaffold part gets a TMPDIR inside the temp folder, so
+  // the removal of the folder also removes what a child leaves there. On
+  // 2026-12-12 a review saw wrangler leave 2 to 4 miniflare-* folders in the
+  // TMPDIR of each run.
+  appEnv.TMPDIR = join(tmp, ".tmp");
+  mkdirSync(appEnv.TMPDIR);
   const at = Date.now();
   try {
     for (const stack of stacks) {
@@ -904,7 +940,7 @@ async function runCli() {
       console.error(`smoke: ${stack} ${state.times.join(", ")}`);
     }
   } finally {
-    await dropDatabases();
+    failures.push(...(await dropDatabases()));
     rmSync(tmp, { recursive: true, force: true });
     scaffoldTmp = null;
   }
@@ -931,6 +967,8 @@ async function runCli() {
 let mcpAnswers = 0;
 /** The temp folder of the scaffolds while it exists. Its app folders hold an env file with a secret. */
 let scaffoldTmp = null;
+/** The same folder, also after its removal: the cleanup of a signal reads ps for it. */
+let scaffoldRoot = null;
 /** The child and the root folder of the MCP part while they exist. */
 let mcpChild = null;
 let mcpRoot = null;
@@ -962,7 +1000,17 @@ async function end(reason, code) {
   for (const pid of liveGroups) signalGroup(pid, "SIGKILL");
   mcpChild?.kill("SIGKILL");
   await until(() => [...liveGroups].every((pid) => !groupAlive(pid)), LIMITS.stop);
-  await dropDatabases(said);
+  // A child can start a group of its own, which the group kills above do not
+  // reach. As on the normal path, the smoke reads ps for the folder of the
+  // scaffolds and reports each pid. It stops only its own children.
+  if (scaffoldRoot !== null) {
+    const left = processesOf(scaffoldRoot);
+    if (left.length > 0)
+      said.push(
+        `${left.length} processes of the scaffold folder lived after the stop: ${left.map(([pid, command]) => `${pid} ${command}`).join("; ")}`,
+      );
+  }
+  said.push(...(await dropDatabases()));
   for (const dir of [scaffoldTmp, mcpRoot])
     if (dir !== null) rmSync(dir, { recursive: true, force: true });
   printReport(said);
