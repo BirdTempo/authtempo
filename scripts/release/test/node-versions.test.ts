@@ -858,27 +858,24 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     );
   });
 
-  /**
-   * The one row that may hold MEASURE, in each value, for one CI run: the
-   * Node 22 with OpenSSL 3.5 (final review M7, 2026-12-13). The next round pins
-   * it from the CI log and removes this list.
-   */
-  const OPEN_UNTIL_NEXT_RUN = { date: "2026-12-13", node: "22.24.0" };
-  const PINNED_ROWS = TRANSPORT_EXPECTED.filter((r) => r.node !== OPEN_UNTIL_NEXT_RUN.node);
-  const PINNED_NODES = PACKAGE_NODES.filter((v) => v !== OPEN_UNTIL_NEXT_RUN.node);
+  /** The rows of the job and of the local measure: each is pinned. */
+  const PINNED_ROWS = TRANSPORT_EXPECTED;
 
   it("has a row with a reason for each Node of the job, and the group of core", () => {
     const rows = new Map(TRANSPORT_EXPECTED.map((r) => [r.node, r]));
     for (const version of PACKAGE_NODES) expect(rows.get(version)?.node, version).toBe(version);
     for (const row of TRANSPORT_EXPECTED) expect(row.reason.length, row.node).toBeGreaterThan(40);
     // The CI runs of 2026-12-12 pinned each value of the rows of the job, with its source.
-    for (const version of PINNED_NODES) {
+    for (const version of PACKAGE_NODES.filter((v) => v !== NODE_22_OPENSSL_3_5)) {
       const reason = rows.get(version)?.reason;
       expect(reason, version).toContain("Measured on CI 2026-12-12, official build");
       // Round five: the hops of CI run 3.
       expect(reason, version).toContain("Hops measured on CI 2026-12-13, official build");
     }
-    expect(rows.get(OPEN_UNTIL_NEXT_RUN.node)?.reason).toContain("Not measured yet");
+    // Final review M7: the Node 22 with OpenSSL 3.5, each value from CI run 5.
+    expect(rows.get(NODE_22_OPENSSL_3_5)?.reason).toContain(
+      "Measured on CI 2026-12-13, official build (.superpowers/sdd/2026-12-12-q2/ci-node-versions-run5.log)",
+    );
     // Each row with no event of a direct socket says why.
     // CI run 3: a plain socket shows there, so the text names TLS client sockets only.
     for (const row of TRANSPORT_EXPECTED.filter((r) => r.socketEvents === 0))
@@ -919,19 +916,11 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
           : [],
     );
 
-  it("allows MEASURE only in the one open row, and there in each value", () => {
-    expect(OPEN_UNTIL_NEXT_RUN.date).toBe("2026-12-13");
-    // Round five (2026-12-13) pinned the hops of CI run 3; each other row is pinned.
-    for (const row of PINNED_ROWS) expect(measuredLater(row), row.node).toEqual([]);
-    // The open row is open in each value, so no value of it is a guess.
-    const open = TRANSPORT_EXPECTED.find((r) => r.node === OPEN_UNTIL_NEXT_RUN.node) ?? {};
-    const { node: _node, reason: _reason, ...values } = open as TransportRow;
-    expect(measuredLater(values).sort()).toEqual(
-      [
-        ...Object.keys(values).filter((k) => k !== "hops"),
-        ...["net", "http", "https", "driver", "http2"].map((h) => `hops.${h}`),
-      ].sort(),
-    );
+  it("allows no MEASURE in any row: each value is pinned", () => {
+    // CI run 5 (2026-12-13) pinned the last open row, 22.24.0.
+    for (const row of TRANSPORT_EXPECTED) expect(measuredLater(row), row.node).toEqual([]);
+    // The six Nodes of the job and the two local Nodes: eight rows, each pinned.
+    expect(TRANSPORT_EXPECTED.map((r) => r.node)).toEqual([...PACKAGE_NODES, "24.21.0", "26.10.0"]);
     // The test reads a nested MEASURE too.
     expect(measuredLater({ hybrid: MEASURE, hops: { net: MEASURE, http: {} } })).toEqual([
       "hybrid",
@@ -972,48 +961,33 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     );
   });
 
-  it("holds the open row to the hard rules only", () => {
-    const node = OPEN_UNTIL_NEXT_RUN.node;
-    // A line of OpenSSL 3.5 with a hybrid group that it names, or not: each passes.
-    expect(transportFailures(line26(node), node)).toEqual([]);
-    expect(transportFailures(line247(node), node)).toEqual([]);
-    // The hard rules hold: a plain socket may give 0 or 1 events there, never 2.
-    expect(
-      transportFailures(
-        { ...line26(node), hops: { ...line26(node).hops, net: { ...unseen([]), raw: null } } },
-        node,
-      ),
-    ).toEqual([]);
-    fails(
-      line26(node),
-      node,
-      set("hops.net.events", 2),
-      "hops.net: the report named the socket 2 times, not 0 or 1",
+  it("pins 22.24.0 as CI run 5 printed it: as 24.7.0, with OpenSSL 3.5.10", () => {
+    const node = NODE_22_OPENSSL_3_5;
+    const line = { ...line247(node), openssl: "3.5.10" };
+    expect(transportFailures(line, node)).toEqual([]);
+    // A change of the runtime fails: a hop that names the group, or a plain socket with no event.
+    expect(transportFailures({ ...line26(node), openssl: "3.5.10" }, node)).toContain(
+      'the row of 22.24.0: hybrid.fetch answer is "yes", not "unknown group_not_named"',
     );
     fails(
-      line26(node),
+      line,
       node,
-      set("hops.https.raw", { keyInfo: {}, protocol: "TLSv1.3" }),
-      `hops.https: ${SAYS_YES}`,
+      set("hops.net", { ...unseen([]), raw: null }),
+      "hops.net: the report named the socket 0 times, not 1",
+      `the row of 22.24.0: hops.net is {"channels":[],"order":[],"events":0,"error":null,"source":null,"answer":null}, not {"channels":["${NET}"],"order":["connect","microtask"],"events":1,"error":null,"source":"socket","answer":"unknown loopback"}`,
     );
     fails(
-      line26(node),
+      line,
       node,
-      set("hops.http2", { ...unseen([]), raw: HYBRID_RAW }),
-      `hops.http2: 0 events, and the notice ${SILENT} is not there`,
-    );
-    fails(
-      line26(node),
-      node,
-      set("hybrid.socket", unseen([])),
-      "hybrid.socket: the report named the hop 0 times, not 1",
-      `hybrid.socket: ${NO_NOTICE}`,
+      set("openssl", "3.5.2"),
+      'the row of 22.24.0: openssl is "3.5.2", not "3.5.10" at the start',
     );
   });
 
   it("holds each row of the job to the values of the CI runs", () => {
-    // A literal copy of the lines of ci-node-versions-run1.log, run2.log, and
-    // run3.log (the hops). A change of a row must change this copy in the same commit.
+    // A literal copy of the lines of ci-node-versions-run1.log, run2.log,
+    // run3.log (the hops), and run5.log (22.24.0). A change of a row must change
+    // this copy in the same commit.
     const X25519 = { type: "ECDH", name: "X25519", size: 253 };
     const plain = {
       channels: [NET],
@@ -1060,6 +1034,8 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       source: "socket",
       answer: "unknown group_not_named",
     };
+    // ci-node-versions-run5.log: 22.24.0 shows each value of 24.7.0, with OpenSSL 3.5.10.
+    expect(pinned("22.24.0")).toEqual({ ...pinned("24.7.0"), openssl: "3.5.10" });
     expect(pinned("24.7.0")).toEqual({
       hops: { net: plain, http: plain, https: unnamed, driver: plain, http2: unnamed },
       openssl: "3.5.2",

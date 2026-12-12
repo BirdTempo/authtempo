@@ -152,9 +152,8 @@ export const TRANSPORT_GROUP = "X25519MLKEM768";
 /**
  * The value of a row that no run has measured. Only the hard rules hold it.
  * The CI runs of 2026-12-12 and 2026-12-13 pinned each value of the job rows,
- * and node-versions.test.ts allows it in no row but one: the row of
- * NODE_22_OPENSSL_3_5, open in each value for one CI run (final review M7,
- * OPEN_UNTIL_NEXT_RUN of that test, 2026-12-13).
+ * and node-versions.test.ts allows it in no row. A new row may use it for one
+ * CI run, with a dated open list in that test.
  */
 export const MEASURE = "measure";
 
@@ -290,6 +289,33 @@ const MEASURED_HERE = {
 };
 const MEASURED_HERE_REASON =
   "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires net.client.socket, then connected in the secureConnect of undici, before the microtask of the judge; tls.connect fires net.client.socket. The hops of MORE_HOPS: measured with node-versions-transport.mjs on 2026-12-13. The OpenSSL pin names each build: the Homebrew build links 3.6, which this machine measured; the official build links 3.5.8 (the release index), and no run here measured its other values.";
+/**
+ * A row of an official Node with OpenSSL 3.5 that names no hybrid group, as CI
+ * read it: 24.7.0 (runs 1 to 3, 2026-12-12 and 2026-12-13) and 22.24.0 (run 5,
+ * 2026-12-13) show the same values. Each socket shows on net.client.socket,
+ * so the probe sees its publish and no notice comes.
+ */
+const OPENSSL_3_5_UNNAMED = {
+  start: NOW,
+  runtimeHasGroup: true,
+  offer: null,
+  hybrid: "unknown group_not_named",
+  hybridKeyInfo: {},
+  classical: NO,
+  fetchSource: "socket",
+  fetchChannels: [NET, CONNECTED],
+  fetchOrder: ["secureConnect", "microtask", "connected"],
+  socketChannels: [NET],
+  socketEvents: 1,
+  limited: [],
+  hops: {
+    net: MEASURED_PLAIN,
+    http: MEASURED_PLAIN,
+    https: { ...MEASURED_TLS, answer: "unknown group_not_named" },
+    driver: MEASURED_PLAIN,
+    http2: { ...MEASURED_TLS, answer: "unknown group_not_named" },
+  },
+};
 
 /**
  * What the report says on each Node, with the reason. A field is an exact
@@ -329,6 +355,14 @@ export const TRANSPORT_EXPECTED = [
     reason: `OpenSSL 3.0.15 ${OPENSSL_3_0_REASON}`,
   },
   {
+    // Final review M7: the newest Node 22, with OpenSSL 3.5.
+    node: NODE_22_OPENSSL_3_5,
+    openssl: "3.5.10",
+    ...OPENSSL_3_5_UNNAMED,
+    reason:
+      "OpenSSL 3.5.10 has the group, so the offer check passes and the hybrid server takes the group. Each value is that of 24.7.0: the key data of the hybrid hop is {}, so the hybrid hop, https, and http2 are unknown, group_not_named; connected comes after the microtask of the judge, so the fetch hop is one socket hop; each of the five hops gives 1 event, and no notice comes. Measured on CI 2026-12-13, official build (.superpowers/sdd/2026-12-12-q2/ci-node-versions-run5.log).",
+  },
+  {
     node: "23.4.0",
     openssl: "3.0.15",
     ...OPENSSL_3_0,
@@ -343,48 +377,8 @@ export const TRANSPORT_EXPECTED = [
   {
     node: "24.7.0",
     openssl: "3.5.2",
-    start: NOW,
-    runtimeHasGroup: true,
-    offer: null,
-    hybrid: "unknown group_not_named",
-    hybridKeyInfo: {},
-    classical: NO,
-    fetchSource: "socket",
-    fetchChannels: [NET, CONNECTED],
-    fetchOrder: ["secureConnect", "microtask", "connected"],
-    socketChannels: [NET],
-    socketEvents: 1,
-    // CI run 1 saw net.client.socket for each socket, so the probe sees its publish: no notice.
-    limited: [],
-    hops: {
-      net: MEASURED_PLAIN,
-      http: MEASURED_PLAIN,
-      https: { ...MEASURED_TLS, answer: "unknown group_not_named" },
-      driver: MEASURED_PLAIN,
-      http2: { ...MEASURED_TLS, answer: "unknown group_not_named" },
-    },
+    ...OPENSSL_3_5_UNNAMED,
     reason: `OpenSSL 3.5.2 has the group, so the offer check passes and the hybrid server takes the group. The key data of the hybrid hop is {}: this Node names no TLSGroup (F2), so the hybrid hop is unknown, group_not_named. connected comes after the microtask of the judge, so the fetch hop is one socket hop. ${ON_CI} ${HOPS_ON_CI} Each of the five hops gives 1 event; https and http2 name no group either: unknown, group_not_named.`,
-  },
-  {
-    // Final review M7: open in each value for one CI run (OPEN_UNTIL_NEXT_RUN of
-    // node-versions.test.ts, 2026-12-13). The hard rules hold it until then.
-    node: NODE_22_OPENSSL_3_5,
-    openssl: MEASURE,
-    start: MEASURE,
-    runtimeHasGroup: MEASURE,
-    offer: MEASURE,
-    hybrid: MEASURE,
-    hybridKeyInfo: MEASURE,
-    classical: MEASURE,
-    fetchSource: MEASURE,
-    fetchChannels: MEASURE,
-    fetchOrder: MEASURE,
-    socketChannels: MEASURE,
-    socketEvents: MEASURE,
-    limited: MEASURE,
-    hops: Object.fromEntries(MORE_HOPS.map((name) => [name, MEASURE])),
-    reason:
-      "Not measured yet: the newest Node 22 with OpenSSL 3.5 (3.5.10, nodejs.org/dist/index.json read 2026-12-13), the Node 22 that most apps run. The next CI run measures each value, and the hard rules hold the line until then.",
   },
   { node: "24.21.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
   { node: "26.10.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
@@ -491,13 +485,7 @@ export function transportFailures(line, version) {
       if (kind === "fetch") {
         if (!channels.includes(CONNECTED))
           failures.push(`${where}: no channel showed the fetch hop`);
-      } else
-        expected =
-          row?.socketEvents === undefined || row.socketEvents === MEASURE
-            ? silent
-              ? 0
-              : 1
-            : row.socketEvents;
+      } else expected = row?.socketEvents ?? (silent ? 0 : 1);
       if (hop.events !== expected)
         failures.push(`${where}: the report named the hop ${hop.events} times, not ${expected}`);
       // J26: never 0 socket events with no notice, and never the notice with a socket event.
@@ -565,11 +553,6 @@ export function transportFailures(line, version) {
           failures.push(
             `${where}: ${hop.events} events, and the notice ${SILENT} is ${silent ? "there" : "not there"}`,
           );
-      } else if (row?.hops?.[name] === MEASURE) {
-        // A row open for its next run (final review M7) allows 0 or 1 events of
-        // a plain socket: no run has shown that its channel fires there.
-        if (hop.events !== 0 && hop.events !== 1)
-          failures.push(`${where}: the report named the socket ${hop.events} times, not 0 or 1`);
       } else if (hop.events !== 1)
         failures.push(`${where}: the report named the socket ${hop.events} times, not 1`);
       const answer = hop.events === 1 ? answerOf(hop) : null;
