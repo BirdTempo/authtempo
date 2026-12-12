@@ -66,7 +66,7 @@ The `node` stack and the `bun` stack need Node 22.18 or newer. Node runs their `
 
 `init` prints these steps after `cd my-app`. Each one runs as printed, and the release check runs them from the packed CLI. The start runs in the foreground, so the check runs in a second terminal.
 
-`git init` comes first, because the secret step writes only into a file that git ignores in a git work tree. When the new folder is inside a git work tree already, `init` prints no `git init`. It prints `No git init: the app is inside the git repository at <top folder>.` in its place, and the other steps stay the same. When that repository ignores the new folder, such as a home folder with a `.gitignore` of `*`, `init` prints `git init` and the line `Run git init: the git repository at <top folder> ignores this folder, so it commits none of its files.` When git is missing or cannot answer, `init` prints `git init` and a line that tells you to skip it inside a repository of your own.
+`git init` comes first, because the secret step writes only into a file that git ignores in a git work tree. When the new folder is inside a git work tree already, `init` prints no `git init`. It prints `No git init: the app is inside the git repository at <top folder>.` in its place, and the other steps stay the same. A repository can ignore the new folder, such as a home folder with a `.gitignore` of `*`. Then `init` prints `git init` and a line that names the repository that ignores the folder. When git is missing or cannot answer, `init` prints `git init` and a line that tells you to skip it inside a repository of your own.
 
 The Postgres stacks start a database in Docker on `127.0.0.1` only, and wait until it answers. After the check, `init` prints these lines:
 
