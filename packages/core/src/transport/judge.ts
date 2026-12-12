@@ -3,8 +3,8 @@
  * It decides when the hop report may say `yes`: only when the runtime itself
  * named `POST_QUANTUM_PROTOCOL` and `POST_QUANTUM_GROUP` for the socket after
  * its handshake. A pure function of plain values: it imports no Node.js
- * module, writes to no input, and never throws. A value of a wrong shape
- * gives `unknown`, never `yes`.
+ * module, writes to no input, and never throws, also for a `seen` that it
+ * cannot read. A value of a wrong shape gives `unknown`, never `yes`.
  */
 import { FIELD_KINDS } from "../redact.js";
 import {
@@ -65,7 +65,9 @@ function versionOf(value: unknown): TlsVersion | null {
  * kind `identifier` (at most 64 characters of `[A-Za-z0-9_$]`), else null.
  * Node gives a plain object of data properties (`getEphemeralKeyInfo`, read
  * on Node 26.10.0 and 24.21.0, 2026-12-12, `measure.md` M1). So the judge
- * reads no getter and no prototype, and a read that throws gives null.
+ * reads no getter and no prototype, and a read that throws gives null. The
+ * judge reads no `type`: the name alone comes from the negotiated group
+ * (ruling J1), as in the q1 judge of the CLI.
  */
 function groupOf(keyInfo: unknown): string | null {
   if (typeof keyInfo !== "object" || keyInfo === null) return null;
@@ -80,14 +82,31 @@ function groupOf(keyInfo: unknown): string | null {
 }
 
 /**
- * The verdict of one hop, in this order. `plain`: `no`, with `loopback` on
- * this machine, else `no_tls`. Any socket that is not `tls`: `unknown`, with
+ * The four fields of `seen`, each read one time in this one guarded place,
+ * or null when `seen` is no object or a read throws (review M1 of Task 2).
+ */
+function readSeen(seen: unknown): HopSeen | null {
+  if (typeof seen !== "object" || seen === null) return null;
+  try {
+    const { transport, local, tlsVersion, keyInfo } = seen as HopSeen;
+    return { transport, local, tlsVersion, keyInfo };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The verdict of one hop, in this order. A `seen` that cannot be read:
+ * `unknown`, `socket_unseen`, because no transport is known (contract 2.3).
+ * `plain`: `no`, with `loopback` on this machine, else `no_tls`. Any socket that is not `tls`: `unknown`, with
  * `loopback` on this machine, else `socket_unseen`; its key data is not read.
  * `tls`: no version or no group gives `unknown`, `group_not_named`; TLS 1.3
  * and the group (ASCII case aside) give `yes`; else `no`, `post_quantum_off`.
  * `local` changes nothing for `tls`.
  */
-export function judgeHop(seen: HopSeen): HopVerdict {
+export function judgeHop(given: HopSeen): HopVerdict {
+  const seen = readSeen(given);
+  if (seen === null) return verdict("unknown", "socket_unseen", null, null);
   const local = seen.local === true;
   if (seen.transport === "plain") return verdict("no", local ? "loopback" : "no_tls", null, null);
   if (seen.transport !== "tls")

@@ -54,6 +54,34 @@ const hostileProxy = new Proxy(
   { get: fail, getOwnPropertyDescriptor: fail, has: fail, ownKeys: fail, getPrototypeOf: fail },
 );
 
+/** A `seen` whose one field is a getter that throws (review M1 of Task 2). */
+const seenWithThrowing = (field: keyof HopSeen): HopSeen => {
+  const seen: Record<string, unknown> = {
+    transport: "tls",
+    local: false,
+    tlsVersion: "TLSv1.3",
+    keyInfo: HYBRID,
+  };
+  Object.defineProperty(seen, field, { enumerable: true, get: fail });
+  return seen as unknown as HopSeen;
+};
+/** The answer for a `seen` that the judge cannot read: no transport is known (contract 2.3). */
+const UNREAD = answer("unknown", "socket_unseen", null, null);
+
+/**
+ * A `TLSGroup` with a valid name that is not the hybrid group (review I1 of
+ * Task 2): other KEM groups of OpenSSL 3.5, a stronger hybrid, the obsolete
+ * draft group, and names that hold the group as a part.
+ */
+const OTHER_GROUPS = [
+  "SecP256r1MLKEM768",
+  "MLKEM768",
+  "X25519MLKEM1024",
+  "X25519MLKEM768_draft",
+  "notX25519MLKEM768",
+  "X25519Kyber768Draft00",
+];
+
 interface Row {
   id: string;
   text: string;
@@ -63,8 +91,9 @@ interface Row {
 
 /**
  * The case table of plan q2 Task 2. A row with a letter is one value of a
- * plan row. Rows 4b, 5e to 5g, 6b, 6c, 7d to 7h, 10d to 10g, 11b, and 12b
- * to 12d add shapes of an older Node and hostile shapes.
+ * plan row. Rows 1b, 2b to 2g, 4b, 5e to 5g, 6b, 6c, 7d to 7h, 10d to 10g,
+ * 11b, 12b to 12d, and 17a to 17g add shapes of an older Node and hostile
+ * shapes.
  */
 const ROWS: Row[] = [
   {
@@ -74,11 +103,27 @@ const ROWS: Row[] = [
     want: answer("yes", null, "X25519MLKEM768", "TLSv1.3"),
   },
   {
+    // Review M2 of Task 2: the judge reads no `type`. The name alone comes
+    // from the negotiated group, as in the q1 judge of the CLI.
+    id: "1b",
+    text: "the group name with the type ECDH",
+    seen: tls("TLSv1.3", Object.freeze({ type: "ECDH", name: "X25519MLKEM768" })),
+    want: answer("yes", null, "X25519MLKEM768", "TLSv1.3"),
+  },
+  {
     id: "2",
     text: "classical",
     seen: tls("TLSv1.3", CLASSICAL),
     want: answer("no", "post_quantum_off", "X25519", "TLSv1.3"),
   },
+  ...OTHER_GROUPS.map(
+    (name, i): Row => ({
+      id: `2${"bcdefg"[i]}`,
+      text: `a TLSGroup that is not the hybrid: ${name}`,
+      seen: tls("TLSv1.3", Object.freeze({ type: "TLSGroup", name })),
+      want: answer("no", "post_quantum_off", name, "TLSv1.3"),
+    }),
+  ),
   {
     id: "3",
     text: "old TLS",
@@ -300,6 +345,44 @@ const ROWS: Row[] = [
     seen: tls("TLSv1.3", CLASSICAL, true),
     want: answer("no", "post_quantum_off", "X25519", "TLSv1.3"),
   },
+  // Review M1 of Task 2: a `seen` that the judge cannot read gives an answer, never a throw.
+  {
+    id: "17a",
+    text: "a seen whose keyInfo getter throws",
+    seen: seenWithThrowing("keyInfo"),
+    want: UNREAD,
+  },
+  {
+    id: "17b",
+    text: "a seen whose tlsVersion getter throws",
+    seen: seenWithThrowing("tlsVersion"),
+    want: UNREAD,
+  },
+  {
+    id: "17c",
+    text: "a seen whose transport getter throws",
+    seen: seenWithThrowing("transport"),
+    want: UNREAD,
+  },
+  {
+    id: "17d",
+    text: "a seen whose local getter throws",
+    seen: seenWithThrowing("local"),
+    want: UNREAD,
+  },
+  {
+    id: "17e",
+    text: "a seen that is a Proxy whose each read throws",
+    seen: hostileProxy as HopSeen,
+    want: UNREAD,
+  },
+  { id: "17f", text: "a seen that is null", seen: null as unknown as HopSeen, want: UNREAD },
+  {
+    id: "17g",
+    text: "a seen that is undefined",
+    seen: undefined as unknown as HopSeen,
+    want: UNREAD,
+  },
 ];
 
 /** ASCII lower case only, as ruling J12 compares. */
@@ -312,7 +395,7 @@ describe("judgeHop: the judge of one hop (plan q2 Task 2, contract 2.3)", () => 
 
   it("row 16: says yes only in rows 1, 11, and 15 (first part), each with both facts", () => {
     const yes = ROWS.filter((r) => judgeHop(r.seen).postQuantum === "yes").map((r) => r.id);
-    expect(yes).toEqual(["1", "11a", "11b", "15a"]);
+    expect(yes).toEqual(["1", "1b", "11a", "11b", "15a"]);
     for (const r of ROWS) {
       const v = judgeHop(r.seen);
       if (v.postQuantum !== "yes") continue;
