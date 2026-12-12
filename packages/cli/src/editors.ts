@@ -9,7 +9,7 @@
 import { DEFAULT_URL_ENV } from "./env-names.js";
 
 /**
- * Planned at publication by the owner; not live. One source: the installer,
+ * The public address of the remote server, live since 2026-12-12. One source: the installer,
  * /llms.txt, the docs, and the remote Worker's tests read it.
  */
 export const REMOTE_MCP_URL = "https://mcp.authtempo.com/mcp";

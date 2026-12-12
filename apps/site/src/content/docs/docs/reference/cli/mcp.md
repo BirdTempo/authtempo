@@ -37,7 +37,7 @@ authtempo mcp --manual --remote
 | `--opencode` | Writes `opencode.json`. When the project has `opencode.jsonc`, the command prints the entry and stops. |
 | `--vscode` | Writes `.vscode/mcp.json`. The entry uses `${workspaceFolder}` and has no `env` line. |
 | `--manual` | Writes no file. Prints the entry of each editor and the `claude mcp add` and `codex mcp add` commands. |
-| `--remote` | Uses the remote server at `https://mcp.authtempo.com/mcp`. It serves the docs tools only and is not live before publication. |
+| `--remote` | Uses the remote server at `https://mcp.authtempo.com/mcp`. It serves the docs tools only. |
 | `--url-env <NAME>` | The variable that holds the connection string. The default is `DATABASE_URL`. The file holds the name, never the value. |
 | `-n`, `--dry-run` | Prints the file and its new text, and writes nothing. |
 | `--json` | Prints `{ editor, file, action, entry, exit, stopped }`. `exit`: the exit code of the run. `stopped`: the reason of a stop or a usage error, or null. |

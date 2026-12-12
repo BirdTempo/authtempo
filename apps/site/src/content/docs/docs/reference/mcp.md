@@ -27,7 +27,7 @@ sources:
 | Surface | How it runs | Tools |
 | --- | --- | --- |
 | Local | `authtempo-mcp` on stdio, in the project folder. The editor starts it from the entry that `authtempo mcp` writes. | Every tool |
-| Remote | `https://mcp.authtempo.com/mcp`, a stateless Worker with no authentication. It is not live before publication. | `docs.search`, `docs.read`, `version` |
+| Remote | `https://mcp.authtempo.com/mcp`, a stateless Worker with no authentication. It is live since 2026-12-12. | `docs.search`, `docs.read`, `version` |
 
 Both surfaces serve the resources and the prompts. Each surface speaks the revision 2026-07-28 and the 2025 handshake.
 
