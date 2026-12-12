@@ -39,7 +39,11 @@
   // of this build, or when dist/_headers.template is still there. Without it,
   // `astro build` then `wrangler deploy` ships a site with no CSP. It also
   // holds this file (check-worker-config) and the manifest of the counted files
-  // (check-count-manifest). It does not
+  // (check-count-manifest). At a deploy and at a dry run of a person it also
+  // reads the published tag container (check-container) and refuses the deploy
+  // when a setting differs from the page "Analytics on this site", or when it
+  // cannot read the container (ruling G5). It holds this file only: a deploy
+  // with `--config` and another file is not held (final review M10). It does not
   // build: a build here would rewrite dist while check.ts reads it (its
   // check-deploy row runs the dry run), and would build twice in preview.
   // The command runs in the shell's folder, not in the folder of this file.

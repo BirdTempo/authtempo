@@ -11,7 +11,8 @@ import {
 
 // Plan 2026-12-12-site-analytics Task 2 rows 10 and 11. The fixtures are short
 // texts with the id strings and the function entries, not copies of the live
-// file. No test fetches the live container: probe-container runs by hand.
+// file. No test fetches the live container: probe-container runs by hand, and
+// the deploy guard runs it at a deploy (test/container-gate.test.ts uses stubs).
 const fixture = (name: string) => readFileSync(`${SITE}test/fixtures/container/${name}`, "utf8");
 const EXPECT = {
   container: TAG_CONTAINER_ID,

@@ -282,7 +282,10 @@ export interface MeasurementSetting {
  * container file of 2026-12-13, which has one `__ccd_em_*` entry for each
  * setting and no on or off flag in the entry. That an entry leaves the file
  * when its setting is off is not verified; Task 6 runs the probe after the
- * owner changes the settings.
+ * owner changes the settings. The deploy guard runs the same probe and refuses
+ * a deploy on a failure (ruling G5). If an entry stays after its setting is
+ * off, change the probe rule (scripts/lib/container.ts, probeContainer says
+ * how), not the gate (final review M7, dated 2026-12-13).
  */
 export const ENHANCED_MEASUREMENT: readonly MeasurementSetting[] = [
   {

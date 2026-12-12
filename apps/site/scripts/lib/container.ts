@@ -1,3 +1,10 @@
+import {
+  ENHANCED_MEASUREMENT,
+  MEASUREMENT_ID,
+  TAG_CONTAINER_ID,
+  TAG_SRC,
+} from "../../src/data/site-analytics.ts";
+
 /**
  * What a container file of Google Tag Manager holds (plan
  * 2026-12-12-site-analytics Task 2). The file `gtm.js?id=<container>` is
@@ -125,6 +132,76 @@ export function probeLines(
     `probe-container: PASS functions=${r.functions.length} destinations=${r.destinations.join(",")}`,
   );
   return { ok: true, out, err: [] };
+}
+
+/**
+ * The time limit of the one GET of the container. A host that holds the
+ * connection open ends the probe with a failure, not with a hang.
+ */
+export const PROBE_LIMIT_MS = 30_000;
+
+/**
+ * One GET of the published container file TAG_SRC, then containerReport and
+ * probeLines. probe-container.ts prints the result by hand, and the deploy
+ * guard refuses a deploy on a failure (ruling G5 of the final review). A
+ * fetch fault, an answer that is not 2xx, and the time limit each give one
+ * failure: the probe cannot show the settings, so it does not pass.
+ * `fetcher` is the global fetch; a test gives a stub, so no test reaches the network.
+ *
+ * Not verified, dated 2026-12-13 (final review M7): the rule below reads the
+ * enhanced measurement settings from the `__ccd_em_*` entries of the file. The
+ * container file of 2026-12-13 holds one entry for each setting, with no on or
+ * off flag in the entry. If an entry stays in the file after its setting is
+ * off, this probe fails with the setting off, and the guard refuses each
+ * deploy. Then the fix is this rule (read the flag of the entry that Google
+ * then writes), or the page sentence, never a way around the gate. The owner
+ * reads the probe lines after the first change of the settings (Task 6).
+ */
+export async function probeContainer(
+  fetcher: typeof fetch,
+  limitMs: number = PROBE_LIMIT_MS,
+): Promise<{ ok: boolean; out: string[]; err: string[]; failures: string[] }> {
+  const fault = (failure: string) => ({
+    ok: false,
+    out: [],
+    err: [`probe-container: FAIL ${failure}`],
+    failures: [failure],
+  });
+  let answer: Response;
+  try {
+    answer = await fetcher(TAG_SRC, {
+      method: "GET",
+      redirect: "error",
+      signal: AbortSignal.timeout(limitMs),
+    });
+  } catch (e) {
+    const timeout = e instanceof Error && e.name === "TimeoutError";
+    return fault(
+      timeout
+        ? `no answer in ${limitMs / 1000} s from ${TAG_SRC}`
+        : `the GET of ${TAG_SRC} failed: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
+  if (!answer.ok) {
+    await answer.body?.cancel();
+    return fault(`${TAG_SRC} answered ${answer.status}`);
+  }
+  const text = await answer.text();
+  const r = containerReport(text, {
+    container: TAG_CONTAINER_ID,
+    destination: MEASUREMENT_ID,
+    measurement: ENHANCED_MEASUREMENT,
+  });
+  const lines = probeLines(r, ENHANCED_MEASUREMENT);
+  return {
+    ok: lines.ok,
+    out: [
+      `probe-container: read ${TAG_SRC}, ${text.length} characters, at ${new Date().toISOString()}`,
+      ...lines.out,
+    ],
+    err: lines.err,
+    failures: r.failures,
+  };
 }
 
 /** The collection of user-provided data: on or off, and each kind of data that it finds on its own. */

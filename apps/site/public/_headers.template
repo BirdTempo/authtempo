@@ -24,6 +24,13 @@
 # No https://*.google.com: that domain also serves content of users, so it is too wide (plan decision 3).
 # The narrow host is not yet verified on a live page (U4). Task 6 step 4 reads the browser console;
 # a refused request adds one exact host here, with its reason (ruling Q3).
+# In CSP 3 the source https://*.analytics.google.com matches a subdomain, such as
+# region1.analytics.google.com, and NOT the bare host analytics.google.com (final review I4).
+# Google Analytics 4 can send to that bare host when Google signals is on (the review's reading of
+# Google behaviour, not verified on 2026-12-13, not in fact P3). So Google signals stays off (plan
+# owner step 1). A refusal shows in the browser console as a CSP error of connect-src that names the
+# URL, such as "Refused to connect to https://analytics.google.com/g/collect...", and that hit is lost.
+# Add the exact host only after such a refusal is seen, with the date and the source of the reason.
 # No frame-src: the site has no noscript iframe of Tag Manager (plan decision 2, ruling Q4).
 # The iframe gives Google Analytics 4 no data, and it would send a request with no consent default.
 # A frame falls back to child-src, then to default-src 'self', so a frame of a Google host is refused.
