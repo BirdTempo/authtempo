@@ -2,8 +2,10 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -51,11 +53,20 @@ export interface Io {
   /** The one write over a file that exists: authtempo mcp and authtempo upgrade call it. Mode 0644, or the old mode when it is narrower. */
   replaceFile(path: string, text: string): void;
   /**
-   * A new file with mode 0600 (plan 11c2): `authtempo secret --out`. It
-   * refuses any path that exists, a link too, and makes no folder on the
-   * way, so no secret file is ever replaced.
+   * A new file with mode 0600 (plan 11c2): `authtempo secret --out` writes
+   * only through it. It refuses any path that exists, a link too, and makes
+   * no folder on the way, so `--out` never replaces a secret file.
    */
   writeNewPrivate(path: string, text: string): void;
+  /**
+   * `authtempo secret --write-env` only (Task 5 of the tutorials plan). It
+   * creates `tmp` with O_EXCL and mode 0600 first: the lock. A second run
+   * then stops with EEXIST, also when a killed run left `tmp`. Then it reads
+   * `path` (null when missing), writes `make(old)` into `tmp`, and renames
+   * `tmp` over `path`. A throw of `make` or of the write removes `tmp`.
+   * Optional: an io with no such write (the MCP server) cannot run the flag.
+   */
+  replaceLocked?(path: string, tmp: string, make: (old: string | null) => string): void;
   /** `n` bytes of the Web Crypto source (plan 11c2): the value of `authtempo secret`. */
   randomBytes(n: number): Uint8Array;
   /** The Node version, the platform, and the architecture of the process (plan 11c2): the runtime part of `authtempo info`. */
@@ -146,11 +157,33 @@ export function nodeIo(): Io {
     writePrivate,
     replaceFile,
     // `wx` is O_CREAT and O_EXCL: it refuses any path that exists. It refuses
-    // a link too, and a link to a missing file. So no secret file is ever
-    // replaced. The umask can only narrow the mode. `writePrivate` renames
-    // over its target, so `secret` must not use it.
+    // a link too, and a link to a missing file. So `secret --out` never
+    // replaces a secret file. The umask can only narrow the mode.
+    // `writePrivate` renames over its target, so `--out` must not use it.
+    // `--write-env` uses replaceLocked: it renames over a file whose
+    // AUTH_SECRET line it read as empty under the lock.
     writeNewPrivate: (path, text) => {
       writeFileSync(path, text, { flag: "wx", mode: 0o600 });
+    },
+    replaceLocked(path, tmp, make) {
+      // The lock: O_EXCL, mode 0600. The temp file is in the folder of the
+      // file, so the rename stays on one device and is atomic.
+      const fd = openSync(tmp, "wx", 0o600);
+      let renamed = false;
+      try {
+        const old = existsSync(path) ? readFileSync(path, "utf8") : null;
+        writeFileSync(fd, make(old));
+        closeSync(fd);
+        renameSync(tmp, path);
+        renamed = true;
+      } finally {
+        if (!renamed) {
+          try {
+            closeSync(fd);
+          } catch {}
+          rmSync(tmp, { force: true });
+        }
+      }
     },
     // The Web Crypto source, with no seed and no fallback.
     randomBytes: (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)),

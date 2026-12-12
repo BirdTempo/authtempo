@@ -1,0 +1,370 @@
+// `authtempo secret --write-env <path>` (ruling Q3 of the tutorials plan, and
+// fix round 1 of its Task 5): the secret step that `init` prints. The value
+// goes into the AUTH_SECRET line of an env file and never to the screen. The
+// command writes only when git proves that the file is safe: a git work tree
+// holds it, git does not track it, and git ignores it and the temp file.
+//
+// Each row runs the BUILT bin as a child process with a real git, because
+// Node reads some flags of the argv before the CLI runs (it stopped the old
+// name --env-file with exit 9), and an in-process call of main() cannot show
+// that. Each git runs with no global and no system config, so a setting of
+// this machine, such as safe.directory, changes no row.
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { main } from "../src/main.js";
+import { assertFreshBuild, BIN, linesOf, runBin } from "./support/bin.js";
+import { fakeIo } from "./support/fake-io.js";
+
+/** 43 characters of the base64url alphabet with no padding: 32 bytes. */
+const VALUE = /^[A-Za-z0-9_-]{43}$/;
+/** The env of git in each row: no config of this machine. */
+const GIT_ENV = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+/** The ignore lines of a scaffold of `init`: each copy and each temp file, not the examples. */
+const SCAFFOLD_IGNORE = ".dev.vars*\n!.dev.vars.example\n.env*\n!.env.example\n";
+
+const made: string[] = [];
+afterAll(() => {
+  for (const dir of made) rmSync(dir, { recursive: true, force: true });
+});
+beforeAll(() => {
+  assertFreshBuild();
+});
+
+/** A new empty folder, by its real path (macOS links /var to /private/var). */
+const fresh = () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-write-env-")));
+  made.push(dir);
+  return dir;
+};
+/** Runs git in `cwd`, and throws on a failure. */
+const git = (cwd: string, ...args: string[]) => {
+  const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...GIT_ENV } });
+  if (r.status !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
+};
+/** A new git work tree with the ignore lines of a scaffold, or with `ignore`. */
+const repo = (ignore = SCAFFOLD_IGNORE) => {
+  const dir = fresh();
+  git(dir, "init", "-q");
+  writeFileSync(join(dir, ".gitignore"), ignore);
+  return dir;
+};
+/** `authtempo secret <args>` of the built bin in `dir`. */
+const secret = (dir: string, args: string[], env: Record<string, string> = {}) =>
+  runBin(["secret", ...args], { cwd: dir, env: { ...GIT_ENV, ...env } });
+/** The value of the one AUTH_SECRET line of a text, or the empty text. */
+const valueIn = (text: string) =>
+  /^\s*(?:export\s+)?AUTH_SECRET(?:\s*=\s*|:\s*)([A-Za-z0-9_-]{43})$/m.exec(text)?.[1] ?? "";
+/** The value has the form of the generator, and no output line holds it. */
+const notShown = (r: { stdout: string; stderr: string }, value: string) => {
+  expect(value).toMatch(VALUE);
+  expect(`${r.stdout}${r.stderr}`).not.toContain(value);
+};
+/** The last stderr line of a run. */
+const last = (r: { stderr: string }) => linesOf(r.stderr).at(-1);
+/** The names in a folder: no temp file stays after a run. */
+const names = (dir: string) => readdirSync(dir).sort();
+
+describe("authtempo secret --write-env: the writes", () => {
+  it("fills an empty line, keeps each other line, narrows the mode to 0600, and leaves no temp file", () => {
+    const dir = repo();
+    const path = join(dir, ".dev.vars");
+    writeFileSync(path, "# The secrets of wrangler dev.\nAUTH_SECRET=\nOTHER=1\n");
+    chmodSync(path, 0o644);
+    const r = secret(dir, ["--write-env", ".dev.vars"]);
+    expect(r.status, r.stderr).toBe(0);
+    const text = readFileSync(path, "utf8");
+    const value = valueIn(text);
+    expect(text).toBe(`# The secrets of wrangler dev.\nAUTH_SECRET=${value}\nOTHER=1\n`);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(r.stdout).toBe("");
+    expect(linesOf(r.stderr)).toContain(`wrote AUTH_SECRET into ${path} with mode 0600`);
+    expect(names(dir)).toEqual([".dev.vars", ".git", ".gitignore"]);
+    notShown(r, value);
+  });
+
+  it("makes a missing file with the one line and mode 0600 (Node does not stop the flag)", () => {
+    const dir = repo();
+    const path = join(dir, ".env");
+    const r = secret(dir, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    const text = readFileSync(path, "utf8");
+    expect(text).toBe(`AUTH_SECRET=${valueIn(text)}\n`);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    notShown(r, valueIn(text));
+  });
+
+  it("fills each empty form that dotenv, Node, and Bun read, and keeps its name part", () => {
+    const forms: [string, RegExp][] = [
+      ['export AUTH_SECRET=""', /^export AUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
+      ["AUTH_SECRET = ''", /^AUTH_SECRET =[A-Za-z0-9_-]{43}\n$/],
+      ["\tAUTH_SECRET=``", /^\tAUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
+      ["AUTH_SECRET:", /^AUTH_SECRET: [A-Za-z0-9_-]{43}\n$/],
+      ["AUTH_SECRET=   ", /^AUTH_SECRET=[A-Za-z0-9_-]{43}\n$/],
+    ];
+    for (const [line, after] of forms) {
+      const dir = repo();
+      writeFileSync(join(dir, ".env"), `${line}\n`);
+      const r = secret(dir, ["--write-env", ".env"]);
+      expect(r.status, `${line}: ${r.stderr}`).toBe(0);
+      const text = readFileSync(join(dir, ".env"), "utf8");
+      expect(text, line).toMatch(after);
+      notShown(r, valueIn(text));
+    }
+  });
+
+  it("adds the line on a line of its own to a file with no final newline", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".env"), "DATABASE_URL=postgres://localhost/x");
+    const r = secret(dir, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    const text = readFileSync(join(dir, ".env"), "utf8");
+    expect(text).toBe(`DATABASE_URL=postgres://localhost/x\nAUTH_SECRET=${valueIn(text)}\n`);
+  });
+
+  it("prints one JSON document with the path of the file and no value", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
+    const r = secret(dir, ["--write-env", ".dev.vars", "--json"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toEqual({
+      kind: "app",
+      value: null,
+      version: null,
+      bytes: 32,
+      estimateBits: expect.any(Number),
+      out: join(dir, ".dev.vars"),
+      secretHash: null,
+      exit: 0,
+      stopped: null,
+    });
+    notShown(r, valueIn(readFileSync(join(dir, ".dev.vars"), "utf8")));
+  });
+
+  it("runs through pnpm exec in an app, as the printed step does", () => {
+    const dir = repo();
+    writeFileSync(join(dir, "package.json"), '{ "name": "my-app", "private": true }\n');
+    // The shim that an install links: the bin of the CLI with the arguments as given.
+    mkdirSync(join(dir, "node_modules/.bin"), { recursive: true });
+    const shim = join(dir, "node_modules/.bin/authtempo");
+    writeFileSync(shim, `#!/bin/sh\nexec "${process.execPath}" "${BIN}" "$@"\n`);
+    chmodSync(shim, 0o755);
+    const r = spawnSync("pnpm", ["exec", "authtempo", "secret", "--write-env", ".env"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, ...GIT_ENV },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const text = readFileSync(join(dir, ".env"), "utf8");
+    notShown(r, valueIn(text));
+  });
+});
+
+describe("authtempo secret --write-env: each refusal writes nothing and exits 2", () => {
+  /** A run that must refuse: exit 2, the stop line, no stdout, and the file as it was. */
+  const refuses = (dir: string, file: string, args: string[], line: string, env = {}) => {
+    const path = join(dir, file);
+    const before = existsSync(path) ? readFileSync(path, "utf8") : null;
+    const listed = names(dir);
+    const r = secret(dir, args, env);
+    expect(r.status, r.stderr).toBe(2);
+    expect(last(r)).toBe(`stopped: ${line}`);
+    expect(r.stdout).toBe("");
+    expect(existsSync(path) ? readFileSync(path, "utf8") : null).toBe(before);
+    expect(names(dir)).toEqual(listed);
+  };
+
+  it("refuses a folder that no git work tree holds", () => {
+    const dir = fresh();
+    writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
+    refuses(
+      dir,
+      ".dev.vars",
+      ["--write-env", ".dev.vars"],
+      `no git work tree holds ${dir}, so git cannot prove that it ignores .dev.vars: run git init in the folder of the app first, or use --out <path> --version 1 and copy the value`,
+    );
+  });
+
+  it("refuses when git cannot answer, such as for a repository of another owner", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
+    git(dir, "add", "-f", ".dev.vars");
+    refuses(
+      dir,
+      ".dev.vars",
+      ["--write-env", ".dev.vars"],
+      `git could not answer for ${dir}: fatal: detected dubious ownership in repository at '${dir}'`,
+      { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" },
+    );
+  });
+
+  it("refuses when git is not installed", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".env"), "AUTH_SECRET=\n");
+    // A PATH with no git: the bin runs by the absolute path of node.
+    const empty = fresh();
+    refuses(
+      dir,
+      ".env",
+      ["--write-env", ".env"],
+      "git is not installed, so the command cannot prove that git ignores .env: use --out <path> --version 1, and copy the value",
+      { PATH: empty },
+    );
+  });
+
+  it("refuses a file that git tracks", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
+    git(dir, "add", "-f", ".dev.vars");
+    refuses(
+      dir,
+      ".dev.vars",
+      ["--write-env", ".dev.vars"],
+      `git tracks ${join(dir, ".dev.vars")}, so a commit takes the secret: run git rm --cached on it, and list it in .gitignore`,
+    );
+  });
+
+  it("refuses a file that git does not ignore", () => {
+    const dir = repo();
+    writeFileSync(join(dir, "app.env"), "AUTH_SECRET=\n");
+    refuses(
+      dir,
+      "app.env",
+      ["--write-env", "app.env"],
+      `git does not ignore ${join(dir, "app.env")}, so a commit could take the secret: list it in .gitignore first`,
+    );
+  });
+
+  it("refuses when git does not ignore the temp file, so a killed run leaves no secret that git takes", () => {
+    const dir = repo(".dev.vars\n");
+    writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
+    refuses(
+      dir,
+      ".dev.vars",
+      ["--write-env", ".dev.vars"],
+      `git does not ignore ${join(dir, ".dev.vars.authtempo-tmp")}, the file that the command writes first: list .dev.vars.authtempo-tmp in .gitignore`,
+    );
+  });
+
+  it("refuses a second run while the temp file of a run exists", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
+    writeFileSync(join(dir, ".dev.vars.authtempo-tmp"), "");
+    const tmp = join(dir, ".dev.vars.authtempo-tmp");
+    refuses(
+      dir,
+      ".dev.vars",
+      ["--write-env", ".dev.vars"],
+      `${tmp} exists: another run writes ${join(dir, ".dev.vars")} now, or a run stopped before its end. Remove ${tmp} when no run is active`,
+    );
+    expect(readFileSync(tmp, "utf8")).toBe("");
+  });
+
+  it("refuses a name in another case than the name on the disk", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
+    // A file system that tells the case apart has no file .DEV.VARS: the row then has nothing to prove.
+    if (!existsSync(join(dir, ".DEV.VARS"))) return;
+    git(dir, "add", "-f", ".dev.vars");
+    refuses(
+      dir,
+      ".dev.vars",
+      ["--write-env", ".DEV.VARS"],
+      `${join(dir, ".DEV.VARS")} is .dev.vars on the disk: give the name as the folder lists it`,
+    );
+  });
+
+  it("refuses each form of a line with a value, and names no value", () => {
+    for (const line of [
+      "AUTH_SECRET=an-old-value",
+      "AUTH_SECRET: an-old-value",
+      'export AUTH_SECRET="an-old-value"',
+      "AUTH_SECRET = an-old-value",
+    ]) {
+      const dir = repo();
+      writeFileSync(join(dir, ".dev.vars"), `${line}\n`);
+      refuses(
+        dir,
+        ".dev.vars",
+        ["--write-env", ".dev.vars"],
+        `${join(dir, ".dev.vars")} gives AUTH_SECRET a value: the command replaces no secret, because a replaced secret locks out each second-factor user`,
+      );
+    }
+  });
+
+  it("refuses a comment on the line, a quoted value over more lines, two lines, and a link", () => {
+    const cases: [string, string][] = [
+      [
+        "AUTH_SECRET= # fill me\n",
+        "has a comment on the AUTH_SECRET line: move the comment to a line of its own",
+      ],
+      [
+        'OTHER="line1\nAUTH_SECRET=\nline3"\n',
+        "has a quoted value over more than one line at line 1: the command reads one line for each key, so it changes no byte",
+      ],
+      ["AUTH_SECRET=\nAUTH_SECRET=\n", "has 2 AUTH_SECRET lines: keep one"],
+    ];
+    for (const [text, says] of cases) {
+      const dir = repo();
+      writeFileSync(join(dir, ".env"), text);
+      refuses(dir, ".env", ["--write-env", ".env"], `${join(dir, ".env")} ${says}`);
+    }
+    const dir = repo();
+    const target = join(dir, "target.txt");
+    writeFileSync(target, "AUTH_SECRET=\n");
+    symlinkSync(target, join(dir, ".dev.vars"));
+    refuses(
+      dir,
+      ".dev.vars",
+      ["--write-env", ".dev.vars"],
+      `${join(dir, ".dev.vars")} is a link: the command follows no link`,
+    );
+    expect(readFileSync(target, "utf8")).toBe("AUTH_SECRET=\n");
+  });
+
+  it("refuses --out, --version, or --operator beside it, an example file, and a missing folder, before any draw", async () => {
+    const both =
+      "--write-env writes AUTH_SECRET, the app secret of a new app: do not give --out, --version, or --operator";
+    const cases: [string[], string][] = [
+      [["--write-env", ".env", "--out", "s.txt"], both],
+      [["--write-env", ".env", "--version", "1"], both],
+      [["--write-env", ".env", "--operator"], both],
+      [
+        ["--write-env", ".dev.vars.example"],
+        "--write-env names /work/.dev.vars.example, an example file that a repository keeps: give its copy, such as .dev.vars or .env",
+      ],
+      [
+        ["--write-env", "no-such-folder/.env"],
+        "stopped: the folder /work/no-such-folder does not exist",
+      ],
+    ];
+    for (const [args, line] of cases) {
+      let draws = 0;
+      const io = fakeIo({
+        run: async () => ({ status: 0, stdout: "true\n", stderr: "" }),
+        random: (n) => {
+          draws++;
+          return new Uint8Array(n);
+        },
+      });
+      expect(await main(["secret", ...args], io), args.join(" ")).toBe(2);
+      expect(io.stderr[0], args.join(" ")).toBe(line);
+      expect(io.stdout).toEqual([]);
+      expect(draws, args.join(" ")).toBe(0);
+    }
+  });
+});

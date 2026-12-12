@@ -11,7 +11,7 @@ sidebar:
 
 **For:** an operator who adds an app secret version or makes an operator secret, and a developer who fills `AUTH_SECRET` of a new app.
 
-**What it does:** this page lists the flags of `authtempo secret`, its JSON document, the rules of the generator, and the rules of `--env-file`.
+**What it does:** this page lists the flags of `authtempo secret`, its JSON document, the rules of the generator, and the rules of `--write-env`.
 
 ## Before you start
 
@@ -26,7 +26,7 @@ The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D 
 authtempo secret --version 2
 authtempo secret --version 2 --out secret-v2.txt
 authtempo secret --operator
-authtempo secret --env-file .dev.vars
+authtempo secret --write-env .dev.vars
 ```
 
 | Flag | What it does |
@@ -34,7 +34,7 @@ authtempo secret --env-file .dev.vars
 | `--version <n>` | The version of the app secret, from 1 to 999999. The value does not change with it. The command then prints the next step of the change. |
 | `--out <path>` | Writes the value to a new file with mode 0600, and prints no value. The command refuses a path that exists. It needs `--version` or `--operator`. |
 | `--operator` | Makes an operator secret, and prints its SHA-256 as `secretHash: <hex>` for the `secretHash` of an entry of `operator.secrets`. Do not give it with `--version`. |
-| `--env-file <path>` | Writes the value into the `AUTH_SECRET` line of an env file with mode 0600, and prints no value. [The env file](#the-env-file) gives the rules. Do not give it with `--out`, `--version`, or `--operator`. |
+| `--write-env <path>` | Writes the value into the `AUTH_SECRET` line of an env file with mode 0600, and prints no value. [The env file](#the-env-file) gives the rules. Do not give it with `--out`, `--version`, or `--operator`. |
 | `--json` | Prints the document of [The JSON](#the-json). `exit`: the exit code of the run. `stopped`: the reason of a stop or a usage error, or null. |
 | `-h`, `--help` | Prints the complete help. The command ignores every other argument. |
 
@@ -43,18 +43,18 @@ authtempo secret --env-file .dev.vars
 | 0 | The command printed or wrote the value. |
 | 2 | A usage error, a path that exists, or a stop: an env file that the command refuses, or the random source gave three weak values. |
 
-Without `--out` or `--env-file`, the value is the one stdout line, and the hints go to stderr. With either flag, no line holds the value: the file holds it, and stderr names the file.
+Without `--out` or `--write-env`, the value is the one stdout line, and the hints go to stderr. With either flag, no line holds the value: the file holds it, and stderr names the file.
 
 ## The JSON
 
 | Key | What it holds |
 | --- | --- |
 | `kind` | `app` or `operator`. |
-| `value` | The secret, or null with `--out` or `--env-file`: the file holds it. |
+| `value` | The secret, or null with `--out` or `--write-env`: the file holds it. |
 | `version` | The number of `--version`, or null. |
 | `bytes` | The bytes of the random draw: 32. |
 | `estimateBits` | The estimate of core for the value, rounded down. A value under 120 is drawn again. |
-| `out` | The absolute path of the file of `--out` or `--env-file`, or null. |
+| `out` | The absolute path of the file of `--out` or `--write-env`, or null. |
 | `secretHash` | The SHA-256 of the value as 64 hex characters, with `--operator` only; else null. |
 | `exit` | The exit code of the run. |
 | `stopped` | The reason of a stop or a usage error, or null. |
@@ -70,13 +70,32 @@ The document of a stop or a usage error holds `kind: "app"`, each other key empt
 
 ## The env file
 
-`--env-file` is the secret step that [authtempo init](/docs/reference/cli/init/) prints. Each check runs before the draw, and a refusal changes no byte.
+`--write-env` is the secret step that [authtempo init](/docs/reference/cli/init/) prints. The name is not `--env-file`, because Node reads that flag itself and stops on a missing file.
 
-- In a git work tree, git must not track the file, and `.gitignore` must list it. Outside a work tree, stderr says that no git check ran.
-- The command writes the value into an `AUTH_SECRET` line with no value, such as `AUTH_SECRET=` or `AUTH_SECRET=""`. It keeps each other line.
-- A line with a value stops the command. The command replaces no secret.
-- A file with no such line gets a new last line. A missing file becomes a new file with the one line.
-- The file then has mode 0600. The command refuses a link, two `AUTH_SECRET` lines, and a name that ends in `.example`.
+The command writes only when git proves that the file is safe. A git work tree must hold the folder, git must not track the file, and git must ignore the file and its temp file. With no git or no work tree, use `--out` and copy the value by hand.
+
+- The command fills an `AUTH_SECRET` line with no value, in each form that dotenv, Node, and Bun read: `AUTH_SECRET=`, `AUTH_SECRET=""`, `export AUTH_SECRET=`, or `AUTH_SECRET:`.
+- It keeps each other line. A file with no such line gets a new last line. A missing file becomes a new file with the one line.
+- It writes the new text into `<file>.authtempo-tmp` first, with mode 0600, and renames it over the file. The file then has mode 0600.
+- The temp file is also the lock. A second run at the same time stops, and so does a run after a killed run, until you remove the temp file.
+
+Each check runs before the draw. A refusal draws no value, changes no byte, and exits 2.
+
+| Refusal | What the command says |
+| --- | --- |
+| No git work tree holds the folder | `no git work tree holds <dir>, so git cannot prove that it ignores <name>` |
+| git cannot answer, such as for a repository of another owner | `git could not answer for <dir>: <the first line of git>` |
+| git is not installed | `git is not installed, so the command cannot prove that git ignores <name>` |
+| git tracks the file | `git tracks <file>, so a commit takes the secret` |
+| git does not ignore the file | `git does not ignore <file>, so a commit could take the secret` |
+| git does not ignore the temp file | `git does not ignore <file>.authtempo-tmp, the file that the command writes first` |
+| The temp file exists | `<file>.authtempo-tmp exists: another run writes <file> now, or a run stopped before its end` |
+| The name has another case than on the disk | `<file> is <name on the disk> on the disk` |
+| A link, a missing folder, or a name that ends in `.example` | `is a link`, `the folder <dir> does not exist`, or a usage error |
+| A line with a value, also `AUTH_SECRET: <value>` | `<file> gives AUTH_SECRET a value: the command replaces no secret` |
+| A comment on the empty line | `<file> has a comment on the AUTH_SECRET line` |
+| A quoted value over more than one line | `<file> has a quoted value over more than one line at line <n>` |
+| Two `AUTH_SECRET` lines | `<file> has 2 AUTH_SECRET lines: keep one` |
 
 ## Next
 

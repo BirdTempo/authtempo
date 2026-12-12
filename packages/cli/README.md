@@ -59,11 +59,12 @@ install, starts no container, and writes no secret. A folder that holds
 any of its files stops the run, and nothing is written. A scaffold names
 each `@authtempo` package at the version of the CLI.
 
-The next steps that `init` prints run as printed: a `docker run` of a local
-Postgres for the Postgres stacks, `pnpm install`, the copy of the secrets
-file, `pnpm exec authtempo secret --env-file <file>`, the migration on
-Workers, and the start. Then it prints one `curl` of `GET /auth/health`.
-The release smoke runs the same steps from the packed CLI.
+The next steps that `init` prints run as printed: `git init`, a `docker run`
+of a local Postgres on `127.0.0.1` for the Postgres stacks, `pnpm install`, a
+wait for that Postgres, the copy of the secrets file,
+`pnpm exec authtempo secret --write-env <file>`, the migration on Workers,
+and the start. Then it prints one `curl` of `GET /auth/health`. The release
+smoke runs the same steps from the packed CLI.
 
 ## migrate
 
@@ -269,7 +270,7 @@ on a file that does not parse. `--remote` uses the remote docs server.
 ```bash
 authtempo secret --version 2 --out secret-v2.txt
 authtempo secret --operator
-authtempo secret --env-file .dev.vars
+authtempo secret --write-env .dev.vars
 ```
 
 It makes an app secret (`--version <n>`) or an operator secret
@@ -278,10 +279,15 @@ base64url. It draws again when core's `entropyBits` would warn on a value.
 The value goes out once: one stdout line, or one new file with mode 0600
 with `--out`. With `--out`, the command replaces no file and follows no
 link. It keeps no copy. `--operator` also prints the SHA-256 for
-`operator.secretHash`. `--env-file <path>` writes the value into the empty
+`operator.secretHash`. `--write-env <path>` writes the value into the empty
 or absent `AUTH_SECRET` line of an env file, gives the file mode 0600, and
-prints no value. It refuses a file that git tracks or does not ignore, a
-line with a value, two such lines, a link, and an `.example` file.
+prints no value. It writes only when git proves that the file is safe: a
+git work tree holds it, git does not track it, and git ignores it and its
+temp file `<path>.authtempo-tmp`. With no git or no work tree, it refuses:
+use `--out` and copy the value. It also refuses a line with a value, a
+comment on the line, two such lines, a multi-line quoted value, a link, a
+name in another case than on the disk, an `.example` file, and a second
+run while the temp file exists.
 
 ## secret status and secret rewrap
 

@@ -100,6 +100,10 @@ export function fakeIo(
       if (files.has(path)) throw new Error(`EEXIST: ${path}`);
       files.set(path, text);
     },
+    replaceLocked(path, tmp, make) {
+      if (files.has(tmp)) throw Object.assign(new Error(`EEXIST: ${tmp}`), { code: "EEXIST" });
+      files.set(path, make(files.get(path) ?? null));
+    },
     randomBytes: o.random ?? ((n) => Uint8Array.from({ length: n }, (_, i) => i & 0xff)),
     runtime: { node: "v26.10.0", platform: "linux", arch: "x64" },
     async fetch(url, init) {
