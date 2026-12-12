@@ -160,6 +160,18 @@ const FORBIDDEN = [
   "header",
 ];
 
+/**
+ * The events whose `code` field is a closed list, not a key of the error codes, each with
+ * the reason (review M1 of plan q2 Task 0). Each other `code` field has the kind `code`.
+ * Both kinds refuse free text.
+ */
+const CODE_LISTS: Readonly<Record<string, string>> = {
+  "outbound.key_agreement":
+    "the hop codes of contract 2.3 of plan q2 name a key agreement, not an error of a route",
+  "outbound.offer_classical":
+    "the offer codes of contract 2.3 of plan q2 name a fact of the TLS library, not an error of a route",
+};
+
 const ENTRIES = Object.entries(EVENTS) as [string, EventSpec][];
 
 describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
@@ -207,10 +219,19 @@ describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
     for (const [name, spec] of ENTRIES)
       for (const [field, f] of Object.entries(spec.fields)) {
         expect(FORBIDDEN, `${name}.${field}`).not.toContain(field);
-        // A code is an error code, or one value of a closed list: the codes of the hop report
-        // (plan q2, contract 2.3) are no error codes. Both kinds refuse free text.
-        if (field === "code") expect(["code", "enum"], `${name}.${field}`).toContain(f.kind);
+        // A code is a key of the error codes. Only an event of CODE_LISTS has a closed list.
+        if (field === "code")
+          expect(f.kind, `${name}.${field}`).toBe(
+            Object.hasOwn(CODE_LISTS, name) ? "enum" : "code",
+          );
       }
+  });
+
+  it("names an event with a code field in each row of CODE_LISTS", () => {
+    for (const name of Object.keys(CODE_LISTS)) {
+      const spec = ENTRIES.find(([n]) => n === name)?.[1];
+      expect(spec?.fields.code?.kind, name).toBe("enum");
+    }
   });
 
   it("validateEvent drops a bad field and names it, and keeps the event", () => {

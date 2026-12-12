@@ -5,7 +5,7 @@ import { FIELD_KINDS, type FieldKind, REJECT } from "@authtempo/core/redact";
  * The longest value that each field kind keeps (spec 31 item 7). A Record, so
  * a new kind fails the compile until it has a row here.
  */
-const LONGEST: Readonly<Record<FieldKind, unknown>> = {
+export const LONGEST: Readonly<Record<FieldKind, unknown>> = {
   id: "i".repeat(64),
   enum: "e".repeat(128),
   code: "c".repeat(128),
@@ -31,7 +31,7 @@ const LONGEST: Readonly<Record<FieldKind, unknown>> = {
 /**
  * The largest event until the recorder of plan 12h Task 12 gives the largest
  * event of the core suite. It holds every field of every row of `EVENTS` at
- * the longest value of its kind. The address fields have their longest form,
+ * the longest value of its kinds. The address fields have their longest form,
  * and `rejected` holds every field name.
  */
 export function largestEvent(): AuthEvent {
@@ -42,7 +42,11 @@ export function largestEvent(): AuthEvent {
       // The value must pass its kind unchanged, or the bound here is not the bound of core.
       if (FIELD_KINDS[f.kind](value) !== value || FIELD_KINDS[f.kind](value) === REJECT)
         throw new Error(`the longest ${f.kind} value does not pass its kind`);
-      fields[field] = value;
+      // Two rows can name one field with two kinds (review M2 of plan q2 Task 0): keep the
+      // value with the longest JSON text, so each field is at its true maximum.
+      const kept = fields[field];
+      if (kept === undefined || JSON.stringify(value).length > JSON.stringify(kept).length)
+        fields[field] = value;
     }
   const name = Object.keys(EVENTS).reduce((a, b) => (b.length > a.length ? b : a)) as EventName;
   return {
