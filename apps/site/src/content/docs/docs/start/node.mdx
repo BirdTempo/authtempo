@@ -4,6 +4,8 @@ description: Run authtempo in a Node HTTP server on Postgres, and sign in with a
 type: tutorial
 sources:
   - packages/core/README.md "Limits in version 1"
+  - packages/cli/src/stacks.ts
+  - packages/cli/src/templates.ts
 sidebar:
   order: 4
 ---
@@ -16,57 +18,177 @@ import e2e from "../../../../../../../examples/node/test/e2e.ts?raw";
 
 **For:** a developer who wants sign-in in a Node server with a Postgres database.
 
-**What it does:** you make a Node HTTP server that serves the authtempo routes under `/auth`. A script signs a person in with a magic link through the real server.
+**What it does:** `authtempo init` writes a Node HTTP server that serves the authtempo routes under `/auth`. You start it on a local Postgres. A test signs a person in with a magic link through the real server.
 
 An agent can do these steps with the authtempo MCP server. See [Set up an agent](/docs/guides/agents/).
 
 ## Before you start
 
-- Node 22.18 or newer, which runs a `.ts` file with its type stripping. This repo uses Node 26.10.0.
-- pnpm 12.8.1 and Docker.
-- A clone of the authtempo repo. Your app lives in its pnpm workspace, as [Choose your stack](/docs/start/) tells.
+- Node 22.18 or newer. Node runs the `.ts` files of the app with its type stripping.
+- pnpm 12.8.1 and git. The secret step needs git.
+- Docker, for the local Postgres.
 
 ## Steps
 
-The command `authtempo init my-app --stack node` writes the files of this tutorial for you. [authtempo init](/docs/reference/cli/init/) tells how. The steps below make the same app by hand.
+These are the steps that `init` prints, in their order. [authtempo init](/docs/reference/cli/init/) tells what it writes.
 
-1. Copy the folder `examples/node` of the repo to `examples/my-app`.
-2. In `examples/my-app/package.json`, change `name` to `my-app`.
-3. Run `pnpm install` at the root of the repo.
-4. Start the local Postgres with `docker compose up -d` at the root of the repo.
-5. Read `src/app.ts`. It builds the auth instance and routes `/auth/` and `/me`.
-
-<Code code={app} lang="ts" title="examples/my-app/src/app.ts" />
-
-6. Read `src/server-node.ts`. It turns each Node request into a fetch `Request`, and sets the client IP from the socket.
-
-<Code code={server} lang="ts" title="examples/my-app/src/server-node.ts" />
-
-7. Read `src/main.ts`. It reads the settings from the environment, applies the migrations, and starts the server.
-
-<Code code={main} lang="ts" title="examples/my-app/src/main.ts" />
-
-8. Run the test. It signs a person in under Node, then under Bun, and prints one line for each runtime.
+1. Write the app into the new folder `my-app`.
 
 ```sh
-pnpm turbo run test --filter=my-app
+npx -y @authtempo/cli init my-app --stack node
 ```
 
-<Code code={e2e} lang="ts" title="examples/my-app/test/e2e.ts" />
+`init` writes 12 files and prints the next steps. It runs no install and starts no container.
 
-9. Find the line `node-e2e: PASS` in the output.
-10. Replace the body of `mail.send` in `src/app.ts` with a call to your mail provider.
-11. At the root of the repo, start the server with the settings of your deploy.
+2. Go into the folder, and make it a git repository.
 
 ```sh
-DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE" AUTH_SECRET="<32 characters or more, from openssl rand -base64 32>" BASE_URL="https://api.example.com" HOST=0.0.0.0 PORT=3000 pnpm --filter my-app exec node src/main.ts
+cd my-app
+git init
 ```
+
+The secret step writes only into a file that git ignores. When the folder is inside a git repository of your own, `init` prints no `git init`. Then skip it.
+
+3. Start the local Postgres in Docker.
+
+```sh
+docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine
+```
+
+:::caution
+Warning: `init` prints these lines about the local Postgres.
+
+- The local Postgres is for development only: its password tempo is public.
+- Put no real user data in it, and keep its bind to 127.0.0.1.
+- Deploy with a database that has its own strong password.
+- When you finish, remove the container and its data: `docker rm -f -v my-app-postgres`
+:::
+
+4. Install the packages.
+
+```sh
+pnpm install
+```
+
+`pnpm-workspace.yaml` lets pnpm run the install script of `bun`, the runtime of the second test run. pnpm 11 and later stop the install without it.
+
+5. Wait until the database answers.
+
+```sh
+docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'
+```
+
+The step waits at most 30 seconds, and prints nothing when the database answers.
+
+6. Copy the example file of the settings.
+
+```sh
+cp .env.example .env
+```
+
+`.env.example` gives `AUTH_SECRET` no value. Its `DATABASE_URL` names the local Postgres of step 3. Its `BASE_URL` is `http://127.0.0.1:3000`.
+
+7. Fill `AUTH_SECRET` with a new secret.
+
+```sh
+pnpm exec authtempo secret --write-env .env
+```
+
+The command writes only when git proves that the file is safe. A git work tree must hold it, and git must ignore it and not track it. Then it writes a new value into the empty `AUTH_SECRET` line with mode 0600, and prints no value. [authtempo secret](/docs/reference/cli/secret/) gives each rule.
+
+```text
+wrote AUTH_SECRET into /path/to/my-app/.env with mode 0600
+```
+
+Without `git init`, the command stops with exit 2 and writes nothing. Do not paste the secret into a chat or into a file that git tracks.
+
+8. Start the server.
+
+```sh
+node --env-file=.env src/main.ts
+```
+
+The server applies the migrations of the database, and then prints this line:
+
+```text
+main: listening for http://127.0.0.1:3000
+```
+
+9. In a second terminal, check the server.
+
+```sh
+curl -i http://127.0.0.1:3000/auth/health
+```
+
+It answers `HTTP/1.1 200 OK` with the body `{"status":"ok"}`.
+
+## Read the code and run the test
+
+`init` does not print these steps. They are the steps of this page.
+
+1. Read `src/app.ts`. It builds the auth instance and routes `/auth/` and `/me`.
+
+<Code code={app} lang="ts" title="src/app.ts" />
+
+2. Read `src/server-node.ts`. It turns each Node request into a fetch `Request`, and sets the client IP from the socket.
+
+<Code code={server} lang="ts" title="src/server-node.ts" />
+
+3. Read `src/main.ts`. It reads the settings from the environment, applies the migrations, and starts the server.
+
+<Code code={main} lang="ts" title="src/main.ts" />
+
+4. Run the test. It makes a new database on the local Postgres, and signs a person in under Node, then under Bun.
+
+```sh
+TEMPO_AUTH_PG_URL='postgres://tempo:tempo@127.0.0.1:5439/tempo_auth' pnpm test
+```
+
+<Code code={e2e} lang="ts" title="test/e2e.ts" />
+
+5. Find these two lines in the output. The Node version is the version on your machine.
+
+```text
+node-e2e: PASS version=26.10.0 checks=12 failures=0
+bun-e2e: PASS version=1.4.3 checks=12 failures=0
+```
+
+Without `TEMPO_AUTH_PG_URL`, the test stops with exit 1 and names the variable.
+
+6. Replace the body of `mail.send` in `src/app.ts` with a call to your mail provider.
 
 :::caution
 Warning: behind a proxy, the socket address is the address of the proxy. Then every caller shares one per-IP limit. Set the header in `server-node.ts` from the header that your proxy sets.
 :::
 
-The test prints `node-e2e: PASS`, and the server answers `/auth/magic-link/request`. After step 11 a person signs in with a mailed link, and `/me` answers the address.
+## Deploy
+
+1. Set these five variables in the environment of the server.
+
+- `DATABASE_URL`: the connection string of your Postgres database, with its own strong password.
+- `AUTH_SECRET`: a new value, not the value of your `.env`. [Secrets](/docs/operations/secrets/) tells how to make and keep it.
+- `BASE_URL`: the origin where the server answers, such as `https://api.example.com`.
+- `HOST`: the address that the server listens on, such as `0.0.0.0`. The default is `127.0.0.1`.
+- `PORT`: the port of the server. The default is `3000`.
+
+2. Start the server with `node src/main.ts`. It applies the migrations before it serves a request.
+
+## The files that init wrote
+
+| File | What it holds |
+| --- | --- |
+| `package.json` | The name `my-app`, the scripts `start`, `typecheck`, and `test`, and each `@authtempo` package at the exact version of the CLI. |
+| `pnpm-workspace.yaml` | The `allowBuilds` list, which lets pnpm run the install script of `bun`. |
+| `.env.example` | The settings of the server: an empty `AUTH_SECRET`, the `DATABASE_URL` of the local Postgres, and `BASE_URL`. |
+| `.gitignore` | `node_modules`, `.wrangler/`, `.dev.vars*`, `.env*`, and `dist`. It keeps `.dev.vars.example` and `.env.example`. |
+| `README.md` | The next steps of `init`, the check, and the links. |
+| `tsconfig.base.json` | A copy of the base config of authtempo. |
+| `tsconfig.json` | The config of the type check, with the types of Node and Bun. |
+| `src/app.ts` | The auth instance, the routes, and the mail port. |
+| `src/main.ts` | The start: the settings, the migrations, and the server of the runtime. |
+| `src/server-node.ts` | The server under Node. |
+| `src/server-bun.ts` | The server under Bun. [Bun](/docs/start/bun/) shows it. |
+| `test/e2e.ts` | One magic link sign-in through the real server. |
 
 ## Next
 
