@@ -239,5 +239,85 @@ export function clientId(c: string): string {
   return `${CLIENT_ID_DAY}.${(at < 0 ? CLIENT_CLASSES.indexOf("other") : at) + 1}`;
 }
 
+/** The day of the owner decision on the enhanced measurement events. */
+export const ENHANCED_MEASUREMENT_DECIDED = "2026-12-13";
+
+/** One setting of the enhanced measurement of Google Analytics 4. */
+export interface MeasurementSetting {
+  /** The function of the container file that runs the setting. */
+  fn: string;
+  /** The name of the setting in Google Analytics: Admin, Data streams, the web stream, Enhanced measurement. */
+  setting: string;
+  /** The events that the setting sends. */
+  events: readonly string[];
+  /** On or off, by the owner decision of ENHANCED_MEASUREMENT_DECIDED. */
+  on: boolean;
+  reason: string;
+}
+
+/**
+ * The seven settings of enhanced measurement, each on or off by the owner
+ * decision of 2026-12-13. The property records these events on its own, with
+ * no code of the site. probe-container fails each function of the container
+ * that is off here, and the page "Analytics on this site" can render this
+ * list. The names and the events: support.google.com/analytics/answer/9216061,
+ * "Enhanced measurement events", read 2026-12-13. The functions: the live
+ * container file of 2026-12-13, which has one `__ccd_em_*` entry for each
+ * setting and no on or off flag in the entry. That an entry leaves the file
+ * when its setting is off is not verified; Task 6 runs the probe after the
+ * owner changes the settings.
+ */
+export const ENHANCED_MEASUREMENT: readonly MeasurementSetting[] = [
+  {
+    fn: "__ccd_em_page_view",
+    setting: "Page views",
+    events: ["page_view"],
+    on: true,
+    reason: "the owner keeps it on: the count of page views is the purpose of the tag",
+  },
+  {
+    fn: "__ccd_em_outbound_click",
+    setting: "Outbound clicks",
+    events: ["click"],
+    on: true,
+    reason: "the owner keeps it on: it shows which links to other sites readers follow",
+  },
+  {
+    fn: "__ccd_em_download",
+    setting: "File downloads",
+    events: ["file_download"],
+    on: true,
+    reason: "the owner keeps it on: it shows which files readers download",
+  },
+  {
+    fn: "__ccd_em_scroll",
+    setting: "Scrolls",
+    events: ["scroll"],
+    on: false,
+    reason: "the owner turns it off: the site has no use for the scroll depth",
+  },
+  {
+    fn: "__ccd_em_site_search",
+    setting: "Site search",
+    events: ["view_search_results"],
+    on: false,
+    reason: "the owner turns it off: the site does not record what readers search for",
+  },
+  {
+    fn: "__ccd_em_form",
+    setting: "Form interactions",
+    events: ["form_start", "form_submit"],
+    on: false,
+    reason: "the owner turns it off: the site does not record form use",
+  },
+  {
+    fn: "__ccd_em_video",
+    setting: "Video engagement",
+    events: ["video_start", "video_progress", "video_complete"],
+    on: false,
+    reason: "the owner turns it off: the site has no video (plan owner step 2)",
+  },
+];
+
 /** The docs page that states what the site measures. */
 export const ANALYTICS_PAGE = "/docs/site-analytics/";

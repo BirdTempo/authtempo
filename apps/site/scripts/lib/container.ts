@@ -19,20 +19,28 @@
  * them hashed. The site promises page data only. `userData` is null when the
  * container has no such entry.
  *
- * `measurement` lists the enhanced measurement functions (`__ccd_em_*`). They
- * pass: the property measures these events on its own, and the probe shows
- * them to the owner as a warning.
+ * `measurement` lists the enhanced measurement functions (`__ccd_em_*`) of
+ * the container: the property records these events on its own. Each one that
+ * `expect.measurement` (ENHANCED_MEASUREMENT of src/data/site-analytics.ts)
+ * has off, or does not name, fails (fix round 2, the owner decision of
+ * 2026-12-13). `measurementMissing` lists each allowed function that the
+ * container lacks; it is no failure, and the probe prints it as a warning.
  * The reader reads text only. It makes no request, so a test can run it.
  */
 export function containerReport(
   text: string,
-  expect: { container: string; destination: string },
+  expect: {
+    container: string;
+    destination: string;
+    measurement: readonly { fn: string; setting: string; on: boolean }[];
+  },
 ): {
   functions: string[];
   destinations: string[];
   failures: string[];
   userData: UserData | null;
   measurement: string[];
+  measurementMissing: string[];
 } {
   const functions = [
     ...new Set([...text.matchAll(/"function"\s*:\s*"(__[A-Za-z0-9_]+)"/g)].map((m) => m[1] ?? "")),
@@ -60,7 +68,63 @@ export function containerReport(
       `the container collects user-provided data, with ${userData.auto.length === 0 ? "no automatic detection" : `automatic detection of ${userData.auto.join(", ")}`}; turn off Google Analytics, Admin, Data collection, "User-provided data collection"`,
     );
   const measurement = functions.filter((f) => f.startsWith("__ccd_em_"));
-  return { functions, destinations, failures, userData, measurement };
+  for (const fn of measurement) {
+    const known = expect.measurement.find((m) => m.fn === fn);
+    if (known === undefined)
+      failures.push(
+        `the property measures ${fn} on its own, and ENHANCED_MEASUREMENT does not name it; turn it off: ${MEASUREMENT_PLACE}`,
+      );
+    else if (!known.on)
+      failures.push(
+        `the property measures "${known.setting}" (${fn}) on its own, and ENHANCED_MEASUREMENT has it off; turn it off: ${MEASUREMENT_PLACE}`,
+      );
+  }
+  const measurementMissing = expect.measurement
+    .filter((m) => m.on && !measurement.includes(m.fn))
+    .map((m) => m.fn);
+  return { functions, destinations, failures, userData, measurement, measurementMissing };
+}
+
+/** Where the owner turns an enhanced measurement event on or off. */
+export const MEASUREMENT_PLACE =
+  "Google Analytics, Admin, Data streams, the web stream, Enhanced measurement";
+
+/**
+ * The lines that probe-container prints for one report: `out` to stdout and
+ * `err` to stderr, and `ok` for the exit code. An allowed event that the
+ * container lacks is a WARN line: the owner keeps it on, but its absence
+ * breaks no promise. On a pass, one line names the allowed events that the
+ * container holds.
+ */
+export function probeLines(
+  r: ReturnType<typeof containerReport>,
+  measurement: readonly { fn: string; setting: string; on: boolean }[],
+): { ok: boolean; out: string[]; err: string[] } {
+  const out = [`probe-container: functions ${r.functions.join(" ")}`];
+  for (const fn of r.measurementMissing) {
+    const m = measurement.find((x) => x.fn === fn);
+    out.push(
+      `probe-container: WARN the container lacks the allowed enhanced measurement event "${m?.setting ?? fn}" (${fn}); the owner keeps it on: ${MEASUREMENT_PLACE}`,
+    );
+  }
+  if (r.failures.length > 0)
+    return {
+      ok: false,
+      out,
+      err: [
+        ...r.failures.map((f) => `probe-container: ${f}`),
+        `probe-container: FAIL functions=${r.functions.length} failures=${r.failures.length}`,
+      ],
+    };
+  // A pass holds no event that is off or unknown, so each event here is on.
+  const on = measurement.filter((m) => r.measurement.includes(m.fn));
+  out.push(
+    `probe-container: enhanced measurement on: ${on.length === 0 ? "(none)" : on.map((m) => `${m.setting} (${m.fn})`).join(", ")}`,
+  );
+  out.push(
+    `probe-container: PASS functions=${r.functions.length} destinations=${r.destinations.join(",")}`,
+  );
+  return { ok: true, out, err: [] };
 }
 
 /** The collection of user-provided data: on or off, and each kind of data that it finds on its own. */
