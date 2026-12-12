@@ -74,9 +74,9 @@ The document of a stop or a usage error holds `kind: "app"`, each other key empt
 
 The command writes only when git proves that the file is safe. A git work tree must hold the folder, git must not track the file, and git must ignore the file and its temp file. An outer repository can take the files of a nested one. So each work tree around that one must also not track the file, and `git status` there must list neither file. With no git or no work tree, use `--out` and copy the value by hand.
 
-The command asks git with one path: the real path of the folder, with each name as the disk holds it. The temp file is on the disk while git answers. A bare repository above the folder, a mount point, or a `.git` file with a missing `gitdir` does not stop the check of the repositories above it. The command takes no index lock, so it runs while another git command runs.
+The command asks git with one path: the real path of the folder, with each name as the disk holds it. The temp file is on the disk while git answers. The check goes on above a bare repository, a mount point, or a `.git` file with a missing `gitdir`. The command takes no index lock, so it runs while another git command runs.
 
-A tracked path that a disk which ignores case or Unicode form reads as the file stops the command, also when only a folder name differs. After the write, the command runs `git status` in each repository again, and a new change puts the file back as it was and stops the command.
+A tracked path that a disk which ignores case reads as the file stops the command, also for a folder name. The same applies to another Unicode form of a name. After the write, `git status` runs in each repository again, and a new change puts the file back and stops the command.
 
 Each git call runs with no `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, or ceiling key of your env, and with `core.fsmonitor=false`. It also runs with no `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_CONFIG_PARAMETERS`, or `GIT_CONFIG_NOSYSTEM`. It keeps `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`, because they name the config files that your own `git add` reads. The ignore rules can come from `.gitignore`, `.git/info/exclude`, or the global excludes file of your git config.
 
