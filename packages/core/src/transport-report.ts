@@ -342,9 +342,12 @@ const running = new WeakMap<Auth, () => void>();
  * ticks later; a hop of those ticks gives no event. When that import fails,
  * the sink gets one `outbound.report_limited` event with `module_refused`,
  * and each later call throws the runtime text (J28). A runtime that does not
- * publish client sockets gives one `outbound.report_limited` event with
- * `socket_channel_silent` at each start of a report (J26): two `Auth` objects
- * give one each, and a stop and a new start give one more.
+ * publish a socket that `tls.connect` makes gives one `outbound.report_limited`
+ * event with `tls_sockets_unseen` at each start of a report (J26, J31): two
+ * `Auth` objects give one each, and a stop and a new start give one more. On
+ * such a runtime a direct TLS socket, an `https` request, and an HTTP/2
+ * session give no event; a `fetch` hop is reported through undici, and a plain
+ * socket is reported as `unknown`.
  *
  * Call it before the first outbound connection of the thread. A connection
  * that is open at the call is not reported while it stays open, also when a
@@ -612,14 +615,21 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
   for (const [name, onMessage] of subscriptions) channels.subscribe(name, onMessage);
 
   /**
-   * True when this runtime publishes a client socket on `net.client.socket`
-   * (ruling J26): a behaviour probe, not a version table. It calls
-   * `connect({})` on a socket of the report's own. Node 26.10.0 and 24.21.0
-   * publish in `Socket.prototype.connect` first, then throw `ERR_MISSING_ARGS`
-   * before any handle, lookup, timer, or packet (probe of 2026-12-12; the
-   * socket keeps only the `end` listener of its constructor). `tls.connect`
-   * calls that same method (start fact F7). Node 22.0.0 to 24.0.0 showed no
-   * publish for a direct `tls.connect` (CI job `node-versions`, 2026-12-12).
+   * True when this runtime publishes on `net.client.socket` a socket that
+   * `tls.connect` makes (rulings J26 and J31): a behaviour probe, not a
+   * version table. It calls `connect({})` on a socket of the report's own,
+   * which is `Socket.prototype.connect`: the method that `tls.connect` calls
+   * (`tlssock.connect`, start fact F7). Node 26.10.0 and 24.21.0 publish in
+   * that method first, then throw `ERR_MISSING_ARGS` before any handle,
+   * lookup, timer, or packet (probe of 2026-12-12; the socket keeps only the
+   * `end` listener of its constructor). Node 22.0.0, 22.13.0, 23.4.0, and
+   * 24.0.0 publish for `net.connect()`, `http.request`, and the plain socket
+   * of a driver, but not for `tls.connect`, `https`, or HTTP/2 (CI run 3 of
+   * the job `node-versions`, 2026-12-13). So their publish is in `net.connect()`
+   * itself, not in that method, and the probe sees no publish there. That is
+   * the right answer: the probe asks the question of `tls.connect`, not of
+   * `net.connect()`. Its answer matched the hop kinds on each of the five
+   * Nodes of that run (the notice on the four, none on 24.7.0).
    * The probe socket is in `taken`, so `onSocket` does not watch it. After the
    * call, thrown or not, the report destroys its own probe socket. Another
    * subscriber of the channel (an APM, for example) then gets its `close`, so
@@ -628,7 +638,7 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
    * and no handle. An `error` listener on the probe socket keeps an error of
    * another runtime from the process. Another behaviour never ends the start:
    * a throw of the constructor or of a member answers by what the probe saw.
-   * So `socket_channel_silent` comes only when no publish came.
+   * So `tls_sockets_unseen` comes only when no publish came.
    */
   function socketChannelPublishes(): boolean {
     let probe: object | null = null;
@@ -667,7 +677,7 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
 
   try {
     if (!socketChannelPublishes())
-      send({ name: "outbound.report_limited", code: "socket_channel_silent" });
+      send({ name: "outbound.report_limited", code: "tls_sockets_unseen" });
   } catch {
     // The notice is a fact for the operator: its fault does not stop the report.
   }

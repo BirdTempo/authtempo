@@ -302,7 +302,7 @@ An enum field takes only the values of its list. A long list names its count and
 | `outbound.key_agreement.tlsVersion` | `TLSv1.3`, `TLSv1.2`, `TLSv1.1`, `TLSv1` |
 | `outbound.key_agreement.code` | `post_quantum_off`, `no_tls`, `group_not_named`, `loopback`, `socket_unseen` |
 | `outbound.offer_classical.code` | `runtime_no_ml_kem`, `curve_list` |
-| `outbound.report_limited.code` | `module_refused`, `socket_channel_silent` |
+| `outbound.report_limited.code` | `module_refused`, `tls_sockets_unseen` |
 
 ## The field kinds
 

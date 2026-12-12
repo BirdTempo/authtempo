@@ -66,11 +66,14 @@ export type OfferCode = (typeof OFFER_CODES)[number];
  * report runs, but it cannot see each hop, and it says so one time at each
  * start of a report.
  * `module_refused`: on Node 22.0 to 22.2 the import of a Node.js module of the
- * report failed, so it reports nothing. `socket_channel_silent`: the runtime
- * publishes no client socket on `net.client.socket`, so direct TLS sockets
- * and driver sockets are not seen, and only `fetch` hops are reported (J26).
+ * report failed, so it reports nothing. `tls_sockets_unseen` (ruling J31): the
+ * runtime does not publish on `net.client.socket` a socket that `tls.connect`
+ * makes, so a direct TLS socket, an `https` request, and an HTTP/2 session are
+ * not seen. A `fetch` hop is still reported through undici, and a plain
+ * socket is still reported as `unknown` (CI run 3 of the job `node-versions`,
+ * Node 22.0.0, 22.13.0, 23.4.0, and 24.0.0, 2026-12-13).
  */
-export const REPORT_LIMIT_CODES = ["module_refused", "socket_channel_silent"] as const;
+export const REPORT_LIMIT_CODES = ["module_refused", "tls_sockets_unseen"] as const;
 export type ReportLimitCode = (typeof REPORT_LIMIT_CODES)[number];
 
 /**

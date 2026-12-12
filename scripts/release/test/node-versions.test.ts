@@ -439,7 +439,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     start:
       compareVersions(node, "22.3.0") < 0 ? { path: "later", turns: 1 } : { path: "now", turns: 0 },
     // The probe of the start saw no publish of its socket (J26).
-    limited: ["socket_channel_silent"],
+    limited: ["tls_sockets_unseen"],
     hybrid: {
       server: "default",
       raw: { keyInfo: X25519_KEY, protocol: "TLSv1.3" },
@@ -519,7 +519,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     expect(transportFailures(line247("25.1.0"), "25.1.0")).toEqual([]);
   });
 
-  const SILENT = "socket_channel_silent";
+  const SILENT = "tls_sockets_unseen";
   const NO_NOTICE = `0 events and no ${SILENT} notice`;
   const NOTICE_SAYS = `1 events and the ${SILENT} notice`;
 
@@ -837,9 +837,9 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     // Each row with no event of a direct socket says why.
     for (const row of TRANSPORT_EXPECTED.filter((r) => r.socketEvents === 0))
       expect(row.reason, row.node).toContain("This runtime does not publish client sockets");
-    // J26: socketEvents 0 if and only if the row has the notice socket_channel_silent, one time.
+    // J26: socketEvents 0 if and only if the row has the notice tls_sockets_unseen, one time.
     for (const row of TRANSPORT_EXPECTED)
-      expect([row.node, row.socketEvents === 0 ? ["socket_channel_silent"] : []]).toEqual([
+      expect([row.node, row.socketEvents === 0 ? ["tls_sockets_unseen"] : []]).toEqual([
         row.node,
         row.limited,
       ]);
@@ -920,7 +920,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       fetchOrder: ["connected"],
       socketChannels: [],
       socketEvents: 0,
-      limited: ["socket_channel_silent"],
+      limited: ["tls_sockets_unseen"],
     });
     const pinned = (version: string) => {
       const {

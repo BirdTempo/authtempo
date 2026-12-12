@@ -27,7 +27,7 @@
 // the path ("now" or "later") and the count of turns.
 //
 // `limited` is the code of each `outbound.report_limited` event of the run
-// (J26, J28): `socket_channel_silent` when the probe of the start saw no
+// (J26, J28): `tls_sockets_unseen` when the probe of the start saw no
 // publish of client sockets, `module_refused` when the late import failed.
 //
 // A crash (a key read while the socket connects ends the process with

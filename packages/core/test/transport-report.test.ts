@@ -816,7 +816,7 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
     expect(limits(events)).toEqual([]);
   });
 
-  it("J26: a runtime with no socket publish gives one socket_channel_silent event; a fetch hop still gives its event, a direct TLS socket none", async () => {
+  it("J26: a runtime with no socket publish gives one tls_sockets_unseen event; a fetch hop still gives its event, a direct TLS socket none", async () => {
     const { auth, events, until, settled } = reported();
     const secure = await world(httpsServer({ ecdhCurve: HYBRID }));
     const direct = await world(tlsServer({ ecdhCurve: HYBRID }));
@@ -839,7 +839,7 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
     expect(notice).toMatchObject({
       name: "outbound.report_limited",
       level: "warn",
-      code: "socket_channel_silent",
+      code: "tls_sockets_unseen",
       rejected: ["unscoped"],
     });
     // The notice holds no host and no path.
@@ -847,8 +847,46 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
     expect(JSON.stringify(notice)).not.toContain("/");
   });
 
+  it("J31: a runtime that publishes for net.connect() only still gives the notice: a plain socket is reported, a tls.connect socket is not seen", async () => {
+    const { auth, events, until, settled } = reported();
+    const plainServer = await world(httpServer());
+    const direct = await world(tlsServer({ ecdhCurve: HYBRID }));
+    // Node 22.0.0 to 24.0.0 publish for net.connect() and not for tls.connect (CI run 3 of the
+    // job node-versions, 2026-12-13): the stub silences the publish of Socket.prototype.connect
+    // and publishes in net.connect() itself.
+    const restore = silenceSocketChannel();
+    const channel = channels.channel("net.client.socket") as unknown as {
+      publish(message: unknown): void;
+    };
+    const connect = net.connect;
+    (net as { connect: typeof net.connect }).connect = (port: number, host: string) => {
+      const socket = connect(port, host);
+      // Read at the call: a subscribe swaps the prototype of the channel to its active class.
+      const publish = Object.getPrototypeOf(channel).publish as (message: unknown) => void;
+      publish.call(channel, { socket });
+      return socket;
+    };
+    try {
+      start(auth);
+      const plain = net.connect(plainServer.port, "127.0.0.1");
+      const ended = closed(plain);
+      await next(plain, "connect");
+      plain.end();
+      await ended;
+      await dialed(direct);
+      expect((await until(plainServer.port, 1)).map(fieldsOf)).toEqual([
+        expect.objectContaining({ host: "127.0.0.1", postQuantum: "unknown", code: "loopback" }),
+      ]);
+      expect(await settled(direct.port)).toEqual([]);
+    } finally {
+      (net as { connect: typeof net.connect }).connect = connect;
+      restore();
+    }
+    expect(limits(events).map((e) => e.code)).toEqual(["tls_sockets_unseen"]);
+  });
+
   it("J28: the event passes validateEvent with each code, and refuses another code", () => {
-    for (const code of ["module_refused", "socket_channel_silent"])
+    for (const code of ["module_refused", "tls_sockets_unseen"])
       expect(validateEvent("outbound.report_limited", { code })).toEqual({
         fields: { code },
         rejected: [],
@@ -859,7 +897,7 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
     });
   });
 
-  it("J26: a probe call that throws another error and publishes nothing: the start goes on, with socket_channel_silent", async () => {
+  it("J26: a probe call that throws another error and publishes nothing: the start goes on, with tls_sockets_unseen", async () => {
     const { auth, events } = reported();
     const socketClass = net.Socket as unknown as {
       prototype: { connect(...a: unknown[]): unknown };
@@ -870,7 +908,7 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
     expect(() => start(auth)).not.toThrow();
     spy.mockRestore();
     await drained(auth);
-    expect(limits(events).map((e) => e.code)).toEqual(["socket_channel_silent"]);
+    expect(limits(events).map((e) => e.code)).toEqual(["tls_sockets_unseen"]);
   });
 
   it("J26: a probe call that neither throws nor publishes: the start goes on, and the probe socket is destroyed", async () => {
@@ -889,7 +927,7 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
     connect.mockRestore();
     destroy.mockRestore();
     await drained(auth);
-    expect(limits(events).map((e) => e.code)).toEqual(["socket_channel_silent"]);
+    expect(limits(events).map((e) => e.code)).toEqual(["tls_sockets_unseen"]);
   });
 
   it("J26: the probe leaves no active resource, no subscriber, and no throw", () => {
@@ -948,10 +986,10 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
     await drained(first.auth);
     await drained(second.auth);
     expect(limits(first.events).map((e) => e.code)).toEqual([
-      "socket_channel_silent",
-      "socket_channel_silent",
+      "tls_sockets_unseen",
+      "tls_sockets_unseen",
     ]);
-    expect(limits(second.events).map((e) => e.code)).toEqual(["socket_channel_silent"]);
+    expect(limits(second.events).map((e) => e.code)).toEqual(["tls_sockets_unseen"]);
   });
 });
 
@@ -1212,7 +1250,7 @@ describe("children of the build: J15, J22 proxies, J23 require, J24 threads, M1"
     });
   }, 60_000);
 
-  it("J26: a child with no socket publish gives one socket_channel_silent notice and still its fetch hop; with the publish, no notice", async () => {
+  it("J26: a child with no socket publish gives one tls_sockets_unseen notice and still its fetch hop; with the publish, no notice", async () => {
     const run = async (mode: string) => {
       const { code, signal, line, stderr } = await child(
         "./fixtures/transport-report-silent-child.mjs",
@@ -1223,7 +1261,7 @@ describe("children of the build: J15, J22 proxies, J23 require, J24 threads, M1"
       return JSON.parse(line ?? "null");
     };
     expect(await run("silent")).toEqual({
-      notices: [{ level: "warn", code: "socket_channel_silent" }],
+      notices: [{ level: "warn", code: "tls_sockets_unseen" }],
       fetch: [{ source: "fetch", postQuantum: "yes" }],
       direct: [],
     });
