@@ -25,7 +25,7 @@ import tests from "../../../../../samples/guides/existing-app-tests.ts?raw";
 ## Before you start
 
 - Node 22.13 or newer. The CLI needs it.
-- A git repository. Step 4 asks git to ignore the env file, A coding agent stops in a folder with no repository. [Start with your coding agent](/docs/start/agent/) tells how it works.
+- A git repository. Step 4 asks git to ignore the env file. A coding agent stops in a folder with no repository. [Start with your coding agent](/docs/start/agent/) tells how it works.
 - An app that runs, with a D1, Postgres, SQLite, or MySQL database. [Choose your stack](/docs/start/) lists the runtimes and the databases.
 - An app with no other auth product. To move from another auth product, follow [Choose a migration path](/docs/migrate/) in place of this page.
 - For a new app, use [authtempo init](/docs/reference/cli/init/) in place of this page. It writes the files of a new app.
@@ -57,16 +57,22 @@ Use the package manager of your app. Run each CLI command through it, such as `p
 
 4. Make the secret with `authtempo secret --version 1 --out <file>`, and copy it into `AUTH_SECRET` of `.env`. On Workers, use `.dev.vars` in place of `.env`.
 
-Run the commands below in order. The first two check the env file before any write:
+The first block checks the env file, and writes nothing:
 
-- `git check-ignore .env` must print `.env`. If it prints nothing, git does not ignore the file. Add `.env` to `.gitignore` first.
-- `grep -c '^AUTH_SECRET=.' .env` must print 0, or find no file. If it prints more than 0, the file has an `AUTH_SECRET` line with a value: stop. Do not replace it: read [Secrets](/docs/operations/secrets/) first.
-- The third command removes an empty `AUTH_SECRET=` line. It keeps the mode and the link of the file. Run it only when the count is 0.
+- `git ls-files --error-unmatch .env` must print an error. If it prints `.env`, git tracks the file: stop. A line in `.gitignore` does not untrack a file, so a secret in it reaches each commit.
+- `git check-ignore .env` must print `.env`. If it prints nothing, add `.env` to `.gitignore`, and run `git check-ignore .env` again.
+- The third command must print 0, or find no file. If it prints more than 0, the file has an `AUTH_SECRET` line with a value: stop. Do not replace it: read [Secrets](/docs/operations/secrets/) first. The command also counts `export AUTH_SECRET=x` and `AUTH_SECRET = x`.
 
 ```sh
+git ls-files --error-unmatch .env
 git check-ignore .env
-grep -c '^AUTH_SECRET=.' .env
-t=$(mktemp); grep -v '^AUTH_SECRET=$' .env > "$t" || true; cat "$t" > .env; rm "$t"
+grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env
+```
+
+Run the next block only when the first command printed an error, the second printed `.env`, and the third printed 0. It removes an empty `AUTH_SECRET` line, and keeps the mode and the link of the file. Then it writes the secret:
+
+```sh
+t=$(mktemp); grep -vE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$' .env > "$t" || true; cat "$t" > .env; rm "$t"
 pnpm exec authtempo secret --version 1 --out /tmp/authtempo-secret.txt
 (echo; echo "AUTH_SECRET=$(cat /tmp/authtempo-secret.txt)") >> .env
 rm /tmp/authtempo-secret.txt

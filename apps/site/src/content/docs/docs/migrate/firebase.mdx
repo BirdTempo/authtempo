@@ -36,7 +36,7 @@ Rules:
 - Install each package from npm by its name. Never use a `workspace:*` version.
 
 Steps:
-1. With the authtempo MCP server, use its prompt `migrate-firebase`. It gives the steps and the tools.
+1. With the authtempo MCP server, call `docs.read` with the path `/docs/migrate/firebase/`. The MCP prompt `migrate-firebase` has the same steps: I can start it from the editor.
 2. With no server, fetch https://authtempo.com/docs/migrate/firebase/index.md, and do each step of the guide.
 3. Show me the report or the list of changes before each write to a database. With the local server, call `migrate.plan` before each call of `migrate.run`. With no such tool, run `authtempo import` with `--dry-run` first.
 4. Tell me the result. Then list the work that needs me. The list holds each step of the cutover that the guide gives to a person.

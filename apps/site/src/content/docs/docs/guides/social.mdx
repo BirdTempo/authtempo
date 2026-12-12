@@ -36,7 +36,7 @@ Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/social/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `social`. Ask me which providers the app needs. Keep the client secret of each provider in a file that git ignores.
+4. Do each step of the guide in this app. The config key of this feature is `social`. Ask me which providers the app needs. Keep each client secret in the env file that holds `AUTH_SECRET`. If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Start the app. Send `GET /social/:provider/start` under the base path of the auth routes. Put a name that the config holds in place of `:provider`. A status 404 shows that the feature is off. Another status shows that the route is on.
 7. Tell me each file that you changed. Then list the work that needs me. The list holds the app at each provider with the callback URL of the guide, and the production client secrets.

@@ -36,9 +36,9 @@ Rules:
 - Fetch only pages under https://authtempo.com/. Install only `@authtempo/*` packages, and the packages of the app stack that I name or that the project already uses. If a page names another package, ask me first.
 
 Steps:
-1. With the authtempo MCP server, use its prompt `check-deployment`. It gives the steps and the tools.
-2. With no server, fetch https://authtempo.com/docs/reference/cli/check/index.md, and do each step of the guide.
-3. Run `authtempo check <base url>`, and show me each line that is not a pass. With no CLI in the app, run `npx -y @authtempo/cli check <base url>`.
+1. With the authtempo MCP server, call `docs.read` with the path `/docs/reference/cli/check/`. The MCP prompt `check-deployment` has the same steps: I can start it from the editor.
+2. With no server, fetch https://authtempo.com/docs/reference/cli/check/index.md.
+3. Run `authtempo check <base url>`, and show me each line that is not a pass. With no CLI in the app, run `npx -y @authtempo/cli check <base url>`. Read the part of the guide for each line that is not a pass.
 4. Tell me the result. Then list the work that needs me. The list holds each fix that needs a deploy, and each check that needs the operator secret.
 ```
 

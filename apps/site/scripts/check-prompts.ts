@@ -52,14 +52,18 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
     "the git command that proves that git ignores the secret file on Node and Bun",
   "git check-ignore <file>":
     "the git command that proves that git ignores a secret file in the project",
-  "AUTH_SECRET=": "the empty line of the variable, which the prompt removes before the copy",
-  "grep -c '^AUTH_SECRET=.' .env":
+  // Final review B-I1: check-ignore prints nothing for a tracked file, so a tracked env file
+  // stops the agent first, and a new .gitignore line gets a second check-ignore.
+  "git ls-files --error-unmatch .env":
+    "the git command that exits 0 for a tracked env file, which the prompt then stops at",
+  "git check-ignore": "the git command of the second check, after a new line in .gitignore",
+  // Final review B-M4: each line form that dotenv and Node read, such as `export AUTH_SECRET=x`.
+  "grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env":
     "the shell command that counts each AUTH_SECRET line with a value, and shows no value",
-  't=$(mktemp); grep -v \'^AUTH_SECRET=$\' .env > "$t" || true; cat "$t" > .env; rm "$t"':
+  't=$(mktemp); grep -vE \'^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$\' .env > "$t" || true; cat "$t" > .env; rm "$t"':
     "the shell command that removes an empty AUTH_SECRET line of the env file",
   '(echo; echo "AUTH_SECRET=$(cat <file>)") >> .env':
     "the shell command that copies the secret with no tool that shows it; R10 lets $( pass",
-  echo: "the shell command of the copy, which ends the last line of the env file",
 };
 
 /**

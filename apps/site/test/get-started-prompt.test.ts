@@ -14,6 +14,18 @@ const lines = text.split("\n");
 /** The numbered steps, by their number. */
 const steps = lines.filter((l) => /^\d+\. /.test(l));
 
+/** The count of an AUTH_SECRET line with a value, in each form that dotenv and Node read. */
+const COUNT =
+  "grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env";
+/** The removal of an empty AUTH_SECRET line, which keeps the mode and the link of the file. */
+const REMOVAL = `t=$(mktemp); grep -vE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$' .env > "$t" || true; cat "$t" > .env; rm "$t"`;
+
+/** The guide for an existing app, and its numbered steps by number. */
+const guide = readFileSync(`${SITE}src/content/docs/docs/guides/existing-app.mdx`, "utf8");
+const guideSteps = new Map(
+  [...guide.matchAll(/^(\d+)\. (.*)$/gm)].map((m) => [Number(m[1]), m[2] ?? ""]),
+);
+
 /** The rule lines: each "- " line between "Rules:" and "Steps:". */
 const rules = lines
   .slice(lines.indexOf("Rules:") + 1, lines.indexOf("Steps:"))
@@ -68,15 +80,18 @@ describe("prompts/get-started.txt", () => {
   // inode, and a symlink of the file, where `mv` gave mode 0600. `|| true` covers a file that holds
   // only the empty line, where `grep -v` exits 1. A missing file counts as 0 and gets no removal.
   // Run on 2026-12-12 in the same 8 shells, on .env and .dev.vars, with a symlink and a missing file.
+  // Final review B-M4: the count also sees `export AUTH_SECRET=x`, a leading space, and
+  // `AUTH_SECRET = x`, and the removal takes each empty form. Run on 2026-12-12 in the same
+  // 8 shells on 11 line forms, with `AUTH_SECRET_OLD=x` and `MY_AUTH_SECRET=x` counted as 0.
   it("stops at an AUTH_SECRET line with a value, and removes an empty one", () => {
     const step = steps[4] ?? "";
-    const count = step.indexOf("Run `grep -c '^AUTH_SECRET=.' .env`");
+    const count = step.indexOf(`Run \`${COUNT}\``);
     const missing = step.indexOf("If the file does not exist, the count is 0.");
     const stop = step.indexOf(
       "If the count is above 0, stop and ask me. Do not remove or replace that line.",
     );
     const empty = step.indexOf(
-      'If the count is 0 and the file exists, remove an empty `AUTH_SECRET=` line with `t=$(mktemp); grep -v \'^AUTH_SECRET=$\' .env > "$t" || true; cat "$t" > .env; rm "$t"`.',
+      `If the count is 0 and the file exists, remove an empty \`AUTH_SECRET\` line with \`${REMOVAL}\`.`,
     );
     expect(count).toBeGreaterThan(-1);
     expect(missing).toBeGreaterThan(count);
@@ -91,6 +106,50 @@ describe("prompts/get-started.txt", () => {
     for (const later of steps.slice(3)) expect(later).not.toContain("not a git repository");
   });
 
+  // Final review B-I1: `git check-ignore` prints nothing for a tracked file, and a new
+  // `.gitignore` line does not untrack it. So a tracked env file stops the agent first, and a new
+  // line gets a second check. Run on 2026-12-12 in sh, bash, zsh, and dash on macOS and in sh and
+  // bash on Debian: a tracked file exits 0 at ls-files; an ignored file passes check-ignore; an
+  // untracked file and a missing file pass the second check-ignore after the new line.
+  it("stops at a tracked env file, and checks the ignore again after a new line", () => {
+    const step = steps[4] ?? "";
+    const tracked = step.indexOf(
+      "Run `git ls-files --error-unmatch .env`, or the same command on `.dev.vars`. If it exits 0, git tracks the file: stop and ask me. Do not write a secret into a tracked file.",
+    );
+    const ignore = step.indexOf("Run `git check-ignore .dev.vars` on Workers");
+    const again = step.indexOf(
+      "If git does not ignore the file, add it to `.gitignore`, and run `git check-ignore` again. Go on only when it prints the name of the file.",
+    );
+    expect(tracked).toBeGreaterThan(-1);
+    expect(ignore).toBeGreaterThan(tracked);
+    expect(again).toBeGreaterThan(ignore);
+    expect(again).toBeLessThan(step.indexOf(`Run \`${COUNT}\``));
+    expect(again).toBeLessThan(step.indexOf("`authtempo secret --version 1 --out <file>`"));
+  });
+
+  // Final review B-I2: step 4 does only the guide steps that add the packages, the auth module,
+  // and the mount. Steps 5 to 7 of the prompt own the secret, the migration, the mail, the route,
+  // the test, and the check, with their asks. The guide numbers are read from the guide, so a new
+  // step order in the guide fails here.
+  it("limits step 4 to the guide steps before the secret, and leaves the rest to steps 5 to 7", () => {
+    const step = steps[3] ?? "";
+    const first = [...guideSteps].find(([, t]) => t.includes("`authtempo secret"))?.[0] ?? 0;
+    expect(first).toBeGreaterThan(1);
+    expect(step).toContain(
+      `If the project has an app, do steps 1 to ${first - 1} of https://authtempo.com/docs/guides/existing-app/index.md.`,
+    );
+    expect(guideSteps.get(1)).toContain("`@authtempo/core`");
+    expect(guideSteps.get(2)).toContain("`createAuth`");
+    expect(guideSteps.get(first - 1)).toContain("`auth.handle`");
+    for (let n = 1; n < first; n++)
+      expect(guideSteps.get(n), `guide step ${n}`).not.toMatch(/AUTH_SECRET|migrate|check/);
+    expect(step).toContain("Steps 5 to 7 below do the rest of that guide.");
+    expect(step).not.toContain("do the steps of https://authtempo.com/docs/guides/existing-app/");
+    expect(step).toContain(
+      "Do each next step that it prints, but the migration and the start: steps 5 and 7 do them.",
+    );
+  });
+
   // Fix round 1, review I2: the agent proves that git ignores each file before it writes the secret.
   it("checks that git ignores the env file and the secret file before the write", () => {
     const step = steps[4] ?? "";
@@ -98,7 +157,6 @@ describe("prompts/get-started.txt", () => {
       "Run `git check-ignore .dev.vars` on Workers, or `git check-ignore .env` on Node and Bun.",
     );
     expect(ignore).toBeGreaterThan(-1);
-    expect(step).toContain("If git does not ignore the file, add it to `.gitignore` first.");
     expect(step).toContain("Give a new path outside the project folder");
     expect(step).toContain("A path in the project must pass `git check-ignore <file>` first.");
     expect(ignore).toBeLessThan(step.indexOf("`authtempo secret --version 1 --out <file>`"));

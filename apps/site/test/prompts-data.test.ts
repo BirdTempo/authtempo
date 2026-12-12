@@ -204,9 +204,33 @@ describe("promptText", () => {
     );
   });
 
+  // Final review B-I1: a feature prompt that keeps a secret in the env file stops at a tracked file.
+  it("stops the social and captcha prompts at a tracked env file", () => {
+    for (const id of ["social", "captcha"]) {
+      const text = promptText(row(id));
+      expect(text, id).toContain(
+        "in the env file that holds `AUTH_SECRET`. If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`.",
+      );
+      expect(text, id).not.toContain("in a file that git ignores");
+    }
+  });
+
+  // Final review B-M3: an MCP prompt is user-controlled, so the model cannot start it. The
+  // agent reads the guide with `docs.read`, and the person can start the MCP prompt. The check
+  // page has no part Steps, so the check prompt reads the part of each line that is not a pass.
   it("names the skill in a migrate prompt, and the command in the check prompt", () => {
-    expect(promptText(row("migrate-auth0"))).toContain("use its prompt `migrate-auth0`.");
-    expect(promptText(row("check-deployment"))).toContain("Run `authtempo check <base url>`");
+    const migrate = promptText(row("migrate-auth0"));
+    expect(migrate).toContain(
+      "1. With the authtempo MCP server, call `docs.read` with the path `/docs/migrate/auth0/`. The MCP prompt `migrate-auth0` has the same steps: I can start it from the editor.",
+    );
+    expect(migrate).not.toContain("use its prompt");
+    const check = promptText(row("check-deployment"));
+    expect(check).toContain(
+      "1. With the authtempo MCP server, call `docs.read` with the path `/docs/reference/cli/check/`. The MCP prompt `check-deployment` has the same steps: I can start it from the editor.",
+    );
+    expect(check).toContain("Run `authtempo check <base url>`");
+    expect(check).toContain("Read the part of the guide for each line that is not a pass.");
+    expect(check).not.toContain("do each step of the guide");
   });
 
   it("refuses a template slot that the builder lacks", () => {

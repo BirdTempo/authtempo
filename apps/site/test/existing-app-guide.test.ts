@@ -165,32 +165,46 @@ describe("the guide for an existing app", () => {
   // Review of Task 4, Important 3: the env file is ignored and holds no secret before the write.
   it("checks the env file before it writes the secret, and shows how the value reaches createAuth", () => {
     const block = step(4);
-    // The commands of the step, in the order of its sh fence.
-    const open = block.indexOf("```sh");
-    const fence = open < 0 ? [] : block.slice(open + 1, block.indexOf("```", open + 1));
-    // Fix round 1 of Task 5 (ruling Q3): the rule of apps/site/prompts/get-started.txt.
-    // Only a line with a value stops the step; an empty placeholder line goes.
-    const count = "grep -c '^AUTH_SECRET=.' .env";
-    const removal = `t=$(mktemp); grep -v '^AUTH_SECRET=$' .env > "$t" || true; cat "$t" > .env; rm "$t"`;
-    const order = [
-      "git check-ignore .env",
-      count,
-      removal,
-      "authtempo secret --version 1 --out",
-      ">> .env",
-      "rm /tmp/",
-    ].map((t) => lineOf(fence, t));
+    /** The lines of the nth sh fence of the step, from 0. */
+    const fenceAt = (n: number) => {
+      let open = -1;
+      for (let k = 0; k <= n; k++) open = block.indexOf("```sh", open + 1);
+      return open < 0 ? [] : block.slice(open + 1, block.indexOf("```", open + 1));
+    };
+    // Final review B-I1: the checks and the write are two blocks, so a paste of the checks
+    // cannot run the write after a failed check. Fix round 1 of Task 5 (ruling Q3): the rule of
+    // apps/site/prompts/get-started.txt. Only a line with a value stops the step.
+    const checks = fenceAt(0);
+    const write = fenceAt(1);
+    const tracked = "git ls-files --error-unmatch .env";
+    const count =
+      "grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env";
+    const removal = `t=$(mktemp); grep -vE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$' .env > "$t" || true; cat "$t" > .env; rm "$t"`;
+    expect(checks).toEqual([tracked, "git check-ignore .env", count]);
+    const order = [removal, "authtempo secret --version 1 --out", ">> .env", "rm /tmp/"].map((t) =>
+      lineOf(write, t),
+    );
     expect(
       order.every((i) => i > -1),
       order.join(","),
     ).toBe(true);
     expect([...order].sort((a, b) => a - b)).toEqual(order);
-    expect(block.join("\n")).toMatch(/`AUTH_SECRET` line with a value.*stop/);
-    expect(block.join("\n")).toContain("removes an empty `AUTH_SECRET=` line");
+    const between = block.slice(
+      block.indexOf("```", block.indexOf("```sh") + 1),
+      block.lastIndexOf("```sh"),
+    );
+    expect(between.join("\n")).toContain(
+      "Run the next block only when the first command printed an error, the second printed `.env`, and the third printed 0.",
+    );
+    const text = block.join("\n");
+    expect(text).toContain("If it prints `.env`, git tracks the file: stop.");
+    expect(text).toContain("run `git check-ignore .env` again");
+    expect(text).toMatch(/`AUTH_SECRET` line with a value.*stop/);
+    expect(text).toContain("removes an empty `AUTH_SECRET` line");
     // The same commands as the getting-started prompt, so the two texts give one rule.
     const prompt = readFileSync(`${SITE}prompts/get-started.txt`, "utf8");
-    for (const command of [count, removal]) {
-      expect(fence, command).toContain(command);
+    for (const command of [tracked, count, removal]) {
+      expect([...checks, ...write], command).toContain(command);
       expect(prompt, command).toContain(`\`${command}\``);
     }
     expect(step(2).join("\n")).toContain("`node --env-file=.env`");

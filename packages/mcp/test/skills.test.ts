@@ -341,10 +341,13 @@ describe("the skill pack", () => {
   it("checks the env file of the existing-app skill with the commands of the getting-started prompt", () => {
     const body = files.find((x) => x.folder === "authtempo-integrate-existing-app")?.body ?? "";
     const prompt = readFileSync(join(REPO, "apps/site/prompts/get-started.txt"), "utf8");
+    // Final review B-I1: a tracked env file stops the skill before any write. B-M4: the count
+    // and the removal read each line form that dotenv and Node read.
     const commands = [
+      "git ls-files --error-unmatch .env",
       "git check-ignore .env",
-      "grep -c '^AUTH_SECRET=.' .env",
-      `t=$(mktemp); grep -v '^AUTH_SECRET=$' .env > "$t" || true; cat "$t" > .env; rm "$t"`,
+      "grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env",
+      `t=$(mktemp); grep -vE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$' .env > "$t" || true; cat "$t" > .env; rm "$t"`,
       "authtempo secret --version 1 --out <file>",
     ];
     const at = commands.map((c) => body.indexOf(`\`${c}\``));
@@ -354,6 +357,8 @@ describe("the skill pack", () => {
     }
     expect([...at].sort((a, b) => a - b)).toEqual(at);
     expect(body).toContain("If the count is above 0, stop and ask the person.");
+    expect(body).toContain("If it exits 0, git tracks the file: stop and ask the person.");
+    expect(body).toContain("and run `git check-ignore` again");
   });
 
   it("links each check code of the CLI once in the check skill, and no other code", () => {

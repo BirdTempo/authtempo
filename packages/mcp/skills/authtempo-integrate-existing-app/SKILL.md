@@ -37,10 +37,10 @@ metadata:
 10. Do step 2 of the guide. Write one module that calls `createAuth`, with the adapter of the database of the app.
 11. Do step 3 of the guide. Serve each request under `/auth` with `auth.handle`, as the page of the framework tells.
 12. Do step 4 of the guide. The env file is `.env` on Node and Bun, and `.dev.vars` on Workers.
-13. Run `git check-ignore .env`, or the same command on `.dev.vars`. If it prints nothing, add the file to `.gitignore` first.
-14. Run `grep -c '^AUTH_SECRET=.' .env`, or the same command on `.dev.vars`. It counts each `AUTH_SECRET` line with a value, and shows no value.
+13. Run `git ls-files --error-unmatch .env`, or the same command on `.dev.vars`. If it exits 0, git tracks the file: stop and ask the person. Do not write a secret into a tracked file. Then run `git check-ignore .env`, or the same command on `.dev.vars`. If it prints nothing, add the file to `.gitignore`, and run `git check-ignore` again. Go on only when it prints the name of the file.
+14. Run `grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env`, or the same command on `.dev.vars`. It counts each `AUTH_SECRET` line with a value, and shows no value.
 15. If the file does not exist, the count is 0. If the count is above 0, stop and ask the person. Do not remove or replace that line.
-16. If the count is 0 and the file exists, remove an empty `AUTH_SECRET=` line with `t=$(mktemp); grep -v '^AUTH_SECRET=$' .env > "$t" || true; cat "$t" > .env; rm "$t"`. This keeps the mode and the link of the file.
+16. If the count is 0 and the file exists, remove an empty `AUTH_SECRET` line with `t=$(mktemp); grep -vE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$' .env > "$t" || true; cat "$t" > .env; rm "$t"`. This keeps the mode and the link of the file.
 17. Make the secret with `authtempo secret --version 1 --out <file>`. Give a new path outside the project folder.
 18. Copy the value into the env file with a shell command, as the guide does. Then delete the secret file.
 19. Do not read the secret file with a tool that shows it. Do not show the value to the person.

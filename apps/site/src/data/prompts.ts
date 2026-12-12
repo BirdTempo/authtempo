@@ -153,6 +153,14 @@ function migrate(provider: string, title: string, person: string): PromptRow {
 const CUTOVER = "each step of the cutover that the guide gives to a person.";
 
 /**
+ * Final review B-I1: `git check-ignore` prints nothing for a tracked file, and a
+ * `.gitignore` line does not untrack it. A feature prompt that keeps a secret in
+ * the env file stops at a tracked file, as step 5 of get-started.txt does.
+ */
+const TRACKED_ENV =
+  "If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`.";
+
+/**
  * The first wave: each guide with a row in FEATURES or PACKAGE_FEATURES, or
  * with an MCP skill, whose result one check proves. A later row is one more
  * entry here. Each `ask` and `person` was read against its guide on 2026-12-12.
@@ -218,7 +226,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/social/",
     key: "social",
     feature: "social",
-    ask: "Ask me which providers the app needs. Keep the client secret of each provider in a file that git ignores.",
+    ask: `Ask me which providers the app needs. Keep each client secret in the env file that holds \`AUTH_SECRET\`. ${TRACKED_ENV}`,
     done: { route: "GET /social/:provider/start" },
     person:
       "the app at each provider with the callback URL of the guide, and the production client secrets.",
@@ -342,7 +350,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/captcha/",
     key: "captcha",
     feature: "captcha-turnstile",
-    ask: "Ask me which flows need the captcha, for `captcha.flows`. Keep the secret key of the widget in a file that git ignores.",
+    ask: `Ask me which flows need the captcha, for \`captcha.flows\`. Keep the secret key of the widget in the env file that holds \`AUTH_SECRET\`. ${TRACKED_ENV}`,
     done: { code: "captcha_required" },
     person: "the captcha widget in the Cloudflare account, with its site key and its secret key.",
   }),
