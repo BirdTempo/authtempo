@@ -24,6 +24,8 @@ const LONGEST: Readonly<Record<FieldKind, unknown>> = {
   method: "M".repeat(32),
   // The flag kind of plan 14a Task 13: a boolean, and `false` is as long as any.
   flag: false,
+  // The host kind of plan q2 (ruling J3): the longest DNS name, 253 characters in labels of 63.
+  host: `${`${"a".repeat(63)}.`.repeat(3)}${"a".repeat(61)}`,
 };
 
 /**

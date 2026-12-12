@@ -2,6 +2,7 @@
  * The one redaction source of the repo (plan 12h, spec 31 item 9). The CLI
  * imports it. This file imports no Node.js module.
  */
+import { isOutboundHostText } from "./operator-secret.js";
 import { ERROR_CLASS_RE } from "./primitives/app-error.js";
 
 export { appErrorName } from "./primitives/app-error.js";
@@ -63,7 +64,9 @@ export type FieldKind =
   | "clientRef"
   | "method"
   // A boolean of the sweep result (plan 14a Task 13, ruling T13-R2).
-  | "flag";
+  | "flag"
+  // The host of an outbound hop (plan q2, ruling J3): an LDH name or IPv6 text, no path or query.
+  | "host";
 
 const ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
 const NAME_RE = /^[a-z][a-z0-9-]{0,31}$/;
@@ -127,6 +130,10 @@ export const FIELD_KINDS: Readonly<Record<FieldKind, (value: unknown) => unknown
     clientRef: matches(CLIENT_REF_RE),
     method: matches(METHOD_RE),
     flag: (value: unknown) => (typeof value === "boolean" ? value : REJECT),
+    // The one host rule of the outbound list (contract H19 of plan q1): no user part, no
+    // bracket, no quote, and at most 253 characters, so the field needs no JSON escape.
+    host: (value: unknown) =>
+      typeof value === "string" && isOutboundHostText(value) ? value : REJECT,
   });
 
 /**

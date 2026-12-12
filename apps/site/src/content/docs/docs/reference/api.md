@@ -284,7 +284,7 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 
 ## The operator secret entry
 
-`@authtempo/core/operator-secret` holds the one rule of the operator secret, the limits of the operator routes, and the text rules of the operator tools. It also holds the names of the outbound host list. Core and the CLI read each of them.
+`@authtempo/core/operator-secret` holds the one rule of the operator secret, the limits of the operator routes, and the text rules of the operator tools. It also holds the names of the outbound host list, the post-quantum group, and the local rule. Core and the CLI read each of them.
 
 | Export | What it is |
 | --- | --- |
@@ -313,6 +313,10 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | `OUTBOUND_HOSTS_TOTAL_MAX` | The most entries that the CLI reads over each page: 1024, at least 8 pages. |
 | `OUTBOUND_PAGE_READS_MAX` | The most row reads of one page of the outbound host list: 8. A page can then hold fewer than 128 entries. |
 | `OUTBOUND_PAGES_MAX` | The most pages of the outbound host list that one check reads: 16, a small part of the 120 operator calls per IP per hour. |
+| `POST_QUANTUM_GROUP` | The one post-quantum key agreement that a check and the key agreement report accept: `X25519MLKEM768`. |
+| `POST_QUANTUM_PROTOCOL` | The one protocol version that has the group: `TLSv1.3`. |
+| `isLoopbackHost` | True when a host is this machine: `localhost`, 127.0.0.0/8, `0.0.0.0`, `::1`, `::`, or an IPv4-mapped form of one of them. The CLI and the key agreement report read this one rule. |
+| `LOCAL_RULE_TEXT` | The local rule in words, for each text of the CLI that names it. |
 
 ## The secrets entry
 

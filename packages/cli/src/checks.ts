@@ -3,7 +3,12 @@ import {
   JWK_PRIVATE_MEMBERS,
   SIGNING_KEY_SET_MAX_BYTES,
 } from "@authtempo/core/credentials";
-import { OUTBOUND_HOSTS_TOTAL_MAX, OUTBOUND_PAGES_MAX } from "@authtempo/core/operator-secret";
+import {
+  OUTBOUND_HOSTS_TOTAL_MAX,
+  OUTBOUND_PAGES_MAX,
+  POST_QUANTUM_GROUP,
+  POST_QUANTUM_PROTOCOL,
+} from "@authtempo/core/operator-secret";
 import type { ExpectedShape, LiveShape } from "@authtempo/core/sql";
 import { type Fetcher, fetchWithin, HostError, isLocalHost } from "./net.js";
 import { compareShape, findingText } from "./schema-shape.js";
@@ -51,19 +56,11 @@ export interface CheckReport {
   summary: { run: number; pass: number; fail: number; skip: number };
 }
 
-/**
- * The one post-quantum key agreement that the `key_agreement` check accepts:
- * the hybrid of X25519 and ML-KEM-768, TLS group 0x11EC. Chrome 131, Firefox
- * 132, and Safari 26 offer it first, and Cloudflare negotiates it by default
- * (developers.cloudflare.com/ssl/post-quantum-cryptography, read 2026-12-03).
- * The obsolete draft group X25519Kyber768Draft00 (0x6399) is no pass. The
- * probe of src/key-agreement.ts reads this name, so the group that the CLI
- * offers and the group that the check accepts cannot differ.
- */
-export const POST_QUANTUM_GROUP = "X25519MLKEM768";
-
-/** The one protocol version that has the group: TLS 1.2 has no hybrid key agreement. */
-export const POST_QUANTUM_PROTOCOL = "TLSv1.3";
+// The one post-quantum key agreement that the `key_agreement` check accepts,
+// and its one protocol version. Core holds both (ruling J2 of plan q2), so
+// the hop report of core and this check accept one group. The probe of
+// src/key-agreement.ts and the docs site read them from here.
+export { POST_QUANTUM_GROUP, POST_QUANTUM_PROTOCOL };
 
 /**
  * The answer of one TLS handshake with the host of the base URL. `group` is

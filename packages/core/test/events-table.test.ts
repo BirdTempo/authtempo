@@ -138,6 +138,8 @@ const START_LIST: readonly string[] = [
   // the owed trip signals (ruling A14).
   "authtempo: a step of an approval notice failed",
   "authtempo: the sweep agent trip signals step stopped",
+  // Plan q2 Task 0: the process offers no post-quantum group (contract 2.4).
+  "authtempo: this process offers no post-quantum key agreement (<code>)",
 ];
 
 /** Field names that can hold a secret, a credential, or free text (spec 31 item 8). */
@@ -168,12 +170,12 @@ describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
     // plan 12f2 (Task 4: 1, Task 2: 1). Plan 12o Task 3 adds 1. Plan 13b Task 0 adds 1.
     // Plan 13b Task 9 adds 1. Plan 14a Task 13 adds 1. Plan 14a ruling O-R7 adds 1.
     // Plan 16a Task 5 adds 1. Plan 14b Task 4 (ruling C27) adds 1. Plan 14b Task 6 (C35) adds 1.
-    // Plan 14b Task 9 adds 2. Plan 14c Task 0 adds 2.
+    // Plan 14b Task 9 adds 2. Plan 14c Task 0 adds 2. Plan q2 Task 0 adds 1: 98 to 99.
     expect(START_LIST).toHaveLength(
-      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2,
+      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2 + 1,
     );
     expect(texts).toHaveLength(
-      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2,
+      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2 + 1,
     );
     expect(new Set(texts)).toEqual(new Set(START_LIST));
   });
@@ -205,7 +207,9 @@ describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
     for (const [name, spec] of ENTRIES)
       for (const [field, f] of Object.entries(spec.fields)) {
         expect(FORBIDDEN, `${name}.${field}`).not.toContain(field);
-        if (field === "code") expect(f.kind, `${name}.${field}`).toBe("code");
+        // A code is an error code, or one value of a closed list: the codes of the hop report
+        // (plan q2, contract 2.3) are no error codes. Both kinds refuse free text.
+        if (field === "code") expect(["code", "enum"], `${name}.${field}`).toContain(f.kind);
       }
   });
 
