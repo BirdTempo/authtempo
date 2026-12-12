@@ -3,23 +3,140 @@ title: Add authtempo to an existing app
 description: Add authtempo to an app that already runs, and keep its framework, its database, and its package manager.
 type: how-to
 sources:
-  - packages/core/README.md
-  - packages/cli/src/help/init.ts
+  - README.md "Packages"
+  - packages/cli/README.md "Install"
+  - packages/core/README.md "Routes under"
+  - packages/core/README.md "Secrets"
+  - packages/cli/README.md "secret"
+  - packages/cli/README.md "migrate"
+  - packages/adapter-postgres/README.md "Migrations"
+  - packages/adapter-postgres/README.md "Limiter"
+  - packages/cli/README.md "check"
 ---
 
-**For:** a developer who has an app and wants to add authtempo sign-in to it.
+import { Code } from "@astrojs/starlight/components";
+import sample from "../../../../../samples/guides/existing-app.ts?raw";
+import test from "../../../../../samples/guides/existing-app.test.ts?raw";
 
-**What it does:** this page gives the steps that add authtempo to an app that already runs.
+**For:** a developer who has an app that runs, and wants authtempo sign-in in it.
+
+**What it does:** this page adds authtempo to the app in ten steps. The app keeps its framework, its database, and its package manager. The last steps prove the result with a test and with `authtempo check`.
 
 ## Before you start
 
-- A working app with a database. [Choose your stack](/docs/start/) lists the runtimes and the databases.
+- Node 22.13 or newer. The CLI needs it.
+- An app that runs, with a D1, Postgres, SQLite, or MySQL database. [Choose your stack](/docs/start/) lists the runtimes and the databases.
+- An app with no other auth product. To move from another auth product, follow [Choose a migration path](/docs/migrate/) in place of this page.
+- For a new app, use [authtempo init](/docs/reference/cli/init/) in place of this page. It writes the files of a new app.
+
+## Steps
+
+The sample is a Node app on Postgres. [The adapter of each database](#the-adapter-of-each-database) gives the names for another database.
+
+1. Add `@authtempo/core` and the adapter of your database. Then add `@authtempo/cli` as a dev dependency.
+
+```sh
+pnpm add @authtempo/core @authtempo/adapter-postgres postgres
+pnpm add -D @authtempo/cli
+```
+
+Use the package manager of your app. Run each CLI command through it, such as `pnpm exec authtempo`.
+
+2. Write one module that calls `createAuth` with `baseURL`, `secret`, `trustedOrigins`, `storage`, `limiter`, and `mail`.
+
+<Code code={sample} lang="ts" title="The auth module" />
+
+`baseURL` is the origin of the app, such as `http://localhost:3000` on this machine. `trustedOrigins` holds the origin of each browser page that posts to the auth routes. Off Workers, set `clientIp`, as step 8 of [Deploy](/docs/operations/deploy/) tells. [Top level](/docs/reference/config/#top-level) lists each key of the config.
+
+3. Serve each request under `/auth` with `auth.handle`. The page of your framework gives the call.
+
+[The framework pages](#the-framework-pages) links the page of each framework. Return the answer of core unchanged, so that each `Set-Cookie` line reaches the browser.
+
+4. Make the secret with `authtempo secret --version 1 --out <file>`. Give a new path that git ignores. Copy the value into `AUTH_SECRET` of `.env` on Node and Bun, or of `.dev.vars` on Workers. Then delete the file.
+
+The key `secret` holds version 1 of the app secret. So skip the hint about `secrets` that the command prints. The command shows no value on the screen.
+
+:::caution
+Warning: a new `AUTH_SECRET` makes each live email code fail, and locks each user out of the second factor. Change it only with the steps of [Secrets](/docs/operations/secrets/).
+:::
+
+5. Run `authtempo migrate --target <target> --dry-run`, and read the list of migrations. Then run the same command with no `--dry-run`.
+
+```sh
+pnpm exec authtempo migrate --target postgres --url-env DATABASE_URL --dry-run
+pnpm exec authtempo migrate --target postgres --url-env DATABASE_URL
+```
+
+The command reads the connection string from the variable `DATABASE_URL` of the shell, and prints no secret. Exit code 0 shows that the database is at the schema version of the CLI. [authtempo migrate](/docs/reference/cli/migrate/) gives the inputs of each target.
+
+6. Give `mail.send` a call to the mail code of your app, as `appMail` of the sample does.
+
+With no mail code yet, keep a `mail.send` that throws, such as `noMailYet` of the sample. Each sign-in request then answers 500. Core calls `mail.send` one time for each mail. [Sign in with a magic link](/docs/guides/magic-link/) tells the flow of the link.
+
+7. Add one protected route that reads `auth.session`, and answers 401 to a request with no session.
+
+`me` of the sample is such a route. It also sends the cookie that `auth.sessionCookie` renews. The page of your framework gives its own session read, such as `getSession` of Express.
+
+8. Write one test that signs a person in. Give it a mail port that keeps each mail, and read the link there.
+
+<Code code={test} lang="ts" title="The test of the auth module" />
+
+The test runs against a Postgres database of this machine. `freshPostgres` is a helper of this site: it makes a new schema and applies the migrations. Give your test a database of its own in the same way.
+
+9. Start the app on this machine. Run `authtempo check <base url>` with the local URL of the app.
+
+```sh
+pnpm exec authtempo check http://localhost:3000
+```
+
+Exit code 0 shows that no check failed. A skip is no failure. On an `http` URL of this machine, the TLS check skips. Add `--target postgres --url-env DATABASE_URL` to check the schema too.
+
+10. Before the first deploy, do the list of [Deploy](/docs/operations/deploy/). Then run `authtempo check` with the public URL of the app.
+
+## The adapter of each database
+
+Each adapter has its own migrations and an owned limiter. Use the limiter of the adapter: the default limiter counts in memory, and is for tests only.
+
+| Database | Packages | Storage and limiter | The target of `authtempo migrate` | Guide |
+| --- | --- | --- | --- | --- |
+| D1 | `@authtempo/adapter-d1` | `createD1Adapter(env.DB)` and `createD1Limiter(env.DB)` | `--target d1`, and `--database <name>` when the wrangler config has more than one database | [Workers on D1](/docs/start/workers-d1/) |
+| Postgres | `@authtempo/adapter-postgres` and its driver `postgres` | `createPostgresAdapter(sql)` and `createPostgresLimiter(sql)` | `--target postgres --url-env DATABASE_URL` | [Node](/docs/start/node/), or [Workers on Postgres through Hyperdrive](/docs/start/workers-hyperdrive/) |
+| SQLite | `@authtempo/adapter-sqlite` | `createSqliteAdapter(driver)` and `createSqliteLimiter(driver)` | `--target sqlite --file <path>`, or `--url-env <NAME>` for a libSQL server | [Run authtempo on SQLite](/docs/guides/sqlite/) |
+| MySQL | `@authtempo/adapter-mysql` and its driver `mysql2` | `createMysqlAdapter(pool)` and `createMysqlLimiter(pool)` | `--target mysql --url-env DATABASE_URL` | [Run authtempo on MySQL](/docs/guides/mysql/) |
+
+## The framework pages
+
+Each page gives the mount of the routes and the session read for one framework. Read the page of your framework before step 3.
+
+- [Next.js](/docs/guides/next/)
+- [Next.js reference](/docs/reference/next/)
+- [React](/docs/reference/react/)
+- [Astro](/docs/reference/astro/)
+- [React Router](/docs/reference/react-router/)
+- [Vue and Nuxt](/docs/reference/vue/)
+- [SvelteKit](/docs/reference/sveltekit/)
+- [Solid and Solid Start](/docs/reference/solid/)
+- [TanStack Start](/docs/reference/tanstack-start/)
+- [Hono](/docs/reference/hono/)
+- [Fastify](/docs/reference/fastify/)
+- [Express](/docs/reference/express/)
+- [Elysia](/docs/guides/elysia/)
+- [NestJS](/docs/guides/nestjs/)
+- [Expo and Electron](/docs/guides/handoff/)
+- [Other stacks](/docs/guides/other-stacks/)
 
 ## If it fails
 
-- A step that fails names an error code. [Errors](/docs/reference/errors/) gives the cause of each code.
+- `createAuth` throws a `ConfigError` that names the key. [Configuration](/docs/reference/config/) gives the rule of each key.
+- `authtempo migrate` exits 2: the database gives no answer, or it is newer than the CLI. [authtempo migrate](/docs/reference/cli/migrate/) lists each cause.
+- Every route answers 500 with a storage error: a migration is missing. Do step 5 again.
+- A sign-in request answers 500: the mail port throws. Do step 6.
+- [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted): the origin of the page is not `baseURL`, and not in `trustedOrigins`.
+- [`mount_missing`](/docs/reference/cli/check/#mount_missing): `authtempo check` finds no routes under `/auth`. Mount `auth.handle` as the page of your framework tells.
+- [`rate_limited`](/docs/reference/errors/#rate_limited) for every caller: the server gives no client IP, so all callers share one budget. Set `clientIp`.
 
 ## Next
 
+- [Deploy](/docs/operations/deploy/)
+- [Your first sign-in from a web app](/docs/start/first-sign-in/)
 - [Start with your coding agent](/docs/start/agent/)
-- [Choose your stack](/docs/start/)

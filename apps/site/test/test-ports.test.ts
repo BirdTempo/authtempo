@@ -196,7 +196,8 @@ describe("the machine checks of the test servers", () => {
     }
     // 13 helpers on 2026-10-22. A new helper adds itself here after a review of its copy.
     // 14 on 2026-11-25: examples/worker-postgres/test/workerd.test.ts, the Worker in workerd.
-    expect(helpers.length).toBe(14);
+    // 15 on 2026-12-12: apps/site/samples/support/postgres.ts, the Postgres of the existing-app guide.
+    expect(helpers.length).toBe(15);
   });
 
   it("reads no server address from the process env of a test helper outside serverUrl", () => {
