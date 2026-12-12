@@ -1,17 +1,23 @@
 /**
  * `@authtempo/core/transport-report`: the key agreement report of a running
- * Node.js process (plan q2 Task 3, contract 2.1). `reportKeyAgreement(auth)`
- * sends one `outbound.key_agreement` event for each outbound hop of the
- * process, and `outbound.offer_classical` when the process offers no
- * post-quantum group. An event says `yes` only for a hop whose socket showed
- * TLS 1.3 and the group (`judgeHop`). Each gap is `unknown`, never a guess.
+ * Node.js thread (plan q2 Task 3, contract 2.1). `reportKeyAgreement(auth)`
+ * sends one `outbound.key_agreement` event for each outbound hop of the thread
+ * that calls it, and `outbound.offer_classical` when the process offers no
+ * post-quantum group. An event says `yes` only for a hop whose own socket
+ * showed TLS 1.3 and the group (`judgeHop`). Each gap is `unknown`, never a guess.
+ *
+ * A diagnostics channel belongs to its thread (ruling J24): the report of the
+ * main thread does not see a hop of a `worker_threads` Worker. A Worker that
+ * makes outbound calls calls `reportKeyAgreement` with an `Auth` of its own.
  *
  * This is the one file of core that loads a Node.js module (ruling J10). It
  * loads `node:diagnostics_channel`, `node:tls`, and `node:net` by a
  * specifier in a constant, with local interfaces of the members that it uses,
  * because the typecheck of core has no Node types. It loads them only when
  * the runtime is Node.js, so the file also loads on Workers, Bun, and Deno;
- * there the call throws (J7). No other file of core imports it.
+ * there the call throws (J7). It has no top-level `await`, so `require()` of
+ * the entry works where Node has `require(esm)` (J23). No other file of core
+ * imports it.
  *
  * The report reads sockets and changes none (Q3 option A): no write, no
  * destroy, no option, and no `error` listener. Each subscriber body is in a
@@ -96,26 +102,26 @@ const TLS_MODULE = "node:tls";
 const NET_MODULE = "node:net";
 
 /**
- * The three channels. `net.client.socket` shows each client socket of
- * `Socket.prototype.connect`, before its connect (Node 26.10.0
- * `net:1594`, 24.21.0 `net:1518`, read 2026-12-12; the docs v26.15.0 mark it
- * "Stability: 1 - Experimental"). undici, the `fetch` of Node, publishes
- * `undici:client:beforeConnect` and then, in the same job, calls its
- * connector, which calls `tls.connect` or `net.connect`; that publishes
- * `net.client.socket`. It publishes `undici:client:connected` after the
- * handshake (undici 8.10.2 of Node 26.10.0 and 7.29.1 of Node 24.21.0, read
- * 2026-12-12). `tls.connect({ socket })` publishes nothing (start fact F8).
+ * The two channels. `net.client.socket` shows each client socket of
+ * `Socket.prototype.connect`, before its connect (Node 26.10.0 `net:1594`,
+ * 24.21.0 `net:1518`, read 2026-12-12; the docs v26.15.0 mark it "Stability:
+ * 1 - Experimental"). undici, the `fetch` of Node, publishes
+ * `undici:client:connected` with the socket of the connect and its
+ * `connectParams`, in its own `secureConnect` (or `connect`) listener (undici
+ * 8.10.2 of Node 26.10.0 and 7.29.1 of Node 24.21.0, read 2026-12-12).
+ * `tls.connect({ socket })` publishes nothing (start fact F8). Only the socket
+ * that `connected` names is a `fetch` hop (ruling J22): a proxy connector
+ * opens its socket to the proxy inside the connect of the target, so an
+ * earlier mark of "the next socket" gave the proxy socket the target's name.
  */
-const BEFORE_CONNECT = "undici:client:beforeConnect";
 const NET_SOCKET = "net.client.socket";
 const CONNECTED = "undici:client:connected";
 
-/** The default export of a built-in module: its CommonJS object, where a member can change. */
-async function builtin<T>(specifier: string): Promise<T> {
-  const module = (await import(/* @vite-ignore */ specifier)) as { default?: T };
-  if (module.default === undefined) throw new TypeError(`${specifier} has no default export`);
-  return module.default;
+interface ProcessLike {
+  versions?: unknown;
+  getBuiltinModule?: unknown;
 }
+const processOf = (): ProcessLike | undefined => (globalThis as { process?: ProcessLike }).process;
 
 /**
  * True on Node.js (ruling J7): `process.versions.node` is a string, and no
@@ -127,7 +133,7 @@ async function builtin<T>(specifier: string): Promise<T> {
 function onNode(): boolean {
   try {
     if (onWorkers()) return false;
-    const versions = (globalThis as { process?: { versions?: unknown } }).process?.versions;
+    const versions = processOf()?.versions;
     if (typeof versions !== "object" || versions === null) return false;
     const marks = versions as Record<string, unknown>;
     return typeof marks.node === "string" && marks.bun === undefined && marks.deno === undefined;
@@ -136,26 +142,61 @@ function onNode(): boolean {
   }
 }
 
-async function loadNode(): Promise<NodeModules | null> {
+/** The three modules from `load`, or null when one is missing. */
+function modulesOf(load: (specifier: string) => unknown): NodeModules | null {
+  const channels = load(CHANNELS_MODULE) as ChannelsModule | undefined;
+  const tls = load(TLS_MODULE) as TlsModule | undefined;
+  const net = load(NET_MODULE) as NetModule | undefined;
+  return channels && tls && net ? { channels, tls, net } : null;
+}
+
+/**
+ * The modules at once, by `process.getBuiltinModule` (from Node 22.3.0 and
+ * 20.16.0, docs v24.24.0 `process.html`, read 2026-12-12). It answers the
+ * CommonJS object of a built-in module, where a member can change.
+ */
+function loadNow(): NodeModules | null {
   try {
-    const [channels, tls, net] = await Promise.all([
-      builtin<ChannelsModule>(CHANNELS_MODULE),
-      builtin<TlsModule>(TLS_MODULE),
-      builtin<NetModule>(NET_MODULE),
-    ]);
-    return { channels, tls, net };
+    const node = processOf();
+    const get = node?.getBuiltinModule;
+    if (typeof get !== "function") return null;
+    return modulesOf((specifier) => (get as (id: string) => unknown).call(node, specifier));
+  } catch {
+    return null;
+  }
+}
+
+/** The modules by a dynamic import, on Node 22.0.0 to 22.2.x. Its default export is the CommonJS object. */
+async function loadLater(): Promise<NodeModules | null> {
+  try {
+    const loaded = new Map<string, unknown>();
+    for (const specifier of [CHANNELS_MODULE, TLS_MODULE, NET_MODULE]) {
+      const module = (await import(/* @vite-ignore */ specifier)) as { default?: unknown };
+      loaded.set(specifier, module.default);
+    }
+    return modulesOf((specifier) => loaded.get(specifier));
   } catch {
     return null;
   }
 }
 
 /**
- * The three modules, loaded once at the load of this file, and only on
- * Node.js. The call is synchronous, and `process.getBuiltinModule` starts at
- * Node.js 22.3.0, above the floor 22.0.0 (J10). So the load is a top-level
- * `await` of a dynamic import.
+ * The three modules, and only on Node.js. No top-level `await` (J23): a
+ * module with one cannot load through `require()` (`ERR_REQUIRE_ASYNC_MODULE`,
+ * Node 26.10.0 and 24.21.0, review of Task 3, 2026-12-12). With
+ * `process.getBuiltinModule` the modules load now. Else the import starts now
+ * and `NODE` is set when it ends.
  */
-const NODE: NodeModules | null = onNode() ? await loadNode() : null;
+let NODE: NodeModules | null = null;
+let NODE_LOADING: Promise<NodeModules | null> | null = null;
+if (onNode()) {
+  NODE = loadNow();
+  if (NODE === null)
+    NODE_LOADING = loadLater().then((modules) => {
+      NODE = modules;
+      return modules;
+    });
+}
 
 const TEXT_AUTH = "reportKeyAgreement takes an Auth from createAuth";
 const TEXT_RUNTIME = "reportKeyAgreement runs on Node.js only: this runtime shows no TLS session";
@@ -189,11 +230,10 @@ function offerFault(tls: TlsModule): OfferCode | null {
   }
 }
 
-/** What a `fetch` hop names of itself: the host of the URL, its port, and its scheme. */
+/** What a `fetch` hop names of itself: the host of the URL and its port. */
 interface FetchParams {
   host: string | null;
-  port: number | null;
-  tls: boolean;
+  port: number;
 }
 
 const portNumber = (value: unknown): number | null => {
@@ -218,15 +258,12 @@ function fetchParamsOf(message: unknown): FetchParams | null {
         ? hostname.slice(1, -1)
         : hostname
       : null;
-  return {
-    host,
-    port: portNumber(port) ?? (protocol === "https:" ? 443 : 80),
-    tls: protocol === "https:",
-  };
+  return { host, port: portNumber(port) ?? (protocol === "https:" ? 443 : 80) };
 }
 
 /** One client socket that the report waits on. */
 interface Watch {
+  /** The params of the `connected` message that names this socket: then it is a `fetch` hop. */
   params: FetchParams | null;
   /** The host name of the first `lookup` event: the name that the caller gave. */
   lookupHost: string | null;
@@ -236,6 +273,16 @@ interface Watch {
    * may the remote address be the host (J17).
    */
   fromStart: boolean;
+}
+
+/** What the report read of one socket, at its handshake or its connect. */
+interface Facts {
+  secure: boolean;
+  tlsVersion: unknown;
+  keyInfo: unknown;
+  servername: unknown;
+  remotePort: number | null;
+  remote: string | null;
 }
 
 const read = (get: () => unknown): unknown => {
@@ -270,37 +317,67 @@ type ReportHandle = NonNullable<ReturnType<typeof reportHandleOf>>;
 const running = new WeakMap<Auth, () => void>();
 
 /**
- * Starts the report of `auth` and answers its stop function. A second call
- * for the same `auth` answers the same function. Throws a `TypeError`, in this
- * order, for an object that `createAuth` did not make, on a runtime that is
- * not Node.js (J7), and for an `auth` with no `observe.sink` (J6).
+ * Starts the report of `auth` for the thread that calls it, and answers its
+ * stop function. A second call for the same `auth` answers the same function.
+ * Throws a `TypeError`, in this order, for an object that `createAuth` did not
+ * make, on a runtime that is not Node.js (J7), and for an `auth` with no
+ * `observe.sink` (J6). On Node 22.0 to 22.2 (no `process.getBuiltinModule`)
+ * the call answers at once and the report starts when its import ends, a few
+ * ticks later; a hop of those ticks gives no event.
  */
 export function reportKeyAgreement(auth: Auth): () => void {
   const handle = reportHandleOf(auth);
   if (handle === undefined) throw new TypeError(TEXT_AUTH);
-  if (NODE === null || !onNode()) throw new TypeError(TEXT_RUNTIME);
+  if ((NODE === null && NODE_LOADING === null) || !onNode()) throw new TypeError(TEXT_RUNTIME);
   if (!handle.sink) throw new TypeError(TEXT_SINK);
   const known = running.get(auth);
   if (known !== undefined) return known;
-  const stop = startReport(NODE, handle, () => {
+  const forget = () => {
     if (running.get(auth) === stop) running.delete(auth);
-  });
+  };
+  const stop =
+    NODE !== null
+      ? startReport(NODE, handle, forget)
+      : startLater(NODE_LOADING ?? Promise.resolve(null), handle, forget);
   running.set(auth, stop);
   return stop;
+}
+
+/** The report of Node 22.0 to 22.2: it starts when the import of the modules ends. A stop before then cancels it. */
+function startLater(
+  loading: Promise<NodeModules | null>,
+  handle: ReportHandle,
+  forget: () => void,
+): () => void {
+  let stopped = false;
+  let started: (() => void) | null = null;
+  loading
+    .then((modules) => {
+      if (!stopped && modules !== null) started = startReport(modules, handle, () => {});
+    })
+    .catch(() => {});
+  return function stop(): void {
+    if (stopped) return;
+    stopped = true;
+    started?.();
+    forget();
+  };
 }
 
 function startReport(node: NodeModules, handle: ReportHandle, forget: () => void): () => void {
   const { channels, tls, net } = node;
   const table = createHopTable(HOPS_MAX);
   let active = true;
-  /** The params of the last `beforeConnect`, until the socket of its connector (J14, J18). */
-  let pending: FetchParams | null = null;
   /** Each socket that this report took, so one socket gives one event (J14). It holds no socket. */
   const taken = new WeakSet<object>();
-  /** The watch of each socket that this report waits on. It holds no socket. */
+  /** The watch of each socket that this report has not judged yet. It holds no socket. */
   const open = new WeakMap<object, Watch>();
 
-  /** One event, then a flush that no one awaits: a hop has no request to flush it (J9). */
+  /**
+   * One event, then a flush that no one awaits: a hop has no request to flush
+   * it (J9). The flush is in the background: its timeout timer does not hold
+   * the process open (review M1).
+   */
   function send(event: EventInput): void {
     handle.observe.emit(event);
     try {
@@ -318,46 +395,58 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
   const tlsOf = (socket: ClientSocket): TlsClientSocket | null =>
     socket instanceof tls.TLSSocket ? (socket as TlsClientSocket) : null;
 
-  /** One event for the hop of `socket`, when its key is new to the table (J8). */
   /**
-   * One event for the hop of `socket`. Each caller calls it only after the
-   * handshake of a TLS socket (J15): at its secureConnect, or after
-   * `handshakeDone`. The judge has no guard of its own, so each of those two
-   * guards is the one guard of its path, and a test can break it.
+   * The facts of `socket`. Each caller calls it only after the handshake of a
+   * TLS socket (J15): in its secureConnect listener, or after `handshakeDone`.
+   * It has no guard of its own, so each of those two guards is the one guard of
+   * its path, and a test can break it.
    */
-  function judge(socket: ClientSocket, watch: Watch): void {
+  function factsOf(socket: ClientSocket): Facts {
     const secure = tlsOf(socket);
-    const tlsVersion = secure !== null ? read(() => secure.getProtocol()) : null;
-    const keyInfo = secure !== null ? read(() => secure.getEphemeralKeyInfo()) : null;
-    const remotePort = portNumber(socket.remotePort);
+    return {
+      secure: secure !== null,
+      tlsVersion: secure !== null ? read(() => secure.getProtocol()) : null,
+      keyInfo: secure !== null ? read(() => secure.getEphemeralKeyInfo()) : null,
+      servername: secure !== null ? read(() => secure.servername) : null,
+      remotePort: portNumber(read(() => socket.remotePort)),
+      remote: ((r) => (typeof r === "string" ? r : null))(read(() => socket.remoteAddress)),
+    };
+  }
+
+  /** One event for a hop, from its facts and its watch, when its key is new to the table (J8). */
+  function judge(facts: Facts, watch: Watch): void {
     // J13: a pipe has no remote port, no host, and no network.
-    if (remotePort === null) return;
-    const remote = typeof socket.remoteAddress === "string" ? socket.remoteAddress : null;
+    if (facts.remotePort === null) return;
     const { params } = watch;
     const seen: HopSeen = {
-      transport: secure !== null ? "tls" : params !== null ? "plain" : "raw",
-      local: remote !== null && isLoopbackHost(remote),
-      tlsVersion,
-      keyInfo,
+      transport: facts.secure ? "tls" : params !== null ? "plain" : "raw",
+      local: facts.remote !== null && isLoopbackHost(facts.remote),
+      tlsVersion: facts.tlsVersion,
+      keyInfo: facts.keyInfo,
     };
     let host: string | null;
     if (params !== null) host = params.host;
-    else {
-      const servername = secure !== null ? read(() => secure.servername) : null;
+    else
       host =
-        typeof servername === "string" && servername !== ""
-          ? servername
-          : (watch.lookupHost ?? (watch.fromStart ? remote : null));
-    }
-    report(host, params?.port ?? remotePort, params !== null ? "fetch" : "socket", judgeHop(seen));
+        typeof facts.servername === "string" && facts.servername !== ""
+          ? facts.servername
+          : (watch.lookupHost ?? (watch.fromStart ? facts.remote : null));
+    report(
+      host,
+      params?.port ?? facts.remotePort,
+      params !== null ? "fetch" : "socket",
+      judgeHop(seen),
+    );
   }
 
   function report(host: string | null, port: number, source: HopSource, v: HopVerdict): void {
     // The kind `host` takes lower-case text only; a host that fails it is dropped and named in `rejected`.
     const name = host === null ? null : asciiLower(host);
     const hostKey = typeof FIELD_KINDS.host(name) === "string" ? name : "";
+    // The source: a socket hop must not hide the first fetch event of a host (review M2).
     // The group and the code both: a hop with no version and a pass can name one group.
-    if (!table.firstSight(`${hostKey}|${port}|${v.group ?? ""}|${v.code ?? ""}`)) return;
+    const key = `${hostKey}|${port}|${source}|${v.group ?? ""}|${v.code ?? ""}`;
+    if (!table.firstSight(key)) return;
     send({
       name: "outbound.key_agreement",
       host: name,
@@ -372,8 +461,13 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
 
   /**
    * Waits for the handshake of a TLS socket, or for the connect of another
-   * socket, then judges it. Each listener goes at the judge or at the close,
-   * so no listener of the report stays on a socket (J16).
+   * socket. There it reads the facts, and judges them in a microtask. undici
+   * publishes `connected` in its own listener of the same event, so the
+   * `connected` of a `fetch` socket comes before that microtask (Node 26.10.0
+   * and 24.21.0, review try 30 and a test row). If a Node gives another order,
+   * the hop is judged one time as a `socket` hop with its own name, and the
+   * late `connected` adds nothing. Each listener goes at the ready event or
+   * at the close, so no listener of the report stays on a socket (J16).
    */
   function watch(socket: ClientSocket, params: FetchParams | null, fromStart: boolean): void {
     const state: Watch = { params, lookupHost: null, fromStart };
@@ -386,20 +480,32 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
         // A lookup that the report cannot read names no host.
       }
     };
-    const end = () => {
+    const detach = () => {
       try {
-        open.delete(socket);
         socket.removeListener("lookup", onLookup);
         socket.removeListener(ready, onReady);
-        socket.removeListener("close", end);
+        socket.removeListener("close", onClose);
       } catch {
         // The socket keeps a listener that does nothing after the stop.
       }
     };
+    const onClose: Listener = () => {
+      open.delete(socket);
+      detach();
+    };
     const onReady: Listener = () => {
       try {
-        end();
-        if (active) judge(socket, state);
+        detach();
+        if (!active) return;
+        const facts = factsOf(socket);
+        queueMicrotask(() => {
+          try {
+            open.delete(socket);
+            if (active) judge(facts, state);
+          } catch {
+            // A fault of the report gives no event (J16).
+          }
+        });
       } catch {
         // A fault of the report gives no event (J16).
       }
@@ -408,44 +514,28 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
     socket.on("lookup", onLookup);
     // J15: the key data is read in onReady only, after secureConnect.
     socket.on(ready, onReady);
-    socket.on("close", end);
+    socket.on("close", onClose);
   }
-
-  const onBeforeConnect: OnMessage = (message) => {
-    try {
-      if (!active) return;
-      const params = fetchParamsOf(message);
-      pending = params;
-      // The connector of undici calls connect in this job. A connector that
-      // waits gets no mark: its socket is a `socket` hop (J14).
-      if (params !== null)
-        queueMicrotask(() => {
-          if (pending === params) pending = null;
-        });
-    } catch {
-      pending = null;
-    }
-  };
 
   const onSocket: OnMessage = (message) => {
     try {
       if (!active) return;
-      const params = pending;
-      pending = null;
       const socket = socketOf(message);
       if (socket === null || taken.has(socket)) return;
       taken.add(socket);
-      watch(socket, params, true);
+      watch(socket, null, true);
     } catch {
       // A socket that the report cannot read gives no event (J16).
     }
   };
 
   /**
-   * A `fetch` socket that the report watches gets its params here, when its
-   * connector waited. A socket that the report never saw (the report
-   * started during its connect, or a TLS socket over a proxy tunnel) is
-   * judged here after its handshake.
+   * The socket that `connected` names is a `fetch` hop, with the host and the
+   * port of its `connectParams` (J17, J22). A socket that the report watches
+   * gets the params here, before its judge. A socket that the report never
+   * saw (the report started during its connect, or the TLS of a target over a
+   * proxy tunnel, which `tls.connect({ socket })` makes) is judged here after
+   * its handshake, from its own key data.
    */
   const onConnected: OnMessage = (message) => {
     try {
@@ -463,7 +553,7 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
       const secure = tlsOf(socket);
       // J15: a TLS socket whose handshake has not ended is read at its secureConnect.
       const done = secure !== null ? handshakeDone(secure) : socket.connecting === false;
-      if (done) judge(socket, { params, lookupHost: null, fromStart: false });
+      if (done) judge(factsOf(socket), { params, lookupHost: null, fromStart: false });
       else watch(socket, params, false);
     } catch {
       // A socket that the report cannot read gives no event (J16).
@@ -471,7 +561,6 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
   };
 
   const subscriptions: [string, OnMessage][] = [
-    [BEFORE_CONNECT, onBeforeConnect],
     [NET_SOCKET, onSocket],
     [CONNECTED, onConnected],
   ];
@@ -488,7 +577,6 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
     if (stopped) return;
     stopped = true;
     active = false;
-    pending = null;
     for (const [name, onMessage] of subscriptions) channels.unsubscribe(name, onMessage);
     table.clear();
     forget();

@@ -1426,8 +1426,9 @@ const configs = new WeakMap<Auth, ResolvedConfig>();
  * of an Auth (plan q2 Task 3). `observe` marks each event `unscoped` and gives
  * it a new trace: a hop has no request. `sink` is true when the config has
  * `observe`, so a sink reads the events (ruling J6). `flush` sends the buffer
- * to the sink. Undefined for an object that `createAuth` did not make. Not
- * exported from index.ts.
+ * to the sink in the background: no one waits for it, so its timer does not
+ * hold the process open (review M1). Undefined for an object that
+ * `createAuth` did not make. Not exported from index.ts.
  */
 export function reportHandleOf(
   auth: Auth,
@@ -1437,7 +1438,7 @@ export function reportHandleOf(
   return {
     observe: config.observe.unscoped(),
     sink: config.observeConfig !== null,
-    flush: () => config.observe.flush(),
+    flush: () => config.observe.flush({ background: true }),
   };
 }
 

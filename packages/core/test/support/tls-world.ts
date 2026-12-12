@@ -127,12 +127,10 @@ const KEY = fixture("leaf.key");
 /** The leaf for the name `localhost`, and the leaf for the address 127.0.0.1. */
 const LEAF = { localhost: fixture("leaf-localhost.crt"), ip: fixture("leaf-ip.crt") };
 
-/** The three channels of the report, by name. */
-export const CHANNEL_NAMES = [
-  "net.client.socket",
-  "undici:client:beforeConnect",
-  "undici:client:connected",
-] as const;
+/** The two channels of the report, by name (ruling J22 withdrew `undici:client:beforeConnect`). */
+export const CHANNEL_NAMES = ["net.client.socket", "undici:client:connected"] as const;
+/** A channel that the report must not hold (ruling J22). */
+export const NOT_A_CHANNEL = "undici:client:beforeConnect";
 
 const DEFAULT_CAS = tls.getCACertificates("default");
 
@@ -263,6 +261,107 @@ export async function tlsServer(options: HttpsOptions = {}): Promise<World> {
         server.close(() => resolve());
       }),
   };
+}
+
+interface ProxySocket extends ServerSocket {
+  once(event: string, listener: (data: Uint8Array) => void): void;
+  write(data: Uint8Array | string): void;
+  pipe(to: unknown): void;
+}
+
+/** A local proxy on 127.0.0.1, and the count of the tunnels that it opened. */
+export interface Proxy {
+  readonly port: number;
+  readonly tunnels: () => number;
+  close(): Promise<void>;
+}
+
+/** Opens the tunnel of a proxy to 127.0.0.1:`port`, then pipes both ways. */
+function tunnel(client: ProxySocket, port: number, reply: Uint8Array | string): ProxySocket {
+  const up = net.connect(port, "127.0.0.1") as unknown as ProxySocket;
+  up.on("connect", () => {
+    client.write(reply);
+    client.pipe(up);
+    up.pipe(client);
+  });
+  up.on("error", () => client.destroy());
+  client.on("error", () => up.destroy());
+  return up;
+}
+
+/** The SOCKS5 server of a proxy: no auth, CONNECT only, each target on 127.0.0.1 (RFC 1928). */
+function socksSession(client: ProxySocket, opened: (up: ProxySocket) => void): void {
+  client.once("data", () => {
+    client.write(Uint8Array.of(5, 0));
+    client.once("data", (request) => {
+      // VER CMD RSV ATYP, then the address: 1 = IPv4 (4 bytes), 3 = a name (1 length byte), 4 = IPv6 (16 bytes).
+      const at = request[3] === 1 ? 8 : request[3] === 3 ? 5 + (request[4] ?? 0) : 20;
+      const port = ((request[at] ?? 0) << 8) | (request[at + 1] ?? 0);
+      opened(tunnel(client, port, Uint8Array.of(5, 0, 0, 1, 0, 0, 0, 0, 0, 0)));
+    });
+  });
+}
+
+/** The proxy record: its port, its tunnels, and a close that ends each socket that it holds. */
+async function proxyOf(server: Listening & { closeAllConnections?: () => void }) {
+  const sockets = new Set<ProxySocket>();
+  let tunnels = 0;
+  const port = await listen(server, 0);
+  const proxy: Proxy = {
+    port,
+    tunnels: () => tunnels,
+    close: () =>
+      new Promise((resolve) => {
+        for (const socket of sockets) socket.destroy();
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      }),
+  };
+  const hold = (client: ProxySocket) => sockets.add(client);
+  const opened = (up: ProxySocket) => {
+    tunnels += 1;
+    sockets.add(up);
+  };
+  return { proxy, hold, opened };
+}
+
+/** A SOCKS5 proxy on a plain socket. */
+export async function socksProxy(): Promise<Proxy> {
+  let session = (_c: ProxySocket) => {};
+  const server = net.createServer((c) => session(c as ProxySocket));
+  const { proxy, hold, opened } = await proxyOf(server);
+  session = (c) => {
+    hold(c);
+    socksSession(c, opened);
+  };
+  return proxy;
+}
+
+/** A SOCKS5 proxy over TLS, with the leaf for `localhost` and the curve that the test names. */
+export async function socksTlsProxy(ecdhCurve: string): Promise<Proxy> {
+  let session = (_c: ProxySocket) => {};
+  const server = tls.createServer({ key: KEY, cert: LEAF.localhost, ecdhCurve }, (c) =>
+    session(c as ProxySocket),
+  );
+  const { proxy, hold, opened } = await proxyOf(server);
+  session = (c) => {
+    hold(c);
+    socksSession(c, opened);
+  };
+  return proxy;
+}
+
+/** An http proxy that answers CONNECT only. */
+export async function connectProxy(): Promise<Proxy> {
+  const server = http.createServer((_request, answer) => answer.end(""));
+  const { proxy, hold, opened } = await proxyOf(server);
+  server.on("connect", (...args) => {
+    const [request, client] = args as [{ url: string }, ProxySocket];
+    hold(client);
+    const port = Number(request.url.split(":").pop());
+    opened(tunnel(client, port, "HTTP/1.1 200 Connection Established\r\n\r\n"));
+  });
+  return proxy;
 }
 
 /** A server on a Unix socket path: a pipe, with no host and no port. */

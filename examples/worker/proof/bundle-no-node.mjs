@@ -16,6 +16,11 @@ import { fileURLToPath } from "node:url";
 // The second argument names the bundle file. Wrangler names it after "main":
 // src/index.ts gives index.js, the default; packages/mcp has src/worker.ts.
 const ENTRY = process.argv[3] ?? "index.js";
+// The third argument, when given, is a text that the bundle must hold: the
+// proof that the module under check is in the bundle that this script scans
+// (plan q2 Task 3, review M4: a Worker that does not import an entry proves
+// nothing about it).
+const HOLDS = process.argv[4];
 
 const out = mkdtempSync(join(tmpdir(), "authtempo-bundle-"));
 try {
@@ -40,19 +45,22 @@ try {
   // Count what was scanned: a bundle in another file name or folder must not pass unseen.
   const files = readdirSync(out).filter((n) => /\.m?js$/.test(n));
   if (!files.includes(ENTRY)) failures.push(`${ENTRY} is not in the output; scanned 0 entry files`);
+  let held = HOLDS === undefined;
   for (const f of files) {
     const text = readFileSync(join(out, f), "utf8");
+    if (HOLDS !== undefined && text.includes(HOLDS)) held = true;
     // from "node:x", import "node:x", import("node:x"), require("node:x")
     if (/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']node:/.test(text))
       failures.push(`${f} imports a node: module`);
   }
+  if (!held) failures.push(`no bundle file holds the text ${JSON.stringify(HOLDS)}`);
   if (failures.length > 0) {
     console.error(log);
     console.error(`bundle-no-node: FAIL: ${failures.join("; ")}`);
     process.exit(1);
   }
   console.log(
-    `bundle-no-node: PASS, ${files.length} bundle file(s) scanned, the Worker bundles with no_nodejs_compat and imports no node: module`,
+    `bundle-no-node: PASS, ${files.length} bundle file(s) scanned, the Worker bundles with no_nodejs_compat and imports no node: module${HOLDS === undefined ? "" : ", and the bundle holds the text of the module under check"}`,
   );
 } finally {
   rmSync(out, { recursive: true, force: true });

@@ -12,11 +12,15 @@ import {
   type ClientTlsSocket,
   channels,
   closed,
+  connectProxy,
   httpServer,
   httpsServer,
+  NOT_A_CHANNEL,
   net,
   next,
   pipeServer,
+  socksProxy,
+  socksTlsProxy,
   tls,
   tlsServer,
   trustCa,
@@ -129,7 +133,11 @@ function fieldsOf(event: AuthEvent | undefined) {
   return { host, port, source, postQuantum, tlsVersion, group, code };
 }
 
-const hasSubscribers = () => CHANNEL_NAMES.map((name) => channels.channel(name).hasSubscribers);
+/** The subscriber marks of the two channels of the report, and of the channel that it must not hold. */
+const hasSubscribers = () =>
+  [...CHANNEL_NAMES, NOT_A_CHANNEL].map((name) => channels.channel(name).hasSubscribers);
+const NONE = [false, false, false];
+const BOTH = [true, true, false];
 
 /** A direct TLS connect to the server of `world`, as the caller names it. */
 function dial(world: World, options: Record<string, unknown> = {}): ClientTlsSocket {
@@ -174,7 +182,7 @@ afterEach(async () => {
   await Promise.all(worlds.splice(0).map((w) => w.close()));
   vi.restoreAllMocks();
   // Each test starts with no subscriber: a report that a test forgot would count the next hops.
-  expect(hasSubscribers()).toEqual([false, false, false]);
+  expect(hasSubscribers()).toEqual(NONE);
 });
 
 describe("the hops of fetch (rows 1 to 4, 7, 16, 17)", () => {
@@ -593,18 +601,254 @@ describe("faults and sessions (rows 10, 11, 13; J15, J16)", () => {
   });
 });
 
+/** The connect function of an undici dispatcher (undici `buildConnector`). */
+type Connector = (
+  options: { hostname: string; port: string | number; protocol: string },
+  done: (error: Error | null, socket?: unknown) => void,
+) => void;
+
+/**
+ * The `Agent` class of the built-in undici, the dispatcher of `fetch`. Node
+ * keeps the global dispatcher at `Symbol.for("undici.globalDispatcher.2")`
+ * (Node 26.10.0 and 24.21.0, built-in `lib/global.js`, read 2026-12-12).
+ */
+async function builtInAgent(): Promise<new (options: { connect: Connector }) => object> {
+  const key = Symbol.for("undici.globalDispatcher.2");
+  const global = globalThis as unknown as Record<symbol, unknown>;
+  if (global[key] === undefined) await fetch("data:,").catch(() => undefined);
+  const dispatcher = global[key];
+  if (typeof dispatcher !== "object" || dispatcher === null)
+    throw new Error("no global dispatcher of fetch");
+  return dispatcher.constructor as new (options: {
+    connect: Connector;
+  }) => object;
+}
+
+/** A TLS socket that a test writes bytes to. */
+type WritableTls = ClientTlsSocket & { write(data: Uint8Array): boolean };
+
+/**
+ * The connector of a SOCKS5 proxy over TLS, as undici's `Socks5ProxyAgent`
+ * with `proxyTls` does it (built-in undici 8.10.2 `createSocks5Connection`,
+ * read 2026-12-12): in the job of the connect of the target, it opens a TLS
+ * socket to the proxy, with no undici message of its own. Then the SOCKS5
+ * CONNECT, then the TLS of the target over the tunnel: `tls.connect({ socket })`.
+ */
+function socksTlsConnector(proxyPort: number): Connector {
+  return (options, done) => {
+    const proxy = tls.connect({
+      port: proxyPort,
+      host: "127.0.0.1",
+      servername: "localhost",
+      ca: CA,
+    }) as WritableTls;
+    proxy.once("error", (error) => done(error as Error));
+    proxy.once("secureConnect", () => {
+      proxy.write(Uint8Array.of(5, 1, 0));
+      proxy.once("data", () => {
+        const name = new TextEncoder().encode(options.hostname);
+        const port = Number(options.port);
+        proxy.write(Uint8Array.of(5, 1, 0, 3, name.length, ...name, port >> 8, port & 255));
+        proxy.once("data", () => {
+          const target = tls.connect({ socket: proxy, servername: options.hostname, ca: CA });
+          target.once("error", (error) => done(error as Error));
+          target.once("secureConnect", () => done(null, target));
+        });
+      });
+    });
+  };
+}
+
+/** The hop events of a test, sorted by port and source, with the fields of contract 2.4. */
+const sortedHops = (events: AuthEvent[]) =>
+  events
+    .filter((e) => e.name === "outbound.key_agreement")
+    .map(fieldsOf)
+    .sort(
+      (a, b) =>
+        Number(a?.port) - Number(b?.port) || String(a?.source).localeCompare(String(b?.source)),
+    );
+
+describe("proxies, the order of the channels, and the key (J22, M2)", () => {
+  it("J22: on this Node, undici:client:connected comes before a microtask that secureConnect or connect queued", async () => {
+    const secure = await world(httpsServer({ ecdhCurve: HYBRID }));
+    const plain = await world(httpServer());
+    const log: string[] = [];
+    const onSocket = (message: unknown) => {
+      const socket = (message as { socket: ClientSocket & { encrypted?: boolean } }).socket;
+      const ready = socket.encrypted === true ? "secureConnect" : "connect";
+      socket.once(ready, () => {
+        log.push(ready);
+        queueMicrotask(() => log.push("microtask"));
+      });
+    };
+    const onConnected = () => void log.push("connected");
+    const dc = channels as unknown as {
+      subscribe(name: string, f: (m: unknown) => void): void;
+      unsubscribe(name: string, f: (m: unknown) => void): void;
+    };
+    dc.subscribe("net.client.socket", onSocket);
+    dc.subscribe("undici:client:connected", onConnected);
+    try {
+      await (await fetch(`https://localhost:${secure.port}/`)).text();
+      await (await fetch(`http://127.0.0.1:${plain.port}/`)).text();
+    } finally {
+      dc.unsubscribe("net.client.socket", onSocket);
+      dc.unsubscribe("undici:client:connected", onConnected);
+    }
+    expect(log).toEqual([
+      "secureConnect",
+      "connected",
+      "microtask",
+      "connect",
+      "connected",
+      "microtask",
+    ]);
+  });
+
+  it("J22: a connected message after the judge of a socket gives no second event and keeps the socket's own host", async () => {
+    const { auth, until, settled } = reported();
+    const server = await world(tlsServer({ ecdhCurve: HYBRID }));
+    start(auth);
+    // The socket stays open: its handshake is done when the late message comes.
+    const socket = dial(server);
+    const ended = closed(socket);
+    await next(socket, "secureConnect");
+    await until(server.port, 1);
+    channels.channel("undici:client:connected").publish({
+      connectParams: { hostname: "other.example", protocol: "https:", port: String(server.port) },
+      socket,
+    });
+    socket.end();
+    await ended;
+    expect((await settled(server.port)).map(fieldsOf)).toEqual([
+      expect.objectContaining({ host: "localhost", source: "socket", postQuantum: "yes" }),
+    ]);
+  });
+
+  it("J22: a SOCKS5 proxy over TLS: the proxy hop has its own verdict; the target hop has the verdict of its own handshake, never the proxy's yes", async () => {
+    const { auth, events } = reported();
+    const target = await world(httpsServer({ ecdhCurve: "X25519" }));
+    const proxy = await socksTlsProxy(HYBRID);
+    try {
+      const Agent = await builtInAgent();
+      const dispatcher = new Agent({ connect: socksTlsConnector(proxy.port) });
+      start(auth);
+      const res = await fetch(`https://localhost:${target.port}/`, {
+        dispatcher,
+      } as unknown as RequestInit);
+      expect(res.status).toBe(200);
+      await res.text();
+      await (dispatcher as { close(): Promise<void> }).close();
+      expect(proxy.tunnels()).toBe(1);
+      await drained(auth);
+      expect(sortedHops(events)).toEqual(
+        [
+          // The tunnel of the proxy, a client socket of this thread too: plain, on this machine.
+          {
+            host: "127.0.0.1",
+            port: target.port,
+            source: "socket",
+            postQuantum: "unknown",
+            code: "loopback",
+          },
+          // The TLS of the target over the tunnel: its own handshake named X25519.
+          {
+            host: "localhost",
+            port: target.port,
+            source: "fetch",
+            postQuantum: "no",
+            tlsVersion: "TLSv1.3",
+            group: "X25519",
+            code: "post_quantum_off",
+          },
+          // The TLS socket to the proxy: a hop of its own, with the proxy's name and port.
+          {
+            host: "localhost",
+            port: proxy.port,
+            source: "socket",
+            postQuantum: "yes",
+            tlsVersion: "TLSv1.3",
+            group: HYBRID,
+          },
+        ].sort((a, b) => a.port - b.port || a.source.localeCompare(b.source)),
+      );
+    } finally {
+      await proxy.close();
+    }
+  });
+
+  it("M2: a socket hop does not hide the first fetch event of the same host and port", async () => {
+    const { auth, until } = reported();
+    const server = await world(httpsServer({ ecdhCurve: HYBRID }));
+    start(auth);
+    await dialed(server);
+    await until(server.port, 1);
+    await (await fetch(`https://localhost:${server.port}/`)).text();
+    const hops = await until(server.port, 2);
+    expect(hops.map((e) => e.source)).toEqual(["socket", "fetch"]);
+  });
+});
+
 describe("the entry (rows 8, 9, 15)", () => {
+  it("J23: with no process.getBuiltinModule (Node 22.0 to 22.2), the call answers at once and the report starts when its import ends", async () => {
+    const proc = runner as unknown as { getBuiltinModule?: unknown };
+    const real = proc.getBuiltinModule;
+    expect(typeof real).toBe("function");
+    vi.resetModules();
+    proc.getBuiltinModule = undefined;
+    let fresh: {
+      entry: typeof import("../src/transport-report.js");
+      core: typeof import("../src/create-auth.js");
+    };
+    try {
+      fresh = {
+        entry: await import("../src/transport-report.js"),
+        core: await import("../src/create-auth.js"),
+      };
+    } finally {
+      proc.getBuiltinModule = real;
+    }
+    const events: AuthEvent[] = [];
+    const auth = fresh.core.createAuth({
+      ...base(),
+      observe: { sink: { write: (batch) => void events.push(...batch) } },
+    });
+    /** Yields one macrotask at a time, at most 100, until the report holds its channels. */
+    const subscribed = async () => {
+      for (let k = 0; k < 100 && !hasSubscribers()[0]; k++)
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      return hasSubscribers();
+    };
+    // A stop before the import ends: the report never starts.
+    const early = fresh.entry.reportKeyAgreement(auth);
+    expect(hasSubscribers()).toEqual(NONE);
+    early();
+    const later = fresh.entry.reportKeyAgreement(auth);
+    expect(later).not.toBe(early);
+    expect(hasSubscribers()).toEqual(NONE);
+    expect(await subscribed()).toEqual(BOTH);
+    const server = await world(httpsServer({ ecdhCurve: HYBRID }));
+    await (await fetch(`https://localhost:${server.port}/`)).text();
+    await drained(auth);
+    expect(sortedHops(events)).toEqual([
+      expect.objectContaining({ port: server.port, source: "fetch", postQuantum: "yes" }),
+    ]);
+    later();
+    expect(hasSubscribers()).toEqual(NONE);
+  });
+
   it("8. the stop function unsubscribes each channel, and a new report reports the hop again", async () => {
     const { auth, until, settled } = reported();
     const server = await world(httpsServer({ ecdhCurve: HYBRID }));
-    expect(hasSubscribers()).toEqual([false, false, false]);
+    expect(hasSubscribers()).toEqual(NONE);
     const stop = reportKeyAgreement(auth);
-    expect(hasSubscribers()).toEqual([true, true, true]);
+    expect(hasSubscribers()).toEqual(BOTH);
     await (await fetch(`https://localhost:${server.port}/`)).text();
     await until(server.port, 1);
     stop();
     expect(() => stop()).not.toThrow();
-    expect(hasSubscribers()).toEqual([false, false, false]);
+    expect(hasSubscribers()).toEqual(NONE);
     await (await fetch(`https://localhost:${server.port}/`)).text();
     expect(await settled(server.port)).toHaveLength(1);
     // A new report has an empty table: the same hop is new to it.
@@ -618,7 +862,7 @@ describe("the entry (rows 8, 9, 15)", () => {
     const silent = createAuth(base());
     const guarded = (input: unknown, text: string) => {
       expect(() => reportKeyAgreement(input as typeof auth)).toThrow(new TypeError(text));
-      expect(hasSubscribers()).toEqual([false, false, false]);
+      expect(hasSubscribers()).toEqual(NONE);
     };
     guarded({}, TEXTS.auth);
     guarded(null, TEXTS.auth);
@@ -696,7 +940,7 @@ describe("the entry (rows 8, 9, 15)", () => {
  * The child imports dist, so the first test fails when a source file is newer
  * than its build. A turbo run of `test` builds first.
  */
-describe("J15 in a child process", () => {
+describe("children of the build: J15, J22 proxies, J23 require, J24 threads, M1", () => {
   interface ChildCalls {
     execFile(
       file: string,
@@ -713,6 +957,7 @@ describe("J15 in a child process", () => {
       options: { withFileTypes: true },
     ): { name: string; isDirectory(): boolean }[];
     statSync(path: string): { mtimeMs: number };
+    readFileSync(path: string, encoding: "utf8"): string;
   }
   const CHILD_PROCESS_MODULE = "node:child_process";
   const FS_MODULE = "node:fs";
@@ -749,9 +994,10 @@ describe("J15 in a child process", () => {
     expect(stale.map((s) => s.file.slice(SRC.length))).toEqual([]);
   });
 
-  it("the report of a child process reads no socket that connects: exit 0 and three yes events", async () => {
+  /** Runs one fixture in a new Node process: its exit, its signal, its first JSON line, and its stderr. */
+  const child = async (file: string, env: Record<string, string> = {}, args: string[] = []) => {
     const { execFile } = await calls();
-    const { code, signal, line, stderr } = await new Promise<{
+    return new Promise<{
       code: number | null;
       signal: string | null;
       line: string | undefined;
@@ -759,9 +1005,13 @@ describe("J15 in a child process", () => {
     }>((resolve) =>
       execFile(
         runner.execPath,
-        [pathOf("./fixtures/transport-report-child.mjs")],
+        [pathOf(file), ...args],
         {
-          env: { ...runner.env, NODE_EXTRA_CA_CERTS: pathOf("../../cli/test/fixtures/tls/ca.crt") },
+          env: {
+            ...runner.env,
+            NODE_EXTRA_CA_CERTS: pathOf("../../cli/test/fixtures/tls/ca.crt"),
+            ...env,
+          },
           maxBuffer: 1 << 20,
         },
         (error, stdout, stderr) =>
@@ -773,6 +1023,162 @@ describe("J15 in a child process", () => {
           }),
       ),
     );
+  };
+
+  it("J23: require() loads each export of core from CommonJS", async () => {
+    const { code, line } = await child("./fixtures/require-entries.cjs");
+    expect(code).toBe(0);
+    const loaded = JSON.parse(line ?? "{}") as Record<string, string>;
+    const { exports } = JSON.parse(
+      (await calls()).readFileSync(pathOf("../package.json"), "utf8"),
+    ) as { exports: Record<string, unknown> };
+    expect(Object.keys(loaded)).toEqual(Object.keys(exports));
+    expect(Object.keys(loaded)).toContain("./transport-report");
+    expect(Object.entries(loaded).filter(([, result]) => result !== "ok")).toEqual([]);
+  });
+
+  it("M1: the flush of the report does not hold the process: with a sink that never settles, the child ends before the flush timeout", async () => {
+    const { code, signal, line } = await child("./fixtures/transport-report-unref-child.mjs");
+    expect({ code, signal }).toEqual({ code: 0, signal: null });
+    // A held process waits 10 s for the timeout of the flush, and then counts it as a drop.
+    expect(JSON.parse(line ?? "null")).toEqual({
+      writes: 1,
+      dropped: { buffer_full: 0, sink_timeout: 0, sink_threw: 0 },
+    });
+  }, 60_000);
+
+  it("J22: a fetch through the SOCKS5 proxy of the environment: one plain hop to the proxy, one fetch hop with the target's own verdict", async () => {
+    const target = await world(httpsServer({ ecdhCurve: "X25519" }));
+    const proxy = await socksProxy();
+    try {
+      const run = await child(
+        "./fixtures/transport-report-proxy-child.mjs",
+        { NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: `socks5://127.0.0.1:${proxy.port}`, NO_PROXY: "" },
+        [String(target.port)],
+      );
+      expect({ code: run.code, signal: run.signal }).toEqual({ code: 0, signal: null });
+      expect(proxy.tunnels()).toBe(1);
+      const { status, hops } = JSON.parse(run.line ?? "null") as {
+        status: number;
+        hops: AuthEvent[];
+      };
+      expect(status).toBe(200);
+      expect(
+        sortedHops(hops.map((h) => ({ ...h, name: "outbound.key_agreement" }) as AuthEvent)),
+      ).toEqual(
+        [
+          {
+            host: "127.0.0.1",
+            port: proxy.port,
+            source: "socket",
+            postQuantum: "unknown",
+            code: "loopback",
+          },
+          {
+            host: "localhost",
+            port: target.port,
+            source: "fetch",
+            postQuantum: "no",
+            tlsVersion: "TLSv1.3",
+            group: "X25519",
+            code: "post_quantum_off",
+          },
+        ].sort((a, b) => a.port - b.port),
+      );
+    } finally {
+      await proxy.close();
+    }
+  }, 60_000);
+
+  it("J22: a fetch through the http proxy of the environment: one fetch hop to the proxy, one fetch hop with the target's own verdict", async () => {
+    const target = await world(httpsServer({ ecdhCurve: "X25519" }));
+    const proxy = await connectProxy();
+    try {
+      const run = await child(
+        "./fixtures/transport-report-proxy-child.mjs",
+        { NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: `http://127.0.0.1:${proxy.port}`, NO_PROXY: "" },
+        [String(target.port)],
+      );
+      expect({ code: run.code, signal: run.signal, stderr: run.stderr }).toEqual({
+        code: 0,
+        signal: null,
+        stderr: "",
+      });
+      expect(proxy.tunnels()).toBe(1);
+      const { status, hops } = JSON.parse(run.line ?? "null") as {
+        status: number;
+        hops: AuthEvent[];
+      };
+      expect(status).toBe(200);
+      expect(
+        sortedHops(hops.map((h) => ({ ...h, name: "outbound.key_agreement" }) as AuthEvent)),
+      ).toEqual(
+        [
+          // The CONNECT socket: undici's own client to the proxy, so undici names it, with the proxy's host.
+          {
+            host: "127.0.0.1",
+            port: proxy.port,
+            source: "fetch",
+            postQuantum: "no",
+            code: "loopback",
+          },
+          {
+            host: "localhost",
+            port: target.port,
+            source: "fetch",
+            postQuantum: "no",
+            tlsVersion: "TLSv1.3",
+            group: "X25519",
+            code: "post_quantum_off",
+          },
+        ].sort((a, b) => a.port - b.port),
+      );
+    } finally {
+      await proxy.close();
+    }
+  }, 60_000);
+
+  it("J24: a fetch in a worker_threads Worker gives no event in the main thread, and its own event when the Worker calls the entry", async () => {
+    interface Threads {
+      Worker: new (
+        file: URL,
+        options: { workerData: unknown },
+      ) => {
+        once(event: "message" | "error", listener: (value: unknown) => void): void;
+      };
+    }
+    const THREADS_MODULE = "node:worker_threads";
+    const { Worker }: Threads = await import(/* @vite-ignore */ THREADS_MODULE);
+    const { auth, settled } = reported();
+    const server = await world(httpServer());
+    start(auth);
+    const inWorker = (report: boolean) =>
+      new Promise<unknown>((resolve, reject) => {
+        const worker = new Worker(
+          new URL("./fixtures/transport-report-worker.mjs", import.meta.url),
+          {
+            workerData: { port: server.port, report },
+          },
+        );
+        worker.once("message", resolve);
+        worker.once("error", reject);
+      });
+    expect(await inWorker(false)).toEqual([]);
+    expect(await inWorker(true)).toEqual([
+      {
+        host: "127.0.0.1",
+        port: server.port,
+        source: "fetch",
+        postQuantum: "no",
+        code: "loopback",
+      },
+    ]);
+    // The report of the main thread sees neither hop: a channel belongs to its thread.
+    expect(await settled(server.port)).toEqual([]);
+  }, 60_000);
+
+  it("the report of a child process reads no socket that connects: exit 0 and three yes events", async () => {
+    const { code, signal, line, stderr } = await child("./fixtures/transport-report-child.mjs");
     expect({ code, signal, stderr }).toEqual({ code: 0, signal: null, stderr: "" });
     expect(JSON.parse(line ?? "null")).toEqual({
       hops: [

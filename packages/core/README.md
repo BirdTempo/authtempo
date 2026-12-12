@@ -244,7 +244,7 @@ Four entries hold the facts that an SDK reads, so each fact has one copy (plans 
 
 ### `@authtempo/core/transport-report`
 
-`reportKeyAgreement(auth)` reports the TLS key agreement of each outbound hop of a Node.js process to the sink of `auth`. It throws on Workers, Bun, and Deno, and with no `observe.sink`.
+`reportKeyAgreement(auth)` reports the TLS key agreement of each outbound hop of the Node.js thread that calls it to the sink of `auth`. A diagnostics channel belongs to its thread: each `worker_threads` Worker that makes outbound calls must call it with an `Auth` of its own. It throws on Cloudflare Workers, Bun, and Deno, and with no `observe.sink`.
 
 ### `@authtempo/core/bindings`
 

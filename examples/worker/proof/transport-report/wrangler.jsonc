@@ -1,0 +1,19 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  // The bundle proof of `@authtempo/core/transport-report` (plan q2 Task 3,
+  // review M4). The entry loads its Node.js modules only on Node.js, by a
+  // specifier in a constant, so a Worker that imports it bundles with no
+  // `node:` import. `node proof/bundle-no-node.mjs proof/transport-report
+  // index.js <text>` bundles this Worker and fails on a `node:` import or when
+  // the text of the entry is not in the bundle.
+  "name": "authtempo-transport-report-proof",
+  "main": "index.ts",
+  "compatibility_date": "2026-09-30",
+  // Workers turn nodejs_compat on by default from compatibility date
+  // 2026-08-04 (Cloudflare changelog, read 2026-10-11). These two flags turn
+  // it off, so this Worker has no Node.js module.
+  "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2"],
+  // This Worker is only bundled (`wrangler deploy --dry-run`), never deployed.
+  "workers_dev": false,
+  "preview_urls": false
+}

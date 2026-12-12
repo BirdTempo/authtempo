@@ -203,7 +203,7 @@ Each type is exported for an app that writes its own seam, page, or adapter.
 | `@authtempo/core/operator-secret` | The form of the operator secret, for the CLI, not for an app. The operator secret part lists it. |
 | `@authtempo/core/secrets` | The rules of the app secret, for the CLI, not for an app. The secrets part lists it. |
 | `@authtempo/core/social-entries` | The TikTok and WeChat entries of `social.oauth2`. The social entries part lists them. |
-| `@authtempo/core/transport-report` | The key agreement report of each outbound hop, on Node.js only. The last part of this page lists it. |
+| `@authtempo/core/transport-report` | The key agreement report of each outbound hop of the thread that calls it, on Node.js only. The last part of this page lists it. |
 
 ## The route entry
 
@@ -344,11 +344,11 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 
 ## The transport report entry
 
-`@authtempo/core/transport-report` reports the TLS key agreement of each outbound connection of a Node.js process. It is the one entry of core that loads a Node.js module, so a Worker does not import it.
+`@authtempo/core/transport-report` reports the TLS key agreement of each outbound connection of the Node.js thread that calls it. A diagnostics channel belongs to its thread, so the report of the main thread does not see a `worker_threads` Worker. Each Worker thread that makes outbound calls must call `reportKeyAgreement` with an `Auth` of its own. It is the one entry of core that loads a Node.js module, so a Cloudflare Worker does not import it.
 
 | Export | What it is |
 | --- | --- |
-| `reportKeyAgreement` | Starts the report of an `Auth` and answers the stop function. Each new hop sends one `outbound.key_agreement` event to the sink. It throws a `TypeError` for an object that `createAuth` did not make, on a runtime that is not Node.js, and with no `observe.sink`. |
+| `reportKeyAgreement` | Starts the report of an `Auth` and answers the stop function. Each new hop sends one `outbound.key_agreement` event to the sink. On Node 22.0 to 22.2, which have no `process.getBuiltinModule`, the call answers at once and the report starts a few ticks later. It throws a `TypeError` for an object that `createAuth` did not make, on a runtime that is not Node.js, and with no `observe.sink`. |
 | `POST_QUANTUM_ANSWERS`, `PostQuantumAnswer` | The answers of a hop: `yes`, `no`, and `unknown`. |
 | `HOP_SOURCES`, `HopSource` | The source of a hop: `fetch` or `socket`. |
 | `TLS_VERSIONS`, `TlsVersion` | The protocol names that an event keeps. |

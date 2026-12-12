@@ -45,8 +45,24 @@ export interface Observer {
    * post. The config secrets stay on the list.
    */
   secrets(values: readonly string[]): Observer;
-  flush(): Promise<void>;
+  flush(options?: FlushOptions): Promise<void>;
   stats(): ObserveStats;
+}
+
+/**
+ * `background`: a flush that no one waits for, such as the flush of the key
+ * agreement report (plan q2, review M1 of Task 3). Its timeout timer does not
+ * hold a Node.js process open: a script whose sink never settles ends when
+ * its own work ends, not after `flushTimeoutMs`.
+ */
+export interface FlushOptions {
+  background?: boolean;
+}
+
+/** `unref` of a Node.js timer. On Workers `setTimeout` answers a number with no `unref`. */
+function unrefTimer(timer: unknown): void {
+  const unref = (timer as { unref?: unknown } | undefined)?.unref;
+  if (typeof unref === "function") unref.call(timer);
 }
 
 const NO_SECRETS: ReadonlySet<string> = new Set();
@@ -179,7 +195,7 @@ export function createObserver(
     return event;
   }
 
-  async function flush(): Promise<void> {
+  async function flush(options?: FlushOptions): Promise<void> {
     // The swap comes first: a second flush that starts now sees only new events.
     const held = buffer;
     buffer = [];
@@ -214,6 +230,7 @@ export function createObserver(
       const batch = report ? [droppedEvent(carried), ...events] : events;
       const timeout = new Promise<"timeout">((resolve) => {
         timer = setTimeout(() => resolve("timeout"), config.flushTimeoutMs);
+        if (options?.background === true) unrefTimer(timer);
       });
       const written = Promise.resolve(config.sink.write(batch)).then(
         () => "ok" as const,
