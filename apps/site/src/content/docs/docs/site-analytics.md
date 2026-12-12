@@ -79,15 +79,23 @@ None of these stops the server count. That count holds the path, the kind of fil
 
 The site keeps your theme choice in the local storage of the browser. It sends none of it.
 
-## What limits the tag
+## Who controls the tag
 
-The CSP of each page limits what a script can do. The script rule allows the scripts of the site, its hashed inline scripts, and `https://www.googletagmanager.com`. It allows no `eval` and no inline script without a hash. The rules for images and requests allow no host but the three above.
-
-The CSP cannot read inside the container. A tag in the container can still send page data to the three hosts. Read the header of any page as the proof:
+The content security policy (CSP) of each page refuses inline scripts and `eval`. It lets scripts load only from the site and from `https://www.googletagmanager.com`. Read the header of any page as the proof:
 
 ```sh
 curl -sI https://authtempo.com/ | grep -i content-security-policy
 ```
+
+The CSP does not stop a change of the container. A person with access to the Tag Manager account can make such a change. A container change needs no commit in this repository.
+
+The CSP does not stop these three things:
+
+- The container can load another container or tag file from `https://www.googletagmanager.com`.
+- A sandboxed custom template can run inside the container script.
+- A tag can send page data to another Google Analytics property.
+
+The controls for this are in the Google account, not in this repository. They are one user with the Publish permission, 2-step verification, and no custom template. This repository cannot check them.
 
 ## Next
 

@@ -231,9 +231,40 @@ describe("the page Analytics on this site", () => {
     expect(readme).not.toContain("The site sets no cookie");
     expect(readme).toContain("The demo loads nothing from another origin and sets no tracker.");
     expect(readme).toContain(
-      "The site loads one Google Tag Manager container for Google Analytics 4, and its CSP refuses each other script.",
+      "The site loads one Google Tag Manager container for Google Analytics 4, and its CSP lets scripts load only from the site and from one Google host.",
     );
-    expect(readme).toContain("The page Analytics on this site states what it measures.");
+    expect(readme).toContain(
+      "The page Analytics on this site states what it measures and who controls the tag.",
+    );
+    // The README claims no more for the CSP than it does.
+    expect(readme).not.toContain("refuses each other script");
+  });
+
+  // Fix round 2: the page claims no more for the CSP than it does.
+  it("states who controls the tag and what the CSP does not stop", () => {
+    const text = source().replace(/\s+/g, " ");
+    const at = text.indexOf("## Who controls the tag");
+    expect(at).toBeGreaterThan(0);
+    const part = text.slice(at, text.indexOf("## Next"));
+    expect(part).toContain("refuses inline scripts and `eval`");
+    expect(part).toContain(
+      "lets scripts load only from the site and from `https://www.googletagmanager.com`",
+    );
+    expect(part).toContain(
+      "The CSP does not stop a change of the container. A person with access to the Tag Manager account can make such a change. A container change needs no commit in this repository.",
+    );
+    // The three things that the policy does not stop.
+    expect(part).toContain(
+      "load another container or tag file from `https://www.googletagmanager.com`",
+    );
+    expect(part).toContain("A sandboxed custom template can run inside the container script.");
+    expect(part).toContain("send page data to another Google Analytics property");
+    // The controls are in the Google account.
+    expect(part).toContain(
+      "one user with the Publish permission, 2-step verification, and no custom template",
+    );
+    // No claim of more: no "refuses each other script", no "no script can run", no control from check-external.
+    expect(text).not.toMatch(/refuses each other script|no script can run|check-external/);
   });
 
   // Case 7.

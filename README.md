@@ -181,8 +181,9 @@ The adapter, CLI, import, compat, and example tests need Postgres, three libSQL 
 - The demo loads nothing from another origin and sets no tracker. Its only
   cookies are its sandbox cookie and the session cookie of a sandbox user.
   The site loads one Google Tag Manager container for Google Analytics 4,
-  and its CSP refuses each other script. The page Analytics on this site
-  states what it measures.
+  and its CSP lets scripts load only from the site and from one Google
+  host. The page Analytics on this site states what it measures and who
+  controls the tag.
 - The demo holds no secret and sends no request out of its Worker. Each
   limit of the demo is our own code.
 - Every operator act writes an audit row in the transaction of the act. Core
