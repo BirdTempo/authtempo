@@ -64,21 +64,31 @@ describe("prompts/get-started.txt", () => {
   // line with a value stops the agent. An empty placeholder is no secret: the agent removes it, so
   // the file ends with one AUTH_SECRET line. The commands were run on 2026-12-12 in sh, bash, zsh,
   // and dash on macOS, and in Debian and Alpine, on .env and .dev.vars, with an empty line, a line
-  // with a value, no line, and no final newline.
+  // with a value, no line, and no final newline. Fix round 4: `cat` keeps the mode, the owner, the
+  // inode, and a symlink of the file, where `mv` gave mode 0600. `|| true` covers a file that holds
+  // only the empty line, where `grep -v` exits 1. A missing file counts as 0 and gets no removal.
+  // Run on 2026-12-12 in the same 8 shells, on .env and .dev.vars, with a symlink and a missing file.
   it("stops at an AUTH_SECRET line with a value, and removes an empty one", () => {
     const step = steps[4] ?? "";
     const count = step.indexOf("Run `grep -c '^AUTH_SECRET=.' .env`");
+    const missing = step.indexOf("If the file does not exist, the count is 0.");
     const stop = step.indexOf(
       "If the count is above 0, stop and ask me. Do not remove or replace that line.",
     );
     const empty = step.indexOf(
-      'If the count is 0, remove an empty `AUTH_SECRET=` line with `t=$(mktemp); grep -v \'^AUTH_SECRET=$\' .env > "$t"; mv "$t" .env`.',
+      'If the count is 0 and the file exists, remove an empty `AUTH_SECRET=` line with `t=$(mktemp); grep -v \'^AUTH_SECRET=$\' .env > "$t" || true; cat "$t" > .env; rm "$t"`.',
     );
     expect(count).toBeGreaterThan(-1);
+    expect(missing).toBeGreaterThan(count);
     expect(stop).toBeGreaterThan(count);
     expect(empty).toBeGreaterThan(stop);
     expect(empty).toBeLessThan(step.indexOf("Then copy the value"));
-    expect(step).toContain("If the project is not a git repository, tell me and stop.");
+  });
+
+  // Fix round 4, M3: the git check comes before step 4 writes any code.
+  it("stops outside a git repository before any code is written", () => {
+    expect(steps[2]).toContain("If the project is not a git repository, tell me and stop.");
+    for (const later of steps.slice(3)) expect(later).not.toContain("not a git repository");
   });
 
   // Fix round 1, review I2: the agent proves that git ignores each file before it writes the secret.
