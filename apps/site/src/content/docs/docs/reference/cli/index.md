@@ -113,11 +113,14 @@ Warning: a value on the command line goes into the shell history and the process
 | --- | --- |
 | `STACKS` | The stack names of `authtempo init --stack`, in order. |
 | `Stack` | One member of `STACKS`. |
-| `STACK_INFO` | The facts of each stack: its example, label, tutorial page, secrets file, steps, check request, and the build list of pnpm. |
+| `STACK_INFO` | The facts of each stack: its example, page, secrets file, steps, origin, check, sign-in request, and build list. |
 | `StackInfo` | One row of `STACK_INFO`. |
 | `LOCAL_POSTGRES_URL` | The address of the local Postgres that a Postgres stack names. |
 | `LOCAL_POSTGRES_RUN` | The `docker run` command that starts that Postgres on `127.0.0.1`. `init` prints it before the install of a Postgres stack. |
 | `LOCAL_POSTGRES_WAIT` | The `docker exec` command that waits until that Postgres answers, at most 30 seconds. `init` prints it after the install. |
+| `SIGN_IN_EMAIL` | The address of the first local sign-in: `you@example.com`. |
+| `LOCAL_MAIL_LINE` | The start of the console line in which the mail transport of a scaffold writes a mail on a local `BASE_URL`. |
+| `SESSION_COOKIE` | The name of the session cookie that the sign-in sets: `__Host-tempo_session`. |
 
 ## Next
 
