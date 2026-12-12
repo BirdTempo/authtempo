@@ -22,16 +22,30 @@ const OPTIONS = { ...COMMON_OPTIONS, stack: { type: "string" } } as const;
 
 /**
  * Where the folder of the app is: inside a git work tree (with its top
- * folder), outside each one, or unknown when git is missing or answers with
- * another error. The git call has the clean env of src/git.ts.
+ * folder), in a work tree that ignores it (R3-M4: a home folder with a
+ * .gitignore of *), outside each one, or unknown when git is missing or
+ * answers with another error. The git calls have the clean env of src/git.ts.
+ * git 2.54.0 answers "ignored" also for a folder under an ignored folder
+ * (read 2026-12-13).
  */
 async function workTreeOf(
   ctx: Ctx,
   dir: string,
-): Promise<{ kind: "inside"; top: string } | { kind: "outside" } | { kind: "unknown" }> {
+): Promise<
+  | { kind: "inside"; top: string }
+  | { kind: "ignored"; top: string }
+  | { kind: "outside" }
+  | { kind: "unknown" }
+> {
   try {
     const r = await runGit(ctx, dir, ["rev-parse", "--show-toplevel"]);
-    if (r.status === 0 && r.stdout.trim() !== "") return { kind: "inside", top: r.stdout.trim() };
+    if (r.status === 0 && r.stdout.trim() !== "") {
+      const top = r.stdout.trim();
+      const ignored = await runGit(ctx, dir, ["check-ignore", "-q", "--", "."]);
+      if (ignored.status === 0) return { kind: "ignored", top };
+      if (ignored.status === 1) return { kind: "inside", top };
+      return { kind: "unknown" };
+    }
     if (noRepository(r)) return { kind: "outside" };
   } catch {
     // No git, or an io with no child process (the MCP server).
@@ -99,6 +113,10 @@ export const initCommand: Command = {
     for (const step of next) say(`  ${step}`);
     if (where.kind === "inside")
       say(`No git init: the app is inside the git repository at ${where.top}.`);
+    if (where.kind === "ignored")
+      say(
+        `Run git init: the git repository at ${where.top} ignores this folder, so it commits none of its files.`,
+      );
     if (where.kind === "unknown")
       say(
         "Skip git init when the folder is inside a git repository of your own: git could not answer here.",

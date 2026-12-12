@@ -51,11 +51,18 @@ const PKG_JSON = JSON.parse(readFileSync(join(PKG, "package.json"), "utf8")) as 
   version: string;
 };
 
-/** The folders under .scaffold that this file made, and those of a failed test, kept for diagnosis. */
+/**
+ * The top folder of a git work tree that ignores nothing, for the folders of
+ * fresh(): init prints no git init there. Not .scaffold of this package: the
+ * repository ignores .scaffold, so init prints git init there (R3-M4).
+ */
+const TOP = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-init-work-")));
+spawnSync("git", ["init", "-q"], { cwd: TOP });
+/** The folders that this file made, and those of a failed test, kept for diagnosis. */
 const made: string[] = [];
 const kept = new Set<string>();
 const fresh = (name: string) => {
-  const dir = join(PKG, ".scaffold", `${name}-${crypto.randomUUID().slice(0, 8)}`);
+  const dir = join(TOP, `${name}-${crypto.randomUUID().slice(0, 8)}`);
   made.push(dir);
   return dir;
 };
@@ -66,14 +73,6 @@ const outside = (name: string) => {
   return dir;
 };
 
-/**
- * The top folder of the work tree that holds this package, as git names it.
- * A folder of fresh() is inside it, so init prints no git init there.
- */
-const TOP = spawnSync("git", ["rev-parse", "--show-toplevel"], {
-  cwd: PKG,
-  encoding: "utf8",
-}).stdout.trim();
 const INSIDE_LINE = `No git init: the app is inside the git repository at ${TOP}.`;
 /** The steps of a folder inside a work tree: the printed steps with no git init. */
 const insideSteps = (stack: Stack) =>
@@ -89,6 +88,7 @@ beforeEach(({ onTestFailed }) => {
 afterAll(() => {
   for (const dir of made) if (!kept.has(dir)) rmSync(dir, { recursive: true, force: true });
   if (kept.size > 0) console.error(`kept for diagnosis: ${[...kept].join(", ")}`);
+  else rmSync(TOP, { recursive: true, force: true });
 });
 
 beforeAll(() => {
@@ -533,6 +533,21 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
     expect(r.status, r.stderr).toBe(0);
     expect((JSON.parse(r.stdout) as { next: string[] }).next).not.toContain("git init");
     expect(linesOf(r.stderr)).toContain(INSIDE_LINE);
+  });
+
+  it("prints git init when the repository around the folder ignores it, such as a home folder with a .gitignore of * (R3-M4)", () => {
+    const home = outside("home");
+    mkdirSync(home);
+    spawnSync("git", ["init", "-q"], { cwd: home });
+    writeFileSync(join(home, ".gitignore"), "*\n");
+    const dir = join(home, "my-app");
+    const r = runBin(["init", dir, "--stack", "workers-d1"], { env: { HOME: home } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(`\nNext:\n  cd ${dir}\n  git init\n  pnpm install\n`);
+    expect(linesOf(r.stdout)).toContain(
+      `Run git init: the git repository at ${home} ignores this folder, so it commits none of its files.`,
+    );
+    expect(linesOf(r.stdout).filter((l) => l.startsWith("No git init"))).toEqual([]);
   });
 
   it("prints git init with a condition when git cannot answer (ruling T6)", () => {
