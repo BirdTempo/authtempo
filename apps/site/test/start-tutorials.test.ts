@@ -213,14 +213,46 @@ describe.each(STACKS_OF_TASK)("the tutorial of %s", (stack) => {
     expect(cmd.request).toContain(`"email":"${SIGN_IN_EMAIL}"`);
   });
 
-  it("I1: warns that the mail line is for this machine only, and names the mail file", () => {
+  it("I1: warns of the log file and the 15 minutes, and names the mail file", () => {
     const caution =
-      /:::caution\n(Warning: the mail line[^\n]*)\n:::/.exec(page().source)?.[1] ?? "";
-    expect(caution).toMatch(/^Warning: the mail line is for this machine only\./);
+      /:::caution\n(Warning: `wrangler dev` also writes the mail line[^\n]*)\n:::/.exec(
+        page().source,
+      )?.[1] ?? "";
+    const readme = scaffoldFile(stack, "README.md");
+    // The log file and the life of a link, as the README of init says them.
+    expect(readme).toContain("a log file in the `logs` folder of its config folder");
+    expect(caution).toContain("a log file in the `logs` folder of its config folder");
+    expect(readme).toContain("A link works once and for 15 minutes");
+    expect(caution).toContain("it works once and for 15 minutes.");
     expect(caution).toContain(`\`mailFor\` of \`${STACK_INFO[stack].mailFile}\``);
-    expect(mailSource(stack)).toContain("export function mailFor(");
+    expect(mailSource(stack)).toContain(
+      "export function mailFor(baseURL: string, servedLocally: boolean): MailPort",
+    );
     // After the sign-in, before the deploy.
     expect(steps().indexOf(caution)).toBeGreaterThan(placeOf(steps(), signIn(stack).read));
+  });
+
+  it("I1: states both conditions of the transport, and the route case, as the README does", () => {
+    const s = steps();
+    const readme = scaffoldFile(stack, "README.md");
+    for (const text of [
+      "the request comes to a local host",
+      "A deployed Worker gets the host that Cloudflare routed",
+      "pnpm dev --local-upstream localhost:8787",
+    ]) {
+      expect(readme, text).toContain(text);
+      expect(s, text).toContain(text);
+    }
+    expect(s).toContain(
+      "`mailFor` writes a mail to the terminal only on this machine. Two conditions must hold: `BASE_URL` is local, and the request comes to a local host.",
+    );
+  });
+
+  it("runs the tests after the copy and the migration, before the start", () => {
+    const s = steps();
+    const test = placeOf(s, "pnpm test");
+    expect(test).toBeGreaterThan(placeOf(s, "pnpm exec authtempo migrate --target d1"));
+    expect(test).toBeLessThan(placeOf(s, "pnpm dev"));
   });
 
   it("I2: says before the deploy what a BASE_URL that is not local does", () => {
@@ -229,18 +261,20 @@ describe.each(STACKS_OF_TASK)("the tutorial of %s", (stack) => {
     // The fixed line and the error name of the example app.
     expect(src).toContain('"my-app: no mail transport: replace the body of send');
     expect(src).toContain('this.name = "NoMailTransportError";');
-    expect(src).toContain("mailFor(env.BASE_URL)");
+    expect(src).toContain("mailFor(env.BASE_URL, servedLocally)");
     const start = s.indexOf("`mailFor` writes a mail to the terminal only");
     expect(start).toBeGreaterThanOrEqual(0);
     const part = s.slice(start);
-    expect(part).toContain("a sign-in request answers `500`");
+    expect(part).toContain(
+      "With a `BASE_URL` or a host that is not local, a sign-in request answers `500`.",
+    );
     expect(part).toContain("a line that starts with `my-app: no mail transport:`");
     expect(part).toContain("`NoMailTransportError`");
     expect(part).toContain("[Deploy](/docs/operations/deploy/)");
     // The part comes before the first deploy command, and the provider step replaces mailFor.
     expect(start).toBeLessThan(s.indexOf("pnpm exec wrangler"));
     expect(s).toContain(
-      "Replace `mailFor(env.BASE_URL)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)`.",
+      "Replace `mailFor(env.BASE_URL, servedLocally)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)`.",
     );
   });
 

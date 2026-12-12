@@ -25,7 +25,16 @@ import mail from "../../../../../samples/start/mail-provider.ts?raw";
 
 Core sends each mail through the mail port, the `mail` key of `createAuth`. The port has one function, `send`, and core calls it once for each mail. In an app of `authtempo init`, `mailFor` makes the port: in `src/index.ts` on Workers, and in `src/app.ts` on Node and Bun.
 
-`mailFor` writes each mail to the terminal of the app only on this machine, with a local `BASE_URL`. Everywhere else, its `send` throws `NoMailTransportError`. Then a sign-in request answers `500`. So a deploy needs a `send` that calls your mail provider.
+`mailFor` writes each mail to the terminal of the app only on this machine. The line starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`. Two conditions must hold:
+
+- On Workers, `BASE_URL` is local, and the request comes to a local host. With a route in `wrangler.jsonc`, start with `pnpm dev --local-upstream localhost:8787`.
+- On Node and Bun, `BASE_URL` is local, and the server listens on a loopback address (`HOST`, `127.0.0.1` by default).
+
+Everywhere else, its `send` throws `NoMailTransportError`. Then a sign-in request answers `500`. So a deploy needs a `send` that calls your mail provider.
+
+:::caution
+Warning: a proxy on the same machine can still reach a server on a loopback address. Never run it with a local `BASE_URL` where others can reach it. A link in the mail line works once and for 15 minutes.
+:::
 
 ## The message
 

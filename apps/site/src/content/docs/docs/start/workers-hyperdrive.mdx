@@ -146,10 +146,12 @@ It answers `HTTP/1.1 200 OK` with the body `{"status":"ok"}`.
 
 ## Sign in on this machine
 
-`init` prints the first request of this part after the check, and `README.md` of the app gives the other two. `BASE_URL` of `.dev.vars` is a local origin, so `mailFor` of `src/index.ts` writes each mail to the first terminal.
+`init` prints the first request of this part after the check, and `README.md` of the app gives the other steps. `mailFor` of `src/index.ts` writes each mail to the first terminal only on this machine. Two conditions must hold: `BASE_URL` of `.dev.vars` is local, and the request comes to a local host. A deployed Worker gets the host that Cloudflare routed, so it writes no link.
+
+With a route in `wrangler.jsonc`, `wrangler dev` gives the Worker the host of the route, and the sign-in request answers `500`. Then start with `pnpm dev --local-upstream localhost:8787`.
 
 :::caution
-Warning: the mail line is for this machine only. A sign-in link is a credential, so keep the output of the first terminal out of shared logs. A deploy needs a mail provider.
+Warning: `wrangler dev` also writes the mail line to a log file in the `logs` folder of its config folder. A sign-in link is a credential: it works once and for 15 minutes. Do not share that file or the terminal output in that time. A deploy needs a mail provider.
 :::
 
 1. In the second terminal, ask for a sign-in link for the test address.
@@ -160,10 +162,10 @@ curl -i -X POST http://localhost:8787/auth/magic-link/request -H 'content-type: 
 
 It answers `HTTP/1.1 200 OK` with the body `{"sent":true}`.
 
-2. In the first terminal, find the line that starts with `my-app: local development mail, not for a deploy:`. Copy the text after `token=`.
+2. In the first terminal, find the line that starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`. Copy the text after `token=`.
 
 ```text
-my-app: local development mail, not for a deploy: to you@example.com: Open this link to sign in. It is valid for 15 minutes. http://localhost:8787/auth/magic-link/verify?token=<token> If you did not ask for it, ignore this message.
+my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to you@example.com: Open this link to sign in. It is valid for 15 minutes. http://localhost:8787/auth/magic-link/verify?token=<token> If you did not ask for it, ignore this message.
 ```
 
 3. Verify the token. Put the copied text in place of `<token>`.
@@ -218,13 +220,13 @@ Warning: with one connection for each request, a before hook that queries the sa
 
 ## Before a deploy: the mail provider
 
-`wrangler deploy` does not read `.dev.vars`, so a deploy uses `BASE_URL` of `wrangler.jsonc`. On a `BASE_URL` that is not local, `mailFor` sends no mail. A sign-in request then answers `500` with the body `{"error":"internal"}`. The terminal of `wrangler` shows this line, and then an `error.internal` event with `errorName: 'NoMailTransportError'`:
+`wrangler deploy` does not read `.dev.vars`, so a deploy uses `BASE_URL` of `wrangler.jsonc`. With a `BASE_URL` that is not local, or a request to a host that is not local, `mailFor` sends no mail. A sign-in request then answers `500` with the body `{"error":"internal"}`. The terminal of `wrangler` shows this line, and then an `error.internal` event with `errorName: 'NoMailTransportError'`:
 
 ```text
-my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)
+my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)
 ```
 
-1. In `src/index.ts`, replace `mailFor(env.BASE_URL)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)` of the example.
+1. In `src/index.ts`, replace `mailFor(env.BASE_URL, servedLocally)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)` of the example.
 
 <Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
 

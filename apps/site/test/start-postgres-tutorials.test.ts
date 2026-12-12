@@ -261,8 +261,28 @@ describe("the Postgres tutorials", () => {
     expect(repoFile(`examples/${info.example}/${info.mailFile}`)).toContain(
       "Response.json({ email: s.user.email })",
     );
-    // The warning starts with the warning.
-    expect(part).toContain("Warning: the mail line is for this machine only.");
+    // Both conditions of the transport, and the warning, each as the README of init says them.
+    const readmeText = templateText(stack, "README.md");
+    const shared =
+      stack === "workers-postgres"
+        ? [
+            "the request comes to a local host",
+            "A deployed Worker gets the host that Cloudflare routed",
+            "pnpm dev --local-upstream localhost:8787",
+            "a log file in the `logs` folder of its config folder",
+          ]
+        : [
+            "the server listens on a loopback address (`HOST`, `127.0.0.1` by default)",
+            "proxy on the same machine can still reach such a server.",
+            "Never run it with a local `BASE_URL` where others can reach it, also not through a proxy.",
+          ];
+    for (const text of shared) {
+      expect(readmeText, text).toContain(text);
+      expect(part, text).toContain(text);
+    }
+    expect(readmeText).toContain("works once and for 15 minutes");
+    expect(part).toContain("only on this machine. Two conditions must hold:");
+    expect(part).toMatch(/:::caution\nWarning: [^\n]*works once and for 15 minutes\./);
     expect(part).toContain("A deploy needs a mail provider.");
   });
 
@@ -280,6 +300,19 @@ describe("the Postgres tutorials", () => {
     expect(fenceLines(part, "text")[0]).toBe(fixed);
     expect(code).toContain('this.name = "NoMailTransportError";');
     expect(part).toContain('answers `500` with the body `{"error":"internal"}`');
+    // The step names the call of the scaffold that it replaces.
+    const call =
+      stack === "workers-postgres"
+        ? "mailFor(env.BASE_URL, servedLocally)"
+        : "mailFor(baseURL, servedLocally)";
+    expect(
+      repoFile(
+        stack === "workers-postgres"
+          ? "examples/worker-postgres/src/index.ts"
+          : "examples/node/src/main.ts",
+      ),
+    ).toContain(call);
+    expect(part).toContain(`replace \`${call}\``);
     if (stack === "workers-postgres") {
       expect(part).toContain("`errorName: 'NoMailTransportError'`");
     } else {
@@ -317,10 +350,15 @@ describe("the Postgres tutorials", () => {
       expect(fenceLines(steps, "text")).toContain(`[wrangler:info] Ready on ${info.origin}`);
       return;
     }
-    expect(fenceLines(steps, "text")).toContain(`main: listening for ${info.origin}`);
-    expect(repoFile("examples/node/src/main.ts")).toContain(
-      "console.log(`main: listening for ${baseURL}`);",
-    );
+    const main = repoFile("examples/node/src/main.ts");
+    expect(main).toContain("console.log(`main: listening for ${baseURL}`);");
+    // The second start line, as main.ts prints it on a local origin and a loopback bind.
+    const on = /"(main: LOCAL DEV MAIL is on: [^"]+)"/.exec(main)?.[1] ?? "?";
+    const start = fenceLines(steps, "text");
+    expect(start.slice(start.indexOf(`main: listening for ${info.origin}`))).toEqual([
+      `main: listening for ${info.origin}`,
+      on,
+    ]);
     // The e2e lines: the count of checks is the pin of the CLI test that runs the scaffold.
     const pin = /checks=(\d+) failures=0/.exec(repoFile("packages/cli/test/init-scaffold.test.ts"));
     const checks = pin?.[1] ?? "?";

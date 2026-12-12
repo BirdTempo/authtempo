@@ -50,16 +50,15 @@ git init
 Inside a git repository of your own, `init` prints no `git init`. It prints `No git init: the app is inside the git repository at <top folder>.` after the steps. Then skip `git init`.
 
 3. Install the packages with `pnpm install`. The file `pnpm-workspace.yaml` lets pnpm run the install scripts of `esbuild` and `workerd`.
-4. This step is not in the list of `init`. Run the tests with `pnpm test`. They play the MCP client on a local D1 database.
-
-The test signs a person in by magic link. Then it sends the authorize request with the URL of a client metadata document and PKCE, allows the consent, and exchanges the code. Last, it calls `whoami` with the access token.
-
-5. Copy the example secrets file with `cp .dev.vars.example .dev.vars`. The copy has an empty `AUTH_SECRET` line and `BASE_URL=http://localhost:8787`.
-6. Fill `AUTH_SECRET` with `pnpm exec authtempo secret --write-env .dev.vars`. The command prints no value.
+4. Copy the example secrets file with `cp .dev.vars.example .dev.vars`. The copy has an empty `AUTH_SECRET` line and `BASE_URL=http://localhost:8787`.
+5. Fill `AUTH_SECRET` with `pnpm exec authtempo secret --write-env .dev.vars`. The command prints no value.
 
 The command writes only when git proves that the file is safe. A git work tree must hold the file, and git must ignore it and not track it. Else the command stops with exit 2, writes nothing, and names the cause. [authtempo secret](/docs/reference/cli/secret/#the-env-file) gives each check. The file then has mode 0600.
 
-7. Apply the migrations to the local D1 database with `pnpm exec authtempo migrate --target d1`. It prints each migration that it applied.
+6. Apply the migrations to the local D1 database with `pnpm exec authtempo migrate --target d1`. It prints each migration that it applied.
+7. This step is not in the list of `init`. Run the tests with `pnpm test`. They play the MCP client on a local D1 database.
+
+The test signs a person in by magic link. Then it sends the authorize request with the URL of a client metadata document and PKCE, allows the consent, and exchanges the code. Last, it calls `whoami` with the access token.
 8. Read `src/auth.ts`. It turns on the OAuth provider with one resource, the scope `mcp:tools`, no dynamic registration, and the guarded fetch.
 
 <Code code={auth} lang="ts" title="src/auth.ts" />
@@ -110,7 +109,7 @@ curl -i -X POST http://localhost:8787/auth/magic-link/request -H 'content-type: 
 
 The Worker answers `200` with `{"sent":true}`. An MCP client sends the person to the same sign-in before the consent page.
 
-15. In the first terminal, find the line that starts with `my-app: local development mail, not for a deploy:`. Copy the token of its link: the text after `token=`.
+15. In the first terminal, find the line that starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`. Copy the token of its link: the text after `token=`.
 16. Send the token in place of `<token>`.
 
 ```sh
@@ -128,14 +127,18 @@ curl -i http://localhost:8787/auth/session -H 'cookie: __Host-tempo_session=<val
 The Worker answers `200` with the session. Its `user` holds `"email":"you@example.com"`. Steps 14 to 17 are the part "Sign in on this machine" of `README.md`.
 
 :::caution
-Warning: the mail line is for this machine only. It holds a sign-in link, which is a credential, so keep that terminal out of shared logs. A deploy needs a mail provider in place of `mailFor` of `src/index.ts`, as step 20 tells.
+Warning: `wrangler dev` also writes the mail line to a log file in the `logs` folder of its config folder. A sign-in link is a credential: it works once and for 15 minutes. Do not share that file or the terminal output in that time. A deploy needs a mail provider in place of `mailFor` of `src/index.ts`, as step 20 tells.
 :::
 
-`mailFor` writes a mail to the terminal only when `BASE_URL` is a local origin. `wrangler deploy` reads `BASE_URL` of `wrangler.jsonc`, not of `.dev.vars`. On another origin, a sign-in request answers `500`. The log then holds a line that starts with `my-app: no mail transport:`, and the error name `NoMailTransportError`. So step 20 gives the app a mail provider before the deploy. [Deploy](/docs/operations/deploy/) gives each step of a deploy.
+`mailFor` writes a mail to the terminal only on this machine. Two conditions must hold: `BASE_URL` is local, and the request comes to a local host. A deployed Worker gets the host that Cloudflare routed, so it writes no link.
+
+After step 18, `wrangler.jsonc` has a route, and `wrangler dev` gives the Worker the host of the route. The sign-in request then answers `500`. For a local run after that step, start with `pnpm dev --local-upstream localhost:8787`.
+
+`wrangler deploy` reads `BASE_URL` of `wrangler.jsonc`, not of `.dev.vars`. With a `BASE_URL` or a host that is not local, a sign-in request answers `500`. The log then holds a line that starts with `my-app: no mail transport:`, and the error name `NoMailTransportError`. So step 20 gives the app a mail provider before the deploy. [Deploy](/docs/operations/deploy/) gives each step of a deploy.
 
 18. In `wrangler.jsonc`, add a route or a custom domain for your origin. The `workers.dev` address is off, so the Worker has no other address.
 19. Set `BASE_URL` in `wrangler.jsonc` to that origin.
-20. Add the function of the example to `src/index.ts`. Replace `mailFor(env.BASE_URL)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)`.
+20. Add the function of the example to `src/index.ts`. Replace `mailFor(env.BASE_URL, servedLocally)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)`.
 
 <Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
 
@@ -153,7 +156,7 @@ The tests pass, and the local server signs a person in. After step 25 the tool a
 
 | File | What it holds |
 | --- | --- |
-| `.dev.vars.example` | The values of `wrangler dev`: an empty `AUTH_SECRET` line, and `BASE_URL` of the local origin. Step 5 copies it. |
+| `.dev.vars.example` | The values of `wrangler dev`: an empty `AUTH_SECRET` line, and `BASE_URL` of the local origin. Step 4 copies it. |
 | `.gitignore` | `node_modules`, `.wrangler/`, each copy of the secrets file, and `dist`. It keeps `.dev.vars.example`. |
 | `README.md` | The next steps, the check, the sign-in on this machine, and the links. |
 | `package.json` | The name `my-app`, the scripts `dev`, `typecheck`, and `test`, and each `@authtempo` package at the exact version of the CLI. |
@@ -164,7 +167,7 @@ The tests pass, and the local server signs a person in. After step 25 the tool a
 | `src/mcp.ts` | The MCP server and its tool `whoami`. Step 10 shows it. |
 | `test/env.d.ts` | The types of the bindings of the tests. |
 | `test/fetch.test.ts` | The tests of the guarded fetch. |
-| `test/mcp.test.ts` | The test of step 4, the answers `401` and `403` of the MCP route, and the tests of `mailFor`. |
+| `test/mcp.test.ts` | The test of step 7, the answers `401` and `403` of the MCP route, and the tests of `mailFor`. |
 | `tsconfig.base.json` | A copy of the base config of authtempo. Each `tsconfig*.json` of the app extends it. |
 | `tsconfig.json` | The config of `pnpm typecheck`, with the types of Workers and of the test pool. |
 | `vitest.config.ts` | The test pool of Workers. Each outbound fetch of the tests gets a local answer, so no test reaches the network. |

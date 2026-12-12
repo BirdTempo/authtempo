@@ -111,10 +111,11 @@ Without `git init`, the command stops with exit 2 and writes nothing. Do not pas
 pnpm exec bun --env-file=.env src/main.ts
 ```
 
-The server applies the migrations of the database, and then prints this line:
+The server applies the migrations of the database, and then prints these two lines:
 
 ```text
 main: listening for http://127.0.0.1:3000
+main: LOCAL DEV MAIL is on: each sign-in link goes to this console. Never run this server where others can reach it, also not through a proxy.
 ```
 
 When the database has the tables from an earlier start, Postgres first prints a `NOTICE` object with the code `42P07`. It is no error.
@@ -129,10 +130,10 @@ It answers `HTTP/1.1 200 OK` with the body `{"status":"ok"}`.
 
 ## Sign in on this machine
 
-`init` prints the first request of this part after the check, and `README.md` of the app gives the other two. `BASE_URL` is a local origin, so `mailFor` of `src/app.ts` writes each mail to the first terminal.
+`init` prints the first request of this part after the check, and `README.md` of the app gives the other steps. `mailFor` of `src/app.ts` writes each mail to the first terminal only on this machine. Two conditions must hold: `BASE_URL` is local, and the server listens on a loopback address (`HOST`, `127.0.0.1` by default).
 
 :::caution
-Warning: the mail line is for this machine only. A sign-in link is a credential, so keep the output of the first terminal out of shared logs. A deploy needs a mail provider.
+Warning: a proxy on the same machine can still reach such a server. Never run it with a local `BASE_URL` where others can reach it, also not through a proxy. A sign-in link is a credential: it works once and for 15 minutes. A deploy needs a mail provider.
 :::
 
 1. In the second terminal, ask for a sign-in link for the test address.
@@ -143,10 +144,10 @@ curl -i -X POST http://127.0.0.1:3000/auth/magic-link/request -H 'content-type: 
 
 It answers `HTTP/1.1 200 OK` with the body `{"sent":true}`.
 
-2. In the first terminal, find the line that starts with `my-app: local development mail, not for a deploy:`. Copy the text after `token=`.
+2. In the first terminal, find the line that starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`. Copy the text after `token=`.
 
 ```text
-my-app: local development mail, not for a deploy: to you@example.com: Open this link to sign in. It is valid for 15 minutes. http://127.0.0.1:3000/auth/magic-link/verify?token=<token> If you did not ask for it, ignore this message.
+my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to you@example.com: Open this link to sign in. It is valid for 15 minutes. http://127.0.0.1:3000/auth/magic-link/verify?token=<token> If you did not ask for it, ignore this message.
 ```
 
 3. Verify the token. Put the copied text in place of `<token>`.
@@ -186,8 +187,8 @@ TEMPO_AUTH_PG_URL='postgres://tempo:tempo@127.0.0.1:5439/tempo_auth' pnpm test
 4. Find the line `bun-e2e: PASS` in the output. It comes after the line of the Node run.
 
 ```text
-node-e2e: PASS version=26.10.0 checks=18 failures=0
-bun-e2e: PASS version=1.4.3 checks=18 failures=0
+node-e2e: PASS version=26.10.0 checks=21 failures=0
+bun-e2e: PASS version=1.4.3 checks=21 failures=0
 ```
 
 Without `TEMPO_AUTH_PG_URL`, the test stops with exit 1 and names the variable.
@@ -196,14 +197,14 @@ The app code is the same under Node and Bun. [Node](/docs/start/node/) shows `sr
 
 ## Before a deploy: the mail provider
 
-On a `BASE_URL` that is not local, `mailFor` sends no mail. A sign-in request then answers `500` with the body `{"error":"internal"}`. The first terminal prints these two lines:
+With a `BASE_URL` that is not local, or a bind such as `HOST=0.0.0.0`, `mailFor` sends no mail. The start then prints no `LOCAL DEV MAIL` line. A sign-in request answers `500` with the body `{"error":"internal"}`, and the first terminal prints these two lines:
 
 ```text
-my-app: no mail transport: replace the body of send in mailFor of src/app.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)
+my-app: no mail transport: replace the body of send in mailFor of src/app.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)
 authtempo: unhandled error POST /magic-link/request NoMailTransportError
 ```
 
-1. In `src/main.ts`, replace `mailFor(baseURL)` with `providerMail(MAIL_API_URL, MAIL_API_KEY)` of the example, read from the environment.
+1. In `src/main.ts`, replace `mailFor(baseURL, servedLocally)` with `providerMail(MAIL_API_URL, MAIL_API_KEY)` of the example, read from the environment.
 
 <Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
 
