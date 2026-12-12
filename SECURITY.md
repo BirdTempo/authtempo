@@ -14,7 +14,8 @@ This file tells you how to report a fault in authtempo, and what the owner does 
 | 0.6 | security | 2026-12-09 | 2027-03-10 | 21 |
 | 0.7 | security | 2026-12-10 | 2027-03-11 | 22 |
 | 0.8 | security | 2026-12-11 | 2027-03-11 | 22 |
-| 0.9 | current | 2026-12-11 | none | 22 |
+| 0.9 | security | 2026-12-11 | 2027-03-12 | 22 |
+| 0.10 | current | 2026-12-12 | none | 22 |
 
 The current minor gets every fix. The previous minor gets security fixes for 3 months after the next minor ships. After that date, the previous minor is unsupported. A database at a schema version of a supported minor gets to the current schema version with one `authtempo migrate`. The table comes from `release/support.json`, and a check holds this file to it.
 

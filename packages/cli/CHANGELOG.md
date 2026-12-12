@@ -1,5 +1,19 @@
 # @authtempo/cli
 
+## 0.10.0
+
+### Patch Changes
+
+- 7cd0f5e: The remote docs server has its public address, `https://mcp.authtempo.com/mcp`. The config of the Worker holds the route. The help of `authtempo mcp --remote` no longer says that the server is not live.
+- @authtempo/adapter-d1@0.10.0
+  - @authtempo/adapter-mysql@0.10.0
+  - @authtempo/adapter-postgres@0.10.0
+  - @authtempo/adapter-sqlite@0.10.0
+  - @authtempo/compat-better-auth@0.10.0
+  - @authtempo/core@0.10.0
+  - @authtempo/import@0.10.0
+  - @authtempo/legacy-hashes@0.10.0
+
 ## 0.9.0
 
 ### Minor Changes

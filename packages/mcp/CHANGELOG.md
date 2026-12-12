@@ -1,5 +1,19 @@
 # @authtempo/mcp
 
+## 0.10.0
+
+### Minor Changes
+
+- 4762042: The server has one more prompt, `integrate-existing-app`. It gives a coding agent the steps to add authtempo to an app that exists.
+
+### Patch Changes
+
+- 1e3fb45: The published package now holds the docs index, `dist/agent/index.json`, and the skill pack, `dist/agent/skills.json`. So the local server that `authtempo mcp --<editor>` adds starts from npm. Before, the server stopped at its start with "the docs index ... is missing".
+- 7cd0f5e: The remote docs server has its public address, `https://mcp.authtempo.com/mcp`. The config of the Worker holds the route. The help of `authtempo mcp --remote` no longer says that the server is not live.
+- Updated dependencies [7cd0f5e]
+  - @authtempo/cli@0.10.0
+  - @authtempo/core@0.10.0
+
 ## 0.9.0
 
 ### Minor Changes
