@@ -35,10 +35,10 @@ Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/organization-audit/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `organizations`. It needs schema version 18 or later. Run `authtempo migrate --target <target> --dry-run` with the target of the app, and show me the list. Ask me before you apply a migration.
+4. Do each step of the guide in this app. The config key of this feature is `organizations`. It needs schema version 18 or later. Run `authtempo migrate --target <target> --dry-run` with the target of the app, and show me the list. Ask me before you apply a migration. Never ask me to paste a secret here. A command that needs a secret reads it from a variable that I set in the shell. Never pass one as the value of a flag.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Start the app. Send `GET /organizations/audit` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
-7. Tell me each file that you changed. Then list the work that needs me. The list holds a review of who may read the audit. It also holds the export for a customer with the operator secret. The check of step 6 proves that `organizations` is on. It does not prove the audit rows.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds a review of who may read the audit. It also holds the export for a customer with the operator secret. The check of step 6 proves that `organizations` is on, which the guide needs before it starts. It does not prove the schema version or the audit rows.
 ```
 
 ## Before you start

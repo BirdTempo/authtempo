@@ -39,7 +39,7 @@ Steps:
 4. Do each step of the guide in this app. The config key of this feature is `appURL`. Ask me for the exact origin of the browser app, for `appURL` and `trustedOrigins`. Ask me if the app is on another site. For one, the guide sets a value of `cookie`. In step 6, start the app first. Give its local URL as `<base url>`.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Run `authtempo check <base url>`. Exit code 0 shows that no check failed.
-7. Tell me each file that you changed. Then list the work that needs me. The list holds the production origin of the app, and a test in a real browser on each origin. The check of step 6 proves the mount, the origin rule, and the cookie. It does not prove a request from the origin of the app.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds the production origin of the app, and a test in a real browser on each origin. The check of step 6 proves the mount, the origin rule, and the cookie. It does not prove that `appURL` and `trustedOrigins` hold the origin of the app, or a request from that origin.
 ```
 
 ## Before you start

@@ -37,7 +37,7 @@ Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/captcha/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `captcha`. Ask me which flows need the captcha, for `captcha.flows`. Keep the secret key of the widget in the env file that holds `AUTH_SECRET`. If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`.
+4. Do each step of the guide in this app. The config key of this feature is `captcha`. Ask me which flows need the captcha, for `captcha.flows`. Ask me for the site key of the widget. The secret key of the widget is a secret. Never ask me to paste a secret here. I write each secret into the env file that holds `AUTH_SECRET`, and I tell you the name of its variable. The code reads that variable. Never read that file with a tool that shows a value. If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`. Run `git check-ignore .env`, or `git check-ignore .dev.vars` on Workers. If it prints nothing, add the file to `.gitignore`, and run `git check-ignore` again.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Follow the test of the guide. The refused request answers the code `captcha_required`.
 7. Tell me each file that you changed. Then list the work that needs me. The list holds the captcha widget in the Cloudflare account, with its site key and its secret key.

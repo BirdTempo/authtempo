@@ -38,7 +38,7 @@ Rules:
 Steps:
 1. With the authtempo MCP server, call `docs.read` with the path `/docs/reference/cli/check/`. The MCP prompt `check-deployment` has the same steps: I can start it from the editor.
 2. With no server, fetch https://authtempo.com/docs/reference/cli/check/index.md.
-3. Run `authtempo check <base url>`, and show me each line that is not a pass. With no CLI in the app, run `npx -y @authtempo/cli check <base url>`. Read the part of the guide for each line that is not a pass.
+3. Run `authtempo check <base url>`, and show me each line that is not a pass. With no CLI in the app, run `npx -y @authtempo/cli check <base url>`. Read the part of the guide for each line that is not a pass. Never ask me to paste a secret here. A command that needs a secret reads it from a variable that I set in the shell. Never pass one as the value of a flag.
 4. Tell me the result. Then list the work that needs me. The list holds each fix that needs a deploy, and each check that needs the operator secret.
 ```
 

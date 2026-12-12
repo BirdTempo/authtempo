@@ -8,12 +8,17 @@ import { parseFrontmatter } from "../scripts/lib/markdown.ts";
 import { promptText, promptTexts } from "../scripts/lib/prompts.ts";
 import { FEATURES, PACKAGE_FEATURES } from "../src/data/features.ts";
 import {
+  CUSTOMER_VALUES,
   EXISTING_APP_GUIDE,
   PROMPTS,
   PROMPTS_PAGE,
   type PromptRow,
   promptFile,
   promptUrl,
+  SECRET_ENV_FILE,
+  SECRET_FILE,
+  SECRET_IN_SHELL,
+  SECRET_TO_ENV,
   START_PAGE,
 } from "../src/data/prompts.ts";
 
@@ -246,14 +251,29 @@ describe("promptText", () => {
   });
 
   // Final review B-I1: a feature prompt that keeps a secret in the env file stops at a tracked file.
-  it("stops the social and captcha prompts at a tracked env file", () => {
+  // Ruling P8 of fix round 1 of the second wave: the person writes the secret, never the chat.
+  it("stops the social and captcha prompts at a tracked env file, and lets the person write the secret", () => {
+    expect(SECRET_TO_ENV).toContain(
+      "I write each secret into the env file that holds `AUTH_SECRET`, and I tell you the name of its variable.",
+    );
+    expect(SECRET_TO_ENV).toContain(
+      "If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`. Run `git check-ignore .env`",
+    );
     for (const id of ["social", "captcha"]) {
       const text = promptText(row(id));
-      expect(text, id).toContain(
-        "in the env file that holds `AUTH_SECRET`. If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`.",
-      );
+      expect(text, id).toContain(SECRET_TO_ENV);
       expect(text, id).not.toContain("in a file that git ignores");
+      expect(text, id).not.toContain("Keep each client secret");
     }
+  });
+
+  // Ruling P8: a migration reads a source database or an export, and the check of --outbound
+  // reads the operator secret. Each command reads its secret from the shell, never a flag value.
+  it("gives each migrate prompt and the check prompt the rule for the secret of a command", () => {
+    for (const r of PROMPTS.filter((p) => p.kind === "migrate" || p.kind === "check"))
+      expect(promptText(r), r.id).toContain(SECRET_IN_SHELL);
+    for (const r of PROMPTS.filter((p) => p.kind === "migrate"))
+      expect(promptText(r), r.id).toContain(`${SECRET_IN_SHELL} ${SECRET_ENV_FILE}`);
   });
 
   // Final review B-M3: an MCP prompt is user-controlled, so the model cannot start it. The
@@ -310,8 +330,9 @@ describe("the second wave", () => {
           : `/docs/guides/providers/${slug}/`,
       );
       expect(r.ask, id).toContain(
-        "Ask me for the real client id and client secret of the app at the provider. Never invent one: if I give none, stop.",
+        `Ask me for the client id of the app at the provider. Never invent one: if I give none, stop. The client secret is a secret. ${SECRET_TO_ENV}`,
       );
+      expect(r.person, id).toContain("and its secret in the env file.");
       expect(r.person, id).toContain("It also holds one sign-in with a real account.");
       expect(r.person, id).toContain(
         "The check of step 6 proves that the start route is on. It does not prove a sign-in.",
@@ -329,7 +350,10 @@ describe("the second wave", () => {
       expect(r.done, id).toEqual({ route: "GET /sso/connections" });
       expect(r.host, id).toBe(`/docs/guides/${id}/`);
       expect(r.name, id).toBe("SSO with a customer directory");
-      expect(r.ask, id).toContain("Never invent one: if I give none, stop.");
+      // Fix round 1, I2 and M4: the values of a customer come at run time, and sso.dns has no default.
+      expect(r.ask, id).toContain(CUSTOMER_VALUES);
+      expect(r.ask, id).not.toContain("if I give none, stop");
+      expect(r.ask, id).toContain("at least one DNS resolver in `sso.dns`");
       expect(r.person, id).toContain("a real account of the customer directory");
       expect(promptText(r), id).not.toMatch(/Okta|Entra|Workspace/);
     }
@@ -354,13 +378,85 @@ describe("the second wave", () => {
       ["sso-setup-link", "Each owner who manages the setup needs a second factor."],
       ["one-tap", "In step 6, put the name of the Google provider in place of `:provider`."],
       ["native-apple", "In step 6, put the name of the Apple provider in place of `:provider`."],
-      ["organization-audit", "It does not prove the audit rows."],
-      ["split-origins", "It does not prove a request from the origin of the app."],
+      ["organization-audit", "It does not prove the schema version or the audit rows."],
+      [
+        "split-origins",
+        "It does not prove that `appURL` and `trustedOrigins` hold the origin of the app, or a request from that origin.",
+      ],
       ["sqlite", "In step 6, start the app first. Give the database file as `<file>`,"],
+      ["sqlite", `For a libSQL URL, its auth token is a secret. ${SECRET_TO_ENV}`],
       ["mysql", "In step 6, start the app first."],
+      ["mysql", "It runs on Node 22 or newer"],
+      ["mysql", `The connection string is a secret. ${SECRET_TO_ENV}`],
+      [
+        "mysql",
+        "The CLI does not read the env file. Load `DATABASE_URL` from it into the shell, with no tool that shows the value.",
+      ],
       ["split-origins", "In step 6, start the app first."],
+      [
+        "phone",
+        "Ask me for the SMS supplier and its sender. Never invent one: if I give none, stop.",
+      ],
+      ["phone", `The API token of the supplier is a secret. ${SECRET_TO_ENV}`],
+      ["one-tap", "If the config has no `social.google`, stop and tell me."],
+      ["native-apple", "If the config has no `social.apple`, stop and tell me."],
+      ["one-tap", "Never copy a placeholder value of the sample, such as its client secret."],
+      ["native-apple", "Never copy a placeholder value of the sample, such as its private key."],
+      ["operator-tools", SECRET_FILE],
+      ["organization-audit", SECRET_IN_SHELL],
     ];
     for (const [id, need] of needs) expect(promptText(row(id)), id).toContain(need);
+  });
+
+  // Ruling P8 as a machine rule. A prompt that names a secret holds one of the four fixed
+  // sentences that give it a place, and no request "Ask me for" names a secret. The words
+  // cover a secret, a password, a connection string, a private key, an API token, and a
+  // token or key that is a credential. The start kind has its own rules: get-started.txt
+  // makes AUTH_SECRET with no tool that shows it, and GET_STARTED_STEPS holds that step.
+  it("gives each secret that a prompt names a place, and never asks the person for one", () => {
+    const places = [SECRET_TO_ENV, SECRET_IN_SHELL, SECRET_FILE, CUSTOMER_VALUES];
+    const words = [
+      /\bsecrets?\b/i,
+      /\bAppSecret\b/,
+      /\bpasswords?\b/i,
+      /\bconnection strings?\b/i,
+      /\bprivate keys?\b/i,
+      /\bsigner key\b/i,
+      /\bAPI (?:key|token)s?\b/i,
+      /\b(?:auth|access|bearer|refresh|operator|SCIM) tokens?\b/i,
+    ];
+    // Names of features that are no credential of the person, each removed before the words.
+    const features = [
+      "API tokens", // the feature of the api-tokens prompt: the tokens that the app makes for its users
+      "password sign-in", // a sign-in method, not a password
+      "breach check of passwords", // the feature of the breach-check prompt
+      "reset of a password", // a flow of the email-code prompt
+    ];
+    const secretIn = (s: string): boolean => {
+      let plain = s.replace(/`[^`\n]*`/g, " ").replace(/https:\/\/\S+/g, " ");
+      for (const f of features) plain = plain.split(f).join(" ");
+      return words.some((w) => w.test(plain));
+    };
+    let named = 0;
+    for (const r of PROMPTS.filter((p) => p.kind !== "start")) {
+      const lines = promptText(r).split("\n");
+      const body = [
+        ...lines.slice(0, lines.indexOf("Rules:")),
+        ...lines.slice(lines.indexOf("Steps:")),
+      ];
+      const text = body.join("\n");
+      if (!secretIn(text)) continue;
+      named += 1;
+      expect(
+        places.some((p) => text.includes(p)),
+        `${r.id} names a secret and gives it no place`,
+      ).toBe(true);
+      for (const s of body.flatMap((l) => l.split(/(?<=[.!?:])\s+/)))
+        if (s.includes("Ask me for")) expect(secretIn(s), `${r.id}: ${s}`).toBe(false);
+    }
+    // 35 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 1).
+    // A smaller count shows a word list that no longer finds a secret.
+    expect(named).toBe(35);
   });
 
   it("says in each row what its check proves and what it does not", () => {

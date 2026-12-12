@@ -161,10 +161,38 @@ const TRACKED_ENV =
   "If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`.";
 
 /**
- * The plan of the second wave, ruling 7: the client id and the secret come
- * from the person only. Each provider guide copies them to the secret store.
+ * Ruling P8 of fix round 1 of the second wave: a prompt never asks the person
+ * to paste a secret, a password, a connection string, or an API token into
+ * the chat. The agent asks only for a value that is not secret. The person
+ * writes each secret into the env file that git ignores, and gives the agent
+ * the name of its variable. The tracked-file stop and `git check-ignore` are
+ * the rules of step 5 of get-started.txt. Each row or template that names a
+ * secret holds one of the four sentences below, word for word. A test of
+ * prompts-data.test.ts holds this rule with a list of secret words.
  */
-const PROVIDER_SECRET = `Ask me for the real client id and client secret of the app at the provider. Never invent one: if I give none, stop. Keep the secret in the env file that holds \`AUTH_SECRET\`. ${TRACKED_ENV}`;
+const NO_PASTE = "Never ask me to paste a secret here.";
+/** The env file part: the migrate template holds it after SECRET_IN_SHELL, with no second NO_PASTE. */
+export const SECRET_ENV_FILE = `I write each secret into the env file that holds \`AUTH_SECRET\`, and I tell you the name of its variable. The code reads that variable. Never read that file with a tool that shows a value. ${TRACKED_ENV} Run \`git check-ignore .env\`, or \`git check-ignore .dev.vars\` on Workers. If it prints nothing, add the file to \`.gitignore\`, and run \`git check-ignore\` again.`;
+export const SECRET_TO_ENV = `${NO_PASTE} ${SECRET_ENV_FILE}`;
+/**
+ * A secret that a command of the CLI reads. The CLI reads a variable of the
+ * shell, never the env file (packages/cli/src/secrets.ts), and a flag value
+ * shows in the process list and the shell history. The migrate and check
+ * templates hold this sentence word for word.
+ */
+export const SECRET_IN_SHELL = `${NO_PASTE} A command that needs a secret reads it from a variable that I set in the shell. Never pass one as the value of a flag.`;
+/** A secret that `authtempo secret --out <file>` writes: only the person reads that file. */
+export const SECRET_FILE = `${NO_PASTE} Never read the secret file with a tool that shows it.`;
+/**
+ * A value of a customer of the app, such as the client secret of an SSO
+ * directory, a SCIM token, or the secret of an OAuth client. The app takes it
+ * or makes it at run time, so neither the person nor the agent holds it.
+ */
+export const CUSTOMER_VALUES =
+  "Do not ask me for a value or a secret of a customer, and never write one into a file. The code takes each one as input, or answers it once, at run time.";
+
+/** Family 1: the client id is not secret, so the agent asks for it. The person writes the client secret. */
+const PROVIDER_SECRET = `Ask me for the client id of the app at the provider. Never invent one: if I give none, stop. The client secret is a secret. ${SECRET_TO_ENV}`;
 
 /**
  * A provider row of the second wave (family 1): the guide of one social
@@ -172,8 +200,9 @@ const PROVIDER_SECRET = `Ask me for the real client id and client secret of the 
  * family has one source. `extra` is the ask of that one guide. `at` names the
  * provider in the person text. Six provider guides say "sign in once with a
  * real account". The TikTok and WeChat guides do not, so the person text
- * holds that sign-in for each row. The start route answers 302 and calls no
- * provider, so the check proves the route and not a sign-in.
+ * holds that sign-in for each row. The start route calls no provider, except
+ * the discovery read of an OIDC entry with no `endpoints`. So the check proves
+ * the route and not a sign-in.
  */
 function provider(
   slug: string,
@@ -190,7 +219,7 @@ function provider(
     feature: "social",
     ask: extra === "" ? PROVIDER_SECRET : `${PROVIDER_SECRET} ${extra}`,
     done: { route: "GET /social/:provider/start" },
-    person: `the app at ${o.at ?? label} as the guide sets it, and its real client id and secret. It also holds one sign-in with a real account. The check of step 6 proves that the start route is on. It does not prove a sign-in.`,
+    person: `the app at ${o.at ?? label} as the guide sets it, and its secret in the env file. It also holds one sign-in with a real account. The check of step 6 proves that the start route is on. It does not prove a sign-in.`,
   });
 }
 
@@ -201,6 +230,9 @@ function provider(
  * directory", and only `title` and the URL of the guide name the product. Do
  * not put `label` in `name`, `ask`, or `person`. The console steps belong to
  * the admin of the customer, so the agent writes the connection code only.
+ * Fix round 1, I2: each value of the guide is a value of a customer, which
+ * the code takes at run time (sso.mdx step 7). M4: `createAuth` throws with
+ * no resolver in `sso.dns` (packages/core/src/config.ts).
  */
 function directory(slug: string, label: string): PromptRow {
   return feature(`sso-${slug}`, {
@@ -209,10 +241,10 @@ function directory(slug: string, label: string): PromptRow {
     host: `/docs/guides/sso-${slug}/`,
     key: "sso",
     feature: "sso",
-    ask: "The key `sso` needs `organizations`. A connection needs a verified domain of the organization, by the steps of `/docs/guides/sso/`. Ask me for the kind, OIDC or SAML. Ask me for each value that the guide says to copy. Never invent one: if I give none, stop. Each step in the admin console of the customer is for a person. Write only the code that creates the connection.",
+    ask: `The key \`sso\` needs \`organizations\` and at least one DNS resolver in \`sso.dns\`, by the steps of \`/docs/guides/sso/\`. A connection needs a verified domain of the organization. Ask me for the kind, OIDC or SAML. Write code that creates the connection from the values of the guide, as its sample does. ${CUSTOMER_VALUES} Each step in the admin console of the customer is for a person.`,
     done: { route: "GET /sso/connections" },
     person:
-      "each step in the admin console of the customer, and the client secret or the SAML values. It also holds a test sign-in with a real account of the customer directory. The check of step 6 proves that the SSO routes are on. It does not prove a connection.",
+      "each step in the admin console of the customer. The owner gives its values at run time. It also holds a test sign-in with a real account of the customer directory. The check of step 6 proves that the SSO routes are on. It does not prove a connection.",
   });
 }
 
@@ -265,7 +297,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/magic-link/",
     key: "magicLink",
     feature: "magicLink",
-    ask: "The link is on by default. Check that `mail.send` sends a mail, and ask me for the mail provider if it does not.",
+    ask: `The link is on by default. Check that \`mail.send\` sends a mail, and ask me for the mail provider if it does not. The API token of the mail provider is a secret. ${SECRET_TO_ENV}`,
     done: { route: "POST /magic-link/request" },
     person: "the mail provider with its DNS records, and a test of the link with a real mailbox.",
   }),
@@ -275,7 +307,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/email-code/",
     key: "emailOtp",
     feature: "emailOtp",
-    ask: "The codes are on by default. Ask me if the app also needs the reset of a password by code. That reset needs `password`.",
+    ask: `The codes are on by default. Ask me if the app also needs the reset of a password by code. That reset needs \`password\`. Check that \`mail.send\` sends a mail, and ask me for the mail provider if it does not. The API token of the mail provider is a secret. ${SECRET_TO_ENV}`,
     done: { route: "POST /otp/request" },
     person: "the mail provider with its DNS records, and a test of a code with a real mailbox.",
   }),
@@ -295,7 +327,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/social/",
     key: "social",
     feature: "social",
-    ask: `Ask me which providers the app needs. Keep each client secret in the env file that holds \`AUTH_SECRET\`. ${TRACKED_ENV}`,
+    ask: `Ask me which providers the app needs. Ask me for the client id of each one. Never invent one: if I give none, stop. Each client secret and the private key of Apple are secrets. ${SECRET_TO_ENV}`,
     done: { route: "GET /social/:provider/start" },
     person:
       "the app at each provider with the callback URL of the guide, and the production client secrets.",
@@ -346,7 +378,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/sso/",
     key: "sso",
     feature: "sso",
-    ask: "The key `sso` needs `organizations`. Each owner who manages SSO needs a second factor.",
+    ask: `The key \`sso\` needs \`organizations\` and at least one DNS resolver in \`sso.dns\`. Each owner who manages SSO needs a second factor. The values of each connection belong to a customer. ${CUSTOMER_VALUES}`,
     done: { route: "GET /sso/domains" },
     person: "a shared limiter, the DNS record of each domain, and a test with a real provider.",
   }),
@@ -356,7 +388,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/scim/",
     key: "scim",
     feature: "scim",
-    ask: "A SCIM create needs a verified domain and an SSO connection of the organization. Ask me for the role of a new member, for `scim.defaultRole`.",
+    ask: `A SCIM create needs a verified domain and an SSO connection of the organization. Ask me for the role of a new member, for \`scim.defaultRole\`. The owner makes each SCIM token at run time, and the directory of the customer holds it. ${CUSTOMER_VALUES}`,
     done: { route: "GET /scim/v2/ServiceProviderConfig" },
     person:
       "the SCIM setup in the directory of each organization, and a test with a real directory.",
@@ -388,7 +420,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/oauth-provider/",
     key: "oauth",
     feature: "oauth",
-    ask: "It needs `jwtMint`, which is on by default. Ask me for each resource of the app, for `oauth.resources`.",
+    ask: `It needs \`jwtMint\`, which is on by default. Ask me for each resource of the app, for \`oauth.resources\`. Core answers the secret of a client once, at run time. ${CUSTOMER_VALUES}`,
     done: { route: "GET /oauth/authorize" },
     person: "a test with a real client of each kind that the app serves.",
   }),
@@ -419,7 +451,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/captcha/",
     key: "captcha",
     feature: "captcha-turnstile",
-    ask: `Ask me which flows need the captcha, for \`captcha.flows\`. Keep the secret key of the widget in the env file that holds \`AUTH_SECRET\`. ${TRACKED_ENV}`,
+    ask: `Ask me which flows need the captcha, for \`captcha.flows\`. Ask me for the site key of the widget. The secret key of the widget is a secret. ${SECRET_TO_ENV}`,
     done: { code: "captcha_required" },
     person: "the captcha widget in the Cloudflare account, with its site key and its secret key.",
   }),
@@ -504,7 +536,7 @@ export const PROMPTS: readonly PromptRow[] = [
     "wechat",
     "WeChat",
     "social.oauth2",
-    "WeChat names them the AppID and the AppSecret. Add the entry that the guide names to `social.oauth2`. A user of this provider has no address.",
+    "WeChat names the client id the AppID, and the client secret the AppSecret. Add the entry that the guide names to `social.oauth2`. A user of this provider has no address.",
   ),
   // Ruling 6 of the controller: the key that step 1 of the guide sets. The other kinds name their own keys.
   provider(
@@ -534,7 +566,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/phone/",
     key: "phone",
     feature: "phone",
-    ask: `\`phone.regions\` is required and has no default. Ask me for the calling-code prefixes. Ask me if a code to an unknown number may make a user, for \`phone.signUp\`. Ask me for the SMS supplier, and write a port that only sends the text. ${SHARED_LIMITER} On Workers, pass the \`waitUntil\` of the host, as the guide says. Else the answer time tells whether a number has an account. In step 6, send an empty body, so that no SMS goes out.`,
+    ask: `\`phone.regions\` is required and has no default. Ask me for the calling-code prefixes. Ask me if a code to an unknown number may make a user, for \`phone.signUp\`. Ask me for the SMS supplier and its sender. Never invent one: if I give none, stop. The API token of the supplier is a secret. ${SECRET_TO_ENV} Write a port that only sends the text. ${SHARED_LIMITER} On Workers, pass the \`waitUntil\` of the host, as the guide says. Else the answer time tells whether a number has an account. In step 6, send an empty body, so that no SMS goes out.`,
     done: { route: "POST /phone/request" },
     person:
       "the account of the SMS supplier with its sender and its regions. It also holds one real SMS through the port, and a sign-in with its code. The check of step 6 proves that the phone routes are on. It does not prove a send.",
@@ -590,7 +622,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/one-tap/",
     key: "social.idToken",
     feature: "socialIdToken",
-    ask: "It needs the Google sign-in, and it is on by default with `social.google`. Ask me for the client id of each Android or iOS app, for `social.google.audiences`. In step 6, put the name of the Google provider in place of `:provider`.",
+    ask: `It needs \`social.google\` from \`/docs/guides/social/\`, and it is on by default with it. If the config has no \`social.google\`, stop and tell me. Ask me for the client id of each Android or iOS app, for \`social.google.audiences\`. Never invent one. Never copy a placeholder value of the sample, such as its client secret. ${SECRET_TO_ENV} In step 6, put the name of the Google provider in place of \`:provider\`.`,
     done: { route: "POST /social/:provider/id-token/nonce" },
     person:
       "the Google project with its web client id, and a test with a real Google account. The check of step 6 proves that the nonce route is on. It does not prove a sign-in.",
@@ -601,7 +633,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/native-apple/",
     key: "social.idToken",
     feature: "socialIdToken",
-    ask: "It needs the Apple sign-in, and it is on by default with `social.apple`. Ask me for the bundle id of the app, for `social.apple.audiences`. In step 6, put the name of the Apple provider in place of `:provider`.",
+    ask: `It needs \`social.apple\` from \`/docs/guides/social/\`, and it is on by default with it. If the config has no \`social.apple\`, stop and tell me. Ask me for the bundle id of the app, for \`social.apple.audiences\`. Never invent one. Never copy a placeholder value of the sample, such as its private key. ${SECRET_TO_ENV} In step 6, put the name of the Apple provider in place of \`:provider\`.`,
     done: { route: "POST /social/:provider/id-token/nonce" },
     person:
       "the Apple developer account, and the app code that shows the sheet. It also holds a test on a real device. The check of step 6 proves that the nonce route is on. It does not prove a sign-in.",
@@ -626,7 +658,7 @@ export const PROMPTS: readonly PromptRow[] = [
     ask: "Ask me for the exact origin of the browser app, for `appURL` and `trustedOrigins`. Ask me if the app is on another site. For one, the guide sets a value of `cookie`. In step 6, start the app first. Give its local URL as `<base url>`.",
     done: { command: "authtempo check <base url>" },
     person:
-      "the production origin of the app, and a test in a real browser on each origin. The check of step 6 proves the mount, the origin rule, and the cookie. It does not prove a request from the origin of the app.",
+      "the production origin of the app, and a test in a real browser on each origin. The check of step 6 proves the mount, the origin rule, and the cookie. It does not prove that `appURL` and `trustedOrigins` hold the origin of the app, or a request from that origin.",
   }),
   feature("operator-tools", {
     title: "Turn on the operator tools",
@@ -634,7 +666,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/operator-tools/",
     key: "operator",
     feature: "operator",
-    ask: "Ask me for each job that needs an operator secret, and its scopes. Ask me which tools to turn on, such as `operator.users`. Make each secret with `authtempo secret --operator --out <file>`. Give a path outside the project folder, or a path that passes `git check-ignore <file>`. Put only the SHA-256 that it prints in `operator.secrets`. Never show the value.",
+    ask: `Ask me which jobs need an operator secret, and the scopes of each job. Ask me which tools to turn on, such as \`operator.users\`. Make each secret with \`authtempo secret --operator --out <file>\`. Give a path outside the project folder, or a path that passes \`git check-ignore <file>\`. Put only the SHA-256 that it prints in \`operator.secrets\`. ${SECRET_FILE}`,
     done: { route: "GET /operator/info" },
     person:
       "the store of each operator secret, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove a secret.",
@@ -646,10 +678,10 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/organization-audit/",
     key: "organizations",
     feature: "organizations",
-    ask: "It needs schema version 18 or later. Run `authtempo migrate --target <target> --dry-run` with the target of the app, and show me the list. Ask me before you apply a migration.",
+    ask: `It needs schema version 18 or later. Run \`authtempo migrate --target <target> --dry-run\` with the target of the app, and show me the list. Ask me before you apply a migration. ${SECRET_IN_SHELL}`,
     done: { route: "GET /organizations/audit" },
     person:
-      "a review of who may read the audit. It also holds the export for a customer with the operator secret. The check of step 6 proves that `organizations` is on. It does not prove the audit rows.",
+      "a review of who may read the audit. It also holds the export for a customer with the operator secret. The check of step 6 proves that `organizations` is on, which the guide needs before it starts. It does not prove the schema version or the audit rows.",
   }),
   feature("sqlite", {
     title: "Run authtempo on SQLite",
@@ -657,7 +689,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/sqlite/",
     key: "storage",
     feature: "adapter-sqlite",
-    ask: "It runs on Node or Bun. On Workers, use D1 or a remote libSQL database, as the guide says. Ask me for the path of the database file. Pass the limiter of the SQLite adapter as `limiter`. In step 6, start the app first. Give the database file as `<file>`, and the local URL of the app as `<base url>`.",
+    ask: `It runs on Node or Bun. On Workers, use D1 or a remote libSQL database, as the guide says. Ask me for the path of the database file. For a libSQL URL, its auth token is a secret. ${SECRET_TO_ENV} Pass the limiter of the SQLite adapter as \`limiter\`. In step 6, start the app first. Give the database file as \`<file>\`, and the local URL of the app as \`<base url>\`.`,
     done: { command: "authtempo check <base url> --target sqlite --file <file>" },
     person:
       "the production database file or libSQL URL, and its backup. The check of step 6 proves the routes and the schema of the file. It does not prove the limiter.",
@@ -668,7 +700,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/mysql/",
     key: "storage",
     feature: "adapter-mysql",
-    ask: `It needs a MySQL server at version 8.4 or later. Ask me for the server and the database name. Ask me before you create a database. Keep the connection string in \`DATABASE_URL\` of the env file. ${TRACKED_ENV} Pass the limiter of the MySQL adapter as \`limiter\`. In step 6, start the app first. Give the local URL of the app as \`<base url>\`.`,
+    ask: `It runs on Node 22 or newer, with a MySQL server at version 8.4 or later. Ask me for the host of the server and the database name. Ask me before you create a database. I write the connection string into \`DATABASE_URL\`. The connection string is a secret. ${SECRET_TO_ENV} Pass the limiter of the MySQL adapter as \`limiter\`. In step 6, start the app first. The CLI does not read the env file. Load \`DATABASE_URL\` from it into the shell, with no tool that shows the value. Give the local URL of the app as \`<base url>\`.`,
     done: { command: "authtempo check <base url> --target mysql" },
     person:
       "the MySQL server with a TLS certificate, and the production connection string. The check of step 6 proves the routes and the schema of the database. It does not prove the limiter.",
