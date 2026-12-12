@@ -17,7 +17,10 @@
 // - it runs the CLI: --version, and check against a local server;
 // - it runs the key agreement report of core in a child process against
 //   local TLS servers, prints its line, and holds the line to the rules and to
-//   the row of this Node (scripts/node-versions-transport.mjs, plan q2 Task 4).
+//   the row of this Node (scripts/node-versions-transport.mjs, plan q2 Task 4);
+// - from REQUIRE_ESM_FLOOR, it loads each export of core through require() in
+//   a child (packages/core/test/fixtures/require-entries.cjs, ruling J23).
+//   Below that floor it prints "skipped: no require(esm)" and counts no check.
 //
 // No check is skipped in silence. The run prints the packages that do not
 // promise the Node, and the counts must be the row of REQUIRED_CHECKS.
@@ -35,6 +38,7 @@ import {
   compareVersions,
   ML_DSA_FLOOR,
   planOf,
+  REQUIRE_ESM_FLOOR,
   transportFailures,
   verdictOf,
 } from "./node-versions-plan.mjs";
@@ -288,6 +292,26 @@ async function transport() {
   check("the transport rules", transportFailures(line, version), []);
 }
 
+/**
+ * require() of each export of core in a CommonJS child: one check (ruling
+ * J23). The fixture of the core tests is the one list of how an app does it:
+ * the package resolves its own name, so the exports map decides. It prints
+ * one JSON line of each export with "ok" or the error code.
+ */
+async function requireCore() {
+  const { dir, manifest } = packages.get("@authtempo/core");
+  const ran = await runCli(join(dir, "test/fixtures/require-entries.cjs"), []);
+  console.log(`node-versions: require ${ran.out.trim()}`);
+  let out = null;
+  try {
+    out = JSON.parse(ran.out);
+  } catch {
+    // Not JSON: the check shows the null.
+  }
+  const ok = Object.fromEntries(Object.keys(manifest.exports).map((entry) => [entry, "ok"]));
+  check("the require() of each export of core", [ran.status, out], [0, ok]);
+}
+
 /** The CLI on a SQLite app behind a real local server: four checks. */
 async function cli(dir) {
   const { dir: cliDir, manifest } = packages.get("@authtempo/cli");
@@ -410,6 +434,12 @@ try {
   if (promised.has("@authtempo/cli")) await part("the CLI", () => cli(dir));
   // Core promises each Node of the job, so the part runs on each; the counts hold that.
   if (promised.has("@authtempo/core")) await part("the transport report", transport);
+  // The version decides, as for ML-DSA: a probe with a fault would hide the fault.
+  if (promised.has("@authtempo/core")) {
+    if (compareVersions(version, REQUIRE_ESM_FLOOR) >= 0)
+      await part("the require of core", requireCore);
+    else console.log(`node-versions: require skipped: no require(esm) before ${REQUIRE_ESM_FLOOR}`);
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

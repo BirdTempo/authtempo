@@ -10,6 +10,7 @@ import {
   MEASURE,
   ML_DSA_FLOOR,
   planOf,
+  REQUIRE_ESM_FLOOR,
   REQUIRED_CHECKS,
   TRANSPORT_CHANNELS,
   TRANSPORT_EXPECTED,
@@ -71,12 +72,14 @@ describe("scripts/node-versions.mjs", () => {
     expect(REQUIRED_CHECKS.map((r) => r.from)).toEqual(
       PACKAGE_NODES.filter((v) => !LINE_STARTS.includes(v)),
     );
-    // The numbers by hand. Plan q2 Task 4 adds the 3 checks of the transport part on each row.
+    // The numbers by hand. Plan q2 Task 4 adds the 3 checks of the transport part
+    // on each row, and 1 check of require() where Node has require(esm) (J23).
     expect(REQUIRED_CHECKS).toEqual([
       { from: "22.0.0", packages: 22, entries: 54, checks: 76 },
-      { from: "22.13.0", packages: 27, entries: 80, checks: 125 },
-      { from: "24.7.0", packages: 27, entries: 80, checks: 135 },
+      { from: "22.13.0", packages: 27, entries: 80, checks: 126 },
+      { from: "24.7.0", packages: 27, entries: 80, checks: 136 },
     ]);
+    expect(REQUIRE_ESM_FLOOR).toBe("22.12.0");
   });
 
   it("plans only the packages that promise the version, and names the others", () => {
@@ -183,8 +186,14 @@ describe("scripts/node-versions.mjs", () => {
       };
       writeFileSync(join(dir, `packages/${name}/package.json`), JSON.stringify(manifest));
       writeFileSync(join(dir, `packages/${name}/index.js`), entry);
-      if (report !== undefined)
+      if (report !== undefined) {
         writeFileSync(join(dir, "packages/core/transport-report.js"), report);
+        mkdirSync(join(dir, "packages/core/test/fixtures"), { recursive: true });
+        copyFileSync(
+          `${ROOT}packages/core/test/fixtures/require-entries.cjs`,
+          join(dir, "packages/core/test/fixtures/require-entries.cjs"),
+        );
+      }
       const r = spawnSync(
         process.execPath,
         [join(dir, "scripts/node-versions.mjs"), process.versions.node],
@@ -239,6 +248,17 @@ describe("scripts/node-versions.mjs", () => {
     expect(r.status).toBe(1);
   });
 
+  // Ruling J23: each export of core loads through require() where Node has
+  // require(esm). A top-level await stops that load. The tests run on Node 24.7
+  // or newer, so the check runs here.
+  it("fails when an export of core does not load through require()", () => {
+    const r = runWith("export const createAuth = () => ({});", "await Promise.resolve();");
+    expect(r.out).toContain(
+      'the require() of each export of core: got [0,{".":"ok","./transport-report":"ERR_REQUIRE_ASYNC_MODULE"}], expected [0,{".":"ok","./transport-report":"ok"}]',
+    );
+    expect(r.status).toBe(1);
+  });
+
   it("quotes the refusal of core", () => {
     // The script compares the text of the ConfigError with its own copy. A copy
     // that core no longer throws fails on each Node without ML-DSA-44.
@@ -259,6 +279,7 @@ describe("scripts/node-versions.mjs", () => {
 describe("the transport rules of scripts/node-versions.mjs", () => {
   interface Hop {
     channels: string[];
+    order: string[];
     events: number;
     error: string | null;
     source: string | null;
@@ -282,11 +303,14 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     offer: string | null;
     offerEvents: number;
     error: string | null;
+    start: { path: string; turns: number };
     hybrid: Side;
     classical: Side;
   }
-  const { before: BEFORE, net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
-  const FETCH = [BEFORE, NET, CONNECTED];
+  const { net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
+  const FETCH = [NET, CONNECTED];
+  /** The order on Node 26.10.0 and 24.21.0: undici publishes connected before the microtask of the judge. */
+  const FETCH_ORDER = ["secureConnect", "connected", "microtask"];
   const HYBRID_KEY = { type: "TLSGroup", name: "X25519MLKEM768" };
   const X25519_KEY = { type: "ECDH", name: "X25519", size: 253 };
   /** One hop with its one event, as the report judges the group `group`. */
@@ -297,8 +321,18 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
         : group === "X25519MLKEM768"
           ? ["yes", null]
           : ["no", "post_quantum_off"];
+    // A socket that net.client.socket did not show gets no listener of the script.
+    const shown = channels.includes(NET);
+    const order = !shown
+      ? channels.includes(CONNECTED)
+        ? ["connected"]
+        : []
+      : source === "fetch"
+        ? FETCH_ORDER
+        : ["secureConnect", "microtask"];
     return {
       channels,
+      order,
       events: 1,
       error: null,
       source,
@@ -312,6 +346,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   /** A hop that no channel showed: the report cannot name it. */
   const unseen = (channels: string[]): Hop => ({
     channels,
+    order: [],
     events: 0,
     error: null,
     source: null,
@@ -336,6 +371,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     offer: null,
     offerEvents: 0,
     error: null,
+    start: { path: "now", turns: 0 },
     hybrid: {
       server: "X25519MLKEM768",
       raw: { keyInfo: HYBRID_KEY, protocol: "TLSv1.3" },
@@ -355,6 +391,9 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     runtimeHasGroup: false,
     offer: "runtime_no_ml_kem",
     offerEvents: 1,
+    // No process.getBuiltinModule before Node 22.3.0: the report starts when its import ends.
+    start:
+      compareVersions(node, "22.3.0") < 0 ? { path: "later", turns: 1 } : { path: "now", turns: 0 },
     hybrid: {
       server: "default",
       raw: { keyInfo: X25519_KEY, protocol: "TLSv1.3" },
@@ -587,11 +626,49 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       set("openssl", "3.5.1"),
       'the row of 22.0.0: openssl is "3.5.1", not "3.0." at the start',
     );
+    // J22: the order of secureConnect, connected, and the microtask of the judge is a fact of each Node.
+    const late = ["secureConnect", "microtask", "connected"];
     fails(
       line26(),
       "26.10.0",
-      set("classical.fetch.channels", [NET, CONNECTED]),
-      `the row of 26.10.0: classical.fetch channels is ${JSON.stringify([NET, CONNECTED])}, not ${JSON.stringify(FETCH)}`,
+      set("hybrid.fetch.order", late),
+      `the row of 26.10.0: hybrid.fetch order is ${JSON.stringify(late)}, not ${JSON.stringify(FETCH_ORDER)}`,
+    );
+    // Where the order differs, the hop is one socket hop: the hard rules pass it.
+    fails(line26("25.1.0"), "25.1.0", (l) => {
+      set("hybrid.fetch.order", late)(l);
+      set("hybrid.fetch.source", "socket")(l);
+    });
+    // Node 22.0 to 22.2 have no process.getBuiltinModule: the report starts later.
+    fails(
+      line22(),
+      "22.0.0",
+      set("start", { path: "now", turns: 0 }),
+      'the row of 22.0.0: start is "now", not "later"',
+    );
+    fails(
+      line26(),
+      "26.10.0",
+      set("start.path", "later"),
+      'the row of 26.10.0: start is "later", not "now"',
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("start", null),
+      "the start path is undefined, not now or later",
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("start.turns", 2),
+      "the start path is now, and the report subscribed after 2 turns",
+    );
+    fails(
+      line26(),
+      "26.10.0",
+      set("classical.fetch.channels", [CONNECTED, NET]),
+      `the row of 26.10.0: classical.fetch channels is ${JSON.stringify([CONNECTED, NET])}, not ${JSON.stringify(FETCH)}`,
     );
   });
 
@@ -602,6 +679,10 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     // The values that no run measured stay open on the rows of the job.
     expect(rows.get("23.4.0")?.hybrid).toBe(MEASURE);
     expect(rows.get("24.7.0")?.hybrid).toBe(MEASURE);
+    // process.getBuiltinModule starts at Node 22.3.0: only the floor row starts later.
+    expect(TRANSPORT_EXPECTED.map((r) => [r.node, r.start])).toEqual(
+      TRANSPORT_EXPECTED.map((r) => [r.node, r.node === "22.0.0" ? "later" : "now"]),
+    );
     expect(readFileSync(`${ROOT}packages/core/src/transport/names.ts`, "utf8")).toContain(
       `export const POST_QUANTUM_GROUP = "${TRANSPORT_GROUP}";`,
     );

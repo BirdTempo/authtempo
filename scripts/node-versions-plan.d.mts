@@ -30,18 +30,21 @@ export declare function planOf(
 /** A value of a row of TRANSPORT_EXPECTED that no run has measured. */
 export declare const MEASURE: "measure";
 export declare const TRANSPORT_GROUP: string;
-export declare const TRANSPORT_CHANNELS: { before: string; net: string; connected: string };
+export declare const TRANSPORT_CHANNELS: { net: string; connected: string };
+export declare const REQUIRE_ESM_FLOOR: string;
 
 /** What the transport part must print on one Node, with the reason. */
 export interface TransportRow {
   node: string;
   openssl: string;
+  start: "now" | "later";
   runtimeHasGroup: boolean | "measure";
   offer: string | null;
   hybrid: string;
   classical: string;
   fetchSource: string;
   fetchChannels: readonly string[] | "measure";
+  fetchOrder: readonly string[] | "measure";
   socketChannels: readonly string[] | "measure";
   reason: string;
 }

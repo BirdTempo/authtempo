@@ -33,21 +33,33 @@ export const ML_DSA_FLOOR = "24.7.0";
  * A flow is one algorithm on one adapter: 6 checks.
  *
  * Plan q2 Task 4 (2026-12-12) adds the transport part on each row: 3 checks
- * (the exit of the child, its one line, and the rules of that line).
+ * (the exit of the child, its one line, and the rules of that line). It adds
+ * 1 check of require() of each export of core from REQUIRE_ESM_FLOOR (J23).
  *
  * - 22.0.0: no node:sqlite and no CLI, because their floor is 22.13. So 3
  *   flows on the memory adapter, 1 ML-DSA refusal, and the transport part:
- *   54 + 18 + 1 + 3.
- * - 22.13.0: 3 flows and 1 refusal on each of 2 adapters, 4 CLI checks, and
- *   the transport part: 80 + 36 + 2 + 4 + 3.
+ *   54 + 18 + 1 + 3. No require(esm), so no require check.
+ * - 22.13.0: 3 flows and 1 refusal on each of 2 adapters, 4 CLI checks, the
+ *   transport part, and the require check: 80 + 36 + 2 + 4 + 3 + 1.
  * - 24.7.0: ML-DSA-44 is a fourth algorithm, and core refuses nothing:
- *   80 + 48 + 4 + 3.
+ *   80 + 48 + 4 + 3 + 1.
+ *
+ * Node 22.12.x has require(esm) and the row of 22.0.0, so a run there counts
+ * 77, not 76, and fails. No step of the job runs 22.12.x, and the test of
+ * this table allows no row that the job does not run.
  */
 export const REQUIRED_CHECKS = [
   { from: "22.0.0", packages: 22, entries: 54, checks: 76 },
-  { from: "22.13.0", packages: 27, entries: 80, checks: 125 },
-  { from: "24.7.0", packages: 27, entries: 80, checks: 135 },
+  { from: "22.13.0", packages: 27, entries: 80, checks: 126 },
+  { from: "24.7.0", packages: 27, entries: 80, checks: 136 },
 ];
+
+/**
+ * The first Node 22 that loads an ES module through require() with no flag
+ * (require(esm); 22.12.0 and 20.19.0, packages/core/test/fixtures/require-entries.cjs,
+ * ruling J23 of plan q2). Below it the run prints a skip and counts no check.
+ */
+export const REQUIRE_ESM_FLOOR = "22.12.0";
 
 /** -1, 0, or 1 for two versions of the form x.y.z. */
 export function compareVersions(a, b) {
@@ -125,63 +137,87 @@ export const TRANSPORT_GROUP = "X25519MLKEM768";
  */
 export const MEASURE = "measure";
 
-/** The three channels that the report reads (packages/core/src/transport-report.ts). */
+/**
+ * The two channels that the report reads (packages/core/src/transport-report.ts
+ * at cd3f321ca: ruling J22 took out undici:client:beforeConnect).
+ */
 export const TRANSPORT_CHANNELS = {
-  before: "undici:client:beforeConnect",
   net: "net.client.socket",
   connected: "undici:client:connected",
 };
 
-const { before: BEFORE, net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
+const { net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
 /** The answer of a classical hop: TLS 1.3 with a named classical group. */
 const NO = "no post_quantum_off";
+/**
+ * The start of the report. `now`: `process.getBuiltinModule` exists (from Node
+ * 22.3.0, docs v24.24.0 process.html, read 2026-12-12), and the call
+ * subscribes at once. `later`: the call answers at once and the report
+ * subscribes when the import of its modules ends.
+ */
+const NOW = "now";
 /** A row of a Node with OpenSSL 3.0 (F4 of the plan: no ML-KEM before OpenSSL 3.5). */
 const OPENSSL_3_0 = {
   openssl: "3.0.",
+  start: NOW,
   runtimeHasGroup: false,
   offer: "runtime_no_ml_kem",
   hybrid: NO,
   classical: NO,
   fetchSource: MEASURE,
   fetchChannels: MEASURE,
+  fetchOrder: MEASURE,
   socketChannels: MEASURE,
 };
 const OPENSSL_3_0_REASON =
-  "has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. Where each channel fires on this Node is not measured.";
+  "has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. Where each channel fires on this Node, and the order of connected and the judge, are not measured.";
 /** A row of a local Node that measure.md read (Homebrew builds, OpenSSL 3.6.5, 2026-12-12). */
 const MEASURED_HERE = {
   openssl: MEASURE,
+  start: NOW,
   runtimeHasGroup: true,
   offer: null,
   hybrid: "yes",
   classical: NO,
   fetchSource: "fetch",
-  fetchChannels: [BEFORE, NET, CONNECTED],
+  fetchChannels: [NET, CONNECTED],
+  fetchOrder: ["secureConnect", "connected", "microtask"],
   socketChannels: [NET],
 };
 const MEASURED_HERE_REASON =
-  "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires beforeConnect, net.client.socket, connected; tls.connect fires net.client.socket. The OpenSSL of an official build differs, so it stays open.";
+  "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires net.client.socket, then connected in the secureConnect of undici, before the microtask of the judge; tls.connect fires net.client.socket. The OpenSSL of an official build differs, so it stays open.";
 
 /**
  * What the report says on each Node, with the reason. A field is an exact
  * value, or MEASURE where no run has read it. `openssl` is the start of the
- * version text. `hybrid` and `classical` are the answer of each hop of that
- * server that has an event: `postQuantum`, and the code after one space.
- * `fetchSource` is the source of each fetch hop; the channels are the names
- * that fire during one hop, in their order.
+ * version text. `start` is `now` or `later`. `hybrid` and `classical` are the
+ * answer of each hop of that server that has an event: `postQuantum`, and the
+ * code after one space. `fetchSource` is the source of each fetch hop; the
+ * channels are the names that fire during one hop, in their order.
+ * `fetchOrder` is the order of the secureConnect of the fetch socket, the
+ * channel connected, and a microtask queued at that secureConnect: the report
+ * judges a hop in such a microtask, so connected must come first for a
+ * `fetch` source (J22). Where it does not, the hop is one `socket` hop.
  */
 export const TRANSPORT_EXPECTED = [
-  { node: "22.0.0", ...OPENSSL_3_0, reason: `OpenSSL 3.0.13 (F4) ${OPENSSL_3_0_REASON}` },
+  {
+    node: "22.0.0",
+    ...OPENSSL_3_0,
+    start: "later",
+    reason: `OpenSSL 3.0.13 (F4) ${OPENSSL_3_0_REASON} No process.getBuiltinModule before 22.3.0, so the report starts later.`,
+  },
   { node: "22.13.0", ...OPENSSL_3_0, reason: `OpenSSL 3.0.15 (F4) ${OPENSSL_3_0_REASON}` },
   {
     node: "23.4.0",
     openssl: MEASURE,
+    start: NOW,
     runtimeHasGroup: MEASURE,
     offer: MEASURE,
     hybrid: MEASURE,
     classical: NO,
     fetchSource: MEASURE,
     fetchChannels: MEASURE,
+    fetchOrder: MEASURE,
     socketChannels: MEASURE,
     reason:
       "F4 names no OpenSSL for 23.4.0, so the group in the runtime is not known before the first CI run. The classical server takes X25519 only, which Node names as ECDH: no.",
@@ -190,12 +226,14 @@ export const TRANSPORT_EXPECTED = [
   {
     node: "24.7.0",
     openssl: "3.5.",
+    start: NOW,
     runtimeHasGroup: true,
     offer: null,
     hybrid: MEASURE,
     classical: NO,
     fetchSource: MEASURE,
     fetchChannels: MEASURE,
+    fetchOrder: MEASURE,
     socketChannels: MEASURE,
     reason:
       "OpenSSL 3.5.2 (F4) has the group, so the offer check passes and the hybrid server takes the group. The docs of v24.7.0 name no TLSGroup (F2), so unknown is expected, but no run read it. A hard rule refuses no; yes needs the raw name.",
@@ -252,6 +290,15 @@ export function transportFailures(line, version) {
     );
   pin("runtimeHasGroup", hasGroup, row?.runtimeHasGroup);
   pin("offer", line.offer, row?.offer);
+  const path = isObject(line.start) ? line.start.path : undefined;
+  if (path !== "now" && path !== "later")
+    failures.push(`the start path is ${show(path)}, not now or later`);
+  else pin("start", path, row?.start);
+  // With process.getBuiltinModule the call subscribes before it answers.
+  if (path === "now" && line.start.turns !== 0)
+    failures.push(
+      `the start path is now, and the report subscribed after ${line.start.turns} turns`,
+    );
 
   for (const side of ["hybrid", "classical"]) {
     const part = line[side];
@@ -285,6 +332,8 @@ export function transportFailures(line, version) {
         kind === "fetch" ? row?.fetchChannels : row?.socketChannels,
       );
       if (hop.events !== 1) continue;
+      // J22: where connected comes after the judge, the hop is one socket hop. A row pins the order.
+      if (kind === "fetch") pin(`${where} order`, hop.order, row?.fetchOrder);
 
       const pq = hop.postQuantum;
       if (!["yes", "no", "unknown"].includes(pq) || (pq === "yes") !== (hop.code === null)) {

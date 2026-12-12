@@ -13,10 +13,18 @@
 // hybrid server offers only X25519MLKEM768 when the runtime has it, else it
 // keeps its defaults; a classical server offers only X25519. To each kind it
 // makes one fetch and one tls.connect, one hop for each server. It prints one
-// JSON line: the Node and OpenSSL versions, whether the runtime has the group,
-// the offer event, and for each hop the channels that fired, the count of
-// events, and what the report said. `raw` is the read of this script's own
-// tls.connect socket at its secureConnect, with no code of core.
+// JSON line: the Node and OpenSSL versions, the start path of the report,
+// whether the runtime has the group, the offer event, and for each hop the
+// channels that fired, the order of secureConnect, connected, and a microtask
+// queued at secureConnect, the count of events, and what the report said.
+// `raw` is the read of this script's own tls.connect socket at its
+// secureConnect, with no code of core.
+//
+// The start: on Node 22.0 to 22.2 (no process.getBuiltinModule) the call
+// answers at once, and the report subscribes when the import of its modules
+// ends. So the script waits, one macrotask at a time, until net.client.socket
+// has a subscriber, and only then subscribes its own trace. The line names
+// the path ("now" or "later") and the count of turns.
 //
 // A crash (a key read while the socket connects ends the process with
 // SIGSEGV, measure.md N1) prints no line: the parent counts that as a failure.
@@ -69,18 +77,35 @@ const line = {
   offer: null,
   offerEvents: 0,
   error: null,
+  start: null,
   hybrid: null,
   classical: null,
 };
 
+const { net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
+/** A guard of a report that never subscribes: a count of turns, not a time. */
+const START_TURNS_MAX = 1000;
+
 /**
  * The name of each channel message during the hop that runs now, in its
- * order. The hops run one at a time, and nothing else in this process
- * connects, so each message of the window is of that hop.
+ * order, and the order of secureConnect, connected, and a microtask queued at
+ * secureConnect. The report judges a hop in such a microtask, so `connected`
+ * before `microtask` makes it a fetch hop (ruling J22). The hops run one at a
+ * time, and nothing else in this process connects, so each message of the
+ * window is of that hop.
  */
 let trace = [];
-const onMessage = (_message, name) => {
+let order = [];
+const onMessage = (message, name) => {
   trace.push(name);
+  if (name === CONNECTED) order.push("connected");
+  const socket = message?.socket;
+  // No read here: the socket still connects (ruling J15). The listener only notes the time.
+  if (name === NET && socket instanceof tls.TLSSocket)
+    socket.once("secureConnect", () => {
+      order.push("secureConnect");
+      queueMicrotask(() => order.push("microtask"));
+    });
 };
 
 const servers = [];
@@ -125,9 +150,18 @@ try {
     await new Promise((done) => setImmediate(done));
   };
 
-  for (const name of CHANNELS) diagnostics.subscribe(name, onMessage);
   stage = "start";
+  const path = typeof process.getBuiltinModule === "function" ? "now" : "later";
   const stop = reportKeyAgreement(auth);
+  let turns = 0;
+  while (!diagnostics.channel(NET).hasSubscribers && turns < START_TURNS_MAX) {
+    await new Promise((done) => setImmediate(done));
+    turns += 1;
+  }
+  line.start = { path, turns };
+  if (!diagnostics.channel(NET).hasSubscribers)
+    throw new Error(`the report did not subscribe in ${START_TURNS_MAX} turns`);
+  for (const name of CHANNELS) diagnostics.subscribe(name, onMessage);
   await settle();
   const offers = events.filter((e) => e.name === "outbound.offer_classical");
   line.offerEvents = offers.length;
@@ -139,6 +173,7 @@ try {
     const first = hops[0];
     return {
       channels: [...trace],
+      order: [...order],
       events: hops.length,
       error,
       source: first?.source ?? null,
@@ -159,6 +194,7 @@ try {
     const socketPort = await serve(key, cert, curve);
 
     trace = [];
+    order = [];
     let fetchError = null;
     try {
       const answer = await fetch(`https://127.0.0.1:${fetchPort}/`);
@@ -170,6 +206,7 @@ try {
     const fetchHop = hopOf(fetchPort, fetchError);
 
     trace = [];
+    order = [];
     let raw = null;
     let socketError = null;
     try {
