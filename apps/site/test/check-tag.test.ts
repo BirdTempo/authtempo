@@ -6,8 +6,9 @@ import { checkTag, tagFiles } from "../scripts/check-tag.ts";
 import { checkWeight, pageWeight, WEIGHT_MAX } from "../scripts/check-weight.ts";
 import { walk } from "../scripts/lib/files.ts";
 import { distBytes, distFiles, distPages, rootPages } from "../scripts/lib/load.ts";
-import { DIST, REPO } from "../scripts/lib/paths.ts";
+import { DIST, REPO, SITE } from "../scripts/lib/paths.ts";
 import { siteTwin } from "../scripts/lib/site-twins.ts";
+import { INLINE_SCRIPTS, type InlineScript } from "../src/data/inline-scripts.ts";
 import { TAG_CONTAINER_ID, TAG_SRC, tagSetupText } from "../src/data/site-analytics.ts";
 import { TAG_HEAD } from "../src/data/tag-head.ts";
 
@@ -20,14 +21,71 @@ const page = (head: string, body = "<main><h1>T</h1></main>") =>
   `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>T</title>${head}</head><body>${body}</body></html>`;
 const GOOD = page(`${SETUP_TAG}${TAG}`);
 const CLEAN_FILES = new Map([["index.md", "# T\n"]]);
-const run = (pages: Map<string, string>, files: Map<string, string> = CLEAN_FILES) =>
-  checkTag({ pages, files, setup: SETUP, tagSrc: TAG_SRC });
+/** The inline list of the fixtures: the setup only. */
+const SETUP_ONLY: readonly InlineScript[] = [
+  { hash: scriptHash(SETUP), name: "the tag setup", reason: "the fixture setup" },
+];
+const run = (
+  pages: Map<string, string>,
+  files: Map<string, string> = CLEAN_FILES,
+  inline: readonly InlineScript[] = SETUP_ONLY,
+) => checkTag({ pages, files, setup: SETUP, tagSrc: TAG_SRC, inline });
 
 describe("checkTag", () => {
   it("passes a page with the setup, then the tag, in the head", () => {
     const r = run(new Map([["index.html", GOOD]]));
     expect(r.failures).toEqual([]);
-    expect(r.counts).toEqual({ pages: 1, tagged: 1, agent_files: 1 });
+    expect(r.counts).toEqual({ pages: 1, tagged: 1, agent_files: 1, inline_hashes: 1 });
+  });
+
+  // Fix round 1, M1: the form of the tag on each page, not only on the root pages.
+  it.each([
+    [`<script defer src="${TAG_SRC}"></script>`, `defer src="${TAG_SRC}"`],
+    [`<script src="${TAG_SRC}"></script>`, `src="${TAG_SRC}"`],
+    [
+      `<script async src="${TAG_SRC}" nonce="r4nd0m"></script>`,
+      `async src="${TAG_SRC}" nonce="r4nd0m"`,
+    ],
+  ])("refuses the tag as %s on a docs page", (tag, attrs) => {
+    const r = run(new Map([["docs/start/index.html", page(`${SETUP_TAG}${tag}`)]]));
+    expect(r.failures).toEqual([
+      `docs/start/index.html has the tag with the attributes ${attrs}; the tag has exactly async src="${TAG_SRC}"`,
+    ]);
+  });
+
+  // Fix round 1, M2: each inline script of each page is in the list, by its hash.
+  it("refuses an inline script that the list does not name, with its first page", () => {
+    const extra = "<script>window.x = 1;</script>";
+    const r = run(
+      new Map([
+        ["docs/a/index.html", page(`${SETUP_TAG}${TAG}${extra}`)],
+        ["docs/b/index.html", page(`${SETUP_TAG}${TAG}${extra}`)],
+        ["index.html", GOOD],
+      ]),
+    );
+    expect(r.failures).toEqual([
+      `docs/a/index.html holds the inline script ${scriptHash("window.x = 1;")}, which src/data/inline-scripts.ts does not list (2 pages)`,
+    ]);
+    expect(r.counts.tagged).toBe(3);
+  });
+
+  it("refuses a module script that the list does not name", () => {
+    const extra = '<script type="module">window.x = 1;</script>';
+    const r = run(new Map([["404.html", page(`${SETUP_TAG}${TAG}${extra}`)]]));
+    expect(r.failures).toEqual([
+      `404.html holds the inline script ${scriptHash("window.x = 1;")}, which src/data/inline-scripts.ts does not list (1 pages)`,
+    ]);
+  });
+
+  it("refuses a listed hash that no page holds", () => {
+    const stale = scriptHash("old();");
+    const r = run(new Map([["index.html", GOOD]]), CLEAN_FILES, [
+      ...SETUP_ONLY,
+      { hash: stale, name: "an old script", reason: "gone" },
+    ]);
+    expect(r.failures).toEqual([
+      `src/data/inline-scripts.ts lists ${stale} (an old script), which no page holds`,
+    ]);
   });
 
   it("fails the tag before the setup", () => {
@@ -77,7 +135,13 @@ describe("checkTag", () => {
   // Row 3.
   it("refuses a changed setup, with the page and the hash", () => {
     const changed = `${SETUP}\nwindow.x = 1;`;
-    const r = run(new Map([["index.html", page(`<script>${changed}</script>${TAG}`)]]));
+    // An empty list: with the setup in the list, the list rule also names the
+    // setup hash, which no page holds now. This row reads the setup rule only.
+    const r = run(
+      new Map([["index.html", page(`<script>${changed}</script>${TAG}`)]]),
+      CLEAN_FILES,
+      [],
+    );
     expect(r.failures).toEqual([
       `index.html has the tag setup ${scriptHash(changed)}; the setup of src/data/site-analytics.ts is ${scriptHash(SETUP)}`,
     ]);
@@ -116,7 +180,7 @@ describe("checkTag", () => {
   });
 
   it("reads no page of pagefind/, and fails on zero pages", () => {
-    const r = run(new Map([["pagefind/x.html", "<p></p>"]]), new Map());
+    const r = run(new Map([["pagefind/x.html", "<p></p>"]]), new Map(), []);
     expect(r.failures).toEqual(["read 0 pages", "read 0 agent_files"]);
   });
 });
@@ -134,6 +198,26 @@ describe("the one source of the tag", () => {
   it("has the hash of Task 0", () => {
     expect(Buffer.byteLength(SETUP, "utf8")).toBe(673);
     expect(scriptHash(SETUP)).toBe("sha256-XaqY2SrxfSzqDTqfRIp2j2jivHwQHXElBhTKXhunQpQ=");
+  });
+});
+
+describe("the list of inline scripts", () => {
+  it("names 11 scripts by hash, each with a name and a reason", () => {
+    expect(INLINE_SCRIPTS).toHaveLength(11);
+    expect(new Set(INLINE_SCRIPTS.map((s) => s.hash)).size).toBe(11);
+    for (const s of INLINE_SCRIPTS) {
+      expect(s.hash).toMatch(/^sha256-[A-Za-z0-9+/]{43}=$/);
+      expect(s.name.length, s.hash).toBeGreaterThan(5);
+      expect(s.reason.split(" ").length, s.hash).toBeGreaterThan(4);
+    }
+  });
+
+  it("holds the hashes of the toggle and of the setup of the sources", () => {
+    const hashes = INLINE_SCRIPTS.map((s) => s.hash);
+    expect(hashes).toContain(
+      scriptHash(readFileSync(`${SITE}src/scripts/theme-toggle.js`, "utf8")),
+    );
+    expect(hashes).toContain(scriptHash(SETUP));
   });
 });
 

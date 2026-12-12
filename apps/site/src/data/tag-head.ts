@@ -19,10 +19,11 @@ export interface TagHeadEntry {
  *    tag-platform/security/guides/csp, last updated 2026-12-08, read 2026-12-12).
  *
  * The order is load-bearing. The parser runs an inline classic script at once,
- * when it reaches the element. The fetch of an async script starts only when
- * the parser reaches its element, and the script runs after that. So the
- * consent defaults are in dataLayer before gtm.js runs, also when the file
- * comes from the cache. No `noscript` iframe (ruling Q4).
+ * when it inserts the element. The browser can fetch gtm.js early (a preload
+ * scanner reads ahead), but an async script runs only after the parser inserts
+ * its element, and that element comes after the setup. So the consent
+ * defaults are in dataLayer before gtm.js runs, also when the file comes from
+ * the cache. No `noscript` iframe (ruling Q4).
  */
 export const TAG_HEAD: readonly TagHeadEntry[] = [
   { tag: "script", attrs: {}, content: tagSetupText() },

@@ -17,6 +17,44 @@ describe("containerReport", () => {
     expect(r.failures).toEqual([]);
     expect(r.destinations).toEqual(["G-K7J07TSRRQ"]);
     expect(r.functions).toEqual(["__e", "__googtag", "__u"]);
+    expect(r.userData).toBeNull();
+    expect(r.measurement).toEqual([]);
+  });
+
+  // Fix round 1, M5: the automatic collection of user-provided data.
+  const USER_DATA = fixture("user-data.js");
+  const TURN_OFF =
+    'turn off Google Analytics, Admin, Data collection, "User-provided data collection"';
+
+  it("refuses the automatic collection of user-provided data, with the setting to turn off", () => {
+    const r = containerReport(USER_DATA, EXPECT);
+    expect(r.userData).toEqual({ enabled: true, auto: ["email", "phone", "address"] });
+    expect(r.failures).toEqual([
+      `the container collects user-provided data, with automatic detection of email, phone, address; ${TURN_OFF}`,
+    ]);
+  });
+
+  it("refuses the collection with no automatic detection", () => {
+    const manual = USER_DATA.replace('"vtp_isAutoEnabled":true', '"vtp_isAutoEnabled":false');
+    const r = containerReport(manual, EXPECT);
+    expect(r.userData).toEqual({ enabled: true, auto: [] });
+    expect(r.failures).toEqual([
+      `the container collects user-provided data, with no automatic detection; ${TURN_OFF}`,
+    ]);
+  });
+
+  it("passes the function when the collection is off", () => {
+    const off = USER_DATA.replace('"vtp_isEnabled":true', '"vtp_isEnabled":false');
+    const r = containerReport(off, EXPECT);
+    expect(r.userData).toEqual({ enabled: false, auto: [] });
+    expect(r.failures).toEqual([]);
+  });
+
+  it("lists the enhanced measurement functions", () => {
+    expect(containerReport(USER_DATA, EXPECT).measurement).toEqual([
+      "__ccd_em_form",
+      "__ccd_em_video",
+    ]);
   });
 
   it("refuses a Custom HTML tag (row 11)", () => {
