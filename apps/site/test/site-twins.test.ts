@@ -1,7 +1,13 @@
 import { existsSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { pageUrl } from "../scripts/check-frontmatter.ts";
-import { AGENTS_GUIDE, SITE_ORDER, SITE_SECTION, twinFile } from "../scripts/lib/agent-files.ts";
+import {
+  AGENTS_GUIDE,
+  PROMPTS_SECTION,
+  SITE_ORDER,
+  SITE_SECTION,
+  twinFile,
+} from "../scripts/lib/agent-files.ts";
 import { cellText } from "../scripts/lib/html.ts";
 import { docsPages, rootPages } from "../scripts/lib/load.ts";
 import { DIST } from "../scripts/lib/paths.ts";
@@ -236,7 +242,13 @@ describe("the twins of the build", () => {
   it("lists the site under Site, right after Tools, and keeps the full file in that order", () => {
     const llms = readFileSync(`${DIST}llms.txt`, "utf8");
     const h2s = llms.split("\n").filter((l) => l.startsWith("## "));
-    expect(h2s.slice(0, 3)).toEqual(["## Tools", `## ${SITE_SECTION}`, "## Overview"]);
+    // Task 2 of the agent quickstarts (ruling Q7): the prompt files stand between Tools and Site.
+    expect(h2s.slice(0, 4)).toEqual([
+      "## Tools",
+      `## ${PROMPTS_SECTION}`,
+      `## ${SITE_SECTION}`,
+      "## Overview",
+    ]);
     expect(h2s.at(-1)).toBe("## Optional");
     const site = llms.slice(llms.indexOf("## Site\n"), llms.indexOf("\n## Overview"));
     const urls = [...site.matchAll(/\]\((\S+)\): /g)].map((m) => m[1]);

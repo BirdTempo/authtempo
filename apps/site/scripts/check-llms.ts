@@ -3,15 +3,22 @@ import { pageUrl } from "./check-frontmatter.ts";
 import { SITE_ORIGIN } from "./lib/agent.ts";
 import {
   AGENTS_GUIDE,
+  groupFile,
   OPTIONAL_GROUPS,
+  PROMPTS_SECTION,
   SITE_ORDER,
   SITE_SECTION,
   TOP_LEVEL_SECTION,
 } from "./lib/agent-files.ts";
 import type { Page } from "./lib/markdown.ts";
+import { promptItems } from "./lib/prompt-files.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
 const ITEM = /^- \[([^\]]+)\]\((\S+)\): (\S.*)$/;
+/** The URL of a prompt file, such as https://authtempo.com/prompts/passkeys.txt, and its id. */
+const PROMPT_LINK = new RegExp(
+  `^${SITE_ORIGIN.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/prompts/([a-z0-9-]+)\\.txt$`,
+);
 // The twin of a docs page is under docs/; the twin of a root page is anywhere else, `/` is index.md.
 const TWIN = new RegExp(
   `^${SITE_ORIGIN.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/((?:[a-z0-9-]+/)*)index\\.md$`,
@@ -49,7 +56,9 @@ function headingOf(path: string, groups: Readonly<Record<string, string>>): stri
  * in the same order. `files` are the paths of dist. `order` and `groups` are
  * the sidebar order and the sidebar group of each URL path. `rootPaths` are
  * the URL paths of the root pages of the build: each is listed once under
- * Site by its twin, in SITE_ORDER (Task 4 of the site update).
+ * Site by its twin, in SITE_ORDER (Task 4 of the site update). `prompts` are
+ * the lines of the prompt files that the builder gives (`promptItems()`): each
+ * stands once under Prompts, byte for byte, in their order.
  */
 export function checkLlms(
   files: ReadonlySet<string>,
@@ -59,10 +68,12 @@ export function checkLlms(
   order: readonly string[],
   groups: Readonly<Record<string, string>>,
   rootPaths: readonly string[],
+  groupTexts?: ReadonlyMap<string, string>,
+  prompts: readonly string[] = promptItems(),
 ): CheckReport {
   const r: CheckReport = {
     name: "check-llms",
-    counts: { pages: pages.length, site: rootPaths.length, links: 0, twins: 0 },
+    counts: { pages: pages.length, site: rootPaths.length, links: 0, twins: 0, groups: 0 },
     failures: [],
     exempt: [],
   };
@@ -72,9 +83,12 @@ export function checkLlms(
     if (/^# /.test(line)) r.failures.push(`llms.txt holds a second H1: ${line}`);
 
   const listed: string[] = [];
+  const promptLines: { id: string; line: string; section: string }[] = [];
   const sections = new Map<string, string[]>();
   let section = "";
   let mcp: string | null = null;
+  // The group files under Tools (Task 1 of the agent quickstarts): file name -> the notes of its line.
+  const groupLines = new Map<string, string>();
   for (const line of lines) {
     if (line.startsWith("## ")) section = line.slice(3);
     if (!line.startsWith("- ")) continue;
@@ -87,7 +101,17 @@ export function checkLlms(
     r.counts.links = (r.counts.links ?? 0) + 1;
     if (url === REMOTE_MCP_URL) {
       mcp = section;
-      r.exempt?.push(`${url}: the remote MCP server is a planned address, not a file of the build`);
+      r.exempt?.push(`${url}: the remote MCP server is a live address, not a file of the build`);
+      continue;
+    }
+    // A prompt file (Task 2 of the agent quickstarts) is under ## Prompts only.
+    const prompt = PROMPT_LINK.exec(url)?.[1];
+    if (prompt !== undefined) {
+      promptLines.push({ id: prompt, line, section });
+      if (!files.has(url.slice(SITE_ORIGIN.length + 1)))
+        r.failures.push(`a link names no file: ${url}`);
+      if (section !== PROMPTS_SECTION)
+        r.failures.push(`${url} is under ## ${section}, not ## ${PROMPTS_SECTION}`);
       continue;
     }
     const path = pathOfTwin(url);
@@ -96,6 +120,7 @@ export function checkLlms(
       const file = url.startsWith(`${SITE_ORIGIN}/`) ? url.slice(SITE_ORIGIN.length + 1) : null;
       if (file === null || !files.has(file)) r.failures.push(`a link names no file: ${url}`);
       else if (section !== "Tools") r.failures.push(`${url} is under ## ${section}, not ## Tools`);
+      else if (/^llms-[a-z0-9-]+\.txt$/.test(file)) groupLines.set(file, m[3] ?? "");
       continue;
     }
     // The item lists its page even when the twin is missing, so one fault gives one failure.
@@ -110,9 +135,11 @@ export function checkLlms(
   if (mcp === null) r.failures.push("llms.txt has no MCP server item");
   else if (mcp !== "Tools") r.failures.push(`the MCP server item is under ## ${mcp}, not ## Tools`);
 
-  // The H2s: Tools, Site, then each group in the sidebar order, then Optional.
+  // The H2s: Tools, Prompts, Site, then each group in the sidebar order, then Optional.
   const h2s = lines.filter((l) => l.startsWith("## ")).map((l) => l.slice(3));
-  const expected = rootPaths.length > 0 ? ["Tools", SITE_SECTION] : ["Tools"];
+  const expected = ["Tools"];
+  if (prompts.length > 0) expected.push(PROMPTS_SECTION);
+  if (rootPaths.length > 0) expected.push(SITE_SECTION);
   for (const path of order) {
     const h = headingOf(path, groups);
     if (h !== null && h !== "Tools" && h !== "Optional" && !expected.includes(h)) expected.push(h);
@@ -122,6 +149,8 @@ export function checkLlms(
     r.failures.push(
       `llms.txt: the H2 order is ${h2s.join(", ")}; the sidebar gives ${expected.join(", ")}`,
     );
+
+  checkGroupFiles(r, groupLines, groupTexts, rootPaths.length > 0, order, groups, files, sections);
 
   // Both directions: each page of the tree once, and no twin of a page the tree lacks.
   const once = (path: string) => {
@@ -157,6 +186,28 @@ export function checkLlms(
       );
   }
 
+  // The prompt lines against the lines of the builder, both ways: each once, byte for byte
+  // (the title, the URL, and the notes), in the order of PROMPTS. Review M6 of Task 2.
+  r.counts.prompts = promptLines.length;
+  const ids: string[] = [];
+  for (const want of prompts) {
+    const id = PROMPT_LINK.exec(ITEM.exec(want)?.[2] ?? "")?.[1] ?? want;
+    ids.push(id);
+    const lines = promptLines.filter((l) => l.id === id);
+    if (lines.length === 0) r.failures.push(`prompts/${id}.txt is not listed`);
+    else if (lines.length > 1) r.failures.push(`prompts/${id}.txt is listed ${lines.length} times`);
+    for (const l of lines.slice(0, 1))
+      if (l.line !== want)
+        r.failures.push(`prompts/${id}.txt: the line is not the line of the builder: ${l.line}`);
+  }
+  for (const id of new Set(promptLines.map((l) => l.id)))
+    if (!ids.includes(id)) r.failures.push(`prompts/${id}.txt is listed, but PROMPTS lacks it`);
+  const inSection = [
+    ...new Set(promptLines.filter((l) => l.section === PROMPTS_SECTION).map((l) => l.id)),
+  ].filter((id) => ids.includes(id));
+  if (ids.filter((id) => inSection.includes(id)).join() !== inSection.join())
+    r.failures.push(`llms.txt: the section ${PROMPTS_SECTION} does not keep the order of PROMPTS`);
+
   const full = fullText.split("\n");
   if (full.slice(0, 3).join("\n") !== lines.slice(0, 3).join("\n"))
     r.failures.push("llms-full.txt does not start with the H1 and the summary of llms.txt");
@@ -170,5 +221,61 @@ export function checkLlms(
     r.failures.push(
       `llms-full.txt holds the pages in another order than llms.txt: page ${first + 1} is ${listed[first] ?? "(none)"} in llms.txt and ${sources[first] ?? "(none)"} in llms-full.txt`,
     );
-  return requireCounts(r, ["pages", "site", "links", "twins"]);
+  return requireCounts(r, ["pages", "site", "links", "twins", "groups"]);
+}
+
+/**
+ * Each H2 list but Tools has one group file, and llms.txt lists it under Tools
+ * with the page count and the KB of the file (rounded up). `texts` holds the
+ * group files of the build by name. A missing `texts` skips the size compare;
+ * check.ts always gives it.
+ */
+function checkGroupFiles(
+  r: CheckReport,
+  lines: ReadonlyMap<string, string>,
+  texts: ReadonlyMap<string, string> | undefined,
+  hasSite: boolean,
+  order: readonly string[],
+  groups: Readonly<Record<string, string>>,
+  files: ReadonlySet<string>,
+  listedBy: ReadonlyMap<string, readonly string[]>,
+): void {
+  const headings: string[] = hasSite ? [SITE_SECTION] : [];
+  for (const path of order) {
+    const h = headingOf(path, groups);
+    if (h !== null && h !== "Tools" && h !== "Optional" && !headings.includes(h)) headings.push(h);
+  }
+  if (order.some((path) => headingOf(path, groups) === "Optional")) headings.push("Optional");
+  // An extra group file fails both ways: a line that no H2 list gives, and a file with no line.
+  const expected = headings.map(groupFile);
+  for (const file of lines.keys())
+    if (!expected.includes(file))
+      r.failures.push(`llms.txt lists ${file}, which no H2 list of the sidebar gives`);
+  for (const file of files)
+    if (/^llms-[a-z0-9-]+\.txt$/.test(file) && file !== "llms-full.txt" && !lines.has(file))
+      if (!expected.includes(file)) r.failures.push(`${file} has no line in llms.txt`);
+  for (const heading of headings) {
+    const file = groupFile(heading);
+    const notes = lines.get(file);
+    if (notes === undefined) {
+      r.failures.push(`llms.txt does not list ${file}`);
+      continue;
+    }
+    r.counts.groups = (r.counts.groups ?? 0) + 1;
+    const text = texts?.get(file);
+    if (text === undefined) continue;
+    // The Source list of the file is the list of its H2 in llms.txt, in order. The agents guide
+    // is under Tools and sits in the file of its sidebar group, so it is left out of the compare.
+    const got = [...text.matchAll(/^# .*\n\nSource: (\S+)$/gm)]
+      .map((m) => pathOfTwin(m[1] ?? "") ?? m[1] ?? "")
+      .filter((p) => p !== AGENTS_GUIDE);
+    if (got.join() !== (listedBy.get(heading) ?? []).join())
+      r.failures.push(`llms.txt: the pages of ${file} are not the pages of ## ${heading}`);
+    const pagesIn = [...text.matchAll(/^# .*\n\nSource: \S+$/gm)].length;
+    const kb = Math.ceil(Buffer.byteLength(text, "utf8") / 1024);
+    if (notes !== `${pagesIn} pages, ${kb} KB.`)
+      r.failures.push(
+        `llms.txt: the line of ${file} says ${notes.replace(/\.$/, "")}; the file has ${pagesIn} pages, ${kb} KB`,
+      );
+  }
 }

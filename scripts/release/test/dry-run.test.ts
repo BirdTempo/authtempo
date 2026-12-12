@@ -38,6 +38,7 @@ import {
 } from "../src/dry-run.ts";
 import { VERSION_CONSTANTS } from "../src/lib/pack-rules.ts";
 import { buildCommand, COPY_DRY_RUN, shellLine } from "../src/lib/release-copy.ts";
+import { DATES_FILE } from "../src/lib/release-dates.ts";
 import { releasedNames } from "../src/lib/released.ts";
 import { reportLines } from "../src/lib/report.ts";
 import {
@@ -472,7 +473,7 @@ describe("dry run", () => {
     expect(releaseCopyLines()).toEqual([
       "pnpm install --frozen-lockfile --offline --ignore-scripts",
       "node scripts/release/src/prepare.ts",
-      `pnpm turbo run build --cache=local:w $(jq -r '"--filter=" + .fixed[0][]' .changeset/config.json)`,
+      `pnpm turbo run build index --cache=local:w $(jq -r '"--filter=" + .fixed[0][]' .changeset/config.json)`,
       'pnpm --filter "$name" pack --ignore-scripts --pack-destination "$PWD/out"',
       "node scripts/release/src/check-pack.ts --sums out/SHA256SUMS out/*.tgz",
       "node scripts/release/src/dry-run.ts --tarballs out",
@@ -1145,7 +1146,8 @@ describe("dry run against a remote cache", () => {
       };
       const repo = copyFixture((d) => {
         const remoteCache = { apiUrl: listener.url.slice(0, -1), teamId: "team_test" };
-        const turbo = { tasks: { build: { outputs: [] } }, remoteCache };
+        // The build command also names the index task, so the config holds it.
+        const turbo = { tasks: { build: { outputs: [] }, index: { outputs: [] } }, remoteCache };
         writeFileSync(join(d, "turbo.json"), `${JSON.stringify(turbo, null, 2)}\n`);
         // turbo reads the workspace of the packageManager of the root manifest.
         for (const [file, key, value] of [
@@ -1412,6 +1414,45 @@ describe("the dry run of a tag and of the tarballs of the job check (ruling 67 o
     expect(dryRunLine(report)).toBe(
       "release-dry-run: PASS packages=2 of 2 version=0.1.0 tarballs=2 files=11 smoke=2 failures=0",
     );
+  });
+
+  // Task 8 of the agent docs plan: the build of the copy runs the index task of
+  // @authtempo/mcp, which builds the site. The site build fails on a changelog
+  // version with no row of RELEASE_DATES. A version commit has the rows (step 4
+  // of "At each release" in docs/release/RUNBOOK.md), so the copy at the next
+  // minor gets them too. A tag already holds its rows, so --at writes none.
+  it("writes the release dates of the next minor before the build of the index", async () => {
+    let dates = "";
+    let args: string[] = [];
+    const { root, tmp } = setup();
+    const f = fake({
+      "turbo run build": (call) => {
+        dates = readFileSync(join(call.cwd, DATES_FILE), "utf8");
+        args = call.args;
+        return undefined;
+      },
+    });
+    const report = await dryRun({ root, run: f.run, tmp });
+    expect(failuresOf(report)).toEqual([]);
+    expect(args.slice(0, 5)).toEqual(["turbo", "run", "build", "index", "--cache=local:w"]);
+    const row =
+      /^ {2}"(@authtempo\/[a-z-]+@\d+\.\d+\.\d+)": "\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z",$/gm;
+    const rows = [...dates.matchAll(row)];
+    expect(rows.map((r) => r[1])).toEqual(["@authtempo/client@0.1.0", "@authtempo/core@0.1.0"]);
+    // The checkout keeps its file: the rows are in the copy only.
+    expect(readFileSync(join(root, DATES_FILE), "utf8")).toContain("= {};");
+
+    const tag = setup((d) => changesetVersion(d, "Add the first release."));
+    let tagDates = "";
+    const g = fake({
+      "turbo run build": (call) => {
+        tagDates = readFileSync(join(call.cwd, DATES_FILE), "utf8");
+        return undefined;
+      },
+    });
+    const atTag = await dryRun({ root: tag.root, run: g.run, tmp: tag.tmp, at: "0.1.0" });
+    expect(failuresOf(atTag)).toEqual([]);
+    expect(tagDates).toBe(readFileSync(join(tag.root, DATES_FILE), "utf8"));
   });
 
   it("fails --at with another version before the install", async () => {

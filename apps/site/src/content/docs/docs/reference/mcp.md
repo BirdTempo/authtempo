@@ -19,7 +19,7 @@ sources:
 
 ## Before you start
 
-- The server package, built in this repo. [Set up an agent](/docs/guides/agents/) tells how.
+- The server package `@authtempo/mcp`, from npm. [Set up an agent](/docs/guides/agents/) tells how.
 - [authtempo mcp](/docs/reference/cli/mcp/) writes the entry of the server into the config of an editor.
 
 ## The two surfaces
@@ -268,6 +268,7 @@ Each prompt is one skill of the skill pack, with the same text. The local and th
 | `check-deployment` | Check an authtempo deployment | `base_url` (optional) |
 | `integrate-binding` | Add an authtempo framework package | `binding` (required) |
 | `integrate-bun` | Add authtempo to a new Bun server | `dir` (optional) |
+| `integrate-existing-app` | Add authtempo to an existing app | none |
 | `integrate-node` | Add authtempo to a new Node server | `dir` (optional) |
 | `integrate-workers-d1` | Add authtempo to a new Worker on D1 | `dir` (optional) |
 | `integrate-workers-postgres` | Add authtempo to a new Worker on Postgres | `dir` (optional) |

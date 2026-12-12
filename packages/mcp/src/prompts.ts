@@ -28,13 +28,15 @@ function stackPrompt(stack: string): string {
 
 /**
  * The prompt names that the stacks and the providers give (spec 21 item 9).
- * There is one per stack, one for the framework bindings, and one per import
- * provider. There is also one for Better Auth and one for the deployment check.
+ * There is one per stack, one for the framework bindings, one for an app that
+ * exists, and one per import provider. There is also one for Better Auth and
+ * one for the deployment check.
  */
 export function expectedPrompts(stacks: readonly string[], providers: readonly string[]): string[] {
   return [
     ...stacks.map(stackPrompt),
     "integrate-binding",
+    "integrate-existing-app",
     ...providers.map((p) => `migrate-${p}`),
     "migrate-better-auth",
     "check-deployment",

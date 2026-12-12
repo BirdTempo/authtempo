@@ -23,6 +23,8 @@ sidebar:
 2. Open the tutorial of that row, and do every step.
 3. Then do [Your first sign-in from a web app](/docs/start/first-sign-in/). The MCP server tutorial ends with a sign-in through an MCP client, so it needs no web app.
 
+You can also give the work to a coding agent. [Start with your coding agent](/docs/start/agent/) gives one prompt that sets up the sign-in.
+
 | Stack | Storage adapter | Node.js compatibility | Example app | Tutorial |
 | --- | --- | --- | --- | --- |
 | Workers on D1 | `@authtempo/adapter-d1` | Off: `no_nodejs_compat` | `examples/worker-d1` | [Workers on D1](/docs/start/workers-d1/) |

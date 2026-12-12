@@ -159,6 +159,8 @@
     "dist/index.js",
     "dist/index-format.d.ts",
     "dist/index-format.js",
+    "dist/agent/index.json",
+    "dist/agent/skills.json",
     "skills/"
   ],
   "@authtempo/next": ["package.json", "README.md", "dist/index.d.ts", "dist/index.js"],

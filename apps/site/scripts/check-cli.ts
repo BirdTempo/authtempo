@@ -9,7 +9,7 @@ const CLI_PAGES = `${SITE_ORIGIN}/docs/reference/cli/`;
  * The values of a closed set such as `<d1|postgres>`, or a bare one such as `ndjson|csv`
  * (`audit export --format`), or null for an open placeholder.
  */
-function closedSet(value: string | null): string[] | null {
+export function closedSet(value: string | null): string[] | null {
   const m = /^(?:<([^<>]+\|[^<>]+)>|([^<>\s]+\|[^<>\s]+))$/.exec(value ?? "");
   return m ? (m[1] ?? m[2] ?? "").split("|") : null;
 }

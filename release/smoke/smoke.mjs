@@ -28,7 +28,14 @@
 // `authtempo init <tmp>/workers-d1 --stack workers-d1 --json`. The node stack
 // has no authtempo step. The workers-d1 stack has one, so the rule for the
 // steps can fail (ruling 14a of the plan 12j lane).
-import { spawnSync } from "node:child_process";
+//
+// In the apps phase, it also starts the packed MCP server as an editor starts
+// it: `authtempo-mcp --root <a new folder>` on stdio. It sends initialize and
+// one docs.search, and each must answer. The tarballs of 0.1.0 to 0.9.0 held
+// no docs index, and their binary stopped at its start (task 8 of the agent
+// docs plan, 2026-12-12). The run sets no timer. A binary that never answers
+// holds this step until the step limit of the dry run ends it.
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -262,9 +269,128 @@ function runCli() {
   }
 }
 
+/** The package of the MCP server, and the words of its docs.search. */
+const MCP = "@authtempo/mcp";
+const MCP_QUERY = "magic link";
+
+// The packed MCP server, run as an editor runs it, in the apps phase only.
+let mcpAnswers = 0;
+if (phase === "apps" && names.includes(MCP)) await runMcp();
+
+/**
+ * Starts the binary of the install with a new folder as its root. It sends
+ * initialize, then one docs.search, one request at a time. Each answer counts
+ * in mcp=<n>. A binary that stops, an error, or an empty search is a failure.
+ */
+async function runMcp() {
+  const bin = join(here, "node_modules", ".bin", "authtempo-mcp");
+  const version = readJson(join(here, "node_modules", MCP, "package.json")).version;
+  const root = mkdtempSync(join(tmpdir(), "authtempo-smoke-mcp-"));
+  const child = spawn(bin, ["--root", root], {
+    stdio: ["pipe", "pipe", "pipe"],
+    env: { ...process.env, NO_COLOR: "1" },
+  });
+  let stderr = "";
+  let rest = "";
+  let exit = null;
+  /** The answer of each open request by its id. A stop answers each with null. */
+  const waiting = new Map();
+  child.stderr.setEncoding("utf8");
+  child.stderr.on("data", (d) => {
+    stderr += d;
+  });
+  child.stdout.setEncoding("utf8");
+  child.stdout.on("data", (d) => {
+    const lines = (rest + d).split("\n");
+    rest = lines.pop() ?? "";
+    for (const line of lines) {
+      let m;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      waiting.get(m.id)?.(m);
+      waiting.delete(m.id);
+    }
+  });
+  // A write after the stop gets EPIPE. The stop is the failure, not the write.
+  child.stdin.on("error", () => {});
+  const closed = new Promise((done) => {
+    const stop = (code) => {
+      if (exit !== null) return;
+      exit = code;
+      for (const answer of waiting.values()) answer(null);
+      waiting.clear();
+      done();
+    };
+    child.on("close", (code, signal) => stop(code ?? signal ?? "with no code"));
+    child.on("error", (error) => {
+      stderr += `${String(error)}\n`;
+      stop("with an error");
+    });
+  });
+  let id = 0;
+  const request = (method, params) => {
+    id++;
+    if (exit !== null) return Promise.resolve(null);
+    const answer = new Promise((done) => waiting.set(id, done));
+    child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+    return answer;
+  };
+  const firstErrorLine = () =>
+    (stderr.split("\n").find((l) => l.trim() !== "") ?? "no output on stderr").trim();
+  const stopped = (what) =>
+    failures.push(`authtempo-mcp exited ${exit} before it answered ${what}: ${firstErrorLine()}`);
+  try {
+    const init = await request("initialize", {
+      protocolVersion: "2025-06-18",
+      capabilities: {},
+      clientInfo: { name: "authtempo-smoke", version: "0.0.0" },
+    });
+    if (init === null) return stopped("initialize");
+    if (init.result === undefined)
+      return failures.push(`authtempo-mcp: initialize answered ${JSON.stringify(init.error)}`);
+    const served = init.result.serverInfo?.version;
+    if (served !== version)
+      return failures.push(
+        `authtempo-mcp: initialize names the server version ${served}, not the packed version ${version}`,
+      );
+    mcpAnswers++;
+    child.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`,
+    );
+    const search = await request("tools/call", {
+      name: "docs.search",
+      arguments: { query: MCP_QUERY },
+    });
+    if (search === null) return stopped("docs.search");
+    const result = search.result ?? {};
+    const hits = result.structuredContent?.results;
+    if (search.result === undefined || result.isError === true || !Array.isArray(hits))
+      return failures.push(
+        `docs.search "${MCP_QUERY}" answered an error: ${JSON.stringify(search.error ?? result.content)}`,
+      );
+    if (hits.length === 0)
+      return failures.push(
+        `docs.search "${MCP_QUERY}" answered no result from the packed docs index`,
+      );
+    const stray = hits.find((h) => typeof h?.path !== "string" || !h.path.startsWith("/docs/"));
+    if (stray !== undefined)
+      return failures.push(
+        `docs.search "${MCP_QUERY}" answered a hit with no docs path: ${JSON.stringify(stray)}`,
+      );
+    mcpAnswers++;
+  } finally {
+    child.stdin.end();
+    await closed;
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 const verdict = failures.length === 0 ? "PASS" : "FAIL";
 console.log(
-  `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} failures=${failures.length}`,
+  `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} failures=${failures.length}`,
 );
 for (const failure of failures) console.log(`  ${failure}`);
 if (failures.length > 0) process.exit(1);

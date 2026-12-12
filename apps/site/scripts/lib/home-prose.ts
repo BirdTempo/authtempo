@@ -33,6 +33,8 @@ export function homeProsePage(): Page {
     ...HOME.claims,
     HOME.cta,
     HOME.start,
+    HOME.agentLine,
+    HOME.agentLink,
     HOME.featuresTitle,
     HOME.inDepth,
     ...HOME.depth.flatMap((d) => [d.label, d.line]),

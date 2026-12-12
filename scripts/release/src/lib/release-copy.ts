@@ -23,10 +23,16 @@ export const COPY_INSTALL = [
 export const COPY_PREPARE = ["node", "scripts/release/src/prepare.ts"] as const;
 
 /**
- * The build with the cache off, of the released packages and what they need.
- * The site builds its feed from each changelog. Its build fails on a version
- * with no release date (read 2026-10-21 in a copy after changeset version).
- * The site ships in no tarball, so the build skips it.
+ * The build with the cache off, of the released packages and what they need,
+ * and the index task of @authtempo/mcp. The index task copies the agent index
+ * of the site build into dist/agent of the package, with the skill pack, so
+ * the tarball holds them. Without it, the local MCP server from npm stops at
+ * its start: the tarballs of 0.1.0 to 0.9.0 held no index (task 8 of the
+ * agent docs plan, 2026-12-12). The index task runs after the build of the
+ * package (packages/mcp/turbo.json), so the clean-dist of that build cannot
+ * remove it. It also builds the site. The site build fails on a changelog
+ * version with no row of RELEASE_DATES, so the dry run writes the rows of its
+ * next minor (src/lib/release-dates.ts), as step 4 of the runbook does.
  *
  * --cache=local:w reads no cache, and it writes only the local cache of the
  * copy. With --force, turbo 2.11.7 also writes to the remote cache of turbo.json,
@@ -34,13 +40,24 @@ export const COPY_PREPARE = ["node", "scripts/release/src/prepare.ts"] as const;
  * turbo 2.11.7 refuses --cache with --force, and --force is
  * --cache=local:w,remote:w (read 2026-10-21).
  */
-export const COPY_BUILD = ["pnpm", "turbo", "run", "build", "--cache=local:w"] as const;
+export const COPY_BUILD = ["pnpm", "turbo", "run", "build", "index", "--cache=local:w"] as const;
 
 /** The build command for the released names: one filter for each. */
 export const buildCommand = (names: readonly string[]): readonly string[] => [
   ...COPY_BUILD,
   ...names.map((name) => `--filter=${name}`),
 ];
+
+/**
+ * The tasks of COPY_BUILD: the words after `run` up to the first flag. Each
+ * one is a script of a package that writes the tarball, so check-changesets
+ * reads each of them (fix round 1 of task 8, I2).
+ */
+export const RELEASE_TASKS: readonly string[] = (() => {
+  const words = COPY_BUILD.slice(COPY_BUILD.indexOf("run") + 1);
+  const flag = words.findIndex((w) => w.startsWith("--"));
+  return flag < 0 ? words : words.slice(0, flag);
+})();
 
 /**
  * The jq path of the released names: fixed[0] of the Changesets config, which

@@ -17,6 +17,7 @@ import Rail from "../components/Rail.astro";
 import { FEATURES, featureOrder } from "../data/features.ts";
 import { HOME } from "../data/home.ts";
 import { organizationJsonLd, softwareJsonLd } from "../data/json-ld.ts";
+import { BOOTSTRAP, START_PAGE } from "../data/prompts.ts";
 import { SITE } from "../data/site.ts";
 import { vendorHosts } from "../data/vendors.ts";
 import Site from "../layouts/Site.astro";
@@ -72,6 +73,11 @@ const stacks = STACKS.map((stack) => ({
         </li>
       ))}
     </ul>
+    <div class="agent-line">
+      <p>{HOME.agentLine}</p>
+      <pre class="code at-card"><code>{BOOTSTRAP}</code></pre>
+      <p class="agent-link"><a href={START_PAGE}>{HOME.agentLink}</a></p>
+    </div>
   </section>
   <section class="features" aria-labelledby="features-title">
     <h2 id="features-title" class="at-enter">{HOME.featuresTitle}</h2>
@@ -141,6 +147,10 @@ const stacks = STACKS.map((stack) => ({
   .stack-row a { font-weight: 500; }
   .stack-row code { min-width: 0; color: var(--at-mute); font-size: var(--at-text-mono); }
   .stack-row .word { white-space: nowrap; }
+  .agent-line { margin-top: var(--at-rhythm); }
+  .agent-line p { margin: 0 0 var(--at-unit); color: var(--at-mute); }
+  .agent-line .agent-link { margin: var(--at-unit) 0 0; font-weight: 500; }
+  .agent-line .code { white-space: pre-wrap; }
   .feature-line { color: var(--at-mute); font-size: var(--at-text-small); line-height: var(--at-leading-small); }
   .code { margin: 0; padding: var(--at-rhythm); overflow-x: auto; border-radius: 0.75rem; background: var(--at-code); color: var(--at-code-ink); font-size: var(--at-text-mono); line-height: var(--at-leading-mono); }
   .numbers dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0; border: 1px solid var(--at-line); }

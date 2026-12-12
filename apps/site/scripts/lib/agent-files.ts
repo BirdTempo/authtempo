@@ -7,7 +7,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { REMOTE_MCP_URL } from "@authtempo/cli";
 import type { AgentIndex, AgentPage } from "@authtempo/mcp/index-format";
+import { twinHref } from "../../src/data/twins.ts";
 import { SITE_ORIGIN } from "./agent.ts";
+import { promptItems } from "./prompt-files.ts";
 import type { SiteTwin } from "./site-twins.ts";
 
 /**
@@ -53,6 +55,13 @@ export const SITE_ORDER: readonly string[] = [
 export const SITE_SECTION = "Site";
 
 /**
+ * The H2 of the prompt files, between "## Tools" and "## Site" (Task 2 of the
+ * agent quickstarts, ruling Q7): an agent reads the top of the file first.
+ * The MCP server rebuilds llms.txt from the index, which holds no prompt.
+ */
+export const PROMPTS_SECTION = "Prompts";
+
+/**
  * The twins in SITE_ORDER. It throws on a twin whose path SITE_ORDER lacks,
  * so a new root page fails the build and never drops out of llms.txt in silence.
  */
@@ -70,11 +79,11 @@ const H1 = "# authtempo";
 const SUMMARY =
   "> An auth engine for TypeScript on Workers, Node, and Bun. The docs are under https://authtempo.com/docs/.";
 const INTRO =
-  "These docs are the source of every fact about authtempo. This file lists every page, and /llms-full.txt holds the text of every page. An agent can also read the docs through the MCP server: run `authtempo mcp --claude-code` or another target in your project.";
+  "These docs are the source of every fact about authtempo. This file lists every page, and /llms-full.txt holds the text of every page. An agent can also read the docs through the MCP server: run `npx -y @authtempo/cli mcp --claude-code` or another target in your project.";
 
 /** The file of dist that holds the .md twin of a page, such as docs/start/index.md. */
 export function twinFile(path: string): string {
-  return `${path.slice(1)}index.md`;
+  return twinHref(path).slice(1);
 }
 
 /** The URL of the .md twin of a page. */
@@ -141,6 +150,14 @@ export function llmsText(
       "the OpenAPI 3.1 document of every route, for an API client or a code generator.",
     ),
   );
+  // One file for each H2 list below, with its size, so an agent picks the file that it can fetch.
+  for (const g of groupFiles(index, site, optional))
+    out.push(
+      item(`${g.heading} in one file`, `${SITE_ORIGIN}/${g.file}`, `${g.pages} pages, ${g.kb} KB.`),
+    );
+  // The prompts for a coding agent, right after Tools (Task 2 of the agent quickstarts, ruling Q7).
+  const prompts = promptItems();
+  if (prompts.length > 0) out.push("", `## ${PROMPTS_SECTION}`, "", ...prompts);
   if (site.length > 0) {
     out.push("", `## ${SITE_SECTION}`, "");
     for (const t of inSiteOrder(site)) out.push(item(t.title, twinUrl(t.path), t.description));
@@ -169,6 +186,13 @@ export function llmsFullText(
     ...inSiteOrder(site),
     ...llmsSections(index, optional).flatMap((s) => s.pages),
   ];
+  return pagesText(pages);
+}
+
+type TextPage = { path: string; title: string; markdown: string };
+
+/** The H1 and the summary of llms.txt, then the markdown of each page. A group file has the same form. */
+function pagesText(pages: readonly TextPage[]): string {
   const out = [H1, "", SUMMARY];
   for (const p of pages) {
     const title = `# ${p.title}\n`;
@@ -179,6 +203,63 @@ export function llmsFullText(
     out.push("", title.trim(), "", `Source: ${twinUrl(p.path)}`, "", rest.trimEnd());
   }
   return `${out.join("\n")}\n`;
+}
+
+/** The name of the group file of an H2 list: `llms-<slug>.txt`, with each run of other characters as one `-`. */
+export function groupFile(heading: string): string {
+  return `llms-${heading
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")}.txt`;
+}
+
+/** One group file: the H2 of its list, its name, its page count, its text, and its size in KB (rounded up). */
+export interface GroupFile {
+  heading: string;
+  file: string;
+  pages: number;
+  text: string;
+  kb: number;
+}
+
+/**
+ * The group files, in the order of llms.txt: Site, then the sidebar groups,
+ * then Optional. Tools has none: it lists files, not pages. The agents guide
+ * is under Tools, so its text goes in the file of its own sidebar group, at
+ * its place in the sidebar order. Each page is in one file.
+ */
+export function groupFiles(
+  index: AgentIndex,
+  site: readonly SiteTwin[],
+  optional: readonly string[] = OPTIONAL_GROUPS,
+): GroupFile[] {
+  const lists: { heading: string; pages: TextPage[] }[] = [];
+  if (site.length > 0) lists.push({ heading: SITE_SECTION, pages: inSiteOrder(site) });
+  const sections = llmsSections(index, optional);
+  const guide = index.pages.find((p) => p.path === AGENTS_GUIDE);
+  if (guide) {
+    const heading = optional.includes(guide.group)
+      ? "Optional"
+      : guide.group === ""
+        ? TOP_LEVEL_SECTION
+        : guide.group;
+    const section = sections.find((s) => s.heading === heading);
+    if (!section) throw new Error(`llms.txt: the agents guide is alone in the group ${heading}`);
+    const rank = (p: AgentPage) => index.pages.indexOf(p);
+    const at = section.pages.findIndex((p) => rank(p) > rank(guide));
+    section.pages.splice(at < 0 ? section.pages.length : at, 0, guide);
+  }
+  lists.push(...sections);
+  return lists.map((l) => {
+    const text = pagesText(l.pages);
+    return {
+      heading: l.heading,
+      file: groupFile(l.heading),
+      pages: l.pages.length,
+      text,
+      kb: Math.ceil(Buffer.byteLength(text, "utf8") / 1024),
+    };
+  });
 }
 
 /**
@@ -203,5 +284,6 @@ export function buildAgentFiles(
   }
   writeFileSync(`${dist}llms.txt`, llms);
   writeFileSync(`${dist}llms-full.txt`, full);
+  for (const g of groupFiles(index, site, optional)) writeFileSync(`${dist}${g.file}`, g.text);
   return { twins };
 }

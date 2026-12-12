@@ -55,6 +55,7 @@ Each skill folder in `skills/` is one prompt, with the text of its `SKILL.md`. T
 | `integrate-workers-d1`, `integrate-workers-postgres`, `integrate-node`, `integrate-bun` | `dir`, optional: the folder of the new app. |
 | `protect-mcp-server` | `dir`, optional. It is the prompt of the stack `mcp-server`. |
 | `integrate-binding` | `binding`, required: one of the bindings that the docs index lists. |
+| `integrate-existing-app` | None. It adds authtempo to an app that exists. |
 | `migrate-supabase`, `migrate-clerk`, `migrate-auth0`, `migrate-firebase`, `migrate-authjs`, `migrate-cognito`, `migrate-workos`, `migrate-better-auth` | None. |
 | `check-deployment` | `base_url`, optional: the origin of the deployed API. |
 
@@ -80,7 +81,7 @@ The test script runs `wrangler deploy --dry-run` only. No task publishes the Wor
 
 ## Build and test
 
-The server reads the agent index that the site build writes. Turbo runs the steps in this order: the build of this package, the build of the site, and the copy of the index.
+The server reads the agent index that the site build writes. Turbo runs the steps in this order: the build of this package, the build of the site, and the copy of the index. The release build runs the same `index` task before the pack, so the npm package holds `dist/agent/index.json` and `dist/agent/skills.json`.
 
 ```sh
 pnpm turbo run index --filter=@authtempo/mcp

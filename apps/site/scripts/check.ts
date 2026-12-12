@@ -27,6 +27,7 @@ import { matrixClaims } from "../src/data/compare-matrix.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
 import { expectedJsonLd } from "../src/data/json-ld.ts";
+import { PROMPTS } from "../src/data/prompts.ts";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
 import { REPO_ROOT } from "../src/data/repo.ts";
 import { SITE } from "../src/data/site.ts";
@@ -40,6 +41,7 @@ import {
   UNPUBLISHED_PAGES,
 } from "../src/data/unpublished.ts";
 import { checkAgentIndex, sampleIncludes } from "./check-agent-index.ts";
+import { checkAgentLinks } from "./check-agent-links.ts";
 import { checkChangelog } from "./check-changelog.ts";
 import { checkClaims, FACT_PAGES } from "./check-claims.ts";
 import { checkCli } from "./check-cli.ts";
@@ -85,6 +87,8 @@ import {
 } from "./check-performance.ts";
 import { checkPolicyPages, readPolicyPagesInput } from "./check-policy-pages.ts";
 import { checkPreRelease } from "./check-pre-release.ts";
+import { checkPromptPages } from "./check-prompt-pages.ts";
+import { checkPrompts } from "./check-prompts.ts";
 import { checkResources } from "./check-resources.ts";
 import { checkRoutes } from "./check-routes.ts";
 import { checkSchema } from "./check-schema.ts";
@@ -125,6 +129,7 @@ import {
 } from "./lib/load.ts";
 import { wireLists } from "./lib/mcp-wire.ts";
 import { DIST, DOCS, REPO } from "./lib/paths.ts";
+import { promptTexts } from "./lib/prompts.ts";
 import { prosePages } from "./lib/prose.ts";
 import { type CheckReport, summaryLine } from "./lib/report.ts";
 import { rootPathOf } from "./lib/site-twins.ts";
@@ -248,8 +253,19 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         home === "" ? {} : sidebarGroups(home),
         // Task 4 of the site update: each root page has its twin and its line under ## Site.
         [...rootPages().keys()].map(rootPathOf),
+        // Task 1 of the agent quickstarts: the group files, so each Tools line holds to its file.
+        new Map(
+          [...distFiles()]
+            .filter((f) => /^llms-[a-z0-9-]+\.txt$/.test(f) && f !== "llms-full.txt")
+            .map((f) => [f, distText(f)] as const),
+        ),
       );
     },
+  },
+  // Task 1 of the agent quickstarts: each page with a Markdown copy links it.
+  {
+    name: "check-agent-links",
+    run: () => checkAgentLinks({ pages: distPages(), files: distFiles() }),
   },
   // Brand spec 13: each root and docs page has one description under 160 characters (site update Task 4).
   { name: "check-descriptions", run: () => checkDescriptions(distPages()) },
@@ -337,6 +353,12 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         ],
       }),
   },
+  // Agent quickstarts Task 3: the prompt block of each host page and the index
+  // page equal the text of the one builder.
+  {
+    name: "check-prompt-pages",
+    run: () => checkPromptPages({ rows: PROMPTS, texts: promptTexts(), pages: docsPages() }),
+  },
   {
     name: "check-limits",
     run: () =>
@@ -400,6 +422,27 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         docsPages().find((p) => pageUrl(p.path) === "/docs/reference/mcp/")?.source ?? "",
         mcpWire,
       ),
+  },
+  {
+    // Each name of each prompt for a coding agent against the code, and each
+    // file of dist/prompts/ against the builder (Task 2 of the agent quickstarts).
+    name: "check-prompts",
+    run: () =>
+      checkPrompts({
+        rows: PROMPTS,
+        texts: promptTexts(),
+        files: distFiles(),
+        read: (file) =>
+          existsSync(`${DIST}${file}`) ? readFileSync(`${DIST}${file}`, "utf8") : null,
+        helps: helpRuns(),
+        wire: mcpWire,
+        routes: ROUTES,
+        keys: configKeyPaths(),
+        errors: Object.keys(ERRORS),
+        // The released set, not each folder: a prompt installs from npm (review M5 of Task 2).
+        packages: releaseFacts().released,
+        products: otherNames(),
+      }),
   },
   {
     // One source for the version of core and the compat migrations, on the schema page and the Better Auth guide (plan 12c).

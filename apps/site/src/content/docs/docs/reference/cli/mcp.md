@@ -15,7 +15,8 @@ sidebar:
 
 ## Before you start
 
-- The server package and its docs index. In this repo, build them with `pnpm --filter @authtempo/mcp build`, then `pnpm turbo run index --filter=@authtempo/mcp`. [Run it from this repo](/docs/reference/cli/#run-it-from-this-repo) tells how. The `--remote` entry needs no build.
+- The `@authtempo/cli` package from npm, as a dev dependency or through `npx -y @authtempo/cli`. The entry runs `@authtempo/mcp` from npm. [Set up an agent](/docs/guides/agents/) gives the steps.
+- To work on the server in this repo, build it with `pnpm --filter @authtempo/mcp build`, then `pnpm turbo run index --filter=@authtempo/mcp`. [Run it from this repo](/docs/reference/cli/#run-it-from-this-repo) tells how. The `--remote` entry needs no build.
 - [The CLI](/docs/reference/cli/) lists the exit codes and the output.
 
 ## The command

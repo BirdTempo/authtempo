@@ -9,6 +9,7 @@ import { homeProsePage } from "./home-prose.ts";
 import { docsPages, sitePages } from "./load.ts";
 import type { Page } from "./markdown.ts";
 import { SITE_CONTENT } from "./paths.ts";
+import { promptProsePages } from "./prompt-prose.ts";
 import { robotsProsePage } from "./robots-prose.ts";
 import { policyProsePages, rootProsePage } from "./root-prose.ts";
 
@@ -40,6 +41,8 @@ export function prosePages(
     ...recordProsePages(),
     ...guideProsePages(),
     ...cliHelpPages(),
+    // Each prompt for a coding agent (Task 2 of the agent quickstarts, ruling Q8).
+    ...promptProsePages(),
   ];
 }
 

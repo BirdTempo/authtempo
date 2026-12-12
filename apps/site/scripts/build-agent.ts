@@ -9,30 +9,23 @@
 // of the released @authtempo/mcp, with docs pages only. It runs before the checks, which read its output.
 // It has no guard on its own path. Through a link, such a guard is false,
 // and the build stops with exit 0 (Task 4 review m-2). The tests import lib/agent-files.ts.
-import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseAgentIndex } from "@authtempo/mcp/index-format";
 import { FORBIDDEN_TERMS } from "./check-terms.ts";
 import { bindingsOf, buildAgentIndex, sidebarGroups, sidebarOrder, termsOf } from "./lib/agent.ts";
 import { buildAgentFiles } from "./lib/agent-files.ts";
+import { commitOf } from "./lib/commit.ts";
 import { EXPORT_ENTRIES, SDK_PACKAGES } from "./lib/entries.ts";
 import { docsPages, rootPages } from "./lib/load.ts";
 import { DIST, DOCS, REPO } from "./lib/paths.ts";
+import { buildPromptFiles } from "./lib/prompt-files.ts";
 import { rootPathOf, siteTwin } from "./lib/site-twins.ts";
-
-/** The commit of the tree, or "unknown" when the tree has no git. */
-function commitOf(): string {
-  try {
-    return execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).trim();
-  } catch {
-    return "unknown";
-  }
-}
 
 const home = readFileSync(`${DIST}docs/index.html`, "utf8");
 const index = buildAgentIndex(docsPages(), sidebarOrder(home), {
-  commit: commitOf(),
+  // The release copy has no .git: lib/commit.ts reads the commit that git archive wrote.
+  commit: commitOf(REPO),
   readFile: (path) => readFileSync(resolve(DOCS, path), "utf8"),
   terms: termsOf(FORBIDDEN_TERMS),
   bindings: bindingsOf(EXPORT_ENTRIES, SDK_PACKAGES),
@@ -55,6 +48,12 @@ if (site.length === 0) {
 mkdirSync(`${DIST}agent/`, { recursive: true });
 writeFileSync(`${DIST}agent/index.json`, text);
 const { twins } = buildAgentFiles(index, DIST, site);
+// The prompt files that llms.txt lists (Task 2 of the agent quickstarts).
+const { prompts } = buildPromptFiles(DIST);
+if (prompts === 0) {
+  console.error(`build-agent: FAIL pages=${pages} sections=${sections} prompts=0`);
+  process.exit(1);
+}
 console.log(
-  `build-agent: PASS pages=${pages} sections=${sections} site=${site.length} twins=${twins}`,
+  `build-agent: PASS pages=${pages} sections=${sections} site=${site.length} twins=${twins} prompts=${prompts}`,
 );

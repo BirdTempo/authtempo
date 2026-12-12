@@ -28,6 +28,7 @@ function expected(): string[] {
   return [
     ...STACKS.map((s) => (s === "mcp-server" ? "protect-mcp-server" : `integrate-${s}`)),
     "integrate-binding",
+    "integrate-existing-app",
     ...PROVIDERS.map((p) => `migrate-${p}`),
     "migrate-better-auth",
     "check-deployment",
@@ -109,7 +110,7 @@ describe("the prompts", () => {
   it("lists one prompt per stack, binding prompt, provider, and check, both ways", async () => {
     const { local, remote } = await servers();
     const want = expected();
-    expect(want).toHaveLength(STACKS.length + PROVIDERS.length + 3);
+    expect(want).toHaveLength(STACKS.length + PROVIDERS.length + 4);
     expect([...expectedPrompts(STACKS, PROVIDERS)].sort()).toEqual(want);
     for (const s of [local, remote]) {
       const prompts = await listed(s);
@@ -126,6 +127,10 @@ describe("the prompts", () => {
       expect(args("check-deployment")).toEqual([
         expect.objectContaining({ name: "base_url", required: false }),
       ]);
+      // The app exists, so the prompt takes no folder and no other argument.
+      const existing = prompts.find((p) => p.name === "integrate-existing-app");
+      expect(existing).toBeDefined();
+      expect(existing?.arguments ?? []).toEqual([]);
     }
   });
 

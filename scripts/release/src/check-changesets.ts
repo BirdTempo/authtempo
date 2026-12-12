@@ -11,6 +11,7 @@ import {
   NoMergeBase,
   showAt,
 } from "./lib/git.ts";
+import { RELEASE_TASKS } from "./lib/release-copy.ts";
 import { releasedNames } from "./lib/released.ts";
 import { type Report, reportLines, unreadReport } from "./lib/report.ts";
 import { ROOT_INPUTS, type RootInput, rootInputOf } from "./lib/root-inputs.ts";
@@ -473,10 +474,19 @@ export function versionedBy(
   );
 }
 
-/** The `build` script of a manifest, or undefined. */
-function buildOf(manifest: Record<string, unknown>): string | undefined {
-  const build = (manifest.scripts as Record<string, unknown> | undefined)?.build;
-  return typeof build === "string" ? build : undefined;
+/**
+ * The release build of a manifest: each script of RELEASE_TASKS that it has,
+ * joined with " && ", or undefined with none. The release copy runs each task
+ * of COPY_BUILD, such as the index task of @authtempo/mcp, which writes
+ * dist/agent into the tarball. With `build` alone, a change of
+ * scripts/copy-index.mjs needed no changeset (fix round 1 of task 8, I2).
+ */
+export function buildOf(manifest: Record<string, unknown>): string | undefined {
+  const scripts = (manifest.scripts ?? {}) as Record<string, unknown>;
+  const run = RELEASE_TASKS.map((task) => scripts[task]).filter(
+    (s): s is string => typeof s === "string",
+  );
+  return run.length === 0 ? undefined : run.join(" && ");
 }
 
 /**

@@ -15,6 +15,12 @@ export const SITE = {
   footerNav: "Footer",
   /** The label of the repository link, shown when REPO_URL is set. */
   repo: "GitHub",
+  /** The visible link on a docs page to the Markdown copy of the page. */
+  viewMarkdown: "View as Markdown",
+  /** The footer link on a root page to the Markdown copy of the page. */
+  markdown: "Markdown",
+  /** The accessible name of that link: a list of links reads it out of context. */
+  markdownLabel: "View this page as Markdown",
 } as const;
 
 /**
@@ -44,6 +50,8 @@ export const FOOTER_LINKS: readonly { label: string; href: string }[] = [
   { label: "Security", href: "/security/" },
   { label: "Changelog", href: `${SITE.docs}changelog/` },
   { label: "Feed", href: FEED_PATH },
+  // The index of the docs for an agent (Task 1 of the agent quickstarts).
+  { label: "llms.txt", href: "/llms.txt" },
 ];
 
 /**
