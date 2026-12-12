@@ -13,6 +13,7 @@ sidebar:
 import { Code } from "@astrojs/starlight/components";
 import server from "../../../../../../../examples/node/src/server-bun.ts?raw";
 import main from "../../../../../../../examples/node/src/main.ts?raw";
+import mail from "../../../../../samples/start/mail-provider.ts?raw";
 
 **For:** a developer who wants sign-in in a Bun server with a Postgres database.
 
@@ -202,30 +203,22 @@ my-app: no mail transport: replace the body of send in mailFor of src/app.ts wit
 authtempo: unhandled error POST /magic-link/request NoMailTransportError
 ```
 
-1. Replace the body of `send` in `mailFor` of `src/app.ts` with a call to the API of your mail provider.
+1. In `src/main.ts`, replace `mailFor(baseURL)` with `providerMail(MAIL_API_URL, MAIL_API_KEY)` of the example, read from the environment.
 
-The request below is an example only. `mail.example.com`, its path, the token, and the body stand for the API of your provider.
+<Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
 
-```http
-POST /v1/send HTTP/1.1
-Host: mail.example.com
-Authorization: Bearer <the API token of your provider>
-Content-Type: application/json
-
-{"to":"you@example.com","subject":"<message.subject>","text":"<message.text>"}
-```
-
-Send it with `fetch`, from the fields `to`, `subject`, and `text` of the message. Throw when the answer is not a 2xx status, so a lost mail makes the sign-in request fail. [Deploy](/docs/operations/deploy/) gives the other steps of a deploy.
+[Send mail from a deploy](/docs/guides/mail-transport/) explains the example, the rules for `send`, and how to keep the key. [Deploy](/docs/operations/deploy/) gives the other steps of a deploy.
 
 ## Deploy
 
-1. Set these five variables in the environment of the server.
+1. Set these seven variables in the environment of the server, from the secret store of your host.
 
 - `DATABASE_URL`: the connection string of your Postgres database, with its own strong password.
 - `AUTH_SECRET`: a new value, not the value of your `.env`. [Secrets](/docs/operations/secrets/) tells how to make and keep it.
 - `BASE_URL`: the origin where the server answers, such as `https://api.example.com`.
 - `HOST`: the address that the server listens on, such as `0.0.0.0`. The default is `127.0.0.1`.
 - `PORT`: the port of the server. The default is `3000`.
+- `MAIL_API_URL` and `MAIL_API_KEY`: the address and the key of the API of your mail provider.
 
 2. Install Bun 1.4.3 on the server, or keep the dev dependencies in the install of the server. Bun is a dev dependency of the app, so an install with `--prod` has no Bun.
 3. Start the server with `pnpm exec bun src/main.ts`. It applies the migrations before it serves a request.

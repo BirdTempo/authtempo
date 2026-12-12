@@ -16,6 +16,7 @@ import config from "../../../../../../../examples/worker-postgres/wrangler.jsonc
 import worker from "../../../../../../../examples/worker-postgres/src/index.ts?raw";
 import migrate from "../../../../../../../examples/worker-postgres/scripts/migrate.ts?raw";
 import test from "../../../../../../../examples/worker-postgres/test/sign-in.test.ts?raw";
+import mail from "../../../../../samples/start/mail-provider.ts?raw";
 
 **For:** a developer who wants sign-in in a Cloudflare Worker with a Postgres database.
 
@@ -223,20 +224,14 @@ Warning: with one connection for each request, a before hook that queries the sa
 my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)
 ```
 
-1. Replace the body of `send` in `mailFor` of `src/index.ts` with a call to the API of your mail provider.
+1. In `src/index.ts`, replace `mailFor(env.BASE_URL)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)` of the example.
 
-The request below is an example only. `mail.example.com`, its path, the token, and the body stand for the API of your provider.
+<Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
 
-```http
-POST /v1/send HTTP/1.1
-Host: mail.example.com
-Authorization: Bearer <the API token of your provider>
-Content-Type: application/json
+2. Add `MAIL_API_URL` and `MAIL_API_KEY` to `Env`, and put the URL in `vars` of `wrangler.jsonc`.
+3. Store the key with `pnpm exec wrangler secret put MAIL_API_KEY`, in your own terminal.
 
-{"to":"you@example.com","subject":"<message.subject>","text":"<message.text>"}
-```
-
-Send it with `fetch`, from the fields `to`, `subject`, and `text` of the message. Throw when the answer is not a 2xx status, so a lost mail makes the sign-in request fail. [Deploy](/docs/operations/deploy/) gives the other steps of a deploy.
+[Send mail from a deploy](/docs/guides/mail-transport/) explains the example, the rules for `send`, and how to keep the key. [Deploy](/docs/operations/deploy/) gives the other steps of a deploy.
 
 ## Deploy
 

@@ -290,10 +290,13 @@ describe("the Postgres tutorials", () => {
         '"authtempo: unhandled error",',
       );
     }
-    // The provider call is an example with placeholders, and names no provider.
-    expect(part).toContain("The request below is an example only.");
-    expect(fenceLines(part, "http")).toContain("Host: mail.example.com");
-    expect(part).toContain("(/docs/operations/deploy/)");
+    // The provider call is the one tested example of the site, and the guide tells the rest.
+    expect(source).toMatch(/^import mail from "[./]+samples\/start\/mail-provider\.ts\?raw";$/m);
+    expect(part).toContain(
+      '<Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />',
+    );
+    expect(fenceLines(part, "http")).toEqual([]);
+    expect(part).toContain("(/docs/guides/mail-transport/)");
   });
 
   it.each(MINE)("M9: %s holds each result of the local run to its source", (stack) => {

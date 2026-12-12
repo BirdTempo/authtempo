@@ -553,7 +553,8 @@ describe("checkInitPages", () => {
         // Read from a run on 2026-12-13: Task 1 gave 6 includes, 34 files, 12 steps (workers-d1,
         // mcp-server); Task 2 gave 10, 41, 23 (workers-postgres, node, bun). Fix round 1 of
         // Task 1 added the sample of the mail provider to the two D1 pages: 2 includes more.
-        "check-init-pages: PASS pages=5 includes=18 files=75 steps=35 pending=0 failures=0",
+        // The mail transport guide round put the same sample on the three Postgres pages: 3 more.
+        "check-init-pages: PASS pages=5 includes=21 files=75 steps=35 pending=0 failures=0",
       );
     });
 
