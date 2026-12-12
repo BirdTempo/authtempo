@@ -31,6 +31,9 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
   ".env": "the file of the local variables of an app on Node or Bun",
   "package.json": "the manifest of the project, where the agent finds the stack",
   createAuth: "the function of @authtempo/core that makes the auth; the test holds it to core",
+  // Ruling P11: a run with npm 11.19.1 on 2026-12-12 passed no flag through `npm exec <bin>`.
+  "npm exec authtempo":
+    "the npm form that the CLI rule forbids: npm drops each flag of the command, so it never reaches the CLI",
   "mail.send": "the function of the mail port in the config key `mail`, which sends each mail",
   "@authtempo/*":
     "the scope of each package of authtempo, the only packages that a prompt installs",
@@ -151,7 +154,8 @@ export const PROSE_PATTERNS: readonly RegExp[] = [
 
 /**
  * R17 (re-review M-e of Task 2): the most bytes of one prompt. The largest
- * text is 6699 bytes (get-started, 2026-12-12). An agent fetches the file
+ * text was 6699 bytes (get-started, 2026-12-12), and is 7261 bytes after
+ * ruling P11 of the second wave (the same day). An agent fetches the file
  * whole and reads each line as an order, so a text far above the largest one
  * is an injected or a padded text. A real growth past this limit is a prompt
  * that does too much: split it, or raise the limit here with the new count.
@@ -178,8 +182,13 @@ export interface PromptsInput {
   products: readonly string[];
 }
 
-/** A command span: the program, then the words and flags of the command. */
-const COMMAND = /^(?:npx -y @authtempo\/cli|pnpm exec authtempo|authtempo)(?=\s|$)/;
+/**
+ * A command span: the program, then the words and flags of the command. Ruling P11 of the
+ * prompts: `npx authtempo` and `yarn authtempo` pass each flag to the CLI of the app, as
+ * `pnpm exec authtempo` does (proof runs of 2026-12-12 with npm 11.19.1 and yarn 1 and 4).
+ */
+const COMMAND =
+  /^(?:npx -y @authtempo\/cli|pnpm exec authtempo|npx authtempo|yarn authtempo|authtempo)(?=\s|$)/;
 /** One token of a command: a placeholder such as `<base url>`, or one word. */
 const TOKEN = /<[^>]*>|\S+/g;
 const WORD = /^[a-z][a-z0-9-]*$/;

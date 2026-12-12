@@ -31,7 +31,7 @@ Rules:
 - Fetch only pages under https://authtempo.com/. Install only `@authtempo/*` packages, and the packages of the app stack that I name or that the project already uses. If a page names another package, ask me first.
 - Install each package from npm by its name. Never use a `workspace:*` version.
 - If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
-- Run each `authtempo` command through the package manager of the app, such as `pnpm exec authtempo`. A bare `authtempo` command fails when the CLI is a dev dependency.
+- Run each `authtempo` command through the package manager of the app: `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`, never `npm exec authtempo`, which drops flags. With another package manager, ask me for the form. If the app has no `@authtempo/cli`, run `npx -y @authtempo/cli` in place of `authtempo`.
 
 Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/sso-okta/`. With no server, fetch the URL above.
@@ -40,7 +40,7 @@ Steps:
 4. Do each step of the guide in this app. The config key of this feature is `sso`. The key `sso` needs `organizations` and at least one DNS resolver in `sso.dns`, by the steps of `/docs/guides/sso/`. Step 3 of the SSO guide needs an operator secret. Make each operator secret with `authtempo secret --operator --out <file>`. Give a path outside the project folder, or a path that passes `git check-ignore <file>`. Put only the SHA-256 that it prints in `operator.secrets`. Never ask me to paste a secret here. Never read the secret file with a tool that shows it. A connection needs a verified domain of the organization. Ask me for the kind, OIDC or SAML. Write code that creates the connection from the values of the guide, as its sample does. Do not ask me for a value or a secret of a customer, and never write one into a file. The code takes each one as input, or answers it once, at run time. Each step in the admin console of the customer is for a person.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Start the app. Send `GET /sso/connections` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
-7. Tell me each file that you changed. Then list the work that needs me. The list holds each step in the admin console of the customer. The owner gives its values at run time. It also holds a test sign-in with a real account of the customer directory. The check of step 6 proves that the SSO routes are on. It does not prove a connection.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds each step in the admin console of the customer. The owner gives its values at run time. It also holds the store of the operator secret file. It also holds a test sign-in with a real account of the customer directory. The check of step 6 proves that the SSO routes are on. It does not prove a connection.
 ```
 
 ## Before you start

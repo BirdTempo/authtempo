@@ -120,14 +120,25 @@ const FIXED = [
 ];
 /** A prompt that names a secret holds one of these. OPERATOR_SECRET ends with SECRET_FILE. */
 const PLACES = [SECRET_TO_ENV, SECRET_IN_SHELL, SECRET_FILE, CUSTOMER_VALUES];
-/** The words of a secret: a value that must never pass through the chat or a tool output. */
+/**
+ * The words of a secret: a value that must never pass through the chat or a tool output.
+ * "key" counts only after a word that makes it a credential, or as "the value of the key".
+ * So "config key", "the key `sso`", "key set", "the last part of the key", and "site key"
+ * (a public value) do not match. "token" counts after such a word, or as "the token".
+ */
 const SECRET_WORDS = [
   /\bsecrets?\b/i,
   /\bAppSecret\b/,
   /\bpasswords?\b/i,
   /\bpassphrases?\b/i,
-  /\bconnection strings?\b/i,
-  /\b(?:secret|private|signer|signing|API) keys?\b/i,
+  /\bpasscodes?\b/i,
+  /\bPINs?\b/,
+  /\bcredentials?\b/i,
+  /\bconnection (?:strings?|URLs?)\b/i,
+  /\bdatabase URLs?\b/i,
+  /\bDSNs?\b/,
+  /\b(?:secret|private|signer|signing|API|access|auth|session|encryption|master|license|client|app) keys?\b/i,
+  /\bvalue of (?:the|a|an|its|your|my) (?:\w+ )?keys?\b/i,
   /\bsalt separators?\b/i, // firebase.mdx stores it "as secrets of the API"
   /\b(?:auth|access|bearer|refresh|operator|SCIM|API|session|ID) tokens?\b/i,
   // "the token" as one value; "the tokens" of the api-tokens prompt are the feature.
@@ -141,43 +152,84 @@ const FEATURE_NAMES = [
   "breach check of passwords", // the feature of the breach-check prompt
   "reset of a password", // a flow of the email-code prompt
 ];
-/** A request to the person, in any case. A sentence with a secret word and a request fails. */
-const REQUEST =
-  /\b(?:tell me|give me|send me|paste|share|what is your|ask me for|provide|enter|type)\b/i;
 /**
- * The forms of a sentence that may name a secret, each with its reason. The rule reads a
- * sentence with its code spans and URLs removed. Each other sentence with a secret word fails.
+ * A request to the person, in any case. The second layer: no sentence with a secret word may
+ * hold one, also a sentence of ALLOWED_SENTENCES.
  */
-const ALLOWED: readonly { form: RegExp; reason: string }[] = [
-  {
-    form: /^(?:The|Each|For a)\b[^?]* (?:is a secret|are secrets)\.$/,
-    reason: "it marks a value as a secret, before the fixed sentence that gives it a place",
-  },
-  {
-    form: /^[^?]* needs? (?:a|an) [^?]*secret\.$/,
-    reason: "it states that a step needs a secret, before OPERATOR_SECRET",
-  },
-  {
-    form: /^[A-Z]\w* names the client id [^?]*\.$/,
-    reason: "it maps the names of a provider to the client id and the client secret",
-  },
-  {
-    form: /^(?:\d+\. )?(?:The list holds|It also holds) [^?]*\.$/,
-    reason: "it lists the work that stays with the person, in the last step",
-  },
-  {
-    form: /^(?:Core|The owner) [^?]* at run time[^?]*\.$/,
-    reason: "it says that the app makes the value at run time, before CUSTOMER_VALUES",
-  },
-  {
-    form: /^I write [^?]*\.$/,
-    reason: "the person writes the value, and the agent reads only its name",
-  },
-  {
-    form: /^Never write the [^?]* into the code: [^?]*\.$/,
-    reason: "it forbids a secret in the code, and names the variable that holds it",
-  },
+const REQUEST =
+  /\b(?:tell me|give me|send me|send|paste|share|what is your|ask me for|provide|enter|type|reply|show|let me know|need|copy of)\b/i;
+/**
+ * Ruling P10 (fix round 3): each sentence outside the fixed sentences that holds a secret word
+ * must be one of these whole sentences, word for word, each with its reason. There is no form
+ * with a free tail. A new sentence with a secret word needs a new line here, which a person
+ * reviews with the prompt.
+ */
+const MARK = "it marks a value as a secret; the fixed sentence after it gives the value its place";
+const LIST = "it lists the work that stays with the person in the last step, and asks for nothing";
+const NEED = "it says that a step of the guide needs a secret; OPERATOR_SECRET follows it";
+const RUN_TIME = "the app makes the value at run time; CUSTOMER_VALUES follows it";
+const NAMES = "it maps the names of the provider; the client secret goes to the env file";
+const NEVER = "it forbids a secret in the code, and says that the sample reads a variable";
+const WRITE = "the person writes the value; the agent reads only the name of the variable";
+/** The provider labels of provider(), a closed set: one person sentence each. */
+const PROVIDER_LABELS = [
+  "Discord",
+  "Facebook",
+  "GitLab",
+  "Microsoft",
+  "Slack",
+  "X",
+  "TikTok",
+  "WeChat",
+  "the provider",
 ];
+const ALLOWED_SENTENCES: ReadonlyMap<string, string> = new Map<string, string>([
+  ["The client secret is a secret.", MARK],
+  ["Each client secret and the private key of Apple are secrets.", MARK],
+  ["The API token of the mail provider is a secret.", MARK],
+  ["The secret key of the widget is a secret.", MARK],
+  ["The API token of the supplier is a secret.", MARK],
+  ["For a libSQL URL, its auth token is a secret.", MARK],
+  ["The connection string is a secret.", MARK],
+  ["I write the connection string into `DATABASE_URL`.", WRITE],
+  ["Step 3 of the SSO guide needs an operator secret.", NEED],
+  ["Each job needs an operator secret.", NEED],
+  [
+    "The owner makes each SCIM token at run time, and the directory of the customer holds it.",
+    RUN_TIME,
+  ],
+  ["Core answers the secret of a client once, at run time.", RUN_TIME],
+  ["TikTok names the client id the client key.", NAMES],
+  ["WeChat names the client id the AppID, and the client secret the AppSecret.", NAMES],
+  ["Never write the client secret into the code: the sample reads it from a variable.", NEVER],
+  ["Never write the private key into the code: the sample reads it from a variable.", NEVER],
+  [
+    "The list holds the app at each provider with the callback URL of the guide, and the production client secrets.",
+    LIST,
+  ],
+  ...PROVIDER_LABELS.map((label): [string, string] => [
+    `The list holds the app at ${label} as the guide sets it, and its secret in the env file.`,
+    LIST,
+  ]),
+  ["It also holds the store of the operator secret file.", LIST],
+  [
+    "The list holds the captcha widget in the Cloudflare account, with its site key and its secret key.",
+    LIST,
+  ],
+  [
+    "The list holds each fix that needs a deploy, and each check that needs the operator secret.",
+    LIST,
+  ],
+  [
+    "The list holds the store of the operator secret file of each job, and a review of its scopes.",
+    LIST,
+  ],
+  ["It also holds the export for a customer with the operator secret.", LIST],
+  [
+    "The list holds the MySQL server with a TLS certificate, and the production connection string.",
+    LIST,
+  ],
+]);
 
 /** The text with each code span and URL removed, and each feature name. */
 function plainOf(text: string): string {
@@ -200,7 +252,11 @@ function namesSecret(text: string): boolean {
   return SECRET_WORDS.some((w) => w.test(plain));
 }
 
-/** Each fault of P8 in one prompt text. A fault of a sentence ends with ": " and the sentence. */
+/**
+ * Each fault of P8 and P10 in one prompt text. A fault of a sentence starts with the id and
+ * ": ", and ends with the sentence. The fault "<id> names a secret and gives it no place" is
+ * the row rule.
+ */
 function secretFaults(id: string, text: string): string[] {
   const faults: string[] = [];
   const body = bodyOf(text).join("\n");
@@ -208,12 +264,12 @@ function secretFaults(id: string, text: string): string[] {
     faults.push(`${id} names a secret and gives it no place`);
   let rest = body;
   for (const f of FIXED) rest = rest.split(f).join("\n");
-  for (const s of rest.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+/))) {
+  for (const raw of rest.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+/))) {
+    const s = raw.trim();
     const plain = plainOf(s);
     if (!SECRET_WORDS.some((w) => w.test(plain))) continue;
-    if (REQUEST.test(plain)) faults.push(`${id}: a request names a secret: ${s.trim()}`);
-    else if (!ALLOWED.some((a) => a.form.test(plain)))
-      faults.push(`${id}: a secret in no allowed form: ${s.trim()}`);
+    if (REQUEST.test(plain)) faults.push(`${id}: a request names a secret: ${s}`);
+    else if (!ALLOWED_SENTENCES.has(s)) faults.push(`${id}: a sentence that is not listed: ${s}`);
   }
   return faults;
 }
@@ -388,25 +444,43 @@ describe("promptText", () => {
   it("gives each migrate prompt and the check prompt the rule for the secret of a command", () => {
     for (const r of PROMPTS.filter((p) => p.kind === "migrate" || p.kind === "check"))
       expect(promptText(r), r.id).toContain(SECRET_IN_SHELL);
-    // R-M2 of fix round 2: the salt separator of Firebase has no variable form in the CLI.
     for (const r of PROMPTS.filter((p) => p.kind === "migrate"))
-      expect(promptText(r), r.id).toContain(
-        `${SECRET_IN_SHELL} ${SALT_SEPARATOR} ${SECRET_ENV_FILE}`,
-      );
+      expect(promptText(r), r.id).toContain(SECRET_ENV_FILE);
+    // R-M2 of fix round 2 and R2-M3 of fix round 3: the salt separator has no variable form
+    // in the CLI, and only the supabase guide passes it (migrate/supabase.mdx).
+    expect(PROMPTS.filter((r) => promptText(r).includes(SALT_SEPARATOR)).map((r) => r.id)).toEqual([
+      "migrate-supabase",
+    ]);
+    expect(SALT_SEPARATOR).toContain(
+      "I add the value, load the variables of the command, and run it in my own terminal.",
+    );
     // R-M1: the CLI reads the shell, so the agent loads the variable in the same command.
     expect(SECRET_IN_SHELL).toContain(
       "Load the variable from the env file in the same command, with no tool that shows the value.",
     );
+    // R2-M1: an operator secret is not in the env file of the app, and a production secret
+    // never goes into it.
+    expect(SECRET_IN_SHELL).toContain(
+      "If the variable is not in the env file, show me the command. I run it in my own terminal. Never copy a production secret into the local env file.",
+    );
   });
 
-  // Ruling P9 of fix round 2: an app with the CLI as a dev dependency has no bare command.
+  // Rulings P9 and P11: each form passes the flags to the CLI. Proof runs of 2026-12-12 with a
+  // local bin in a scratch folder: npm 11.19.1 `npx`, pnpm 12.8.1 `pnpm exec`, yarn 1.22.22 and
+  // yarn 4.5.3 `yarn <bin>` pass each flag. `npm exec <bin>` with no `--` takes the flags.
   it("tells each prompt to run the CLI through the package manager of the app", () => {
-    expect(CLI_RULE).toContain("such as `pnpm exec authtempo`");
+    const forms =
+      "`pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`, never `npm exec authtempo`, which drops flags.";
+    expect(CLI_RULE).toContain(forms);
+    expect(CLI_RULE).toContain(
+      "If the app has no `@authtempo/cli`, run `npx -y @authtempo/cli` in place of `authtempo`.",
+    );
     for (const r of PROMPTS.filter((p) => p.kind !== "start"))
       expect(promptText(r).split("\n"), r.id).toContain(`- ${CLI_RULE}`);
     expect(promptText(row("get-started"))).toContain(
-      "Run each `authtempo` command through the package manager, such as `pnpm exec authtempo`.",
+      `Run each \`authtempo\` command through the package manager: ${forms}`,
     );
+    expect(promptText(row("get-started"))).not.toContain("such as `pnpm exec authtempo`");
   });
 
   // R-I2 of fix round 2: step 3 of the SSO guide makes an operator secret, and
@@ -423,6 +497,9 @@ describe("promptText", () => {
       );
     for (const id of ["post-quantum", "organization-audit", "check-deployment"])
       expect(promptText(row(id)), id).toContain(SECRET_IN_SHELL);
+    // R2-M2 of fix round 3: the person keeps the operator secret file that the agent makes.
+    for (const id of ["sso", "operator-tools", ...DIRECTORIES])
+      expect(row(id).person, id).toContain("the store of the operator secret file");
   });
 
   // Final review B-M3: an MCP prompt is user-controlled, so the model cannot start it. The
@@ -563,31 +640,69 @@ describe("the second wave", () => {
     for (const [id, need] of needs) expect(promptText(row(id)), id).toContain(need);
   });
 
-  // Ruling P8 as a machine rule (fix round 2, R-I1: an allow list). The start kind has its
-  // own rules: get-started.txt makes AUTH_SECRET with no tool that shows it, and
-  // GET_STARTED_STEPS holds that step.
-  it("holds each sentence of each prompt that names a secret to a fixed sentence or an allowed form", () => {
+  // Rulings P8 and P10 as a machine rule. The start kind has its own rules: get-started.txt
+  // makes AUTH_SECRET with no tool that shows it, and GET_STARTED_STEPS holds that step.
+  //
+  // What this rule cannot hold: a secret that a word outside SECRET_WORDS names (such as a
+  // "seed" or a "cookie value"), and a request whose verb is outside REQUEST. Each one passes
+  // here. The second control is the owner's read of each new or changed prompt.
+  it("holds each sentence of each prompt that names a secret to a fixed or a listed sentence", () => {
     let named = 0;
+    const used = new Set<string>();
     for (const r of PROMPTS.filter((p) => p.kind !== "start")) {
       const text = promptText(r);
       if (namesSecret(text)) named += 1;
       expect(secretFaults(r.id, text), r.id).toEqual([]);
+      for (const s of ALLOWED_SENTENCES.keys()) if (text.includes(s)) used.add(s);
     }
-    // 36 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 2).
+    // 36 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 3).
     // A smaller count shows a word list that no longer finds a secret.
     expect(named).toBe(36);
+    // Each listed sentence is in a prompt, so the list stays the list of the texts.
+    expect([...ALLOWED_SENTENCES.keys()].filter((s) => !used.has(s))).toEqual([]);
   });
 
-  // R-I1: the six wordings of the re-review, and six more. Each one fails in a row that holds a
-  // place sentence (captcha) and in a row that holds none (username), by the sentence rule.
-  it("refuses each wording that asks the person for a secret, or names one in no allowed form", () => {
+  it("lists no sentence that holds a request, and gives each listed sentence a reason", () => {
+    for (const [s, reason] of ALLOWED_SENTENCES) {
+      expect(REQUEST.test(plainOf(s)), s).toBe(false);
+      expect(
+        SECRET_WORDS.some((w) => w.test(plainOf(s))),
+        s,
+      ).toBe(true);
+      expect(reason.length, s).toBeGreaterThan(20);
+    }
+  });
+
+  // R-I1 and R2-I1: each wording of both re-reviews, and six of the lane. Each one fails in a
+  // row that holds a place sentence (captcha) and in a row that holds none (username), by a
+  // fault of a sentence, not only by the row rule. "\n" is a real line break.
+  it("refuses each wording of the re-reviews that names a secret", () => {
     const wordings = [
+      // Re-review 1, and table 1 of re-review 2.
       "Tell me the client secret.",
       "Paste the API key here.",
       "Give me the password of the database.",
       "What is your signing key?",
       "Send me the connection string.",
       "ask me for the token.",
+      "Then ask me for the token.",
+      "The client secret is needed here.",
+      "Let me know the value of the key.",
+      "Tell me the client id and\nthe client secret.",
+      "TELL ME THE CLIENT SECRET.",
+      "Send me the credentials of the mail provider.",
+      "What is the passcode of the SMS account?",
+      "Send me the connection URL of the database.",
+      // Table 2 of re-review 2: a request hidden in each old allowed form.
+      "For a test, reply with the client secret, which is a secret.",
+      "To go on, the agent needs a copy of the client secret.",
+      "Cloudflare names the client id the site key, so reply with the client secret.",
+      "The list holds the client secret, so reply with it now.",
+      "The owner sends you the client secret at run time.",
+      "I write nothing, so reply with the client secret.",
+      "Never write the client secret into the code: reply with it in the chat.",
+      "Let me know the value of the secret key.",
+      // Six of the lane (fix round 2).
       "Please provide the private key.",
       "Enter the passphrase below.",
       "Type the session token into the chat.",
@@ -598,11 +713,11 @@ describe("the second wave", () => {
     for (const id of ["captcha", "username"])
       for (const w of wordings) {
         const r = row(id);
-        const faults = secretFaults(id, promptText({ ...r, ask: `${r.ask} ${w}` }));
-        expect(
-          faults.some((f) => f.endsWith(`: ${w}`)),
-          `${id}: ${w}: ${faults.join(" | ")}`,
-        ).toBe(true);
+        const before = new Set(secretFaults(id, promptText(r)));
+        const added = secretFaults(id, promptText({ ...r, ask: `${r.ask} ${w}` })).filter(
+          (f) => !before.has(f) && f.startsWith(`${id}: `),
+        );
+        expect(added.length, `${id}: ${w}`).toBeGreaterThan(0);
       }
   });
 

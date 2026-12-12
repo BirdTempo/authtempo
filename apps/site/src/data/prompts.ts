@@ -51,10 +51,14 @@ const NPM_ONLY = "Install each package from npm by its name. Never use a `worksp
  * `@authtempo/cli` as a dev dependency, and a bare `authtempo` then fails in a
  * shell with no global install. The package manager differs, so each command
  * stays bare in the text, and this one rule line of each other kind says how
- * to run it. check-prompts holds it through PROMPT_RULES (R13).
+ * to run it. check-prompts holds it through PROMPT_RULES (R13). Ruling P11 of
+ * fix round 3: each form here passed two flags to a local bin on 2026-12-12
+ * (npm 11.19.1 `npx`, pnpm 12.8.1 `pnpm exec`, yarn 1.22.22 and 4.5.3
+ * `yarn <bin>`). `npm exec <bin>` with no `--` took the flags for npm. Bun was
+ * not on the machine, so the rule names no bun form and asks the person.
  */
 export const CLI_RULE =
-  "Run each `authtempo` command through the package manager of the app, such as `pnpm exec authtempo`. A bare `authtempo` command fails when the CLI is a dev dependency.";
+  "Run each `authtempo` command through the package manager of the app: `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`, never `npm exec authtempo`, which drops flags. With another package manager, ask me for the form. If the app has no `@authtempo/cli`, run `npx -y @authtempo/cli` in place of `authtempo`.";
 
 /**
  * The Rules block of each kind, line for line, after "- " (re-review M-d of
@@ -142,8 +146,16 @@ function feature(
   return { id, kind: "feature", ...o, skill: o.skill ?? null };
 }
 
-/** A migration row: the guide and the MCP prompt of one provider. */
-function migrate(provider: string, title: string, person: string): PromptRow {
+/**
+ * A migration row: the guide and the MCP prompt of one provider. `ask` fills the
+ * end of step 3 of the template: the secret rules of the move.
+ */
+function migrate(
+  provider: string,
+  title: string,
+  person: string,
+  ask: string = MIGRATE_SECRETS,
+): PromptRow {
   const id = `migrate-${provider}`;
   return {
     id,
@@ -154,7 +166,7 @@ function migrate(provider: string, title: string, person: string): PromptRow {
     key: null,
     feature: provider === "better-auth" ? "compat-better-auth" : "import",
     skill: id,
-    ask: "",
+    ask,
     done: { skill: id },
     person,
   };
@@ -195,7 +207,7 @@ export const SECRET_TO_ENV = `${NO_PASTE} ${SECRET_ENV_FILE}`;
  * agent loads it from the env file in the same command, as the mysql row
  * does. The migrate and check templates hold this sentence word for word.
  */
-export const SECRET_IN_SHELL = `${NO_PASTE} The CLI reads each secret from a variable of the shell, and not from the env file. Load the variable from the env file in the same command, with no tool that shows the value. Never pass a secret as the value of a flag.`;
+export const SECRET_IN_SHELL = `${NO_PASTE} The CLI reads each secret from a variable of the shell, and not from the env file. Load the variable from the env file in the same command, with no tool that shows the value. If the variable is not in the env file, show me the command. I run it in my own terminal. Never copy a production secret into the local env file. Never pass a secret as the value of a flag.`;
 /**
  * R-M2 of fix round 2: `--firebase-salt-separator <value>` of `authtempo
  * import` has no variable form (packages/cli/src/help/import.ts), and
@@ -203,7 +215,14 @@ export const SECRET_IN_SHELL = `${NO_PASTE} The CLI reads each secret from a var
  * one command. A later input: a flag `--firebase-salt-separator-env <NAME>`.
  */
 export const SALT_SEPARATOR =
-  "The salt separator of a scrypt hash is a secret with no variable form. The import command takes it as the value of a flag. For that one command, show me the command without the value. I add the value and run it in my own terminal.";
+  "The salt separator of a scrypt hash is a secret with no variable form. The import command takes it as the value of a flag. For that one command, show me the command without the value. I add the value, load the variables of the command, and run it in my own terminal.";
+
+/**
+ * The secret rules of each migrate prompt: the CLI reads the source database and the key of
+ * the old product from the shell, and the app config reads the env file. R2-M3 of fix round
+ * 3: only migrate/supabase.mdx passes the salt separator, so only that row holds it.
+ */
+const MIGRATE_SECRETS = `${SECRET_IN_SHELL} ${SECRET_ENV_FILE}`;
 /** A secret that `authtempo secret --out <file>` writes: only the person reads that file. */
 export const SECRET_FILE = `${NO_PASTE} Never read the secret file with a tool that shows it.`;
 /**
@@ -281,7 +300,7 @@ function directory(slug: string, label: string): PromptRow {
     ask: `The key \`sso\` needs \`organizations\` and at least one DNS resolver in \`sso.dns\`, by the steps of \`/docs/guides/sso/\`. ${SSO_OPERATOR_SECRET} A connection needs a verified domain of the organization. Ask me for the kind, OIDC or SAML. Write code that creates the connection from the values of the guide, as its sample does. ${CUSTOMER_VALUES} Each step in the admin console of the customer is for a person.`,
     done: { route: "GET /sso/connections" },
     person:
-      "each step in the admin console of the customer. The owner gives its values at run time. It also holds a test sign-in with a real account of the customer directory. The check of step 6 proves that the SSO routes are on. It does not prove a connection.",
+      "each step in the admin console of the customer. The owner gives its values at run time. It also holds the store of the operator secret file. It also holds a test sign-in with a real account of the customer directory. The check of step 6 proves that the SSO routes are on. It does not prove a connection.",
   });
 }
 
@@ -417,7 +436,8 @@ export const PROMPTS: readonly PromptRow[] = [
     feature: "sso",
     ask: `The key \`sso\` needs \`organizations\` and at least one DNS resolver in \`sso.dns\`. Each owner who manages SSO needs a second factor. ${SSO_OPERATOR_SECRET} The values of each connection belong to a customer. ${CUSTOMER_VALUES}`,
     done: { route: "GET /sso/domains" },
-    person: "a shared limiter, the DNS record of each domain, and a test with a real provider.",
+    person:
+      "a shared limiter, the DNS record of each domain, and a test with a real provider. It also holds the store of the operator secret file.",
   }),
   feature("scim", {
     title: "Add SCIM",
@@ -527,7 +547,12 @@ export const PROMPTS: readonly PromptRow[] = [
   migrate("clerk", "Move from Clerk", CUTOVER),
   migrate("cognito", "Move from Amazon Cognito", CUTOVER),
   migrate("firebase", "Move from Firebase Auth", CUTOVER),
-  migrate("supabase", "Move from Supabase Auth", CUTOVER),
+  migrate(
+    "supabase",
+    "Move from Supabase Auth",
+    CUTOVER,
+    `${SECRET_IN_SHELL} ${SALT_SEPARATOR} ${SECRET_ENV_FILE}`,
+  ),
   migrate("workos", "Move from WorkOS", CUTOVER),
   {
     id: "check-deployment",
@@ -707,7 +732,7 @@ export const PROMPTS: readonly PromptRow[] = [
     ask: `Ask me which jobs the operator tools serve, and the scopes of each job. Ask me which tools to turn on, such as \`operator.users\`. Each job needs an operator secret. ${OPERATOR_SECRET}`,
     done: { route: "GET /operator/info" },
     person:
-      "the store of each operator secret, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove the scopes of a job.",
+      "the store of the operator secret file of each job, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove the scopes of a job.",
   }),
   // GET /organizations/audit belongs to the feature organizations, so its check proves organizations only.
   feature("organization-audit", {

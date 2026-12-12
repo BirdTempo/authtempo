@@ -177,6 +177,24 @@ describe("R1: each command, flag, and value", () => {
     expect(failures({ texts })).toEqual(["get-started: authtempo migrate has no flag --force"]);
   });
 
+  // Ruling P11 of fix round 3: `npx authtempo` and `yarn authtempo` run the CLI of the app
+  // with each flag, so check-prompts reads them as commands. `npm exec authtempo` is a literal.
+  it("reads `npx authtempo` and `yarn authtempo` as commands of the CLI", () => {
+    for (const form of ["npx authtempo", "yarn authtempo"]) {
+      const ok = edit(
+        "post-quantum",
+        "`authtempo check <base url>`",
+        `\`${form} check <base url>\``,
+      );
+      expect(failures({ texts: ok }), form).toEqual([]);
+      const bad = edit("post-quantum", "`authtempo check <base url>`", `\`${form} schema\``);
+      expect(failures({ texts: bad }), form).toEqual([
+        "post-quantum: authtempo has no command schema",
+      ]);
+    }
+    expect(PROMPT_LITERALS["npm exec authtempo"]).toContain("drops");
+  });
+
   it("refuses an unknown command and an unknown subcommand", () => {
     const texts = edit("post-quantum", "`authtempo check <base url>`", "`authtempo schema`");
     expect(failures({ texts })).toEqual(["post-quantum: authtempo has no command schema"]);
@@ -643,7 +661,9 @@ describe("R17: a prompt is at most PROMPT_MAX_BYTES long", () => {
       `passkeys: the text has ${bytes} bytes, more than ${PROMPT_MAX_BYTES}`,
     ]);
     const largest = Math.max(...[...TEXTS.values()].map((t) => Buffer.byteLength(t, "utf8")));
-    expect(largest).toBeLessThan(PROMPT_MAX_BYTES * 0.6);
+    // 0.6 -> 0.65 in fix round 3 of the second wave: ruling P11 adds the package manager forms
+    // to step 5 of get-started.txt, which then has 7261 bytes (2026-12-12). The limit stays.
+    expect(largest).toBeLessThan(PROMPT_MAX_BYTES * 0.65);
   });
 });
 
