@@ -323,27 +323,82 @@ type Mode =
   | "export"
   | "local-other"
   | "wide"
+  // Ruling T11: the first sign-in of the README.
+  | "no-base"
+  | "mail-500"
+  | "no-mail-line"
+  | "link-other"
+  | "me-401"
+  | "printed-other"
   | keyof typeof BAD_RUNS;
 /** The overrides of the smoke app, as the dry run writes them. */
 const OVERRIDES = 'overrides:\n  "@authtempo/core": "file:/x/authtempo-core-0.1.0.tgz"\n';
+
+/** The local mail line of the fake scaffolds: LOCAL_MAIL_LINE of the fake packed CLI. */
+const MAIL_LINE = "my-app: local development mail, not for a deploy:";
+/** The printed sign-in request of an origin, as STACK_INFO of the CLI gives it (ruling T11). */
+const signInOf = (origin: string) =>
+  `curl -i -X POST ${origin}/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"you@example.com"}'`;
+
+/**
+ * The sign-in routes of the fake scaffolds, as the mail transport of a real
+ * scaffold acts on a local BASE_URL: the request writes the mail line with the
+ * link of BASE_URL of `ENV_FILE` to stdout, the verify sets the session cookie,
+ * and /me answers the person. A marker file of the app changes one part.
+ */
+const SIGN_IN_FAKE = `
+let signedIn = "";
+const baseOf = () => /^BASE_URL=(.*)$/m.exec(readFileSync(ENV_FILE, "utf8"))?.[1] ?? "";
+function signInAnswer(req, body) {
+  if (req.method === "POST" && req.url === "/auth/magic-link/request") {
+    if (existsSync("MAIL_500")) return { status: 500, body: '{"error":"internal"}' };
+    signedIn = JSON.parse(body).email;
+    const origin = existsSync("LINK_OTHER") ? "http://localhost:9" : baseOf();
+    if (!existsSync("NO_MAIL_LINE"))
+      console.log(${JSON.stringify(MAIL_LINE)} + " to " + signedIn + ": Open this link to sign in. " + origin + "/auth/magic-link/verify?token=ml_fixture");
+    return { status: 200, body: '{"sent":true}' };
+  }
+  if (req.method === "POST" && req.url === "/auth/magic-link/verify") {
+    if (JSON.parse(body).token !== "ml_fixture") return { status: 400, body: "{}" };
+    return { status: 200, headers: { "set-cookie": "__Host-tempo_session=ts_fixture; Path=/; HttpOnly; Secure; SameSite=Lax" }, body: "{}" };
+  }
+  if (req.method === "GET" && req.url === "/me") {
+    const ok = req.headers.cookie === "__Host-tempo_session=ts_fixture" && !existsSync("ME_401");
+    return ok ? { status: 200, body: JSON.stringify({ email: signedIn }) } : { status: 401, body: '{"error":"unauthorized"}' };
+  }
+  return null;
+}
+`;
 
 /**
  * The fake wrangler dev of the fixture workers-postgres: pnpm dev runs it. It
  * records its env and answers as the server of node does.
  */
 const DEV = `
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+const ENV_FILE = ".dev.vars";
+${SIGN_IN_FAKE}
 const record = process.env.SMOKE_TEST_RECORD;
 writeFileSync(record + "/dev-env.json", JSON.stringify(process.env));
 appendFileSync(record + "/pids", process.pid + "\\n");
 const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
 createServer((req, res) => {
-  let status = 404;
-  if (req.url === "/auth/health") status = 200;
-  if (req.url === "/auth/session") status = 401;
-  res.writeHead(status);
-  res.end("{}");
+  let body = "";
+  req.on("data", (d) => { body += d; });
+  req.on("end", () => {
+    const answer = signInAnswer(req, body);
+    if (answer !== null) {
+      res.writeHead(answer.status, { "content-type": "application/json", ...answer.headers });
+      res.end(answer.body);
+      return;
+    }
+    let status = 404;
+    if (req.url === "/auth/health") status = 200;
+    if (req.url === "/auth/session") status = 401;
+    res.writeHead(status);
+    res.end("{}");
+  });
 }).listen(port, "127.0.0.1");
 `;
 
@@ -358,6 +413,8 @@ const MAIN = `
 import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+const ENV_FILE = ".env";
+${SIGN_IN_FAKE}
 const record = process.env.SMOKE_TEST_RECORD;
 // A folder in the TMPDIR of the app, as wrangler writes its miniflare-* folders.
 mkdirSync(process.env.TMPDIR + "/miniflare-fixture", { recursive: true });
@@ -378,13 +435,23 @@ if (existsSync("SLEEP")) {
   setInterval(() => {}, 1000);
 } else {
   createServer((req, res) => {
-    appendFileSync(record + "/requests", req.method + " " + req.url + " " + (req.headers.authorization ?? "") + "\\n");
-    let status = 404;
-    if (req.url === "/auth/health") status = 200;
-    if (req.url === "/auth/session")
-      status = existsSync("STATUS") ? 500 : /^Bearer ts_[A-Za-z0-9_-]{43}$/.test(req.headers.authorization ?? "") ? 401 : 400;
-    res.writeHead(status, { "content-type": "application/json" });
-    res.end("{}");
+    let body = "";
+    req.on("data", (d) => { body += d; });
+    req.on("end", () => {
+      appendFileSync(record + "/requests", req.method + " " + req.url + " " + (req.headers.authorization ?? "") + (req.headers.cookie ? "cookie" : "") + "\\n");
+      const answer = signInAnswer(req, body);
+      if (answer !== null) {
+        res.writeHead(answer.status, { "content-type": "application/json", ...answer.headers });
+        res.end(answer.body);
+        return;
+      }
+      let status = 404;
+      if (req.url === "/auth/health") status = 200;
+      if (req.url === "/auth/session")
+        status = existsSync("STATUS") ? 500 : /^Bearer ts_[A-Za-z0-9_-]{43}$/.test(req.headers.authorization ?? "") ? 401 : 400;
+      res.writeHead(status, { "content-type": "application/json" });
+      res.end("{}");
+    });
   }).listen(port, "127.0.0.1");
 }
 `;
@@ -416,7 +483,10 @@ const withCli =
         exports: { "./stacks": "./stacks.js" },
       }),
     );
-    const stack = mode === "hyperdrive" || mode === "differ" ? "workers-postgres" : "node";
+    const stack =
+      mode === "hyperdrive" || mode === "differ" || mode === "no-base"
+        ? "workers-postgres"
+        : "node";
     /** The docker run step of a mode of BAD_RUNS, or undefined. */
     const badRun: string | undefined = (BAD_RUNS as Record<string, string>)[mode];
     // The facts of the stacks entry that the smoke reads: the check of each stack and the local Postgres.
@@ -425,11 +495,29 @@ const withCli =
       node: mode === "local-other" ? WORKER_CHECK : NODE_CHECK,
       "workers-postgres": WORKER_CHECK,
     };
+    // The sign-in of each stack (ruling T11): the printed request names the origin of the check.
+    const originOf = (check: string) => /^curl -i (\S+)\/auth\/health$/.exec(check)?.[1] ?? "";
+    const info = {
+      node: {
+        check: checks.node,
+        signIn: signInOf(
+          mode === "printed-other" ? "http://127.0.0.1:4000" : originOf(checks.node),
+        ),
+        whoami: "/me",
+      },
+      "workers-postgres": {
+        check: checks["workers-postgres"],
+        signIn: signInOf(originOf(checks["workers-postgres"])),
+        whoami: "/me",
+      },
+    };
     file(
       join(cli, "stacks.js"),
       [
         `export const STACKS = [${JSON.stringify(stack)}];`,
-        `export const STACK_INFO = { node: { check: ${JSON.stringify(checks.node)} }, "workers-postgres": { check: ${JSON.stringify(checks["workers-postgres"])} } };`,
+        `export const STACK_INFO = ${JSON.stringify(info)};`,
+        `export const LOCAL_MAIL_LINE = ${JSON.stringify(MAIL_LINE)};`,
+        'export const SESSION_COOKIE = "__Host-tempo_session";',
         `export const LOCAL_POSTGRES_URL = ${JSON.stringify(LOCAL_URL)};`,
         `export const LOCAL_POSTGRES_RUN = ${JSON.stringify(badRun ?? LOCAL_RUN)};`,
         `export const LOCAL_POSTGRES_WAIT = ${JSON.stringify(LOCAL_WAIT)};`,
@@ -526,7 +614,22 @@ if (existsSync("TYPE_ERROR")) {
         devDependencies: { "@authtempo/cli": CLI },
       }),
     );
-    file(join(worker, ".dev.vars.example"), "AUTH_SECRET=\n");
+    // The origin of wrangler dev, as init writes it since ruling T11. Mode no-base is a
+    // scaffold from before: with no BASE_URL, the link of the mail names the vars origin.
+    file(
+      join(worker, ".dev.vars.example"),
+      mode === "no-base" ? "AUTH_SECRET=\n" : "AUTH_SECRET=\nBASE_URL=http://localhost:8787\n",
+    );
+    for (const [m, marker] of [
+      ["mail-500", "MAIL_500"],
+      ["no-mail-line", "NO_MAIL_LINE"],
+      ["link-other", "LINK_OTHER"],
+      ["me-401", "ME_401"],
+    ] as const)
+      if (mode === m) {
+        file(join(scaffold, marker), "");
+        file(join(worker, marker), "");
+      }
     // The build list of a Worker scaffold since Task 5: with none, the smoke fails the install.
     file(join(worker, "pnpm-workspace.yaml"), "allowBuilds:\n  esbuild: true\n  workerd: true\n");
     file(
@@ -696,7 +799,9 @@ describe("the scaffold part of the apps phase", () => {
   it("scaffolds, installs, typechecks, and starts each stack, and leaves no file", () => {
     const run = scaffoldRun("ok");
     expect(nodeLines(run.failures)).toEqual([]);
-    expect(run.lines[0]).toMatch(/ cli=2 mcp=0 scaffolds=1 typecheck=1 started=1 failures=\d+$/);
+    expect(run.lines[0]).toMatch(
+      / cli=2 mcp=0 scaffolds=1 typecheck=1 started=1 signins=1 failures=\d+$/,
+    );
     // The printed steps as printed (ruling Q3): the install adds --offline only,
     // and the secret step is the one that init printed.
     const app = /^authtempo init (\S+) --stack node --json$/.exec(run.read("calls.log")[1] ?? "");
@@ -733,10 +838,14 @@ describe("the scaffold part of the apps phase", () => {
     // Its TMPDIR is in the temp folder of the smoke, so the removal of that folder
     // removes what the app writes there (R2 of the re-review).
     expect(String(env.TMPDIR)).toMatch(/\/authtempo-smoke-[^/]+\/\.tmp$/);
-    // The two requests: the probe, and a session read that needs the tables of the migration.
+    // The probe, a session read that needs the tables of the migration, and the first
+    // sign-in of the README (ruling T11): the request, the verify, and /me with the cookie.
     expect(run.read("requests").map((l) => l.replace(/ts_\S{43}/, "ts_<43>"))).toEqual([
       "GET /auth/health ",
       "GET /auth/session Bearer ts_<43>",
+      "POST /auth/magic-link/request ",
+      "POST /auth/magic-link/verify ",
+      "GET /me cookie",
     ]);
     // Row 8: the database and the app folder are gone, and no process of the app lives.
     expect(sql).toEqual([
@@ -930,7 +1039,7 @@ describe("the scaffold part of the apps phase", () => {
   it("runs init and its checks only with --no-scaffolds, and names the skip", () => {
     const run = scaffoldRun("ok", "", undefined, ["--no-scaffolds"]);
     expect(run.lines[0]).toMatch(
-      / cli=2 mcp=0 scaffolds=1 typecheck=skipped started=skipped failures=\d+$/,
+      / cli=2 mcp=0 scaffolds=1 typecheck=skipped started=skipped signins=skipped failures=\d+$/,
     );
     expect(nodeLines(run.failures)).toEqual([]);
     expect(run.read("calls.log").filter((l) => l.startsWith("pnpm "))).toEqual([]);
@@ -1039,8 +1148,47 @@ describe("the scaffold part of the apps phase", () => {
       "  node: the smoke has no rule for the printed step deno run main.ts",
     ]);
     expect(run.failures).toContain(
-      "  the smoke counts scaffolds=1 typecheck=1 started=0 for 1 stacks of the packed CLI",
+      "  the smoke counts scaffolds=1 typecheck=1 started=0 signins=0 for 1 stacks of the packed CLI",
     );
+  });
+
+  // Ruling T11: each started stack must pass the first sign-in of its README.
+  const signInFails: [Mode, string][] = [
+    ["mail-500", "  node: the sign-in request answered 500, not 200"],
+    [
+      "no-mail-line",
+      '  node: the app wrote no line with "my-app: local development mail, not for a deploy:" after the sign-in request',
+    ],
+    [
+      "link-other",
+      "  node: the mail line holds no link of http://127.0.0.1:<port>/auth/magic-link/verify",
+    ],
+    ["me-401", "  node: GET /me with the session answered 401, not 200 with you@example.com"],
+    [
+      "printed-other",
+      "  node: the printed sign-in is no POST of an email to /auth/magic-link/request of http://127.0.0.1:3000",
+    ],
+    [
+      "no-base",
+      "  workers-postgres: BASE_URL of .dev.vars is missing, not the origin of the check http://localhost:8787",
+    ],
+  ];
+  for (const [mode, line] of signInFails)
+    it(`fails a stack whose first sign-in does not pass: ${mode}`, () => {
+      const run = scaffoldRun(mode);
+      expect(
+        nodeLines(run.failures).map((l) => l.replace(/127\.0\.0\.1:\d+\//, "127.0.0.1:<port>/")),
+      ).toEqual([line]);
+      expect(run.lines[0]).toMatch(/ signins=0 /);
+      expect(run.failures.some((l) => l.startsWith("  the smoke counts "))).toBe(true);
+      // No failure line holds the link or the session: each is a credential.
+      expect(run.lines.join("\n")).not.toMatch(/ml_fixture|ts_fixture/);
+    });
+
+  it("signs in once on a Worker stack, with BASE_URL of .dev.vars at the port of the start", () => {
+    const run = scaffoldRun("hyperdrive");
+    expect(run.lines[0]).toMatch(/ started=1 signins=1 /);
+    expect(run.lines.join("\n")).not.toMatch(/ml_fixture|ts_fixture/);
   });
 
   it("fails a printed step after the start, which it cannot run on a stopped app", () => {

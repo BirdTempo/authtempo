@@ -29,11 +29,14 @@
 // <stack> --json`, the checks of the scaffold, and each step that init
 // prints, in order. After the install it runs `pnpm typecheck`. The start
 // step must answer the path of the printed check (GET /auth/health) with 200
-// and a session read with 401.
+// and a session read with 401. Then it does the first sign-in of the README of
+// the scaffold (ruling T11 of the tutorials plan): the printed request of a
+// magic link, the link from the console line of the local mail transport, the
+// verify, and GET of the person with the session cookie.
 // A printed step with no rule in runStep fails the stack, so a new step of
 // init fails here until the smoke can run it. The line counts cli=<help and
-// each init>, scaffolds, typecheck, and started. Each of the last three must
-// be the count of STACKS.
+// each init>, scaffolds, typecheck, started, and signins. Each of the last
+// four must be the count of STACKS.
 //
 // The smoke runs each printed step as printed (ruling Q3 of the tutorials
 // plan, Task 5). It changes only what the release machine needs, and each
@@ -47,7 +50,9 @@
 //   at the end of the scaffold's own pnpm-workspace.yaml, whose allowBuilds
 //   stays as init wrote it (a scaffold with no allowBuilds fails, as the
 //   printed install of a reader fails);
-// - each start gets a free port in place of the default port.
+// - each start gets a free port in place of the default port, and BASE_URL of
+//   that port in its .env or .dev.vars, after a check that the file names the
+//   origin of the printed check.
 // The check request of the packed CLI (STACK_INFO[stack].check) is the first
 // request of the start. No reader step is missing from this list.
 //
@@ -251,6 +256,8 @@ let cliRuns = 0;
 let scaffolds = 0;
 let typechecked = 0;
 let started = 0;
+/** The stacks whose started app passed the first sign-in of its README (ruling T11). */
+let signins = 0;
 /** The files that init wrote for each stack. The MCP part compares the tool scaffold with them. */
 const initFiles = new Map();
 
@@ -565,6 +572,98 @@ const dropDatabases = () => {
   return dropping;
 };
 
+/** One request: its status, its headers, and its text, or null when no answer came in 10 s. */
+async function request(url, init = {}) {
+  try {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) });
+    return { status: res.status, headers: res.headers, text: await res.text() };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The first sign-in of the README of the scaffold, on the started app (ruling
+ * T11 of the tutorials plan): the printed request of a magic link, the link
+ * from the console line of the local mail transport of the scaffold, the
+ * verify, and the read of the signed-in person. `output` answers the output
+ * of the app so far. The failure lines name no link and no token: each is a
+ * credential. Answers true when each part passed.
+ */
+async function signInOnce(stack, base, output, plan) {
+  const printed =
+    /^curl -i -X POST (\S+)(\/auth\/magic-link\/request) -H 'content-type: application\/json' -d '(\{[^']*\})'$/.exec(
+      plan.signIn ?? "",
+    );
+  let email;
+  try {
+    email = printed === null ? undefined : JSON.parse(printed[3]).email;
+  } catch {}
+  if (printed === null || printed[1] !== plan.origin || typeof email !== "string") {
+    failures.push(
+      `${stack}: the printed sign-in is no POST of an email to /auth/magic-link/request of ${plan.origin}`,
+    );
+    return false;
+  }
+  const json = { "content-type": "application/json" };
+  const ask = await request(`${base}${printed[2]}`, {
+    method: "POST",
+    headers: json,
+    body: printed[3],
+  });
+  if (ask?.status !== 200) {
+    failures.push(`${stack}: the sign-in request answered ${ask?.status ?? "nothing"}, not 200`);
+    return false;
+  }
+  let line;
+  await until(() => {
+    line = nonEmpty(output()).find((l) => l.includes(plan.mailLine));
+    return line !== undefined;
+  }, 10_000);
+  if (line === undefined) {
+    failures.push(
+      `${stack}: the app wrote no line with "${plan.mailLine}" after the sign-in request`,
+    );
+    return false;
+  }
+  let link = null;
+  try {
+    link = new URL(/https?:\/\/[^\s"']+/.exec(line.slice(line.indexOf(plan.mailLine)))?.[0] ?? "");
+  } catch {}
+  const token = link?.searchParams.get("token") ?? "";
+  if (link?.origin !== base || link.pathname !== "/auth/magic-link/verify" || token === "") {
+    failures.push(`${stack}: the mail line holds no link of ${base}/auth/magic-link/verify`);
+    return false;
+  }
+  const verify = await request(`${base}/auth/magic-link/verify`, {
+    method: "POST",
+    headers: json,
+    body: JSON.stringify({ token }),
+  });
+  if (verify?.status !== 200) {
+    failures.push(
+      `${stack}: the verify of the link answered ${verify?.status ?? "nothing"}, not 200`,
+    );
+    return false;
+  }
+  const cookie = verify.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0] ?? "")
+    .find((c) => c.startsWith(`${plan.cookie}=`));
+  if (cookie === undefined) {
+    failures.push(`${stack}: the verify set no cookie ${plan.cookie}, which the README names`);
+    return false;
+  }
+  const me = await request(`${base}${plan.whoami}`, { headers: { cookie } });
+  if (me?.status !== 200 || !me.text.includes(`"${email}"`)) {
+    failures.push(
+      `${stack}: GET ${plan.whoami} with the session answered ${me?.status ?? "nothing"}, not 200 with ${email}`,
+    );
+    return false;
+  }
+  return true;
+}
+
 /** Answers the status of one GET, or null when no answer came in `ms`. */
 async function get(url, headers, ms) {
   try {
@@ -583,10 +682,13 @@ async function get(url, headers, ms) {
  * default, packages/core/src/observe/config.ts), so the second request is a
  * session read with a bearer of the right form. Core reads the session table
  * for it, so it answers 401 only after the migration, and 500 before it.
+ * Then the first sign-in of the README (signInOnce, ruling T11), with `plan`:
+ * the printed request, the origin of the check, the path of the person, the
+ * mail line, and the name of the session cookie.
  * Then the smoke ends the process group and waits for the port to close.
  * Answers true when each part passed.
  */
-async function startApp(stack, app, cmd, args, env, port, path) {
+async function startApp(stack, app, cmd, args, env, port, path, plan) {
   if (ending) return false;
   const label = [cmd, ...args].join(" ");
   const child = spawn(cmd, args, {
@@ -640,6 +742,7 @@ async function startApp(stack, app, cmd, args, env, port, path) {
       return false;
     }
     passed = true;
+    if (await signInOnce(stack, base, () => output, plan)) signins++;
     return true;
   } finally {
     signalGroup(child.pid, "SIGTERM");
@@ -820,6 +923,27 @@ async function runCli() {
     // node --env-file and Bun keep a key of the env over the line of the file,
     // so the start gets no key that the file sets.
     state.fileKeys = [...text.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map((m) => m[1]);
+    return true;
+  }
+
+  /**
+   * The .dev.vars of a Worker stack before pnpm dev (ruling T11). BASE_URL must
+   * be the origin of the printed check: wrangler dev reads it over the vars of
+   * wrangler.jsonc, and the local mail transport writes the link of that origin.
+   * The smoke then gives BASE_URL of the free port of the start. Answers false
+   * after a failure.
+   */
+  function prepareDevVars(stack, app, state) {
+    const file = join(app, ".dev.vars");
+    const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+    const base = /^BASE_URL=(.*)$/m.exec(text)?.[1];
+    if (base !== state.origin) {
+      failures.push(
+        `${stack}: BASE_URL of .dev.vars is ${base ?? "missing"}, not the origin of the check ${state.origin}`,
+      );
+      return false;
+    }
+    writeFileSync(file, setKey(text, "BASE_URL", `http://127.0.0.1:${state.port}`));
     return true;
   }
 
@@ -1013,6 +1137,7 @@ async function runCli() {
         return false;
       }
       state.port = await freePort();
+      if (!prepareDevVars(stack, app, state)) return false;
       const env = { ...appEnv, ...state.env };
       // wrangler 4.148.0 reads the local address of a Hyperdrive binding from
       // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_<binding> before the
@@ -1052,7 +1177,13 @@ async function runCli() {
     for (const key of state.fileKeys) delete env[key];
     const at = Date.now();
     state.started = true;
-    await startApp(stack, app, start[0], start[1], env, state.port, state.path);
+    await startApp(stack, app, start[0], start[1], env, state.port, state.path, {
+      signIn: facts.info?.[stack]?.signIn,
+      whoami: facts.info?.[stack]?.whoami,
+      origin: state.origin,
+      mailLine: facts.mailLine,
+      cookie: facts.cookie,
+    });
     state.times.push(`start ${seconds(Date.now() - at)} s`);
     return false;
   }
@@ -1066,6 +1197,8 @@ async function runCli() {
       url: m.LOCAL_POSTGRES_URL,
       run: m.LOCAL_POSTGRES_RUN,
       wait: m.LOCAL_POSTGRES_WAIT,
+      mailLine: m.LOCAL_MAIL_LINE,
+      cookie: m.SESSION_COOKIE,
     };
   } catch (error) {
     failures.push(`@authtempo/cli/stacks does not load: ${String(error).split("\n")[0]}`);
@@ -1078,10 +1211,12 @@ async function runCli() {
   if (
     typeof facts.url !== "string" ||
     typeof facts.run !== "string" ||
-    typeof facts.wait !== "string"
+    typeof facts.wait !== "string" ||
+    typeof facts.mailLine !== "string" ||
+    typeof facts.cookie !== "string"
   ) {
     failures.push(
-      "@authtempo/cli/stacks gives no LOCAL_POSTGRES_URL, LOCAL_POSTGRES_RUN, or LOCAL_POSTGRES_WAIT",
+      "@authtempo/cli/stacks gives no LOCAL_POSTGRES_URL, LOCAL_POSTGRES_RUN, LOCAL_POSTGRES_WAIT, LOCAL_MAIL_LINE, or SESSION_COOKIE",
     );
     return;
   }
@@ -1150,9 +1285,9 @@ async function runCli() {
   if (NO_SCAFFOLDS) {
     if (scaffolds !== n)
       failures.push(`the smoke counts scaffolds=${scaffolds} for ${n} stacks of the packed CLI`);
-  } else if (scaffolds !== n || typechecked !== n || started !== n)
+  } else if (scaffolds !== n || typechecked !== n || started !== n || signins !== n)
     failures.push(
-      `the smoke counts scaffolds=${scaffolds} typecheck=${typechecked} started=${started} for ${n} stacks of the packed CLI`,
+      `the smoke counts scaffolds=${scaffolds} typecheck=${typechecked} started=${started} signins=${signins} for ${n} stacks of the packed CLI`,
     );
 }
 
@@ -1171,7 +1306,7 @@ function printReport(list = failures) {
   const verdict = list.length === 0 ? "PASS" : "FAIL";
   const skipped = (count) => (NO_SCAFFOLDS && phase === "apps" ? "skipped" : count);
   console.log(
-    `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${skipped(typechecked)} started=${skipped(started)} failures=${list.length}`,
+    `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${skipped(typechecked)} started=${skipped(started)} signins=${skipped(signins)} failures=${list.length}`,
   );
   for (const failure of list) console.log(`  ${failure}`);
 }
