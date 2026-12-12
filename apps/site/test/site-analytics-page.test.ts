@@ -16,6 +16,7 @@ import {
   DENIED_REGIONS,
   MEASUREMENT_ID,
   TAG_CONTAINER_ID,
+  tagSetupText,
 } from "../src/data/site-analytics.ts";
 
 // Task 5 of plan 2026-12-12-site-analytics: the page "Analytics on this site"
@@ -68,6 +69,108 @@ describe("the page Analytics on this site", () => {
     // The help page of Google "Google Analytics opt-out browser add-on", read 2026-12-12:
     // support.google.com/analytics/answer/181881 (the download page is tools.google.com/dlpage/gaoptout).
     expect(source()).toContain("](https://support.google.com/analytics/answer/181881)");
+  });
+
+  // Fix round 1, I1 to I4: what Google sees, what "denied" means, what the count holds.
+  it("says what Google sees, what denied means, and what the count holds", () => {
+    const text = source().replace(/\s+/g, " ");
+    // I1: the browser connects to Google, in each region.
+    expect(text).toContain("connects to the servers of Google");
+    expect(text).toContain(
+      "In each region, Google sees the IP address and the user-agent of the browser, and the address of the page. This holds also where analytics storage is denied.",
+    );
+    // I2: denied means no cookie, and pings still go.
+    expect(text).toContain(
+      "The tag sets no analytics cookie. The tag still sends cookieless pings to Google.",
+    );
+    // I3: the exact list of the count.
+    expect(text).toContain(
+      "holds the path, the kind of file, the client class, and the status. It holds no IP address, no full user-agent, no query, and no id of a person.",
+    );
+    expect(text).not.toContain("no person data");
+    // I4: what an event carries, and no promise of a retention value.
+    for (const item of [
+      "the referrer",
+      "the page title",
+      "the language",
+      "the screen size",
+      "the browser",
+      "the device",
+    ])
+      expect(text).toContain(item);
+    expect(text).toContain("The owner sets in Google Analytics how long Google keeps the data.");
+    expect(text).not.toMatch(/\b\d+ months?\b/);
+    // M1: cookies with no banner outside the places.
+    expect(text).toContain("at once, with no banner and no question");
+    // M2: the signal sentence is in the consent part too.
+    expect(text.split("The site does not honour the Global Privacy Control signal.")).toHaveLength(
+      3,
+    );
+    // M5: the theme choice, as theme-toggle.js keeps it.
+    expect(text).toContain("The site keeps your theme choice in the local storage of the browser.");
+  });
+
+  // M6: the place list, one by one, and the ad types.
+  it("names each place of DENIED_REGIONS and each denied ad type", () => {
+    const text = source();
+    const EU27 = [
+      "AT",
+      "BE",
+      "BG",
+      "HR",
+      "CY",
+      "CZ",
+      "DK",
+      "EE",
+      "FI",
+      "FR",
+      "DE",
+      "GR",
+      "HU",
+      "IE",
+      "IT",
+      "LV",
+      "LT",
+      "LU",
+      "MT",
+      "NL",
+      "PL",
+      "PT",
+      "RO",
+      "SK",
+      "SI",
+      "ES",
+      "SE",
+    ];
+    // The places that the page names one by one. The 27 states are named as a group.
+    const NAMED: Record<string, string> = {
+      GF: "French Guiana",
+      GP: "Guadeloupe",
+      MQ: "Martinique",
+      YT: "Mayotte",
+      RE: "Réunion",
+      MF: "Saint Martin",
+      AX: "Åland",
+      IS: "Iceland",
+      LI: "Liechtenstein",
+      NO: "Norway",
+      SJ: "Svalbard and Jan Mayen",
+      GB: "United Kingdom",
+      CH: "Switzerland",
+      GI: "Gibraltar",
+      JE: "Jersey",
+      GG: "Guernsey",
+      IM: "Isle of Man",
+    };
+    expect([...DENIED_REGIONS].sort()).toEqual([...EU27, ...Object.keys(NAMED)].sort());
+    for (const name of Object.values(NAMED)) expect(text).toContain(name);
+    expect(text).toContain("The 27 states of the European Union.");
+    // The ad types: the page names the three that the setup text denies.
+    const setup = tagSetupText();
+    for (const type of ["ad_storage", "ad_user_data", "ad_personalization"]) {
+      expect(setup).toContain(`'${type}': 'denied'`);
+      expect(text).toContain(`\`${type}\``);
+    }
   });
 
   // Case 3.

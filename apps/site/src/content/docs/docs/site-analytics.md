@@ -18,9 +18,11 @@ sources:
 
 ## What the site measures in a browser
 
-Each HTML page of the site loads one Google Tag Manager container, `GTM-KW2ZCGC3`. The container runs one Google Analytics 4 tag for the stream `G-K7J07TSRRQ`. The tag sends page views and the built-in events of Google Analytics 4.
+Each HTML page of the site loads one Google Tag Manager container, `GTM-KW2ZCGC3`. The container runs one Google Analytics 4 tag for the stream `G-K7J07TSRRQ`. The tag sends page views and the built-in events of Google Analytics 4. Each event holds the page address, the page title, and the referrer. It also holds the language, the screen size, the browser, the device, and the place that Google finds from the IP address.
 
-A request to Google carries the IP address of the visitor and the address of the page. This is also true when the tag sets no cookie.
+The browser of each visitor connects to the servers of Google to load the container and to send the page data. In each region, Google sees the IP address and the user-agent of the browser, and the address of the page. This holds also where analytics storage is denied.
+
+The owner sets in Google Analytics how long Google keeps the data. The site does not hold that value.
 
 The CSP of each page names three hosts for the tag:
 
@@ -32,11 +34,13 @@ The CSP of each page names three hosts for the tag:
 
 ## Consent and cookies
 
-The site has no consent banner. Each page sets the consent defaults of Google Analytics 4 before the tag runs. The choice depends on the place of the visitor. Google finds the place from the IP address.
+The site has no consent banner. Each page sets the consent defaults of Google Analytics 4 before the tag runs. The choice depends on the place of the visitor. Google finds the place from the IP address. A VPN or a wrong address list can put a visitor in a place that is not the true one.
+
+The site does not honour the Global Privacy Control signal. A visitor with the signal on gets the same choice as each other visitor of the same place.
 
 - The ad signals `ad_storage`, `ad_user_data`, and `ad_personalization` are denied for each visitor.
-- For a visitor from one of 44 places, `analytics_storage` is denied. The tag then sets no analytics cookie.
-- For each other visitor, `analytics_storage` is granted. The tag sets the cookies `_ga` and `_ga_K7J07TSRRQ`.
+- For a visitor from one of 44 places, `analytics_storage` is denied. The tag sets no analytics cookie. The tag still sends cookieless pings to Google. A ping holds the page address and the browser data, and Google sees the IP address.
+- For each other visitor, `analytics_storage` is granted. The tag sets the cookies `_ga` and `_ga_K7J07TSRRQ` at once, with no banner and no question.
 
 The 44 places are these:
 
@@ -68,10 +72,12 @@ The site and the library differ: the site sends page data to Google Analytics 4,
 
 The site does not honour the Global Privacy Control signal. These ways out exist:
 
-- The [Google Analytics opt-out browser add-on](https://support.google.com/analytics/answer/181881) stops the page data of the tag.
+- The [Google Analytics opt-out browser add-on](https://support.google.com/analytics/answer/181881) stops the page data of the tag. It works in desktop browsers. The browser may still load the container.
 - A content blocker, or a browser that refuses scripts, stops the tag.
 
-None of these stops the server count. That count holds no person data.
+None of these stops the server count. That count holds the path, the kind of file, the client class, and the status. It holds no IP address, no full user-agent, no query, and no id of a person.
+
+The site keeps your theme choice in the local storage of the browser. It sends none of it.
 
 ## What limits the tag
 
