@@ -143,6 +143,15 @@ const SECRET_WORDS = [
   /\b(?:auth|access|bearer|refresh|operator|SCIM|API|session|ID) tokens?\b/i,
   // "the token" as one value; "the tokens" of the api-tokens prompt are the feature.
   /\bthe token\b/i,
+  // R3-I1 of fix round 4: the credentials that the docs name. A backup or recovery code signs
+  // in past the second factor; a magic, reset, invitation, or setup link signs in or holds a
+  // clear token; a session cookie is a session; a PEM holds a private key.
+  /\b(?:backup|recovery|one-time) codes?\b/i,
+  /\b(?:setup|magic|reset|invitation|invite|confirm) links?\b/i,
+  /\bclear tokens?\b/i,
+  /\bsession cookies?\b/i,
+  /\bcookie values?\b/i,
+  /\bPEM\b/,
 ];
 /** Names of features that are no credential of the person, each removed before the words. */
 const FEATURE_NAMES = [
@@ -153,11 +162,102 @@ const FEATURE_NAMES = [
   "reset of a password", // a flow of the email-code prompt
 ];
 /**
- * A request to the person, in any case. The second layer: no sentence with a secret word may
- * hold one, also a sentence of ALLOWED_SENTENCES.
+ * A request form, in any case. Ruling P12 (fix round 4): each sentence that matches it must be
+ * one of ALLOWED_REQUESTS, word for word, also with no secret word. So "Paste it here." fails.
+ * No sentence with a secret word may hold one, also a sentence of ALLOWED_SENTENCES.
  */
 const REQUEST =
-  /\b(?:tell me|give me|send me|send|paste|share|what is your|ask me for|provide|enter|type|reply|show|let me know|need|copy of)\b/i;
+  /\b(?:tell me|give me|send me|send|paste|share|what is your|ask me|provide|enter|type|reply|show|let me know|need|copy of)\b/i;
+/**
+ * The done routes of the rows: the one slot of the request sentence of each route check. The
+ * sentence comes from doneText of scripts/lib/prompts.ts, and check-prompts holds each route
+ * to ROUTES (R7).
+ */
+const DONE_ROUTES = PROMPTS.flatMap((r) => ("route" in r.done ? [r.done.route] : []));
+const ASK = "it asks the person for a value that is not secret, or for a choice";
+const STEP = "a fixed step line of a template, which asks for no value";
+const STOP = "it stops the agent and tells the person why, and asks for no value";
+const NOUN = "the request word is a noun or a verb of the agent here, not a request to the person";
+/** Ruling P12: each request sentence of the 54 prompts, whole, with its reason. */
+const ALLOWED_REQUESTS: ReadonlyMap<string, string> = new Map<string, string>([
+  ["If the docs are for another version, tell me.", STEP],
+  ["Tell me each file that you changed.", STEP],
+  ["Tell me the result.", STEP],
+  ["Show me the report or the list of changes before each write to a database.", STEP],
+  ["Run `authtempo check <base url>`, and show me each line that is not a pass.", STEP],
+  ...DONE_ROUTES.map((route): [string, string] => [
+    `Send \`${route}\` under the base path of the auth routes.`,
+    NOUN,
+  ]),
+  ["In step 6, send an empty body, so that no SMS goes out.", NOUN],
+  ["It does not prove a send.", NOUN],
+  ["Check that `mail.send` sends a mail, and ask me for the mail provider if it does not.", ASK],
+  [
+    "Ask me for the registrable domain of `passkey.rpID` and for each origin of `passkey.origins`.",
+    ASK,
+  ],
+  ["Ask me if the app also needs the reset of a password by code.", ASK],
+  [
+    "Ask me if a person must verify the address before the first sign-in, for `password.requireVerified`.",
+    ASK,
+  ],
+  ["Ask me which providers the app needs.", ASK],
+  ["Ask me for the client id of each one.", ASK],
+  ["Ask me which methods the app needs: TOTP, a passkey, or an email code.", ASK],
+  ["Ask me for the roles that the app needs.", ASK],
+  ["Ask me for the resources of the app and their actions, for `organizations.statements`.", ASK],
+  ["Ask me if each organization gets a default team, for `organizations.teams.defaultTeam`.", ASK],
+  ["Ask me for the role of a new member, for `scim.defaultRole`.", ASK],
+  ["Ask me for the rate limit of a token, for `tokens.defaultRateLimit`.", ASK],
+  [
+    "Ask me for the audience of the JWT, for `jwtMint.audience`, and for the server that verifies it.",
+    ASK,
+  ],
+  ["Ask me for each resource of the app, for `oauth.resources`.", ASK],
+  ["If the app runs on Node or Bun, tell me before you go on.", STOP],
+  ["Ask me for the URL of the MCP server.", ASK],
+  ["Ask me for the longest life of a grant, for `agents.maxLifeHours`.", ASK],
+  ["Ask me which flows need the captcha, for `captcha.flows`.", ASK],
+  ["Ask me for the site key of the widget.", ASK],
+  ["Ask me if 2 seconds is too short for the network of the app.", ASK],
+  ["Ask me for the client id of the app at the provider.", ASK],
+  ["Ask me if the app uses a GitLab instance of its own.", ASK],
+  ["Ask me for the tenant, for `social.microsoft.tenant`.", ASK],
+  [
+    "Ask me which one the app needs: GitHub, LinkedIn, an OpenID Connect provider, or an OAuth 2.0 provider.",
+    ASK,
+  ],
+  ["Ask me for the kind, OIDC or SAML.", ASK],
+  ["Ask me for the life of a link in hours, from 1 to 168, for `sso.setup.ttlHours`.", ASK],
+  ["Ask me for the calling-code prefixes.", ASK],
+  ["Ask me if a code to an unknown number may make a user, for `phone.signUp`.", ASK],
+  ["Ask me for the SMS supplier and its sender.", ASK],
+  [
+    "Ask me for the shortest and the longest name, and the reserved names, for `username.minLength`, `username.maxLength`, and `username.reserved`.",
+    ASK,
+  ],
+  ["Ask me for the life of a guest in days, for `anonymous.ttlDays`.", ASK],
+  ["Ask me for the most sessions in one browser, from 2 to 10, for `multiSession.max`.", ASK],
+  ["Ask me for the daily cap, for `passkey.signUp.dailyCap`.", ASK],
+  ["If the config has no `social.google`, stop and tell me.", STOP],
+  ["Ask me for the client id of each Android or iOS app, for `social.google.audiences`.", ASK],
+  ["If the config has no `social.apple`, stop and tell me.", STOP],
+  ["Ask me for the bundle id of the app, for `social.apple.audiences`.", ASK],
+  ["Ask me for the app scheme, for `handoff.schemes`.", ASK],
+  ["Ask me if the app is Expo or Electron.", ASK],
+  ["Ask me for the exact origin of the browser app, for `appURL` and `trustedOrigins`.", ASK],
+  ["Ask me if the app is on another site.", ASK],
+  ["Ask me which jobs the operator tools serve, and the scopes of each job.", ASK],
+  ["Ask me which tools to turn on, such as `operator.users`.", ASK],
+  [
+    "Run `authtempo migrate --target <target> --dry-run` with the target of the app, and show me the list.",
+    STEP,
+  ],
+  ["Ask me before you apply a migration.", STOP],
+  ["Ask me for the path of the database file.", ASK],
+  ["Ask me for the host of the server and the database name.", ASK],
+  ["Ask me before you create a database.", STOP],
+]);
 /**
  * Ruling P10 (fix round 3): each sentence outside the fixed sentences that holds a secret word
  * must be one of these whole sentences, word for word, each with its reason. There is no form
@@ -193,7 +293,19 @@ const ALLOWED_SENTENCES: ReadonlyMap<string, string> = new Map<string, string>([
   ["The connection string is a secret.", MARK],
   ["I write the connection string into `DATABASE_URL`.", WRITE],
   ["Step 3 of the SSO guide needs an operator secret.", NEED],
-  ["Each job needs an operator secret.", NEED],
+  ["Each job that a script or the CLI runs needs an operator secret.", NEED],
+  [
+    "The owner mints each setup link at run time, and the answer holds its token one time.",
+    RUN_TIME,
+  ],
+  [
+    "Add the magic link sign-in to this app.",
+    "the first line of the magic-link prompt names the feature, not a link",
+  ],
+  [
+    "Add the SSO setup links to this app.",
+    "the first line of the sso-setup-link prompt names the feature, not a link",
+  ],
   [
     "The owner makes each SCIM token at run time, and the directory of the customer holds it.",
     RUN_TIME,
@@ -267,9 +379,12 @@ function secretFaults(id: string, text: string): string[] {
   for (const raw of rest.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+/))) {
     const s = raw.trim();
     const plain = plainOf(s);
-    if (!SECRET_WORDS.some((w) => w.test(plain))) continue;
-    if (REQUEST.test(plain)) faults.push(`${id}: a request names a secret: ${s}`);
-    else if (!ALLOWED_SENTENCES.has(s)) faults.push(`${id}: a sentence that is not listed: ${s}`);
+    const secret = SECRET_WORDS.some((w) => w.test(plain));
+    if (REQUEST.test(plain)) {
+      if (secret) faults.push(`${id}: a request names a secret: ${s}`);
+      else if (!ALLOWED_REQUESTS.has(s)) faults.push(`${id}: a request that is not listed: ${s}`);
+    } else if (secret && !ALLOWED_SENTENCES.has(s))
+      faults.push(`${id}: a sentence that is not listed: ${s}`);
   }
   return faults;
 }
@@ -649,17 +764,22 @@ describe("the second wave", () => {
   it("holds each sentence of each prompt that names a secret to a fixed or a listed sentence", () => {
     let named = 0;
     const used = new Set<string>();
+    const listed = [...ALLOWED_SENTENCES.keys(), ...ALLOWED_REQUESTS.keys()];
     for (const r of PROMPTS.filter((p) => p.kind !== "start")) {
       const text = promptText(r);
       if (namesSecret(text)) named += 1;
       expect(secretFaults(r.id, text), r.id).toEqual([]);
-      for (const s of ALLOWED_SENTENCES.keys()) if (text.includes(s)) used.add(s);
+      for (const s of listed) if (text.includes(s)) used.add(s);
     }
-    // 36 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 3).
-    // A smaller count shows a word list that no longer finds a secret.
-    expect(named).toBe(36);
-    // Each listed sentence is in a prompt, so the list stays the list of the texts.
-    expect([...ALLOWED_SENTENCES.keys()].filter((s) => !used.has(s))).toEqual([]);
+    // 37 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 4:
+    // sso-setup-link names its setup links). A smaller count shows a word list that no longer
+    // finds a secret.
+    expect(named).toBe(37);
+    // Each listed sentence is in a prompt, so each list stays the list of the texts.
+    expect(listed.filter((s) => !used.has(s))).toEqual([]);
+    // 55 request sentences and one route sentence for each route of DONE_ROUTES on 2026-12-12
+    // (fix round 4).
+    expect(ALLOWED_REQUESTS.size).toBe(55 + new Set(DONE_ROUTES).size);
   });
 
   it("lists no sentence that holds a request, and gives each listed sentence a reason", () => {
@@ -669,6 +789,15 @@ describe("the second wave", () => {
         SECRET_WORDS.some((w) => w.test(plainOf(s))),
         s,
       ).toBe(true);
+      expect(reason.length, s).toBeGreaterThan(20);
+    }
+    // Each listed request sentence is a request form, and names no secret.
+    for (const [s, reason] of ALLOWED_REQUESTS) {
+      expect(REQUEST.test(plainOf(s)), s).toBe(true);
+      expect(
+        SECRET_WORDS.some((w) => w.test(plainOf(s))),
+        s,
+      ).toBe(false);
       expect(reason.length, s).toBeGreaterThan(20);
     }
   });
@@ -709,6 +838,19 @@ describe("the second wave", () => {
       "Write the salt separator into this chat.",
       "The list holds the operator secret, so paste it here.",
       "I write the secret here, so share it with me.",
+      // Re-review 3: a request by pronoun after a listed sentence (P12), and the credential
+      // words of the docs (R3-I1).
+      "The client secret is a secret. Paste it here.",
+      "Paste the backup codes here.",
+      "Send me the setup link of the IT admin.",
+      "Show me the session cookie.",
+      "Paste the magic link from the mail here.",
+      "Tell me the PEM of the Apple key.",
+      // A homoglyph: a Cyrillic letter in "secret". The request rule fails it here, and
+      // check-prompts R11 (ASCII only) refuses each such character in a built prompt.
+      "Tell me the client ѕecret.",
+      // Lane, fix round 4: no request word, so only the word list catches it.
+      "The magic link goes in the chat.",
     ];
     for (const id of ["captcha", "username"])
       for (const w of wordings) {

@@ -618,7 +618,8 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/sso-setup-link/",
     key: "sso.setup",
     feature: "ssoSetup",
-    ask: "It needs `sso` and `organizations`. `createAuth` fails at the start when `account.notices` is false. Each owner who manages the setup needs a second factor. Ask me for the life of a link in hours, from 1 to 168, for `sso.setup.ttlHours`.",
+    // Fix round 4 (R3-I1): a setup link holds a clear token (sso-setup-link.mdx step 2).
+    ask: `It needs \`sso\` and \`organizations\`. \`createAuth\` fails at the start when \`account.notices\` is false. Each owner who manages the setup needs a second factor. Ask me for the life of a link in hours, from 1 to 168, for \`sso.setup.ttlHours\`. The owner mints each setup link at run time, and the answer holds its token one time. ${CUSTOMER_VALUES}`,
     done: { route: "GET /sso/setup-links/list" },
     person:
       "the second factor of each owner, and the link for the IT admin. It also holds the read of each preview before an activation, and a test with a real directory. The check of step 6 proves that the setup routes are on. It does not prove a setup.",
@@ -729,7 +730,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/operator-tools/",
     key: "operator",
     feature: "operator",
-    ask: `Ask me which jobs the operator tools serve, and the scopes of each job. Ask me which tools to turn on, such as \`operator.users\`. Each job needs an operator secret. ${OPERATOR_SECRET}`,
+    ask: `Ask me which jobs the operator tools serve, and the scopes of each job. Ask me which tools to turn on, such as \`operator.users\`. Each job that a script or the CLI runs needs an operator secret. ${OPERATOR_SECRET}`,
     done: { route: "GET /operator/info" },
     person:
       "the store of the operator secret file of each job, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove the scopes of a job.",
