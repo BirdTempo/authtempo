@@ -21,25 +21,51 @@ const PACKAGES = readWorkspace(ROOT).filter((p) => RELEASED.includes(p.name));
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
 
 /**
- * The scripts of the site, under apps/site/scripts, that decide a field of the
- * packed docs index of @authtempo/mcp. Each one has a row in ROOT_INPUTS.
+ * The code of the site, from apps/site/, that writes the packed docs index of
+ * @authtempo/mcp. Each one has a row in ROOT_INPUTS.
  */
 const INDEX_WRITERS = [
-  "build-agent.ts",
-  "check-frontmatter.ts",
-  "lib/agent.ts",
-  "lib/entries.ts",
-  "lib/load.ts",
-  "lib/markdown.ts",
+  "scripts/build-agent.ts",
+  "scripts/check-frontmatter.ts",
+  "scripts/lib/agent.ts",
+  "scripts/lib/commit.ts",
+  "scripts/lib/entries.ts",
+  "scripts/lib/load.ts",
+  "scripts/lib/markdown.ts",
 ];
 
-/** The imports of the index writer that decide no field of the index, each with its reason. */
+/**
+ * The one rule of each file of the site that the index reads as data: site
+ * text and site structure ship at the next release with no changeset, as the
+ * docs text does (docs/release/RUNBOOK.md, step 3).
+ */
+const SITE_RULE =
+  "site text and site structure ship at the next release with no changeset, as the docs text does (runbook step 3)";
+
+/**
+ * Each file of the site that the index writer imports, or that decides the
+ * index from outside its imports, with no row: the reason of each one.
+ */
 const INDEX_OUTSIDE: Record<string, string> = {
-  "check-terms.ts":
-    "the list of forbidden words is site text, as the docs are: header.terms ships it, as the index ships the docs",
-  "lib/agent-files.ts": "it writes the .md twins and the llms files, not the index",
-  "lib/paths.ts": "it names the folders of the site build only",
-  "lib/site-twins.ts": "it writes the twins of the root pages, which the index leaves out",
+  // The sidebar order and the groups of the index come from dist/docs/index.html.
+  "astro.config.mjs": `it gives the sidebar of the built home page: ${SITE_RULE}`,
+  "scripts/check-fonts.ts": "load.ts imports a type of it only, and the index has no font",
+  "scripts/check-terms.ts": `its forbidden words are header.terms: ${SITE_RULE}`,
+  "scripts/lib/agent-files.ts": "it writes the .md twins and the llms files, not the index",
+  "scripts/lib/css.ts": "check-fonts.ts reads CSS with it, and the index has no CSS",
+  "scripts/lib/files.ts": `it lists the files of a folder, such as the docs pages: ${SITE_RULE}`,
+  "scripts/lib/paths.ts": `it names the folders of the site, such as DOCS, which the index reads: ${SITE_RULE}`,
+  "scripts/lib/prompt-files.ts": "it writes the prompt files of the site build, not the docs index",
+  "scripts/lib/prompts.ts": "it builds the prompt texts of the prompt files, not the docs index",
+  "scripts/lib/report.ts": "it is the report form of the site checks",
+  "scripts/lib/site-twins.ts": "it writes the twins of the root pages, which the index leaves out",
+  "src/data/changelogs.ts": `it renders the changelog pages of the index: ${SITE_RULE}`,
+  "src/data/prompts.ts": "it holds the prompt rows of the prompt files, not the docs index",
+  "src/data/releases.ts": `it holds the release dates and the feed path: ${SITE_RULE}`,
+  "src/data/repo.ts": `it names the root and the repository URL: ${SITE_RULE}`,
+  "src/data/site.ts": `it names the site constants: ${SITE_RULE}`,
+  "src/data/twins.ts": "it gives the links of the .md twins, not the index",
+  "src/data/unpublished.ts": `it holds the empty text of a changelog: ${SITE_RULE}`,
 };
 
 /** The fault of a file that changes the tarball of `name`, with no row that names it. */
@@ -169,7 +195,7 @@ describe("ROOT_INPUTS", () => {
       }).failures;
     for (const path of [
       "packages/mcp/scripts/copy-index.mjs",
-      ...INDEX_WRITERS.map((w) => `apps/site/scripts/${w}`),
+      ...INDEX_WRITERS.map((w) => `apps/site/${w}`),
     ])
       expect(check(path), path).toEqual([
         `@authtempo/mcp changes and no changeset names it: ${path}`,
@@ -180,24 +206,33 @@ describe("ROOT_INPUTS", () => {
     expect(check("packages/adapter-d1/scripts/check-seam-dts.mjs")).toEqual([]);
   });
 
+  // The final review of the plan, A-M1: the walk read one level, so a deeper
+  // import had no row and no reason. It now walks each relative import inside
+  // apps/site/ to a fixed point, from build-agent.ts.
   it("holds each import of the index writer of the site to a row or a named reason", () => {
-    const relativeImports = (file: string) =>
-      [...read(`apps/site/scripts/${file}`).matchAll(/from "(\.{1,2}\/[^"]+\.ts)"/g)]
-        .map((m) => posix.join(posix.dirname(file), m[1] ?? ""))
-        .filter((p) => !p.startsWith(".."));
-    const seen = new Set([
-      ...relativeImports("build-agent.ts"),
-      ...relativeImports("lib/agent.ts"),
-      "build-agent.ts",
-    ]);
+    const seen = new Set<string>();
+    const queue = ["scripts/build-agent.ts"];
+    for (let file = queue.shift(); file !== undefined; file = queue.shift()) {
+      if (seen.has(file)) continue;
+      seen.add(file);
+      for (const m of read(`apps/site/${file}`).matchAll(/(?:from|import)\s+"(\.{1,2}\/[^"]+)"/g)) {
+        const path = posix.join(posix.dirname(file), m[1] ?? "");
+        if (!path.startsWith("..")) queue.push(path);
+      }
+    }
+    // The walk reaches the scripts and the data of the site.
+    expect(seen.size).toBeGreaterThanOrEqual(20);
+    // astro.config.mjs decides the sidebar from outside the imports.
+    seen.add("astro.config.mjs");
     const faults: string[] = [];
     for (const file of [...seen].sort()) {
       if (file in INDEX_OUTSIDE) continue;
-      const f = fault(`apps/site/scripts/${file}`, "@authtempo/mcp", "the index of the site");
+      const f = fault(`apps/site/${file}`, "@authtempo/mcp", "the index of the site");
       if (f !== null) faults.push(f);
     }
     expect(faults).toEqual([]);
     expect([...seen].sort()).toEqual([...INDEX_WRITERS, ...Object.keys(INDEX_OUTSIDE)].sort());
+    for (const reason of Object.values(INDEX_OUTSIDE)) expect(reason.trim()).not.toBe("");
   });
 
   it("holds each example that the CLI build renders, and each migration source", () => {

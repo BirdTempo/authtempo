@@ -8,12 +8,15 @@
 //
 // The release build also runs the index task of @authtempo/mcp, which packs
 // the docs index that the site build writes (task 8 of the agent docs plan).
-// The scripts of the site that decide a field of that index have rows here.
-// The docs text under apps/site/src/content/ has no row on purpose. The index
-// ships it, but a row would make each docs change name @authtempo/mcp in a
-// changeset. A docs change ships at the next release. For a release of docs
-// alone, the owner writes a patch changeset of @authtempo/mcp by hand
-// (docs/release/RUNBOOK.md, step 3).
+// The scripts of the site that write that index have rows here. The rule of
+// each other file that the index reads: site text and site structure ship at
+// the next release with no changeset, as the docs text does. So the docs
+// under apps/site/src/content/, the data under src/data/, and
+// astro.config.mjs have no row on purpose. A row would make each docs change
+// name @authtempo/mcp in a changeset. For a release of docs alone, the owner
+// writes a patch changeset of @authtempo/mcp by hand (docs/release/RUNBOOK.md,
+// step 3). test/root-inputs.test.ts walks each import of build-agent.ts and
+// holds each file to a row or a named reason.
 
 /** The reason of each script of the site that decides a field of the packed docs index. */
 const INDEX_WRITER =
@@ -35,11 +38,12 @@ export const ROOT_INPUTS: readonly RootInput[] = [
   // build-agent.ts writes the index and its header; lib/agent.ts builds the
   // pages, the sections, and the bindings; check-frontmatter.ts gives the
   // path of each page; lib/load.ts reads the pages; lib/markdown.ts parses
-  // them; lib/entries.ts lists the bindings.
+  // them; lib/entries.ts lists the bindings; lib/commit.ts gives the commit.
   ...[
     "build-agent.ts",
     "check-frontmatter.ts",
     "lib/agent.ts",
+    "lib/commit.ts",
     "lib/entries.ts",
     "lib/load.ts",
     "lib/markdown.ts",
