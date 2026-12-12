@@ -4,6 +4,8 @@ import { createAuth } from "../src/create-auth.js";
 import { validateEvent } from "../src/observe/events.js";
 import type { AuthEvent } from "../src/observe/port.js";
 import { createMemoryAdapter } from "../src/storage/memory.js";
+import { REPORT_LIMIT_CODES } from "../src/transport/names.js";
+import * as entry from "../src/transport-report.js";
 import { reportKeyAgreement } from "../src/transport-report.js";
 import { APP_ORIGIN, BASE_URL } from "./helpers.js";
 import {
@@ -535,7 +537,7 @@ describe("faults and sessions (rows 10, 11, 13; J15, J16)", () => {
     expect(reads.filter((r) => r.connecting || !r.secured)).toEqual([]);
   });
 
-  it("J16: no listener of the report stays on a socket after its hop, and the socket stays open", async () => {
+  it("J16: after its hop, only one close listener of the report stays, until the close; the socket stays open", async () => {
     const { auth, until } = reported();
     const server = await world(tlsServer({ ecdhCurve: HYBRID }));
     const EVENTS = ["lookup", "connect", "secureConnect", "close", "error"];
@@ -548,14 +550,18 @@ describe("faults and sessions (rows 10, 11, 13; J15, J16)", () => {
       const data = new Promise<string>((resolve) => socket.once("data", (d) => resolve(String(d))));
       const text = await data;
       await ended;
-      return { counts, destroyed, text };
+      const afterClose = EVENTS.map((e) => socket.listenerCount(e));
+      return { counts, afterClose, destroyed, text };
     };
     const without = await countsOf();
     const stop = start(auth);
     const watched = await countsOf();
     await until(server.port, 1);
     stop();
-    expect(watched).toEqual(without);
+    // The close listener stays so that a new connect of the socket is new (final review M1).
+    const [lookup, connect, secureConnect, close, error] = without.counts;
+    expect(watched.counts).toEqual([lookup, connect, secureConnect, (close ?? 0) + 1, error]);
+    expect(watched.afterClose).toEqual(without.afterClose);
     expect(watched).toMatchObject({ destroyed: false, text: "ok" });
   });
 
@@ -990,6 +996,93 @@ describe("the start-up notice of a limited report (J26, J28)", () => {
       "tls_sockets_unseen",
     ]);
     expect(limits(second.events).map((e) => e.code)).toEqual(["tls_sockets_unseen"]);
+  });
+});
+
+/** The listener counts of a socket, for the events that the report listens to. */
+const listenersOf = (socket: ClientSocket) =>
+  ["lookup", "connect", "secureConnect", "close"].map((e) => socket.listenerCount(e));
+
+describe("the final review (M1, M2, M3)", () => {
+  it("M1: one socket that connects again after its close gives an event for each connect, and keeps no listener after its close", async () => {
+    const { auth, until } = reported();
+    const first = await world(httpServer());
+    const second = await world(httpServer());
+    start(auth);
+    const socket = new net.Socket();
+    for (const server of [first, second]) {
+      const ended = closed(socket);
+      socket.connect(server.port, "127.0.0.1");
+      await next(socket, "connect");
+      socket.end();
+      await ended;
+    }
+    expect((await until(first.port, 1)).map((e) => e.port)).toEqual([first.port]);
+    expect((await until(second.port, 1)).map((e) => e.port)).toEqual([second.port]);
+    // After its last close, the socket holds no listener of the report (the set of sockets is a WeakSet).
+    const twin = new net.Socket();
+    expect(listenersOf(socket)).toEqual(listenersOf(twin));
+  });
+
+  it("M2: twelve reports add one set of listeners to a socket, print no warning, and each gets each hop one time", async () => {
+    const warnings: string[] = [];
+    const onWarning = (warning: unknown) => void warnings.push(String((warning as Error).name));
+    const proc = runner as unknown as {
+      on(event: "warning", f: (w: unknown) => void): void;
+      off(event: "warning", f: (w: unknown) => void): void;
+    };
+    proc.on("warning", onWarning);
+    try {
+      const secure = await world(httpsServer({ ecdhCurve: HYBRID }));
+      const direct = await world(tlsServer({ ecdhCurve: HYBRID }));
+      /** The listener counts of a direct TLS socket at its secureConnect. */
+      const countsAtHandshake = async () => {
+        const socket = dial(direct);
+        const ended = closed(socket);
+        await next(socket, "secureConnect");
+        const counts = listenersOf(socket);
+        socket.end();
+        await ended;
+        return counts;
+      };
+      const baseline = await countsAtHandshake();
+      const reports = Array.from({ length: 12 }, () => reported());
+      for (const r of reports) start(r.auth);
+      await (await fetch(`https://localhost:${secure.port}/`)).text();
+      const counts = await countsAtHandshake();
+      for (const r of reports) {
+        expect((await r.settled(secure.port)).map((e) => e.source)).toEqual(["fetch"]);
+        expect((await r.settled(direct.port)).map((e) => e.source)).toEqual(["socket"]);
+      }
+      // A process warning comes in a later tick.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(warnings).toEqual([]);
+      // One close listener of the report, which stays until the close, for twelve reports.
+      const [lookup, connect, secureConnect, close] = baseline;
+      expect(counts).toEqual([lookup, connect, secureConnect, (close ?? 0) + 1]);
+    } finally {
+      proc.off("warning", onWarning);
+    }
+  });
+
+  it("M2: a stopped report gets no event, the others go on, and the last stop removes the subscribers", async () => {
+    const server = await world(httpServer());
+    const reports = Array.from({ length: 3 }, () => reported());
+    const stops = reports.map((r) => reportKeyAgreement(r.auth));
+    stops[0]?.();
+    await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+    expect((await reports[0]?.settled(server.port))?.length).toBe(0);
+    expect((await reports[1]?.settled(server.port))?.length).toBe(1);
+    expect((await reports[2]?.settled(server.port))?.length).toBe(1);
+    stops[1]?.();
+    expect(hasSubscribers()).toEqual(BOTH);
+    stops[2]?.();
+    expect(hasSubscribers()).toEqual(NONE);
+  });
+
+  it("M3: the entry exports the codes of outbound.report_limited, as it exports OFFER_CODES", () => {
+    expect((entry as Record<string, unknown>).REPORT_LIMIT_CODES).toBe(REPORT_LIMIT_CODES);
+    expect(REPORT_LIMIT_CODES).toEqual(["module_refused", "tls_sockets_unseen"]);
   });
 });
 
