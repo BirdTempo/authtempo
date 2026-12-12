@@ -32,17 +32,21 @@ export const ML_DSA_FLOOR = "24.7.0";
  *
  * A flow is one algorithm on one adapter: 6 checks.
  *
+ * Plan q2 Task 4 (2026-12-12) adds the transport part on each row: 3 checks
+ * (the exit of the child, its one line, and the rules of that line).
+ *
  * - 22.0.0: no node:sqlite and no CLI, because their floor is 22.13. So 3
- *   flows on the memory adapter and 1 ML-DSA refusal: 54 + 18 + 1.
- * - 22.13.0: 3 flows and 1 refusal on each of 2 adapters, and 4 CLI checks:
- *   80 + 36 + 2 + 4.
+ *   flows on the memory adapter, 1 ML-DSA refusal, and the transport part:
+ *   54 + 18 + 1 + 3.
+ * - 22.13.0: 3 flows and 1 refusal on each of 2 adapters, 4 CLI checks, and
+ *   the transport part: 80 + 36 + 2 + 4 + 3.
  * - 24.7.0: ML-DSA-44 is a fourth algorithm, and core refuses nothing:
- *   80 + 48 + 4.
+ *   80 + 48 + 4 + 3.
  */
 export const REQUIRED_CHECKS = [
-  { from: "22.0.0", packages: 22, entries: 54, checks: 73 },
-  { from: "22.13.0", packages: 27, entries: 80, checks: 122 },
-  { from: "24.7.0", packages: 27, entries: 80, checks: 132 },
+  { from: "22.0.0", packages: 22, entries: 54, checks: 76 },
+  { from: "22.13.0", packages: 27, entries: 80, checks: 125 },
+  { from: "24.7.0", packages: 27, entries: 80, checks: 135 },
 ];
 
 /** -1, 0, or 1 for two versions of the form x.y.z. */
@@ -105,4 +109,211 @@ export function verdictOf(run, required) {
     line: `node-versions: ${word} node=${run.version} packages=${run.packages} entries=${run.entries} checks=${run.checks} failures=${failures.length}`,
     failures,
   };
+}
+
+// The transport part (plan q2 Task 4, 2026-12-12). scripts/node-versions-transport.mjs
+// runs the key agreement report of the built core in a child process, against
+// local TLS servers, and prints one line. transportFailures holds that line to
+// the hard rules and to the row of its Node in TRANSPORT_EXPECTED.
+
+/** The hybrid group. node-versions.test.ts holds it to POST_QUANTUM_GROUP of core. */
+export const TRANSPORT_GROUP = "X25519MLKEM768";
+
+/**
+ * The value of a row that no run has measured. Only the hard rules hold it.
+ * The controller reads the line of the first CI run and pins the value then.
+ */
+export const MEASURE = "measure";
+
+/** The three channels that the report reads (packages/core/src/transport-report.ts). */
+export const TRANSPORT_CHANNELS = {
+  before: "undici:client:beforeConnect",
+  net: "net.client.socket",
+  connected: "undici:client:connected",
+};
+
+const { before: BEFORE, net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
+/** The answer of a classical hop: TLS 1.3 with a named classical group. */
+const NO = "no post_quantum_off";
+/** A row of a Node with OpenSSL 3.0 (F4 of the plan: no ML-KEM before OpenSSL 3.5). */
+const OPENSSL_3_0 = {
+  openssl: "3.0.",
+  runtimeHasGroup: false,
+  offer: "runtime_no_ml_kem",
+  hybrid: NO,
+  classical: NO,
+  fetchSource: MEASURE,
+  fetchChannels: MEASURE,
+  socketChannels: MEASURE,
+};
+const OPENSSL_3_0_REASON =
+  "has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. Where each channel fires on this Node is not measured.";
+/** A row of a local Node that measure.md read (Homebrew builds, OpenSSL 3.6.5, 2026-12-12). */
+const MEASURED_HERE = {
+  openssl: MEASURE,
+  runtimeHasGroup: true,
+  offer: null,
+  hybrid: "yes",
+  classical: NO,
+  fetchSource: "fetch",
+  fetchChannels: [BEFORE, NET, CONNECTED],
+  socketChannels: [NET],
+};
+const MEASURED_HERE_REASON =
+  "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires beforeConnect, net.client.socket, connected; tls.connect fires net.client.socket. The OpenSSL of an official build differs, so it stays open.";
+
+/**
+ * What the report says on each Node, with the reason. A field is an exact
+ * value, or MEASURE where no run has read it. `openssl` is the start of the
+ * version text. `hybrid` and `classical` are the answer of each hop of that
+ * server that has an event: `postQuantum`, and the code after one space.
+ * `fetchSource` is the source of each fetch hop; the channels are the names
+ * that fire during one hop, in their order.
+ */
+export const TRANSPORT_EXPECTED = [
+  { node: "22.0.0", ...OPENSSL_3_0, reason: `OpenSSL 3.0.13 (F4) ${OPENSSL_3_0_REASON}` },
+  { node: "22.13.0", ...OPENSSL_3_0, reason: `OpenSSL 3.0.15 (F4) ${OPENSSL_3_0_REASON}` },
+  {
+    node: "23.4.0",
+    openssl: MEASURE,
+    runtimeHasGroup: MEASURE,
+    offer: MEASURE,
+    hybrid: MEASURE,
+    classical: NO,
+    fetchSource: MEASURE,
+    fetchChannels: MEASURE,
+    socketChannels: MEASURE,
+    reason:
+      "F4 names no OpenSSL for 23.4.0, so the group in the runtime is not known before the first CI run. The classical server takes X25519 only, which Node names as ECDH: no.",
+  },
+  { node: "24.0.0", ...OPENSSL_3_0, reason: `OpenSSL 3.0.16 (F4) ${OPENSSL_3_0_REASON}` },
+  {
+    node: "24.7.0",
+    openssl: "3.5.",
+    runtimeHasGroup: true,
+    offer: null,
+    hybrid: MEASURE,
+    classical: NO,
+    fetchSource: MEASURE,
+    fetchChannels: MEASURE,
+    socketChannels: MEASURE,
+    reason:
+      "OpenSSL 3.5.2 (F4) has the group, so the offer check passes and the hybrid server takes the group. The docs of v24.7.0 name no TLSGroup (F2), so unknown is expected, but no run read it. A hard rule refuses no; yes needs the raw name.",
+  },
+  { node: "24.21.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
+  { node: "26.10.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
+];
+
+const isObject = (value) => typeof value === "object" && value !== null;
+const show = (value) => JSON.stringify(value) ?? String(value);
+/** Lower case of A to Z only, as the judge of core compares the group (J12). */
+const fold = (text) =>
+  typeof text === "string" ? text.replace(/[A-Z]/g, (c) => c.toLowerCase()) : null;
+
+/** The answer of one hop with its event: "yes", or the answer and its code. */
+export function answerOf(hop) {
+  return hop.code === null ? hop.postQuantum : `${hop.postQuantum} ${hop.code}`;
+}
+
+/**
+ * The failures of one line of the transport script on Node `version`. The
+ * hard rules hold on each Node: the script did not stop; the offer agrees with
+ * the runtime; a fetch hop has one event; a socket hop has one event when
+ * net.client.socket showed it, else none; a `yes` needs TLS 1.3 and the group,
+ * both in the event and in the raw read of the socket; no `yes` without the
+ * group in the runtime or from a classical server; no `no` from a server that
+ * offers the group only. Then each value of the row of `version` that is not
+ * MEASURE must be equal.
+ */
+export function transportFailures(line, version) {
+  if (!isObject(line)) return ["the line is not an object of the transport script"];
+  if (line.node !== version) return [`the line is of Node ${line.node}, not ${version}`];
+  if (line.error !== null) return [`the script stopped: ${line.error}`];
+  const failures = [];
+  const row = TRANSPORT_EXPECTED.find((r) => r.node === version);
+  const pin = (field, actual, expected) => {
+    if (row === undefined || expected === MEASURE || show(actual) === show(expected)) return;
+    failures.push(`the row of ${version}: ${field} is ${show(actual)}, not ${show(expected)}`);
+  };
+
+  const hasGroup = line.runtimeHasGroup;
+  if (typeof hasGroup !== "boolean")
+    failures.push(`runtimeHasGroup is ${show(hasGroup)}, not true or false`);
+  // J11. The script keeps tls.DEFAULT_ECDH_CURVE at "auto", so only the runtime decides.
+  const offer = hasGroup === true ? null : "runtime_no_ml_kem";
+  const offers = offer === null ? 0 : 1;
+  if (line.offer !== offer || line.offerEvents !== offers)
+    failures.push(
+      `the offer is ${show(line.offer)} in ${line.offerEvents} events, not ${show(offer)} in ${offers} events`,
+    );
+  if (row !== undefined && row.openssl !== MEASURE && !String(line.openssl).startsWith(row.openssl))
+    failures.push(
+      `the row of ${version}: openssl is ${show(line.openssl)}, not ${show(row.openssl)} at the start`,
+    );
+  pin("runtimeHasGroup", hasGroup, row?.runtimeHasGroup);
+  pin("offer", line.offer, row?.offer);
+
+  for (const side of ["hybrid", "classical"]) {
+    const part = line[side];
+    if (!isObject(part)) {
+      failures.push(`${side}: the line has no part`);
+      continue;
+    }
+    const raw = isObject(part.raw) ? part.raw : {};
+    const rawName = isObject(raw.keyInfo) ? raw.keyInfo.name : null;
+    for (const kind of ["fetch", "socket"]) {
+      const where = `${side}.${kind}`;
+      const hop = part[kind];
+      if (!isObject(hop)) {
+        failures.push(`${where}: the line has no hop`);
+        continue;
+      }
+      if (hop.error !== null) failures.push(`${where}: the hop failed: ${hop.error}`);
+      const channels = Array.isArray(hop.channels) ? hop.channels : [];
+      // J20: a fetch hop is reported one time, also when the order of the
+      // channels differs. A socket that no channel showed cannot be reported.
+      let expected = 1;
+      if (kind === "fetch") {
+        if (!channels.includes(CONNECTED))
+          failures.push(`${where}: no channel showed the fetch hop`);
+      } else if (!channels.includes(NET)) expected = 0;
+      if (hop.events !== expected)
+        failures.push(`${where}: the report named the hop ${hop.events} times, not ${expected}`);
+      pin(
+        `${where} channels`,
+        channels,
+        kind === "fetch" ? row?.fetchChannels : row?.socketChannels,
+      );
+      if (hop.events !== 1) continue;
+
+      const pq = hop.postQuantum;
+      if (!["yes", "no", "unknown"].includes(pq) || (pq === "yes") !== (hop.code === null)) {
+        failures.push(`${where}: postQuantum ${show(pq)} with code ${show(hop.code)}`);
+        continue;
+      }
+      const sources = kind === "fetch" ? ["fetch", "socket"] : ["socket"];
+      if (!sources.includes(hop.source))
+        failures.push(`${where}: the source is ${show(hop.source)}`);
+      if (kind === "fetch") pin(`${where} source`, hop.source, row?.fetchSource);
+      if (pq === "yes") {
+        const named =
+          hop.tlsVersion === "TLSv1.3" &&
+          fold(hop.group) === fold(TRANSPORT_GROUP) &&
+          raw.protocol === "TLSv1.3" &&
+          fold(rawName) === fold(TRANSPORT_GROUP);
+        if (!named)
+          failures.push(
+            `${where}: says yes, and the socket did not name TLSv1.3 and ${TRANSPORT_GROUP}`,
+          );
+        if (side === "classical")
+          failures.push(`${where}: says yes for a server that offers X25519 only`);
+        if (hasGroup === false)
+          failures.push(`${where}: says yes, and this runtime has no ${TRANSPORT_GROUP}`);
+      }
+      if (pq === "no" && side === "hybrid" && hasGroup === true)
+        failures.push(`${where}: says no for a server that offers ${TRANSPORT_GROUP} only`);
+      pin(`${where} answer`, answerOf(hop), row?.[side]);
+    }
+  }
+  return failures;
 }

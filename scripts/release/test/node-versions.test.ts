@@ -7,9 +7,14 @@ import { describe, expect, it } from "vitest";
 import {
   compareVersions,
   floorOf,
+  MEASURE,
   ML_DSA_FLOOR,
   planOf,
   REQUIRED_CHECKS,
+  TRANSPORT_CHANNELS,
+  TRANSPORT_EXPECTED,
+  TRANSPORT_GROUP,
+  transportFailures,
   verdictOf,
 } from "../../node-versions-plan.mjs";
 import { NODE_FLOOR, PACKAGE_NODES } from "../src/lib/release-facts.ts";
@@ -66,6 +71,12 @@ describe("scripts/node-versions.mjs", () => {
     expect(REQUIRED_CHECKS.map((r) => r.from)).toEqual(
       PACKAGE_NODES.filter((v) => !LINE_STARTS.includes(v)),
     );
+    // The numbers by hand. Plan q2 Task 4 adds the 3 checks of the transport part on each row.
+    expect(REQUIRED_CHECKS).toEqual([
+      { from: "22.0.0", packages: 22, entries: 54, checks: 76 },
+      { from: "22.13.0", packages: 27, entries: 80, checks: 125 },
+      { from: "24.7.0", packages: 27, entries: 80, checks: 135 },
+    ]);
   });
 
   it("plans only the packages that promise the version, and names the others", () => {
@@ -143,22 +154,37 @@ describe("scripts/node-versions.mjs", () => {
 
   // Review I1: a built entry that ends the process gave exit 0 and no verdict.
   // Each case runs the real script over a small workspace with one package.
-  const runWith = (entry: string) => {
+  // With `report`, the one package is a stand-in of core with the entry
+  // ./transport-report, so the transport part of the script runs.
+  const runWith = (entry: string, report?: string) => {
     const dir = mkdtempSync(join(tmpdir(), "authtempo-node-versions-test-"));
     try {
-      for (const folder of ["scripts", ".changeset", "packages/x"])
+      const name = report === undefined ? "x" : "core";
+      for (const folder of ["scripts", ".changeset", `packages/${name}`])
         mkdirSync(join(dir, folder), { recursive: true });
-      for (const file of ["node-versions.mjs", "node-versions-plan.mjs"])
+      for (const file of [
+        "node-versions.mjs",
+        "node-versions-plan.mjs",
+        "node-versions-transport.mjs",
+      ])
         copyFileSync(`${ROOT}scripts/${file}`, join(dir, "scripts", file));
-      writeFileSync(join(dir, ".changeset/config.json"), '{ "fixed": [["@authtempo/x"]] }');
+      writeFileSync(
+        join(dir, ".changeset/config.json"),
+        JSON.stringify({ fixed: [[`@authtempo/${name}`]] }),
+      );
       const manifest = {
-        name: "@authtempo/x",
+        name: `@authtempo/${name}`,
         type: "module",
         engines: { node: ">=22" },
-        exports: { ".": "./index.js" },
+        exports: {
+          ".": "./index.js",
+          ...(report === undefined ? {} : { "./transport-report": "./transport-report.js" }),
+        },
       };
-      writeFileSync(join(dir, "packages/x/package.json"), JSON.stringify(manifest));
-      writeFileSync(join(dir, "packages/x/index.js"), entry);
+      writeFileSync(join(dir, `packages/${name}/package.json`), JSON.stringify(manifest));
+      writeFileSync(join(dir, `packages/${name}/index.js`), entry);
+      if (report !== undefined)
+        writeFileSync(join(dir, "packages/core/transport-report.js"), report);
       const r = spawnSync(
         process.execPath,
         [join(dir, "scripts/node-versions.mjs"), process.versions.node],
@@ -190,6 +216,29 @@ describe("scripts/node-versions.mjs", () => {
     expect(r.status).toBe(1);
   });
 
+  // Plan q2 Task 4 case 1 and ruling J15: a child that crashes, or that prints
+  // no line, is a failure and not a skip. The stand-in entry acts only in the
+  // child: the parent loads each entry in its own process first.
+  const IN_CHILD = 'if (process.argv[1]?.endsWith("node-versions-transport.mjs"))';
+  it.each([
+    [
+      "crashes",
+      `${IN_CHILD} process.kill(process.pid, "SIGSEGV");`,
+      'the transport child exit: got [null,"SIGSEGV"], expected [0,null]',
+    ],
+    [
+      "prints no line",
+      `${IN_CHILD} process.exit(0);`,
+      "the transport child lines: got 0, expected 1",
+    ],
+  ])("fails when the transport child %s", (_what, report, failure) => {
+    const r = runWith("export const createAuth = () => ({});", report);
+    expect(r.out).toContain(`node-versions: FAIL node=${process.versions.node} packages=1 `);
+    expect(r.out).toContain(failure);
+    expect(r.out).toContain("the transport rules: got [");
+    expect(r.status).toBe(1);
+  });
+
   it("quotes the refusal of core", () => {
     // The script compares the text of the ConfigError with its own copy. A copy
     // that core no longer throws fails on each Node without ML-DSA-44.
@@ -200,6 +249,361 @@ describe("scripts/node-versions.mjs", () => {
     expect(readFileSync(`${ROOT}packages/core/src/config.ts`, "utf8")).toContain(
       // biome-ignore lint/suspicious/noTemplateCurlyInString: the template of core, as text.
       `${text.replaceAll("ML-DSA-44", "${alg}")}`,
+    );
+  });
+});
+
+// The rules of the transport part (plan q2 Task 4). Each fixture is a line of
+// scripts/node-versions-transport.mjs. A rule that cannot fail is no rule, so
+// each case breaks one fact of a good line and names the exact failure.
+describe("the transport rules of scripts/node-versions.mjs", () => {
+  interface Hop {
+    channels: string[];
+    events: number;
+    error: string | null;
+    source: string | null;
+    host: string | null;
+    postQuantum: string | null;
+    code: string | null;
+    group: string | null;
+    tlsVersion: string | null;
+  }
+  interface Side {
+    server: string;
+    raw: { keyInfo: unknown; protocol: unknown } | null;
+    fetch: Hop;
+    socket: Hop;
+  }
+  interface Line {
+    node: string;
+    openssl: string;
+    defaultCurve: string;
+    runtimeHasGroup: boolean;
+    offer: string | null;
+    offerEvents: number;
+    error: string | null;
+    hybrid: Side;
+    classical: Side;
+  }
+  const { before: BEFORE, net: NET, connected: CONNECTED } = TRANSPORT_CHANNELS;
+  const FETCH = [BEFORE, NET, CONNECTED];
+  const HYBRID_KEY = { type: "TLSGroup", name: "X25519MLKEM768" };
+  const X25519_KEY = { type: "ECDH", name: "X25519", size: 253 };
+  /** One hop with its one event, as the report judges the group `group`. */
+  const hop = (source: string, group: string | null, channels: string[]): Hop => {
+    const answer =
+      group === null
+        ? ["unknown", "group_not_named"]
+        : group === "X25519MLKEM768"
+          ? ["yes", null]
+          : ["no", "post_quantum_off"];
+    return {
+      channels,
+      events: 1,
+      error: null,
+      source,
+      host: "127.0.0.1",
+      postQuantum: answer[0] ?? null,
+      code: answer[1] ?? null,
+      group,
+      tlsVersion: "TLSv1.3",
+    };
+  };
+  /** A hop that no channel showed: the report cannot name it. */
+  const unseen = (channels: string[]): Hop => ({
+    channels,
+    events: 0,
+    error: null,
+    source: null,
+    host: null,
+    postQuantum: null,
+    code: null,
+    group: null,
+    tlsVersion: null,
+  });
+  const classical = (fetchChannels: string[], socket: Hop): Side => ({
+    server: "X25519",
+    raw: { keyInfo: X25519_KEY, protocol: "TLSv1.3" },
+    fetch: hop("fetch", "X25519", fetchChannels),
+    socket,
+  });
+  /** Node 26.10.0 (Homebrew, OpenSSL 3.6.5): the values of measure.md M1, M2, and M5. */
+  const line26 = (node = "26.10.0"): Line => ({
+    node,
+    openssl: "3.6.5",
+    defaultCurve: "auto",
+    runtimeHasGroup: true,
+    offer: null,
+    offerEvents: 0,
+    error: null,
+    hybrid: {
+      server: "X25519MLKEM768",
+      raw: { keyInfo: HYBRID_KEY, protocol: "TLSv1.3" },
+      fetch: hop("fetch", "X25519MLKEM768", FETCH),
+      socket: hop("socket", "X25519MLKEM768", [NET]),
+    },
+    classical: classical(FETCH, hop("socket", "X25519", [NET])),
+  });
+  /**
+   * Node 22.0.0 with OpenSSL 3.0: no group in the runtime, so the server keeps
+   * its defaults and takes X25519. The channels here are one value that the
+   * first CI run can show: tls.connect on no channel.
+   */
+  const line22 = (node = "22.0.0"): Line => ({
+    ...line26(node),
+    openssl: "3.0.13+quic",
+    runtimeHasGroup: false,
+    offer: "runtime_no_ml_kem",
+    offerEvents: 1,
+    hybrid: {
+      server: "default",
+      raw: { keyInfo: X25519_KEY, protocol: "TLSv1.3" },
+      fetch: hop("fetch", "X25519", [CONNECTED]),
+      socket: unseen([]),
+    },
+    classical: classical([CONNECTED], unseen([])),
+  });
+  /** Node 24.7.0 with OpenSSL 3.5 and no name for the group: each hybrid hop is unknown. */
+  const line247 = (): Line => {
+    const line = line26("24.7.0");
+    line.openssl = "3.5.2";
+    line.hybrid.raw = { keyInfo: {}, protocol: "TLSv1.3" };
+    line.hybrid.fetch = hop("fetch", null, FETCH);
+    line.hybrid.socket = hop("socket", null, [NET]);
+    return line;
+  };
+  const fails = (
+    base: Line,
+    version: string,
+    edit: (line: Line) => void,
+    ...failures: string[]
+  ) => {
+    const line = structuredClone(base);
+    edit(line);
+    expect(transportFailures(line, version)).toEqual(failures);
+  };
+  /** An edit that sets the field at a dotted path of the line. */
+  const set = (path: string, value: unknown) => (line: Line) => {
+    const keys = path.split(".");
+    const last = keys.pop() ?? "";
+    let at = line as unknown as Record<string, unknown>;
+    for (const key of keys) at = at[key] as Record<string, unknown>;
+    at[last] = value;
+  };
+  const SAYS_YES = `says yes, and the socket did not name TLSv1.3 and ${TRANSPORT_GROUP}`;
+
+  it("passes a good line on each kind of Node", () => {
+    expect(transportFailures(line26(), "26.10.0")).toEqual([]);
+    expect(transportFailures(line26("24.21.0"), "24.21.0")).toEqual([]);
+    expect(transportFailures(line22(), "22.0.0")).toEqual([]);
+    expect(transportFailures(line22("24.0.0"), "24.0.0")).toEqual([]);
+    expect(transportFailures(line247(), "24.7.0")).toEqual([]);
+    // 24.7.0 is a row to measure: a runtime that names the group may say yes.
+    expect(transportFailures({ ...line26("24.7.0"), openssl: "3.5.2" }, "24.7.0")).toEqual([]);
+    // A Node with no row gets the hard rules only.
+    expect(transportFailures(line247(), "25.1.0")).toEqual([
+      "the line is of Node 24.7.0, not 25.1.0",
+    ]);
+    expect(transportFailures({ ...line247(), node: "25.1.0" }, "25.1.0")).toEqual([]);
+  });
+
+  it("fails a line that says yes with no group named", () => {
+    // The fixture of the task: the report says yes, and the socket named no group.
+    fails(
+      line26(),
+      "26.10.0",
+      (l) => {
+        l.hybrid.raw = { keyInfo: {}, protocol: "TLSv1.3" };
+        l.hybrid.fetch.group = null;
+      },
+      `hybrid.fetch: ${SAYS_YES}`,
+      `hybrid.socket: ${SAYS_YES}`,
+    );
+    fails(line26(), "26.10.0", set("hybrid.fetch.group", null), `hybrid.fetch: ${SAYS_YES}`);
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.socket.tlsVersion", "TLSv1.2"),
+      `hybrid.socket: ${SAYS_YES}`,
+    );
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.raw", { keyInfo: HYBRID_KEY, protocol: "TLSv1.2" }),
+      `hybrid.fetch: ${SAYS_YES}`,
+      `hybrid.socket: ${SAYS_YES}`,
+    );
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.raw", null),
+      `hybrid.fetch: ${SAYS_YES}`,
+      `hybrid.socket: ${SAYS_YES}`,
+    );
+  });
+
+  it("fails a yes on a runtime with no group, and a yes for a classical server", () => {
+    fails(
+      line22("22.5.0"),
+      "22.5.0",
+      (l) => {
+        l.hybrid.raw = { keyInfo: HYBRID_KEY, protocol: "TLSv1.3" };
+        l.hybrid.fetch = hop("fetch", "X25519MLKEM768", [CONNECTED]);
+      },
+      `hybrid.fetch: says yes, and this runtime has no ${TRANSPORT_GROUP}`,
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("classical.fetch", hop("fetch", "X25519MLKEM768", FETCH)),
+      `classical.fetch: ${SAYS_YES}`,
+      "classical.fetch: says yes for a server that offers X25519 only",
+    );
+  });
+
+  it("fails a no for a server that offers the group only, on a runtime with the group", () => {
+    fails(
+      line247(),
+      "24.7.0",
+      set("hybrid.fetch", hop("fetch", "X25519", FETCH)),
+      `hybrid.fetch: says no for a server that offers ${TRANSPORT_GROUP} only`,
+    );
+  });
+
+  it("fails a hop that the report names two times or zero times", () => {
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.fetch.events", 2),
+      "hybrid.fetch: the report named the hop 2 times, not 1",
+    );
+    // J20: a fetch hop is never lost, also where the order of the channels differs.
+    fails(
+      line22(),
+      "22.0.0",
+      set("classical.fetch", unseen([CONNECTED])),
+      "classical.fetch: the report named the hop 0 times, not 1",
+    );
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.socket", unseen([NET])),
+      "hybrid.socket: the report named the hop 0 times, not 1",
+    );
+    // A socket that no channel showed has no event: an event there names another hop.
+    fails(
+      line22(),
+      "22.0.0",
+      set("hybrid.socket", hop("socket", "X25519", [])),
+      "hybrid.socket: the report named the hop 1 times, not 0",
+    );
+    fails(
+      line22("22.5.0"),
+      "22.5.0",
+      set("hybrid.fetch.channels", [NET]),
+      "hybrid.fetch: no channel showed the fetch hop",
+    );
+  });
+
+  it("fails a throw of the script, a failed hop, and a wrong offer", () => {
+    const thrown = "start: TypeError: reportKeyAgreement runs on Node.js only";
+    fails(line26(), "26.10.0", set("error", thrown), `the script stopped: ${thrown}`);
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.fetch", { ...unseen(FETCH), error: "fetch failed" }),
+      "hybrid.fetch: the hop failed: fetch failed",
+      "hybrid.fetch: the report named the hop 0 times, not 1",
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      (l) => {
+        l.offer = "runtime_no_ml_kem";
+        l.offerEvents = 1;
+      },
+      'the offer is "runtime_no_ml_kem" in 1 events, not null in 0 events',
+    );
+    fails(
+      line22("22.5.0"),
+      "22.5.0",
+      set("offerEvents", 2),
+      'the offer is "runtime_no_ml_kem" in 2 events, not "runtime_no_ml_kem" in 1 events',
+    );
+    expect(transportFailures(null, "26.10.0")).toEqual([
+      "the line is not an object of the transport script",
+    ]);
+    fails(
+      line26(),
+      "26.10.0",
+      (l) => void Reflect.deleteProperty(l, "classical"),
+      "classical: the line has no part",
+    );
+  });
+
+  it("fails an answer with a wrong code, and a socket hop that says fetch", () => {
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.fetch.code", "post_quantum_off"),
+      'hybrid.fetch: postQuantum "yes" with code "post_quantum_off"',
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("classical.socket.code", null),
+      'classical.socket: postQuantum "no" with code null',
+    );
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.socket.source", "fetch"),
+      'hybrid.socket: the source is "fetch"',
+    );
+    // J20: where the order of the channels differs, a fetch hop says socket. A row pins it.
+    const asSocket = set("hybrid.fetch.source", "socket");
+    fails(line26("25.1.0"), "25.1.0", asSocket);
+    fails(
+      line26(),
+      "26.10.0",
+      asSocket,
+      'the row of 26.10.0: hybrid.fetch source is "socket", not "fetch"',
+    );
+  });
+
+  it("fails a value that differs from the pin of its row", () => {
+    fails(
+      line22(),
+      "22.0.0",
+      (l) => {
+        l.hybrid.raw = { keyInfo: {}, protocol: "TLSv1.3" };
+        l.hybrid.fetch = hop("fetch", null, [CONNECTED]);
+      },
+      'the row of 22.0.0: hybrid.fetch answer is "unknown group_not_named", not "no post_quantum_off"',
+    );
+    fails(
+      line22(),
+      "22.0.0",
+      set("openssl", "3.5.1"),
+      'the row of 22.0.0: openssl is "3.5.1", not "3.0." at the start',
+    );
+    fails(
+      line26(),
+      "26.10.0",
+      set("classical.fetch.channels", [NET, CONNECTED]),
+      `the row of 26.10.0: classical.fetch channels is ${JSON.stringify([NET, CONNECTED])}, not ${JSON.stringify(FETCH)}`,
+    );
+  });
+
+  it("has a row with a reason for each Node of the job, and the group of core", () => {
+    const rows = new Map(TRANSPORT_EXPECTED.map((r) => [r.node, r]));
+    for (const version of PACKAGE_NODES) expect(rows.get(version)?.node, version).toBe(version);
+    for (const row of TRANSPORT_EXPECTED) expect(row.reason.length, row.node).toBeGreaterThan(40);
+    // The values that no run measured stay open on the rows of the job.
+    expect(rows.get("23.4.0")?.hybrid).toBe(MEASURE);
+    expect(rows.get("24.7.0")?.hybrid).toBe(MEASURE);
+    expect(readFileSync(`${ROOT}packages/core/src/transport/names.ts`, "utf8")).toContain(
+      `export const POST_QUANTUM_GROUP = "${TRANSPORT_GROUP}";`,
     );
   });
 });

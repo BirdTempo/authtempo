@@ -14,7 +14,10 @@
 // - it signs a person in, mints a JWT with each algorithm, and verifies it with
 //   @authtempo/verify, on the memory adapter and on SQLite through node:sqlite;
 // - it checks ML-DSA-44: core refuses it below ML_DSA_FLOOR and uses it above;
-// - it runs the CLI: --version, and check against a local server.
+// - it runs the CLI: --version, and check against a local server;
+// - it runs the key agreement report of core in a child process against
+//   local TLS servers, prints its line, and holds the line to the rules and to
+//   the row of this Node (scripts/node-versions-transport.mjs, plan q2 Task 4).
 //
 // No check is skipped in silence. The run prints the packages that do not
 // promise the Node, and the counts must be the row of REQUIRED_CHECKS.
@@ -28,7 +31,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { compareVersions, ML_DSA_FLOOR, planOf, verdictOf } from "./node-versions-plan.mjs";
+import {
+  compareVersions,
+  ML_DSA_FLOOR,
+  planOf,
+  transportFailures,
+  verdictOf,
+} from "./node-versions-plan.mjs";
 
 const wanted = process.argv[2];
 const version = process.versions.node;
@@ -228,11 +237,11 @@ async function refuseMlDsa(where, store) {
   );
 }
 
-/** One run of the CLI on this Node. */
-function runCli(bin, args) {
+/** One run of the file `bin` on this Node, with `env` added to the environment. */
+function runCli(bin, args, env = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [bin, ...args], {
-      env: { ...process.env, NO_COLOR: "1" },
+      env: { ...process.env, NO_COLOR: "1", ...env },
       stdio: ["ignore", "pipe", "pipe"],
       timeout: CLI_LIMIT_MS,
     });
@@ -245,8 +254,38 @@ function runCli(bin, args) {
       err += chunk;
     });
     child.once("error", reject);
-    child.once("close", (status) => resolve({ status, out, err }));
+    child.once("close", (status, signal) => resolve({ status, signal, out, err }));
   });
+}
+
+/**
+ * The key agreement report of core on this Node: three checks. The child
+ * imports the two built entries that the exports map of core names. A child
+ * that crashes or prints no line fails here: it is never a skip (ruling J15:
+ * a key read while a socket connects ends the process with SIGSEGV).
+ */
+async function transport() {
+  const { dir } = packages.get("@authtempo/core");
+  const resolveCore = (specifier) => createRequire(join(dir, "package.json")).resolve(specifier);
+  const ran = await runCli(
+    join(ROOT, "scripts/node-versions-transport.mjs"),
+    [resolveCore("@authtempo/core"), resolveCore("@authtempo/core/transport-report")],
+    { NODE_EXTRA_CA_CERTS: join(ROOT, "packages/cli/test/fixtures/tls/ca.crt") },
+  );
+  const lines = ran.out.split("\n").filter((text) => text.trim() !== "");
+  for (const text of lines) console.log(`node-versions: transport ${text}`);
+  // The stderr too: a warning of Node or a line of core there is a fact of this Node.
+  for (const text of ran.err.split("\n").filter((t) => t.trim() !== ""))
+    console.log(`node-versions: transport stderr ${text}`);
+  check("the transport child exit", [ran.status, ran.signal], [0, null]);
+  check("the transport child lines", lines.length, 1);
+  let line = null;
+  try {
+    line = JSON.parse(lines[0] ?? "null");
+  } catch {
+    // Not JSON: the rules name the line as no object.
+  }
+  check("the transport rules", transportFailures(line, version), []);
 }
 
 /** The CLI on a SQLite app behind a real local server: four checks. */
@@ -369,6 +408,8 @@ try {
       );
   }
   if (promised.has("@authtempo/cli")) await part("the CLI", () => cli(dir));
+  // Core promises each Node of the job, so the part runs on each; the counts hold that.
+  if (promised.has("@authtempo/core")) await part("the transport report", transport);
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

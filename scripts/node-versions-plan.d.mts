@@ -27,6 +27,29 @@ export declare function planOf(
   entries: string[];
   required: RequiredChecks | undefined;
 };
+/** A value of a row of TRANSPORT_EXPECTED that no run has measured. */
+export declare const MEASURE: "measure";
+export declare const TRANSPORT_GROUP: string;
+export declare const TRANSPORT_CHANNELS: { before: string; net: string; connected: string };
+
+/** What the transport part must print on one Node, with the reason. */
+export interface TransportRow {
+  node: string;
+  openssl: string;
+  runtimeHasGroup: boolean | "measure";
+  offer: string | null;
+  hybrid: string;
+  classical: string;
+  fetchSource: string;
+  fetchChannels: readonly string[] | "measure";
+  socketChannels: readonly string[] | "measure";
+  reason: string;
+}
+
+export declare const TRANSPORT_EXPECTED: readonly TransportRow[];
+export declare function answerOf(hop: { postQuantum: string; code: string | null }): string;
+/** The failures of one line of scripts/node-versions-transport.mjs on Node `version`. */
+export declare function transportFailures(line: unknown, version: string): string[];
 export declare function verdictOf(
   run: {
     version: string;
