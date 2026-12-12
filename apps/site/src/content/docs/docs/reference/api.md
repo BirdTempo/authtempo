@@ -203,7 +203,7 @@ Each type is exported for an app that writes its own seam, page, or adapter.
 | `@authtempo/core/operator-secret` | The form of the operator secret, for the CLI, not for an app. The operator secret part lists it. |
 | `@authtempo/core/secrets` | The rules of the app secret, for the CLI, not for an app. The secrets part lists it. |
 | `@authtempo/core/social-entries` | The TikTok and WeChat entries of `social.oauth2`. The social entries part lists them. |
-| `@authtempo/core/transport-report` | The key agreement report of each outbound hop of the thread that calls it, on Node.js only. The last part of this page lists it. |
+| `@authtempo/core/transport-report` | The key agreement report of each new outbound hop that the runtime shows to the thread that calls it, on Node.js only. The last part of this page lists it. |
 
 ## The route entry
 

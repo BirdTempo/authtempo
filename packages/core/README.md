@@ -244,7 +244,7 @@ Four entries hold the facts that an SDK reads, so each fact has one copy (plans 
 
 ### `@authtempo/core/transport-report`
 
-`reportKeyAgreement(auth)` reports the TLS key agreement of each new outbound hop of the Node.js thread that calls it to the sink of `auth`. A diagnostics channel belongs to its thread: each `worker_threads` Worker that makes outbound calls must call it with an `Auth` of its own. It throws on Cloudflare Workers, Bun, and Deno, and with no `observe.sink`. It reads sockets and refuses no connection.
+`reportKeyAgreement(auth)` reports the TLS key agreement of each new outbound hop that the runtime shows to the Node.js thread that calls it. The events go to the sink of `auth`. A diagnostics channel belongs to its thread: each `worker_threads` Worker that makes outbound calls must call it with an `Auth` of its own. It throws on Cloudflare Workers, Bun, and Deno, and with no `observe.sink`. It reads sockets and refuses no connection.
 
 Call `reportKeyAgreement` before the first outbound connection of the thread. A connection that is open at the call is not reported while it stays open. Examples are a keep-alive socket and a database pool made at boot. The report cannot tell, so no notice comes. A socket that a native addon or a child process opens gives no event and no notice.
 

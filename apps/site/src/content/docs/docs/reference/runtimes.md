@@ -53,9 +53,9 @@ Workers turn Node.js compatibility on by default from compatibility date 2026-08
 
 What the report sees depends on the Node version, its OpenSSL, and the kind of socket. Each row is one measure of one version. A version that is not in the tables is not measured.
 
-The first table gives a `fetch` hop and a direct `tls.connect`, each to a server that offers `X25519MLKEM768` and to a classical server.
+The first table gives a `fetch` hop and a direct `tls.connect`, each to the hybrid server and to a classical server. The hybrid server is a local server of the same Node. It offers only `X25519MLKEM768` where the runtime has the group. On the four OpenSSL 3.0 rows the runtime has no group, so that server cannot offer the group and keeps its defaults. The classical server offers only X25519.
 
-| Node | OpenSSL | Measured | A server that offers `X25519MLKEM768` | A classical server | `source` of a `fetch` hop | A direct `tls.connect` | Events at the start |
+| Node | OpenSSL | Measured | The hybrid server | A classical server | `source` of a `fetch` hop | A direct `tls.connect` | Events at the start |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 22.0.0 | 3.0.13 | 2026-12-12, CI job `node-versions`, official build | `no`, `post_quantum_off` | `no`, `post_quantum_off` | `fetch` | no event | `tls_sockets_unseen`, `runtime_no_ml_kem` |
 | 22.13.0 | 3.0.15 | 2026-12-12, CI job `node-versions`, official build | `no`, `post_quantum_off` | `no`, `post_quantum_off` | `fetch` | no event | `tls_sockets_unseen`, `runtime_no_ml_kem` |
@@ -65,7 +65,7 @@ The first table gives a `fetch` hop and a direct `tls.connect`, each to a server
 | 24.21.0 | 3.6.5 | 2026-12-12, local, Homebrew build | `yes` | `no`, `post_quantum_off` | `fetch` | one event | none |
 | 26.10.0 | 3.6.5 | 2026-12-12, local, Homebrew build | `yes` | `no`, `post_quantum_off` | `fetch` | one event | none |
 
-The second table gives five more kinds of socket, each to a server that offers `X25519MLKEM768`. Each server is on 127.0.0.1, so a plain socket gives the code `loopback`. To another machine, the code of a plain socket is `socket_unseen`.
+The second table gives five more kinds of socket, each to a hybrid server of its own, as above. Each server is on 127.0.0.1, so a plain socket gives the code `loopback`. To another machine, the code of a plain socket is `socket_unseen`.
 
 | Node | Measured | `net.connect` | `http.request` | `https.request` with an agent | A driver: plain, then `tls.connect` | HTTP/2 |
 | --- | --- | --- | --- | --- | --- | --- |

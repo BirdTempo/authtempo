@@ -17,7 +17,12 @@ const API = read(`${DOCS}docs/reference/api.md`);
 const README = read(`${REPO}packages/core/README.md`);
 const SITE_PAGE = read(`${SITE_CONTENT}post-quantum.md`);
 const CHANGESET = read(`${REPO}.changeset/core-transport-report.md`);
-const PAGES = { CONCEPTS, RUNTIMES, OBSERVABILITY, API, README, SITE_PAGE, CHANGESET };
+/** The row of `outbound.key_agreement` on the events page. */
+const EVENTS_ROW =
+  read(`${DOCS}docs/reference/events.md`)
+    .split("\n")
+    .find((l) => l.startsWith("| `outbound.key_agreement` |")) ?? "";
+const PAGES = { CONCEPTS, RUNTIMES, OBSERVABILITY, API, README, SITE_PAGE, CHANGESET, EVENTS_ROW };
 
 const TABLE_LINK = "/docs/reference/runtimes/#the-key-agreement-report";
 
@@ -89,6 +94,12 @@ const REFUSED = [
   /\bdriver sockets are not seen\b/i,
   /\bonly `?fetch`? hops are reported\b/i,
   /socket_channel_silent/,
+  // Final review I1: a headline promise with no qualifier ("that the runtime shows", "that it can name").
+  /\beach (?:new )?outbound hop\b(?! that)/i,
+  /\b(?:each|every) outbound connection\b(?! that)/i,
+  // Final review M5 (1) and (3): no server offered the group on OpenSSL 3.0; no one measured Bun or Deno.
+  /a server that offers `X25519MLKEM768`/i,
+  /\bshow no TLS session\b/i,
 ];
 
 /** The rules of the review of Task 3 and 4 (I1, M4, M6) and of ruling J30, as each page states them. */
@@ -213,6 +224,45 @@ describe("the docs of the key agreement report", () => {
       expect(text).toContain(UPGRADE);
     expect(LIMITS).toContain("This is the main limit of the hop to the database.");
     expect(LIMITS).toContain("`unknown`, with `socket_unseen`, on each Node");
+  });
+
+  it("names the coverage on Node 22 in the changeset, by version and by socket kind (final review I1)", () => {
+    expect(CHANGESET).toContain(
+      "On Node 22.0.0, 22.13.0, 23.4.0, and 24.0.0 (OpenSSL 3.0), the report sees `fetch` hops and plain sockets.",
+    );
+    expect(CHANGESET).toContain("It sees no socket that `tls.connect` makes");
+    expect(CHANGESET).toContain(
+      "From Node 24.7.0 it sees each kind of socket that it was measured on.",
+    );
+  });
+
+  it("warns that a host name reaches the sink as written, and how to drop it (final review M4)", () => {
+    const warning =
+      "A host name can name a customer, a tenant, an internal service, or a token in a subdomain.";
+    for (const text of [REPORT_SECTION, EVENTS_ROW]) {
+      expect(text).toContain(warning);
+      expect(text).toContain("Treat the sink of these events as you treat your access logs");
+    }
+    expect(REPORT_SECTION).toContain("the host name or the address as the app gave it");
+    expect(OBSERVABILITY).toContain("Core has no option that drops or hashes the `host` field.");
+    expect(OBSERVABILITY).toContain(
+      'import hostFilter from "../../../../../samples/operations/observe-host-filter.ts?raw";',
+    );
+  });
+
+  it("states the smaller points of the final review (M5)", () => {
+    expect(RUNTIMES_SECTION).toContain("cannot offer the group and keeps its defaults");
+    expect(REPORT_SECTION).toContain(
+      "If the host is a proxy, the event of the far end gives the TLS of the request.",
+    );
+    expect(REPORT_SECTION).toContain("On Node 24.7.0 an `http:` `fetch` is `unknown`");
+    expect(REPORT_SECTION).toContain(
+      "No one measured the report on these runtimes, so the call throws.",
+    );
+    expect(REPORT_SECTION).toContain(
+      "With `outbound.offer_classical` at the start, the cause is this process",
+    );
+    expect(EVENTS_ROW).toContain("a new key of host, port, source, group, and code");
   });
 
   it("states the status of the report on the page /post-quantum/, with no promise", () => {

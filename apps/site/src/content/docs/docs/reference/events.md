@@ -100,7 +100,7 @@ Each event has these fields too:
 
 | Event | Level | Fields | When |
 | --- | --- | --- | --- |
-| `outbound.key_agreement` | info | `host: host`, `port: count`, `source: enum`, `postQuantum: enum`, `tlsVersion?: enum`, `group?: identifier`, `code?: enum` | The key agreement report of a Node process sees an outbound hop with a new host, port, and group or code. `postQuantum` is `yes` only for TLS 1.3 and `X25519MLKEM768`, read from the socket. Each other hop has `code`. `host` is the name that the caller gave, never a resolved address. The event holds no URL, no path, no query, and no certificate. |
+| `outbound.key_agreement` | info | `host: host`, `port: count`, `source: enum`, `postQuantum: enum`, `tlsVersion?: enum`, `group?: identifier`, `code?: enum` | The key agreement report of a Node process sees an outbound hop with a new key of host, port, source, group, and code. `postQuantum` is `yes` only for TLS 1.3 and `X25519MLKEM768`, read from the socket. Each other hop has `code`. `host` is the name that the caller gave, never a resolved address. A host name can name a customer, a tenant, an internal service, or a token in a subdomain. Treat the sink of these events as you treat your access logs. The event holds no URL, no path, no query, and no certificate. |
 
 ### The fault events
 

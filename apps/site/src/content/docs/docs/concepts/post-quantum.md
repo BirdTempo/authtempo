@@ -121,21 +121,21 @@ A check probes a host from your machine. The key agreement report reads the conn
 
 Import `reportKeyAgreement` from `@authtempo/core/transport-report`. Call `reportKeyAgreement(auth)` one time after `createAuth` and before the first outbound connection, in each thread that makes outbound calls. The `auth` needs `observe.sink`, else the call throws a `TypeError`. The call answers a function that stops the report. [The key agreement report](/docs/operations/observability/#the-key-agreement-report) gives the code and the steps.
 
-The report is for Node only. On Workers, Bun, and Deno the entry loads, but the call throws a `TypeError`. These runtimes show no TLS session to the app.
+The report is for Node only. On Workers, Bun, and Deno the entry loads, but the call throws a `TypeError`. No one measured the report on these runtimes, so the call throws.
 
-The report sends one `outbound.key_agreement` event to the sink for each new outbound hop. The event holds the host, the port, the source, and the answer `postQuantum`. It holds no URL, no path, no query, and no header. [The outbound hops](/docs/reference/events/#the-outbound-hops) gives each field.
+The report sends one `outbound.key_agreement` event to the sink for each new outbound hop that the runtime shows to the thread that calls it. The event holds the host, the port, the source, and the answer `postQuantum`. It holds no URL, no path, no query, and no header. [The outbound hops](/docs/reference/events/#the-outbound-hops) gives each field.
 
-The report covers the sockets that the runtime shows to it, also the sockets of your app and of its other packages. So the sink gets the host of each such call.
+The report covers the sockets that the runtime shows to it, also the sockets of your app and of its other packages. So the sink gets the host of each such call. The `host` field holds the host name or the address as the app gave it. A host name can name a customer, a tenant, an internal service, or a token in a subdomain. Treat the sink of these events as you treat your access logs. [The host field](/docs/operations/observability/#the-host-field) tells how to drop it in your sink.
 
 `unknown` is an answer. The report says `yes` only when it read TLS 1.3 and `X25519MLKEM768` from the socket of that hop. It never fills a gap with a guess.
 
 | `postQuantum` | Code | What it means | What to do |
 | --- | --- | --- | --- |
 | `yes` | none | TLS 1.3 and `X25519MLKEM768`, read from the socket of the hop. | Nothing. |
-| `no` | `post_quantum_off` | TLS with a named classical group, or TLS below 1.3. | Run `authtempo check --outbound` with `--outbound-host` for that host. A classical group there is the choice of the far host. |
-| `no` | `no_tls` | A `fetch` over `http:` to a host that is not this machine. | Use `https:` for that host. |
+| `no` | `post_quantum_off` | TLS with a named classical group, or TLS below 1.3. | With `outbound.offer_classical` at the start, the cause is this process: its TLS library cannot offer the group. Else run `authtempo check --outbound` with `--outbound-host` for that host. A classical group there is the choice of the far host. |
+| `no` | `no_tls` | A `fetch` over `http:` to a host that is not this machine. On Node 24.7.0 an `http:` `fetch` is `unknown`, because the runtime names the socket too late. | If the host is a proxy, the event of the far end gives the TLS of the request. Else use `https:` for that host. |
 | `unknown` | `group_not_named` | TLS, but the runtime named no group or no version. | Use a Node version that names the group. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) lists each measured version. |
-| `no` or `unknown` | `loopback` | A hop with no TLS in sight that stays on this machine. An `http:` `fetch` is `no`, and another socket is `unknown`. | Nothing, when the service on this machine is yours. |
+| `no` or `unknown` | `loopback` | A hop with no TLS in sight that stays on this machine. An `http:` `fetch` is `no`, except on Node 24.7.0, and another socket is `unknown`. | Nothing, when the service on this machine is yours. |
 | `unknown` | `socket_unseen` | A plain socket to another machine. This process cannot see whether TLS runs over it. A database driver makes such a socket. | Use `authtempo check --outbound` with `--target` as the evidence of that hop. |
 
 The report can also send two events, one time at each start of a report. [The fault events](/docs/reference/events/#the-fault-events) gives their fields.
@@ -176,7 +176,7 @@ The report reads two diagnostics channels of Node: `net.client.socket` and `undi
 
 - With a classical `jwtMint.alg`, a forged JWT is possible from the day that a quantum computer exists. A recorded JWT gives the attacker no key before that day. An app with `oauth` cannot set `ML-DSA-44`, so this point stays open for it.
 - With `ML-DSA-44`, a JWT has one signature and no classical one beside it. A defect in ML-DSA has no second signature behind it.
-- `authtempo check --outbound` probes the far host of each outbound hop that it can name. It does not read the connection that the app makes: on Node, [the report](#the-report-of-a-running-process) reads it. Another runtime, or an `ecdhCurve` that the app sets, can offer no hybrid group.
+- `authtempo check --outbound` probes the far host of each outbound hop that it can name. It does not read the connection that the app makes: on Node, [the report](#the-report-of-a-running-process) reads the hops that the runtime shows. Another runtime, or an `ecdhCurve` that the app sets, can offer no hybrid group.
 - No list names some hops: the CIMD hosts that agents give at run time, and the endpoints that a discovery finds. A hop that you do not give with `--outbound-host` has no line either.
 - On Workers, the TLS of `fetch` has no product signal. TCP `connect()`, Hyperdrive, D1, and the other internal hops of Cloudflare are not confirmed as post-quantum. Local workerd is classical.
 - On Node, the key agreement report reads the hops that the runtime shows to the thread that calls it. A driver that upgrades its socket to TLS gives `unknown`, so `authtempo check --outbound` is the evidence of the database hop. On Workers and Bun no report exists.
