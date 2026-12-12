@@ -69,12 +69,17 @@ export interface Io {
    * `path` (null when missing), waits for `make(old)` (the git proof runs
    * there, with `tmp` on the disk), writes its text into `tmp`, and renames
    * `tmp` over `path`. A throw of `make` or of the write removes `tmp`.
+   * Then it waits for `verify` (ruling T9: git status after the write). A
+   * throw of `verify` puts `path` back to its old bytes, or removes it when
+   * it was missing, and throws again. When that fails too, it throws an
+   * error with the code ROLLBACK.
    * Optional: an io with no such write (the MCP server) cannot run the flag.
    */
   replaceLocked?(
     path: string,
     tmp: string,
     make: (old: string | null) => Promise<string>,
+    verify?: () => Promise<void>,
   ): Promise<void>;
   /** `n` bytes of the Web Crypto source (plan 11c2): the value of `authtempo secret`. */
   randomBytes(n: number): Uint8Array;
@@ -183,14 +188,15 @@ export function nodeIo(): Io {
     writeNewPrivate: (path, text) => {
       writeFileSync(path, text, { flag: "wx", mode: 0o600 });
     },
-    async replaceLocked(path, tmp, make) {
+    async replaceLocked(path, tmp, make, verify) {
       // The lock: O_EXCL, mode 0600. The temp file is in the folder of the
       // file, so the rename stays on one device and is atomic.
       const fd = openSync(tmp, "wx", 0o600);
       let renamed = false;
+      // The old bytes, so a rollback gives back the same bytes, also with no valid UTF-8.
+      const old = existsSync(path) ? readFileSync(path) : null;
       try {
-        const old = existsSync(path) ? readFileSync(path, "utf8") : null;
-        writeFileSync(fd, await make(old));
+        writeFileSync(fd, await make(old === null ? null : old.toString("utf8")));
         closeSync(fd);
         renameSync(tmp, path);
         renamed = true;
@@ -201,6 +207,18 @@ export function nodeIo(): Io {
           } catch {}
           rmSync(tmp, { force: true });
         }
+      }
+      if (verify === undefined) return;
+      try {
+        await verify();
+      } catch (e) {
+        try {
+          if (old === null) rmSync(path, { force: true });
+          else writeFileSync(path, old);
+        } catch {
+          throw Object.assign(new Error(`cannot put ${path} back`), { code: "ROLLBACK" });
+        }
+        throw e;
       }
     },
     // The Web Crypto source, with no seed and no fallback.

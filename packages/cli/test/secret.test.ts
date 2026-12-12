@@ -288,3 +288,110 @@ describe("authtempo secret (plan 11c2)", () => {
 
 // `authtempo secret --write-env <path>`: test/secret-write-env.test.ts runs
 // each row through the built bin with a real git.
+
+// Ruling T9 of Task 5: git status of each repository before the temp file and
+// after the write is the net behind the proof. A real git changes between the
+// proof and the write only when another program runs (such as a git add -f in
+// a second terminal), so these rows give the answers of git through the memory io.
+describe("authtempo secret --write-env: the status net (ruling T9)", () => {
+  const answer = (status: number, stdout = "", stderr = "") => ({ status, stdout, stderr });
+  /**
+   * A work tree at /work that ignores and does not track the env file, with no
+   * repository around it. `after` is the git status list once the env file has
+   * its value; `before` the list until then.
+   */
+  const world = (o: { before?: string[]; after: string[]; statusFails?: boolean }) => {
+    let written = false;
+    const calls: string[] = [];
+    const io = fakeIo({
+      files: { "/work/.dev.vars": "AUTH_SECRET=\nA=1\n" },
+      run: async (_cmd, args, cwd) => {
+        calls.push(args.join(" "));
+        if (args.includes("--is-inside-work-tree")) return answer(0, "true\n");
+        if (args.includes("--show-toplevel"))
+          return cwd === "/work"
+            ? answer(0, "/work\n")
+            : answer(
+                128,
+                "",
+                "fatal: not a git repository (or any of the parent directories): .git",
+              );
+        if (args.includes("--error-unmatch")) return answer(1);
+        if (args.includes("status") && !args.includes("--")) {
+          if (o.statusFails) return answer(128, "", "fatal: unable to read the index");
+          const list = written ? o.after : (o.before ?? []);
+          return answer(0, list.map((e) => `${e}\0`).join(""));
+        }
+        return answer(0);
+      },
+    });
+    const replace = io.replaceLocked?.bind(io);
+    io.replaceLocked = async (path, tmp, make, verify) =>
+      replace?.(
+        path,
+        tmp,
+        async (old) => {
+          const text = await make(old);
+          written = true;
+          return text;
+        },
+        verify,
+      );
+    return { io, calls };
+  };
+
+  it("puts the file back, removes the temp file, and stops when git sees a new change after the write", async () => {
+    const { io } = world({ after: [" M .dev.vars"] });
+    expect(await main(["secret", "--write-env", ".dev.vars"], io)).toBe(2);
+    expect(io.files.get("/work/.dev.vars")).toBe("AUTH_SECRET=\nA=1\n");
+    expect(io.files.has("/work/.dev.vars.authtempo-tmp")).toBe(false);
+    expect(io.stderr.at(-1)).toBe(
+      "stopped: git sees a change after the write: M .dev.vars. The command put /work/.dev.vars back as it was: list the file in the .gitignore of that repository, or run the command again if another program changed that path",
+    );
+    expect([...io.stdout, ...io.stderr].join("\n")).not.toContain(COUNTER_VALUE);
+  });
+
+  it("stops on any new entry, also one with another name than the env file", async () => {
+    const { io } = world({ after: ["?? notes.txt"] });
+    expect(await main(["secret", "--write-env", ".dev.vars"], io)).toBe(2);
+    expect(io.files.get("/work/.dev.vars")).toBe("AUTH_SECRET=\nA=1\n");
+    expect(io.stderr.at(-1)).toMatch(
+      /^stopped: git sees a change after the write: \?\? notes\.txt\./,
+    );
+  });
+
+  it("removes a new file when git sees it after the write", async () => {
+    const { io } = world({ after: ["?? .dev.vars"] });
+    io.files.delete("/work/.dev.vars");
+    io.files.set("/work/x", "");
+    expect(await main(["secret", "--write-env", ".dev.vars"], io)).toBe(2);
+    expect(io.files.has("/work/.dev.vars")).toBe(false);
+    expect([...io.stdout, ...io.stderr].join("\n")).not.toContain(COUNTER_VALUE);
+  });
+
+  it("stops when an entry for the file is in both lists, such as a tracked twin that changed before", async () => {
+    const { io } = world({ before: [" M .DEV.VARS"], after: [" M .DEV.VARS"] });
+    expect(await main(["secret", "--write-env", ".dev.vars"], io)).toBe(2);
+    expect(io.files.get("/work/.dev.vars")).toBe("AUTH_SECRET=\nA=1\n");
+    expect(io.stderr.at(-1)).toMatch(
+      /^stopped: git sees a change after the write: M \.DEV\.VARS\./,
+    );
+  });
+
+  it("keeps the value when git sees the same list before and after", async () => {
+    const { io } = world({ before: ["?? web/"], after: ["?? web/"] });
+    expect(await main(["secret", "--write-env", ".dev.vars"], io)).toBe(0);
+    expect(io.files.get("/work/.dev.vars")).toMatch(/^AUTH_SECRET=[A-Za-z0-9_-]{43}\nA=1\n$/);
+  });
+
+  it("stops before the temp file when git status cannot run", async () => {
+    const { io, calls } = world({ after: [], statusFails: true });
+    expect(await main(["secret", "--write-env", ".dev.vars"], io)).toBe(2);
+    expect(io.files.get("/work/.dev.vars")).toBe("AUTH_SECRET=\nA=1\n");
+    expect(io.stderr.at(-1)).toBe(
+      "stopped: git status could not run in /work: fatal: unable to read the index. Nothing was written: run the command again when no other git command runs there",
+    );
+    // No proof call ran: the stop came before the lock.
+    expect(calls.some((c) => c.includes("check-ignore"))).toBe(false);
+  });
+});

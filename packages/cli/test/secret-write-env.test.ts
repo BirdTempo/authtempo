@@ -18,14 +18,17 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { shellPath } from "../src/commands/init.js";
 import { main } from "../src/main.js";
 import { assertFreshBuild, BIN, linesOf, runBin } from "./support/bin.js";
 import { fakeIo } from "./support/fake-io.js";
@@ -535,7 +538,7 @@ describe("authtempo secret --write-env: fix round 2", () => {
       dir,
       ".env",
       ["--write-env", ".env"],
-      `git tracks ${join(dir, ".ENV")}, and a disk that ignores case or Unicode form reads it as .env: give the name as git lists it`,
+      `git tracks ${join(dir, ".ENV")}, and a disk that ignores case or Unicode form reads it as ${join(dir, ".env")}: run git rm --cached .ENV, then run the command again`,
     );
   });
 
@@ -690,7 +693,7 @@ describe("authtempo secret --write-env: fix round 3", () => {
       web,
       ".ENV",
       ["--write-env", ".ENV"],
-      `git of ${outer} tracks ${join(web, ".env")}, and a disk that ignores case or Unicode form reads it as .ENV: give the name as git lists it`,
+      `git of ${outer} tracks ${join(web, ".env")}, and a disk that ignores case or Unicode form reads it as ${join(web, ".ENV")}: in ${outer}, run git rm --cached web/.env, then run the command again`,
     );
     expect(existsSync(join(web, ".ENV"))).toBe(false);
     addAndCommit(outer);
@@ -810,5 +813,248 @@ describe("authtempo secret --write-env: fix round 3", () => {
     );
     addAndCommit(outer);
     expect(atHead(outer, "web/.env")).toBeNull();
+  });
+});
+
+// Fix round 4 of Task 5 (task-5-review-4.md, ruling T9): the twin check reads
+// the whole index, and git status of each repository is the net behind the proof.
+describe("authtempo secret --write-env: fix round 4", () => {
+  const refusal = (dir: string, file: string, args: string[], line: string) => {
+    const path = join(dir, file);
+    const before = existsSync(path) ? readFileSync(path, "utf8") : null;
+    const r = secret(dir, args);
+    expect(r.status, r.stderr).toBe(2);
+    expect(last(r)).toBe(`stopped: ${line}`);
+    expect(existsSync(path) ? readFileSync(path, "utf8") : null).toBe(before);
+    expect(existsSync(`${path}.authtempo-tmp`)).toBe(false);
+  };
+  /** Each AUTH_SECRET value in a blob of the HEAD commit: by object id, so no path form matters. */
+  const valuesAtHead = (cwd: string) => {
+    const env = { ...process.env, ...GIT_ENV };
+    const tree = spawnSync("git", ["ls-tree", "-r", "-z", "HEAD"], { cwd, encoding: "utf8", env });
+    return tree.stdout
+      .split("\0")
+      .filter((e) => / blob /.test(e))
+      .map((e) => e.split(" ")[2]?.split("\t")[0] ?? "")
+      .map(
+        (oid) => spawnSync("git", ["cat-file", "-p", oid], { cwd, encoding: "utf8", env }).stdout,
+      )
+      .map(valueIn)
+      .filter((v) => v !== "");
+  };
+  /** The two commits of a reader: `git add -A && git commit`, then `git commit -a`. Neither holds a value. */
+  const commitsHoldNoValue = (cwd: string) => {
+    for (const command of ["git add -A && git commit -qm next", "git commit -qam again"]) {
+      spawnSync("sh", ["-c", command], {
+        cwd,
+        encoding: "utf8",
+        env: { ...process.env, ...GIT_ENV, ...COMMIT_ENV },
+      });
+      expect(valuesAtHead(cwd), command).toEqual([]);
+    }
+  };
+  const NFC = "café";
+  const NFD = "café";
+  /** Renames a folder through a third name, so a disk that ignores case or Unicode form renames it too. */
+  const rename = (from: string, to: string) => {
+    renameSync(from, `${from}-moving`);
+    renameSync(`${from}-moving`, to);
+  };
+  const twin = (of: string, top: string, tracked: string, file: string, outer: boolean) =>
+    `${of} tracks ${join(top, tracked)}, and a disk that ignores case or Unicode form reads it as ${file}: ${outer ? `in ${top}, ` : ""}run git rm --cached ${shellPath(tracked)}, then run the command again`;
+
+  it("R4-I1 input 1: refuses web/.env when the one repository tracks WEB/.env, after mv WEB web", () => {
+    const top = fresh();
+    git(top, "init", "-q");
+    mkdirSync(join(top, "WEB"));
+    writeFileSync(join(top, "WEB/.env"), "AUTH_SECRET=\nVITE_X=1\n");
+    writeFileSync(join(top, ".gitignore"), ".env*\n");
+    gitOut(top, "add", ".gitignore");
+    gitOut(top, "add", "-f", "WEB/.env");
+    gitOut(top, "commit", "-qm", "first");
+    rename(join(top, "WEB"), join(top, "web"));
+    const file = join(realpathSync.native(join(top, "web")), ".env");
+    refusal(
+      top,
+      "web/.env",
+      ["--write-env", "web/.env"],
+      twin("git", top, "WEB/.env", file, false),
+    );
+    commitsHoldNoValue(top);
+  });
+
+  it("R4-I1 input 2: refuses .env in web when the outer tracks WEB/.env, after mv WEB web", () => {
+    const outer = fresh();
+    git(outer, "init", "-q");
+    mkdirSync(join(outer, "WEB"));
+    writeFileSync(join(outer, "WEB/.env"), "AUTH_SECRET=\nVITE_X=1\n");
+    gitOut(outer, "add", "-f", "WEB/.env");
+    gitOut(outer, "commit", "-qm", "first");
+    rename(join(outer, "WEB"), join(outer, "web"));
+    const web = join(outer, "web");
+    git(web, "init", "-q");
+    writeFileSync(join(web, ".gitignore"), ".env*\n");
+    const file = join(realpathSync.native(web), ".env");
+    refusal(
+      web,
+      ".env",
+      ["--write-env", ".env"],
+      twin(`git of ${outer}`, outer, "WEB/.env", file, true),
+    );
+    commitsHoldNoValue(outer);
+  });
+
+  it("R4-I1 input 3: refuses .env when the outer index holds the folder in NFD and the disk in NFC", () => {
+    const outer = fresh();
+    git(outer, "init", "-q");
+    mkdirSync(join(outer, NFD));
+    writeFileSync(join(outer, NFD, ".env"), "AUTH_SECRET=\nVITE_X=1\n");
+    gitOut(outer, "-c", "core.precomposeunicode=false", "add", "-f", `${NFD}/.env`);
+    gitOut(outer, "-c", "core.precomposeunicode=false", "commit", "-qm", "first");
+    rename(join(outer, NFD), join(outer, NFC));
+    const web = join(outer, NFC);
+    git(web, "init", "-q");
+    writeFileSync(join(web, ".gitignore"), ".env*\n");
+    const file = join(realpathSync.native(web), ".env");
+    refusal(
+      web,
+      ".env",
+      ["--write-env", ".env"],
+      twin(`git of ${outer}`, outer, `${NFD}/.env`, file, true),
+    );
+    commitsHoldNoValue(outer);
+  });
+
+  it("R4-I1 input 4: refuses .env in an NFD folder when the outer tracks NFC/.ENV and the file is gone", () => {
+    const outer = fresh();
+    git(outer, "init", "-q");
+    mkdirSync(join(outer, NFC));
+    writeFileSync(join(outer, NFC, ".ENV"), "AUTH_SECRET=\nVITE_X=1\n");
+    gitOut(outer, "add", "-f", `${NFC}/.ENV`);
+    gitOut(outer, "commit", "-qm", "first");
+    rmSync(join(outer, NFC, ".ENV"));
+    rename(join(outer, NFC), join(outer, NFD));
+    const web = join(outer, NFD);
+    git(web, "init", "-q");
+    writeFileSync(join(web, ".gitignore"), ".env*\n");
+    const file = join(realpathSync.native(web), ".env");
+    refusal(
+      web,
+      ".env",
+      ["--write-env", ".env"],
+      twin(`git of ${outer}`, outer, `${NFC}/.ENV`, file, true),
+    );
+    commitsHoldNoValue(outer);
+  });
+
+  // R4-M1: git stops its own search at a mount point, but git add -A of a
+  // repository above it takes the files on the mounted disk. A disk image
+  // needs hdiutil of macOS, so the row runs on macOS only (not on the Linux CI).
+  it.skipIf(process.platform !== "darwin")(
+    "R4-M1: walks past a mount point to the repository above it",
+    () => {
+      const outer = fresh();
+      git(outer, "init", "-q");
+      const mnt = join(outer, "mnt");
+      mkdirSync(mnt);
+      const image = join(fresh(), "disk.dmg");
+      const made = spawnSync("hdiutil", [
+        "create",
+        "-quiet",
+        "-size",
+        "8m",
+        "-fs",
+        "APFS",
+        "-volname",
+        "t5r4",
+        image,
+      ]);
+      expect(made.status, String(made.stderr)).toBe(0);
+      const attach = spawnSync("hdiutil", [
+        "attach",
+        "-quiet",
+        "-nobrowse",
+        "-mountpoint",
+        mnt,
+        image,
+      ]);
+      expect(attach.status, String(attach.stderr)).toBe(0);
+      try {
+        const web = join(mnt, "web");
+        mkdirSync(web);
+        writeFileSync(join(web, "a.txt"), "a\n");
+        gitOut(outer, "add", "-f", "mnt/web/a.txt");
+        gitOut(outer, "commit", "-qm", "first");
+        git(web, "init", "-q");
+        writeFileSync(join(web, ".git/info/exclude"), ".env*\n");
+        refusal(
+          web,
+          ".env",
+          ["--write-env", ".env"],
+          `git of ${outer} would add ${join(web, ".env.authtempo-tmp")}, the file that the command writes first: list it in the .gitignore of that repository`,
+        );
+        commitsHoldNoValue(outer);
+        // No repository on the mounted disk: the repository above it holds the folder, and
+        // its .gitignore proves the file. With no GIT_DISCOVERY_ACROSS_FILESYSTEM, git finds
+        // no work tree there, and the command refuses with no cause.
+        const app = join(mnt, "app");
+        mkdirSync(app);
+        writeFileSync(join(outer, ".gitignore"), ".env*\n");
+        const r = secret(app, ["--write-env", ".env"]);
+        expect(r.status, r.stderr).toBe(0);
+        commitsHoldNoValue(outer);
+      } finally {
+        spawnSync("hdiutil", ["detach", "-quiet", "-force", mnt]);
+      }
+    },
+  );
+
+  it("R4-M2: writes while another git command holds the index lock", () => {
+    const dir = repo();
+    writeFileSync(join(dir, ".git/index.lock"), "");
+    const r = secret(dir, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(valueIn(readFileSync(join(dir, ".env"), "utf8"))).toMatch(VALUE);
+  });
+
+  it("R4-M2: writes no index, so it takes no index lock from a git command of the user", () => {
+    const dir = repo();
+    writeFileSync(join(dir, "a.txt"), "a\n");
+    gitOut(dir, "add", "-A");
+    gitOut(dir, "commit", "-qm", "first");
+    // A new mtime with the same text: a git status that may write refreshes the index for it.
+    const later = new Date(Date.now() + 5000);
+    utimesSync(join(dir, "a.txt"), later, later);
+    const index = readFileSync(join(dir, ".git/index"));
+    const r = secret(dir, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect(readFileSync(join(dir, ".git/index")).equals(index)).toBe(true);
+  });
+
+  it("R4-M2: writes in a repository whose .git folder has no write bit", () => {
+    const dir = repo();
+    chmodSync(join(dir, ".git"), 0o555);
+    try {
+      const r = secret(dir, ["--write-env", ".env"]);
+      expect(r.status, r.stderr).toBe(0);
+    } finally {
+      chmodSync(join(dir, ".git"), 0o755);
+    }
+  });
+
+  it("R4-M4: refuses a folder in a submodule that is not checked out", () => {
+    const dir = repo();
+    gitOut(dir, "add", ".gitignore");
+    gitOut(dir, "commit", "-qm", "first");
+    const head = gitOut(dir, "rev-parse", "HEAD").trim();
+    gitOut(dir, "update-index", "--add", "--cacheinfo", `160000,${head},s0`);
+    gitOut(dir, "commit", "-qm", "gitlink");
+    mkdirSync(join(dir, "s0"));
+    refusal(
+      dir,
+      "s0/.env",
+      ["--write-env", "s0/.env"],
+      `${join(dir, "s0")} is in the submodule s0 of ${dir}, which is not checked out: run git submodule update --init first`,
+    );
   });
 });

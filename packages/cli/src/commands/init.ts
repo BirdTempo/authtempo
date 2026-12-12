@@ -22,11 +22,13 @@ const OPTIONS = { ...COMMON_OPTIONS, stack: { type: "string" } } as const;
 
 /**
  * Where the folder of the app is: inside a git work tree (with its top
- * folder), in a work tree that ignores it (R3-M4: a home folder with a
+ * folder), in a work tree that ignores the app (R3-M4: a home folder with a
  * .gitignore of *), outside each one, or unknown when git is missing or
  * answers with another error. The git calls have the clean env of src/git.ts.
- * git 2.54.0 answers "ignored" also for a folder under an ignored folder
- * (read 2026-12-13).
+ * The question is about package.json, a file that each stack writes, not
+ * about the folder: the allow-list form (`*`, then a negated rule for each
+ * folder) ignores each file but no folder (R4-M5). git 2.54.0 answers "ignored" also for a file under an
+ * ignored folder (read 2026-12-13).
  */
 async function workTreeOf(
   ctx: Ctx,
@@ -41,7 +43,7 @@ async function workTreeOf(
     const r = await runGit(ctx, dir, ["rev-parse", "--show-toplevel"]);
     if (r.status === 0 && r.stdout.trim() !== "") {
       const top = r.stdout.trim();
-      const ignored = await runGit(ctx, dir, ["check-ignore", "-q", "--", "."]);
+      const ignored = await runGit(ctx, dir, ["check-ignore", "-q", "--", "package.json"]);
       if (ignored.status === 0) return { kind: "ignored", top };
       if (ignored.status === 1) return { kind: "inside", top };
       return { kind: "unknown" };
@@ -115,7 +117,7 @@ export const initCommand: Command = {
       say(`No git init: the app is inside the git repository at ${where.top}.`);
     if (where.kind === "ignored")
       say(
-        `Run git init: the git repository at ${where.top} ignores this folder, so it commits none of its files.`,
+        `Run git init: the git repository at ${where.top} ignores package.json of this app, so it does not keep the app.`,
       );
     if (where.kind === "unknown")
       say(

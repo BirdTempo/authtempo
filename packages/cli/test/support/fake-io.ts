@@ -100,13 +100,21 @@ export function fakeIo(
       if (files.has(path)) throw new Error(`EEXIST: ${path}`);
       files.set(path, text);
     },
-    async replaceLocked(path, tmp, make) {
+    async replaceLocked(path, tmp, make, verify) {
       if (files.has(tmp)) throw Object.assign(new Error(`EEXIST: ${tmp}`), { code: "EEXIST" });
+      const old = files.get(path) ?? null;
       files.set(tmp, "");
       try {
-        files.set(path, await make(files.get(path) ?? null));
+        files.set(path, await make(old));
       } finally {
         files.delete(tmp);
+      }
+      try {
+        await verify?.();
+      } catch (e) {
+        if (old === null) files.delete(path);
+        else files.set(path, old);
+        throw e;
       }
     },
     randomBytes: o.random ?? ((n) => Uint8Array.from({ length: n }, (_, i) => i & 0xff)),

@@ -32,17 +32,29 @@ export const GIT_UNSET_ENV: readonly string[] = [
 ];
 
 /**
- * The config of each git call: no fsmonitor command (R2-M5). A repository
- * config, or the user's global config, can name a command in core.fsmonitor, and ls-files and check-ignore
- * run it (read 2026-12-13 with git 2.54.0: 6 runs in one proof). Hooks run
- * for no subcommand that `init` and `secret` call (rev-parse, ls-files,
- * check-ignore), so core.hooksPath needs no key.
+ * The options of each git call.
+ * - No fsmonitor command (R2-M5). A repository config, or the user's global
+ *   config, can name a command in core.fsmonitor, and ls-files and
+ *   check-ignore run it (read 2026-12-13 with git 2.54.0: 6 runs in one
+ *   proof).
+ * - No optional lock (fix round 4 of Task 5, R4-M2): `git status` then
+ *   writes no refreshed index, so it takes no index.lock. It answers while
+ *   another git command holds the lock, and in a repository with no write
+ *   bit (measured 2026-12-13 with git 2.54.0).
+ * Hooks run for no subcommand that `init` and `secret` call (rev-parse,
+ * ls-files, check-ignore, status), so core.hooksPath needs no key.
  */
-const GIT_SAFE: readonly string[] = ["-c", "core.fsmonitor=false"];
+const GIT_SAFE: readonly string[] = ["--no-optional-locks", "-c", "core.fsmonitor=false"];
 
 /**
- * One git call with the C locale, no git key of the caller's env, and no
- * fsmonitor command. A missing git rejects with the code ENOENT.
+ * One git call with the C locale, no git key of the caller's env, no
+ * optional lock, and no fsmonitor command. A missing git rejects with the
+ * code ENOENT.
+ *
+ * GIT_DISCOVERY_ACROSS_FILESYSTEM=1 (R4-M1): git stops its own search for a
+ * repository at a mount point, but `git add -A` of a repository above the
+ * mount point takes the files on the mounted disk. With the key, the search
+ * goes on, so the walk of `secret --write-env` reaches that repository.
  */
 export function runGit(
   io: Pick<Io, "run">,
@@ -51,7 +63,7 @@ export function runGit(
 ): Promise<RunResult> {
   return io.run("git", [...GIT_SAFE, ...args], {
     cwd,
-    env: { LC_ALL: "C" },
+    env: { LC_ALL: "C", GIT_DISCOVERY_ACROSS_FILESYSTEM: "1" },
     unsetEnv: GIT_UNSET_ENV,
   });
 }

@@ -535,19 +535,22 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
     expect(linesOf(r.stderr)).toContain(INSIDE_LINE);
   });
 
-  it("prints git init when the repository around the folder ignores it, such as a home folder with a .gitignore of * (R3-M4)", () => {
-    const home = outside("home");
-    mkdirSync(home);
-    spawnSync("git", ["init", "-q"], { cwd: home });
-    writeFileSync(join(home, ".gitignore"), "*\n");
-    const dir = join(home, "my-app");
-    const r = runBin(["init", dir, "--stack", "workers-d1"], { env: { HOME: home } });
-    expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain(`\nNext:\n  cd ${dir}\n  git init\n  pnpm install\n`);
-    expect(linesOf(r.stdout)).toContain(
-      `Run git init: the git repository at ${home} ignores this folder, so it commits none of its files.`,
-    );
-    expect(linesOf(r.stdout).filter((l) => l.startsWith("No git init"))).toEqual([]);
+  it("prints git init when the repository around the folder ignores the app, such as a home folder with a .gitignore of * (R3-M4, R4-M5)", () => {
+    // R4-M5: the allow-list form ignores each file but no folder.
+    for (const ignore of ["*\n", "*\n!*/\n!.zshrc\n"]) {
+      const home = outside("home");
+      mkdirSync(home);
+      spawnSync("git", ["init", "-q"], { cwd: home });
+      writeFileSync(join(home, ".gitignore"), ignore);
+      const dir = join(home, "code", "my-app");
+      const r = runBin(["init", dir, "--stack", "workers-d1"], { env: { HOME: home } });
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout, ignore).toContain(`\nNext:\n  cd ${dir}\n  git init\n  pnpm install\n`);
+      expect(linesOf(r.stdout), ignore).toContain(
+        `Run git init: the git repository at ${home} ignores package.json of this app, so it does not keep the app.`,
+      );
+      expect(linesOf(r.stdout).filter((l) => l.startsWith("No git init"))).toEqual([]);
+    }
   });
 
   it("prints git init with a condition when git cannot answer (ruling T6)", () => {

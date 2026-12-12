@@ -62,6 +62,38 @@ describe("nodeIo (plan 11c2)", () => {
     expect(statSync(join(dir, "fresh.json")).mode & 0o777).toBe(0o600);
   });
 
+  it("puts an env file back as it was when the check after the rename throws (ruling T9)", async () => {
+    const replace = io.replaceLocked;
+    if (replace === undefined) throw new Error("nodeIo has replaceLocked");
+    const fail = async () => {
+      throw new Error("git sees a change");
+    };
+    // A file that existed: its old bytes come back.
+    const p = join(dir, "old.env");
+    writeFileSync(p, "AUTH_SECRET=\nA=1\n");
+    await expect(
+      replace(p, `${p}.tmp`, async () => "AUTH_SECRET=new\nA=1\n", fail),
+    ).rejects.toThrow("git sees a change");
+    expect(readFileSync(p, "utf8")).toBe("AUTH_SECRET=\nA=1\n");
+    expect(existsSync(`${p}.tmp`)).toBe(false);
+    // A new file: it goes.
+    const q = join(dir, "new.env");
+    await expect(replace(q, `${q}.tmp`, async () => "AUTH_SECRET=new\n", fail)).rejects.toThrow(
+      "git sees a change",
+    );
+    expect(existsSync(q)).toBe(false);
+    expect(existsSync(`${q}.tmp`)).toBe(false);
+    // A check that passes keeps the new text, with mode 0600.
+    await replace(
+      q,
+      `${q}.tmp`,
+      async () => "AUTH_SECRET=new\n",
+      async () => {},
+    );
+    expect(readFileSync(q, "utf8")).toBe("AUTH_SECRET=new\n");
+    expect(statSync(q).mode & 0o777).toBe(0o600);
+  });
+
   it("reports the runtime of the process", () => {
     expect(io.runtime).toEqual({
       node: process.version,
