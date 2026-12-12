@@ -42,20 +42,28 @@ Install the CLI with `pnpm add -D @authtempo/cli`, or run it with
 ## init
 
 ```bash
-authtempo init my-app --stack workers-d1
+npx -y @authtempo/cli init my-app --stack workers-d1
 ```
 
-The stacks are `workers-d1`, `workers-postgres`, `node`, and `bun`. The
-files are those of the example apps of the docs (`examples/worker-d1`,
-`examples/worker-postgres`, `examples/node`), with five declared rewrites
-only: the name `my-app`, the exact version of each `@authtempo` package,
-the scaffold's own copy of `tsconfig.base.json`, the D1 test script
-without the repo's bundle proof, and the Bun start script `bun src/main.ts`.
-Each stack adds a `README.md`, a `.gitignore`, and `.dev.vars.example` or
-`.env.example`, which lists each secret with no value. `init` runs no
-install and writes no secret. A folder that holds any of its files stops
-the run, and nothing is written. A scaffold names each
-`@authtempo` package at the version of the CLI.
+The stacks are `workers-d1`, `workers-postgres`, `node`, `bun`, and
+`mcp-server`. The files are those of the example apps of the docs
+(`examples/worker-d1`, `examples/worker-postgres`, `examples/node`,
+`examples/mcp-server`), with five declared rewrites only: the name
+`my-app`, the exact version of each `@authtempo` package, the scaffold's
+own copy of `tsconfig.base.json`, the D1 test script without the repo's
+bundle proof, and the Bun start script `bun src/main.ts`. Each stack adds a
+`README.md`, a `.gitignore`, a `pnpm-workspace.yaml` whose `allowBuilds`
+lets pnpm run the install scripts of the stack, and `.dev.vars.example` or
+`.env.example`, whose `AUTH_SECRET` line has no value. `init` runs no
+install, starts no container, and writes no secret. A folder that holds
+any of its files stops the run, and nothing is written. A scaffold names
+each `@authtempo` package at the version of the CLI.
+
+The next steps that `init` prints run as printed: a `docker run` of a local
+Postgres for the Postgres stacks, `pnpm install`, the copy of the secrets
+file, `pnpm exec authtempo secret --env-file <file>`, the migration on
+Workers, and the start. Then it prints one `curl` of `GET /auth/health`.
+The release smoke runs the same steps from the packed CLI.
 
 ## migrate
 
@@ -261,14 +269,19 @@ on a file that does not parse. `--remote` uses the remote docs server.
 ```bash
 authtempo secret --version 2 --out secret-v2.txt
 authtempo secret --operator
+authtempo secret --env-file .dev.vars
 ```
 
 It makes an app secret (`--version <n>`) or an operator secret
 (`--operator`) from 32 bytes of the Web Crypto source, as 43 characters of
 base64url. It draws again when core's `entropyBits` would warn on a value.
 The value goes out once: one stdout line, or one new file with mode 0600
-with `--out`. The command replaces no file, follows no link, and keeps no
-copy. `--operator` also prints the SHA-256 for `operator.secretHash`.
+with `--out`. With `--out`, the command replaces no file and follows no
+link. It keeps no copy. `--operator` also prints the SHA-256 for
+`operator.secretHash`. `--env-file <path>` writes the value into the empty
+or absent `AUTH_SECRET` line of an env file, gives the file mode 0600, and
+prints no value. It refuses a file that git tracks or does not ignore, a
+line with a value, two such lines, a link, and an `.example` file.
 
 ## secret status and secret rewrap
 

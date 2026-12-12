@@ -1,5 +1,5 @@
 // @cloudflare/vitest-plugin types `env` as `Cloudflare.Env` (checked on
-// 2026-10-09 for examples/worker). This file has no top-level import, so the
+// 2026-10-09 for the Worker example of authtempo). This file has no top-level import, so the
 // namespace stays global. The inline import type keeps it that way.
 declare namespace Cloudflare {
   interface Env {

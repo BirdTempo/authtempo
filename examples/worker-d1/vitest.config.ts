@@ -2,7 +2,7 @@ import { fileURLToPath } from "node:url";
 import { cloudflareTest, readD1Migrations } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 
-// The same pool and options as examples/worker (checked against
+// The same pool and options as the Worker example of authtempo (checked against
 // @cloudflare/vitest-plugin 1.3.7 on 2026-10-09, pinned 1.4.0).
 export default defineConfig(async () => {
   const migrations = await readD1Migrations(

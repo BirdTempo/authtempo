@@ -1,10 +1,18 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+// The rules of check-npm-only of the site (one source). The file imports no
+// Node module. A change of it does not reach the turbo key of this test, and
+// the release runs keep the cache off.
+import { NPM_ONLY_RULES } from "../../../apps/site/src/data/npm-only.js";
 import { INIT_JSON_KEYS } from "../src/json.js";
+import { LOCAL_POSTGRES_RUN, LOCAL_POSTGRES_URL } from "../src/stacks.js";
 import {
   exampleFiles,
   extraFiles,
+  nextSteps,
+  renderAll,
   renderStack,
   rewrite,
   STACK_INFO,
@@ -81,8 +89,11 @@ function isSlug(text: string): boolean {
 function secretsIn(path: string, text: string): string[] {
   const found: string[] = [];
   if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(text)) found.push(`${path}: a private key`);
+  // The one value that a file may give: the local Postgres of the docker run
+  // step, a container on this machine (ruling Q3 of the tutorials plan).
   for (const m of text.matchAll(/^(AUTH_SECRET|DATABASE_URL)=(\S+)/gm))
-    found.push(`${path}: ${m[1]} holds a value`);
+    if (!(m[1] === "DATABASE_URL" && m[2] === LOCAL_POSTGRES_URL))
+      found.push(`${path}: ${m[1]} holds a value`);
   for (const m of text.matchAll(/[a-z][a-z0-9+.-]*:\/\/[^\s:@/"'`]+:[^\s@/"'`]+@([^\s/:"'`]+)/gi))
     if (m[1] !== "localhost" && m[1] !== "127.0.0.1") found.push(`${path}: a password for ${m[1]}`);
   for (const m of text.matchAll(/[A-Za-z0-9_-]{32,}/g))
@@ -102,14 +113,16 @@ describe("the init templates (spec 19, the one-source rule)", () => {
       expect(templates[stack], stack).toEqual(renderStack(stack, REPO, VERSION));
   });
 
-  it("gives each stack the example's files, the base config, and the three files of the stack", () => {
+  it("gives each stack the example's files, the base config, and the four files of the stack", () => {
     for (const stack of STACKS) {
       const example = exampleFiles(join(REPO, "examples", STACK_INFO[stack].example));
       const extras = extraFiles(stack, !UNPUBLISHED).map((f) => f.path);
       expect(templates[stack].map((f) => f.path)).toEqual(
         [...example, "tsconfig.base.json", ...extras].sort(),
       );
-      expect(extras.sort()).toEqual([".gitignore", "README.md", STACK_INFO[stack].secrets].sort());
+      expect(extras.sort()).toEqual(
+        [".gitignore", "README.md", "pnpm-workspace.yaml", STACK_INFO[stack].secrets].sort(),
+      );
     }
   });
 
@@ -220,7 +233,9 @@ describe("authtempo init (spec 19)", () => {
           .map((l) => l.slice("wrote ".length)),
       ).toEqual(files.map((f) => f.path));
       for (const f of files) expect(readFileSync(join(dir, f.path), "utf8"), f.path).toBe(f.text);
-      expect(r.stdout).toContain(`\nNext:\n  cd ${dir}\n  pnpm install\n`);
+      expect(r.stdout).toContain(
+        `\nNext:\n  cd ${dir}\n  ${nextSteps(stack, !UNPUBLISHED).join("\n  ")}\n`,
+      );
       expect(linesOf(r.stdout).at(-1)).toBe(
         `Docs: https://authtempo.com/docs/start/${STACK_INFO[stack].page}/`,
       );
@@ -238,9 +253,9 @@ describe("authtempo init (spec 19)", () => {
     const r = runBin(["init", dir, "--stack", "mcp-server"]);
     expect(r.status, r.stderr).toBe(0);
     // A published scaffold runs each authtempo step with pnpm exec (spec 33 item 11).
-    const migrate = `${UNPUBLISHED ? "" : "pnpm exec "}authtempo migrate --target d1`;
+    const exec = UNPUBLISHED ? "" : "pnpm exec ";
     expect(r.stdout).toContain(
-      `\nNext:\n  cd ${dir}\n  pnpm install\n  cp .dev.vars.example .dev.vars\n  ${migrate}\n  pnpm dev\n`,
+      `\nNext:\n  cd ${dir}\n  pnpm install\n  cp .dev.vars.example .dev.vars\n  ${exec}authtempo secret --env-file .dev.vars\n  ${exec}authtempo migrate --target d1\n  pnpm dev\nCheck, in a second terminal:\n  curl -i http://localhost:8787/auth/health\n`,
     );
     expect(linesOf(r.stdout).at(-1)).toBe("Docs: https://authtempo.com/docs/start/mcp-server/");
     for (const path of [
@@ -273,7 +288,7 @@ describe("authtempo init (spec 19)", () => {
     const dir = fresh("init a b");
     const r = runBin(["init", dir, "--stack", "node"]);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain(`\nNext:\n  cd '${dir}'\n  pnpm install\n`);
+    expect(r.stdout).toContain(`\nNext:\n  cd '${dir}'\n  ${LOCAL_POSTGRES_RUN}\n  pnpm install\n`);
     const odd = fresh("init-it's");
     const j = runBin(["init", odd, "--stack", "node", "--json"]);
     expect(j.status, j.stderr).toBe(0);
@@ -294,7 +309,7 @@ describe("authtempo init (spec 19)", () => {
     expect(Object.keys(doc).sort()).toEqual(Object.keys(INIT_JSON_KEYS).sort());
     expect(doc).toMatchObject({ stack: "node", dir });
     expect(doc.files).toEqual(templates.node.map((f) => f.path));
-    expect(doc.next.slice(0, 2)).toEqual([`cd ${dir}`, "pnpm install"]);
+    expect(doc.next).toEqual([`cd ${dir}`, ...nextSteps("node", !UNPUBLISHED)]);
   });
 
   it("writes nothing into a folder that holds one of its files", () => {
@@ -351,5 +366,180 @@ describe("authtempo init (spec 19)", () => {
     expect(linesOf(typo.stderr)[0]).toBe(
       "--stack is one of workers-d1, workers-postgres, node, bun, mcp-server. Did you mean workers-d1?",
     );
+  });
+});
+
+/**
+ * The steps that a published init prints after `cd`, for each stack (ruling
+ * Q3 of the tutorials plan): each one runs as printed. The release smoke runs
+ * them from the packed CLI; this table holds the text.
+ */
+const SECRET_D1 = "pnpm exec authtempo secret --env-file .dev.vars";
+const SECRET_ENV = "pnpm exec authtempo secret --env-file .env";
+const PRINTED: Readonly<Record<Stack, readonly string[]>> = {
+  "workers-d1": [
+    "pnpm install",
+    "cp .dev.vars.example .dev.vars",
+    SECRET_D1,
+    "pnpm exec authtempo migrate --target d1",
+    "pnpm dev",
+  ],
+  "workers-postgres": [
+    LOCAL_POSTGRES_RUN,
+    "pnpm install",
+    "cp .dev.vars.example .dev.vars",
+    SECRET_D1,
+    `export DATABASE_URL='${LOCAL_POSTGRES_URL}'`,
+    "pnpm exec authtempo migrate --target postgres",
+    "pnpm dev",
+  ],
+  node: [
+    LOCAL_POSTGRES_RUN,
+    "pnpm install",
+    "cp .env.example .env",
+    SECRET_ENV,
+    "node --env-file=.env src/main.ts",
+  ],
+  bun: [
+    LOCAL_POSTGRES_RUN,
+    "pnpm install",
+    "cp .env.example .env",
+    SECRET_ENV,
+    "pnpm exec bun --env-file=.env src/main.ts",
+  ],
+  "mcp-server": [
+    "pnpm install",
+    "cp .dev.vars.example .dev.vars",
+    SECRET_D1,
+    "pnpm exec authtempo migrate --target d1",
+    "pnpm dev",
+  ],
+};
+
+/** The request of the check after the start: wrangler dev answers on 8787, the server on BASE_URL. */
+const CHECKS: Readonly<Record<Stack, string>> = {
+  "workers-d1": "curl -i http://localhost:8787/auth/health",
+  "workers-postgres": "curl -i http://localhost:8787/auth/health",
+  node: "curl -i http://127.0.0.1:3000/auth/health",
+  bun: "curl -i http://127.0.0.1:3000/auth/health",
+  "mcp-server": "curl -i http://localhost:8787/auth/health",
+};
+
+/** The text of one file of a stack at the version of this package. */
+const fileText = (stack: Stack, path: string) =>
+  templates[stack].find((f) => f.path === path)?.text ?? "";
+
+describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () => {
+  it("prints the steps of each stack: the Postgres, the install, the env file, the secret, and the start", () => {
+    for (const stack of STACKS) expect(nextSteps(stack, true), stack).toEqual(PRINTED[stack]);
+    // An unpublished scaffold keeps the bare authtempo form.
+    expect(nextSteps("node", false)).toContain("authtempo secret --env-file .env");
+  });
+
+  it("prints the check after the steps, and the README says the same", () => {
+    for (const stack of STACKS) {
+      expect(STACK_INFO[stack].check, stack).toBe(CHECKS[stack]);
+      const dir = fresh(`init-check-${stack}`);
+      const r = runBin(["init", dir, "--stack", stack]);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout, stack).toContain(
+        `\n  ${PRINTED[stack].at(-1)}\nCheck, in a second terminal:\n  ${CHECKS[stack]}\nDocs: `,
+      );
+      const readme = fileText(stack, "README.md");
+      PRINTED[stack].forEach((step, i) => {
+        expect(readme, `${stack} ${step}`).toContain(`\n${i + 1}. Run \`${step}\`.\n`);
+      });
+      expect(readme, stack).toContain(`Then, in a second terminal, run \`${CHECKS[stack]}\`.`);
+    }
+  });
+
+  it("starts a Postgres with the values that the scaffold names, in each place", () => {
+    const run = LOCAL_POSTGRES_RUN;
+    const env = (name: string) => new RegExp(`-e ${name}=(\\S+)`).exec(run)?.[1];
+    const port = /-p (\d+):5432 /.exec(run)?.[1];
+    expect(
+      `postgres://${env("POSTGRES_USER")}:${env("POSTGRES_PASSWORD")}@localhost:${port}/${env("POSTGRES_DB")}`,
+    ).toBe(LOCAL_POSTGRES_URL);
+    // wrangler dev reads localConnectionString; the migration reads the export step. One address.
+    expect(fileText("workers-postgres", "wrangler.jsonc")).toContain(
+      `"localConnectionString": "${LOCAL_POSTGRES_URL}"`,
+    );
+    for (const stack of ["node", "bun"] as const)
+      expect(fileText(stack, ".env.example"), stack).toContain(
+        `\nDATABASE_URL=${LOCAL_POSTGRES_URL}\n`,
+      );
+  });
+
+  it("keeps AUTH_SECRET empty, and names the secret step in each secrets file", () => {
+    for (const stack of STACKS) {
+      const name = STACK_INFO[stack].secrets;
+      const text = fileText(stack, name);
+      expect(
+        text.split("\n").filter((l) => l.startsWith("AUTH_SECRET")),
+        stack,
+      ).toEqual(["AUTH_SECRET="]);
+      expect(text, stack).toContain(
+        `pnpm exec authtempo secret --env-file ${name.replace(/\.example$/, "")}`,
+      );
+      expect(text, stack).not.toContain("openssl");
+    }
+  });
+
+  it("allows the build scripts that each install needs, each one allowed in the repo too", () => {
+    const root = readFileSync(join(REPO, "pnpm-workspace.yaml"), "utf8");
+    for (const stack of STACKS) {
+      const yaml = fileText(stack, "pnpm-workspace.yaml");
+      const names = [...yaml.matchAll(/^ {2}([a-z@/.-]+): true\b/gm)].map((m) => m[1]);
+      expect(names, stack).toEqual([...STACK_INFO[stack].builds]);
+      expect(yaml, stack).toMatch(/^allowBuilds:$/m);
+      for (const name of names)
+        expect(root, `${stack} ${name}`).toMatch(new RegExp(`^ {2}${name}: true\\b`, "m"));
+    }
+    expect(STACK_INFO["workers-d1"].builds).toEqual(["esbuild", "workerd"]);
+    expect(STACK_INFO.node.builds).toEqual(["bun"]);
+  });
+
+  it("names no folder and no script of the authtempo repo in any file (plan row 1)", () => {
+    const rules = NPM_ONLY_RULES.filter((r) => ["examples", "repo", "clone"].includes(r.id));
+    expect(rules).toHaveLength(3);
+    const all = renderAll(REPO, VERSION);
+    const found: string[] = [];
+    for (const stack of STACKS)
+      for (const f of all[stack]) {
+        for (const rule of rules)
+          if (rule.pattern.test(f.text)) found.push(`${stack}/${f.path}: ${rule.id}`);
+        if (f.text.includes("test-servers")) found.push(`${stack}/${f.path}: test-servers`);
+      }
+    expect(found).toEqual([]);
+  });
+
+  it("gives the reader an action when the test has no Postgres (plan row 3)", () => {
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    delete env.TEMPO_AUTH_PG_URL;
+    const r = spawnSync(process.execPath, ["test/e2e.ts"], {
+      cwd: join(REPO, "examples/node"),
+      encoding: "utf8",
+      env,
+      timeout: 60_000,
+    });
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stderr).toContain(
+      `TEMPO_AUTH_PG_URL is not set. Set it to the URL of a local Postgres, such as ${LOCAL_POSTGRES_URL}`,
+    );
+  });
+
+  it("shows the printed steps of each stack on the reference page, in order", () => {
+    const page = readFileSync(
+      join(REPO, "apps/site/src/content/docs/docs/reference/cli/init.md"),
+      "utf8",
+    );
+    for (const stack of STACKS) {
+      const at = page.indexOf(`### \`${stack}\`\n`);
+      expect(at, `${stack} has no section`).toBeGreaterThan(-1);
+      const fence = /```sh\n([\s\S]*?)\n```/.exec(page.slice(at))?.[1] ?? "";
+      expect(fence.split("\n"), stack).toEqual(["cd my-app", ...PRINTED[stack]]);
+      const section = page.slice(at, page.indexOf("\n#", at + 1));
+      expect(section, stack).toContain(`\`${CHECKS[stack]}\``);
+    }
   });
 });

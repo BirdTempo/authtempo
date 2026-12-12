@@ -1,6 +1,6 @@
-// One magic link sign-in through the real HTTP server of this runtime, on the
-// docker compose Postgres (plan 11a, Review Focus 5). `pnpm test` runs it with
-// Node and then with Bun. It prints one summary line and exits 1 on a failure.
+// One magic link sign-in through the real HTTP server of this runtime, on a
+// local Postgres (plan 11a, Review Focus 5). `pnpm test` runs it with Node and
+// then with Bun. It prints one summary line and exits 1 on a failure.
 import { applyPostgresMigrations } from "@authtempo/adapter-postgres";
 import type { MailMessage } from "@authtempo/core";
 import { DEFAULT_COOKIE_NAME } from "@authtempo/core/credentials";
@@ -9,12 +9,12 @@ import { createApp, type Serve } from "../src/app.ts";
 
 const runtime = "Bun" in globalThis ? "bun" : "node";
 
-/** The address of a test server: `node scripts/test-servers.mjs up` writes it, and `pnpm test` passes it. */
+/** The address of a Postgres where the test may make a database. */
 function serverUrl(name: string): string {
   const url = process.env[name];
   if (url === undefined || url === "")
     throw new Error(
-      `${name} is not set. Run: node scripts/test-servers.mjs up (pnpm test runs it for you)`,
+      `${name} is not set. Set it to the URL of a local Postgres, such as postgres://tempo:tempo@localhost:5439/tempo_auth: the docker run step of README.md starts one.`,
     );
   return url;
 }
@@ -83,7 +83,8 @@ async function listen(
 function failureLine(e: unknown): string {
   const message = e instanceof Error ? e.message : String(e);
   if (e instanceof PortInUse) return `${message}; another process holds port ${e.port}`;
-  return `${message}; is Postgres up (node scripts/test-servers.mjs up)?`;
+  // The host and the port only: the URL can hold a password.
+  return `${message}; does the Postgres at ${new URL(ADMIN_URL).host} answer?`;
 }
 const ADMIN_URL = serverUrl("TEMPO_AUTH_PG_URL");
 const DB = `ex_${runtime}_${crypto.randomUUID().replaceAll("-", "")}`;

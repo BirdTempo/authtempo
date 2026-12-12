@@ -70,6 +70,9 @@ export const initCommand: Command = {
     say("");
     say("Next:");
     for (const step of next) say(`  ${step}`);
+    // The start runs in the foreground, so the check runs in a second terminal.
+    say("Check, in a second terminal:");
+    say(`  ${STACK_INFO[stack].check}`);
     say(`Docs: https://authtempo.com/docs/start/${STACK_INFO[stack].page}/`);
     // On stderr, so stdout and the --json document stay the same at publication.
     if (UNPUBLISHED) ctx.err(UNPUBLISHED_NOTE);

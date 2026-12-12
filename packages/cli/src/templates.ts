@@ -1,7 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { STACK_INFO, STACKS, type Stack, type StackInfo } from "./stacks.js";
+import { LOCAL_POSTGRES_URL, STACK_INFO, STACKS, type Stack, type StackInfo } from "./stacks.js";
 import { CLI_VERSION } from "./version.js";
 
 /**
@@ -139,33 +139,71 @@ function sortKeys(deps: Record<string, string>): Record<string, string> {
 }
 
 /**
- * The steps after `cd`: the install and the steps of the stack. A published
- * scaffold has the CLI as a dev dependency, so each authtempo step runs with
- * pnpm exec. An unpublished one keeps the bare form, and UNPUBLISHED_NOTE
- * gives the run form of a clone.
+ * The steps after `cd`: the start of the local Postgres of a Postgres stack,
+ * the install, and the steps of the stack. Each one runs as printed (ruling
+ * Q3 of the tutorials plan), and the release smoke runs them from the packed
+ * CLI. A published scaffold has the CLI as a dev dependency, so each
+ * authtempo step runs with pnpm exec. An unpublished one keeps the bare form,
+ * and UNPUBLISHED_NOTE gives the run form of a clone.
  */
 export function nextSteps(stack: Stack, published: boolean): string[] {
-  const steps = STACK_INFO[stack].next.map((s) =>
+  const info = STACK_INFO[stack];
+  const steps = info.next.map((s) =>
     published && s.startsWith("authtempo ") ? `pnpm exec ${s}` : s,
   );
-  return ["pnpm install", ...steps];
+  return [...info.before, "pnpm install", ...steps];
 }
 
-/** The three files that each stack adds: the README, the ignore list, and the list of the secrets with no value. */
+/**
+ * The reason of each name of allowBuilds, as a comment of the scaffold's
+ * pnpm-workspace.yaml. The root pnpm-workspace.yaml gives the same names,
+ * with the read of each install script (test/init.test.ts holds each name there).
+ */
+const BUILD_REASONS: Readonly<Record<string, string>> = {
+  esbuild: "its install script links the esbuild binary that wrangler bundles with",
+  workerd: "its install script links the workerd binary that wrangler dev runs",
+  bun: "its install script links the Bun binary that pnpm exec bun runs",
+};
+
+/**
+ * The four files that each stack adds: the README, the ignore list, the list
+ * of the secrets, and the build list of pnpm. AUTH_SECRET stays empty: the
+ * secret step fills the copy. DATABASE_URL of .env.example names the local
+ * Postgres of the docker run step, a container on this machine.
+ */
 export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
   const info = STACK_INFO[stack];
   const steps = nextSteps(stack, published);
+  const copy = info.secrets.replace(/\.example$/, "");
+  const postgres =
+    info.before.length === 0
+      ? []
+      : [
+          info.secrets === ".env.example"
+            ? `The \`docker run\` step starts a local Postgres in Docker. \`DATABASE_URL\` of \`${info.secrets}\` names it. For another Postgres, change that line of \`${copy}\`.`
+            : "The `docker run` step starts a local Postgres in Docker. The `export` step and `localConnectionString` of `wrangler.jsonc` name it. For another Postgres, change both.",
+          "",
+        ];
+  const builds = info.builds.join(" and ");
   const readme = [
     "# my-app",
     "",
-    `An app with authtempo sign-in on ${info.label}. \`authtempo init --stack ${stack}\` wrote it from the example app \`examples/${info.example}\` of the authtempo repo.`,
+    `An app with authtempo sign-in on ${info.label}. \`authtempo init --stack ${stack}\` wrote it.`,
     "",
     "## Next",
     "",
     ...steps.map((s, i) => `${i + 1}. Run \`${s}\`.`),
     "",
+    `Then, in a second terminal, run \`${info.check}\`. It answers 200.`,
+    "",
     ...(published ? [] : [UNPUBLISHED_NOTE, ""]),
+    ...postgres,
+    `The secret step writes a new value into the empty \`AUTH_SECRET\` line of \`${copy}\`, and prints no value.`,
+    "",
     `\`${info.secrets}\` lists each secret with no value. Do not commit a copy with values: \`.gitignore\` lists it.`,
+    "",
+    `\`pnpm-workspace.yaml\` lets pnpm run the install scripts of ${builds}. pnpm 11 and later refuse an install script that the file does not allow. Other package managers do not read it.`,
+    "If the app is inside your own pnpm workspace, move `allowBuilds` into the `pnpm-workspace.yaml` of its root, and delete this one.",
     "",
     "## Links",
     "",
@@ -175,29 +213,43 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
     "",
   ].join("\n");
   const gitignore = ["node_modules", ".wrangler/", ".dev.vars", ".env", "dist", ""].join("\n");
+  const secretLine = `# AUTH_SECRET: at least 32 characters and 100 bits or more. Fill it with: pnpm exec ${STACK_INFO[stack].next.find((s) => s.startsWith("authtempo secret ")) ?? ""}`;
   const secrets =
     info.secrets === ".dev.vars.example"
       ? [
           "# The secrets of wrangler dev. Copy this file to .dev.vars, which git ignores.",
-          "# AUTH_SECRET: at least 32 characters and 100 bits or more. Make one with: openssl rand -base64 32",
+          secretLine,
           "# On Cloudflare, store it with: pnpm exec wrangler secret put AUTH_SECRET",
           "AUTH_SECRET=",
           "",
         ]
       : [
           "# The settings of the server. Copy this file to .env, which git ignores.",
-          "# AUTH_SECRET: at least 32 characters and 100 bits or more. Make one with: openssl rand -base64 32",
+          secretLine,
           "AUTH_SECRET=",
-          "# DATABASE_URL: the connection string of your Postgres database.",
-          "DATABASE_URL=",
+          "# DATABASE_URL: the connection string of your Postgres database. This value is the",
+          "# local Postgres of the docker run step in README.md. Change it for a deploy.",
+          `DATABASE_URL=${LOCAL_POSTGRES_URL}`,
           "# BASE_URL: the origin where the server answers.",
           "BASE_URL=http://127.0.0.1:3000",
           "",
         ];
+  const workspace = [
+    "# pnpm 11 and later run the install script of a dependency only when this",
+    "# list allows it. With no entry, pnpm install stops with ERR_PNPM_IGNORED_BUILDS.",
+    "allowBuilds:",
+    ...info.builds.map((name) => {
+      const reason = BUILD_REASONS[name];
+      if (reason === undefined) throw new Error(`BUILD_REASONS gives no reason for ${name}`);
+      return `  ${name}: true # ${reason}`;
+    }),
+    "",
+  ];
   return [
     { path: "README.md", text: readme },
     { path: ".gitignore", text: gitignore },
     { path: info.secrets, text: secrets.join("\n") },
+    { path: "pnpm-workspace.yaml", text: workspace.join("\n") },
   ];
 }
 

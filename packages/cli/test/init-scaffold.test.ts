@@ -121,6 +121,7 @@ describe("the scaffold after publication (plan 12j)", () => {
         `cd ${app}`,
         "pnpm install",
         "cp .dev.vars.example .dev.vars",
+        "pnpm exec authtempo secret --env-file .dev.vars",
         "pnpm exec authtempo migrate --target d1",
         "pnpm dev",
       ]);
@@ -154,6 +155,7 @@ describe("the scaffold after publication (plan 12j)", () => {
     expect(nextSteps("workers-d1", true)).toEqual([
       "pnpm install",
       "cp .dev.vars.example .dev.vars",
+      "pnpm exec authtempo secret --env-file .dev.vars",
       "pnpm exec authtempo migrate --target d1",
       "pnpm dev",
     ]);
@@ -172,6 +174,7 @@ describe("the scaffold after publication (plan 12j)", () => {
     expect(nextSteps("workers-d1", false)).toEqual([
       "pnpm install",
       "cp .dev.vars.example .dev.vars",
+      "authtempo secret --env-file .dev.vars",
       "authtempo migrate --target d1",
       "pnpm dev",
     ]);

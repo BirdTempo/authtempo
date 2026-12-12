@@ -38,7 +38,7 @@ function outbound(request: Request): Response {
   return Response.json({ host: url.hostname });
 }
 
-// The same pool as examples/worker-d1 (@cloudflare/vitest-plugin 1.4.0). The
+// The same pool as the D1 example of authtempo (@cloudflare/vitest-plugin 1.4.0). The
 // tests run on workerd, as the Worker does, with the settings of wrangler.jsonc.
 export default defineConfig(async () => {
   const migrations = await readD1Migrations(
