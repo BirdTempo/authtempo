@@ -254,7 +254,9 @@ describe("the page Analytics on this site", () => {
     const at = text.indexOf("## Who controls the tag");
     expect(at).toBeGreaterThan(0);
     const part = text.slice(at, text.indexOf("## Next"));
-    expect(part).toContain("refuses each inline script that has no listed hash, and it refuses `eval`");
+    expect(part).toContain(
+      "refuses each inline script that has no listed hash, and it refuses `eval`",
+    );
     expect(part).toContain(
       "lets scripts load only from the site and from `https://www.googletagmanager.com`",
     );
