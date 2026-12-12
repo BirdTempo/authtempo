@@ -302,9 +302,11 @@ export const PROMPTS: readonly PromptRow[] = [
     feature: "jwtMint",
     ask: "Ask me which value of `jwtMint.alg` the app needs. An app with `oauth` keeps a classical value.",
     // No --strict here: on this machine --strict fails each skipped schema check.
+    // That check proves the key set, not the algorithm. operations/key-rotation
+    // "Switch to ML-DSA-44" step 3 reads the alg of the first key after the deploy.
     done: { command: "authtempo check <base url>" },
     person:
-      "a run of `authtempo check` with the public URL after the deploy. Its line `key_agreement` shows the group of the TLS connection.",
+      "a read of `GET /jwks` after the deploy. Its first key must have the `alg` of `jwtMint.alg`. The local check proves the key set, not the algorithm. The line `key_agreement` of `authtempo check` with the public URL shows the group of the TLS connection.",
   }),
   migrate("auth0", "Move from Auth0", CUTOVER),
   migrate("authjs", "Move from Auth.js", CUTOVER),

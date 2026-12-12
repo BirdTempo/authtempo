@@ -47,6 +47,51 @@ describe("prompts/get-started.txt", () => {
     ).toHaveLength(1);
   });
 
+  // Fix round 1, review I1: a remote database gets the dry run and an ask, never a silent run.
+  it("keeps the migration on this machine, and asks before a remote one", () => {
+    const step = steps[4] ?? "";
+    expect(step).toContain("Use a database on this machine.");
+    expect(step).toContain("Never pass `--remote` to `authtempo migrate`.");
+    const ask = step.indexOf(
+      "If the database is not on this machine, wait for my yes after the dry run.",
+    );
+    expect(ask).toBeGreaterThan(step.indexOf("--dry-run`, and show me the list."));
+    expect(ask).toBeLessThan(step.indexOf("Then run the command again with no `--dry-run`."));
+  });
+
+  // Fix round 1, review I2: the agent proves that git ignores each file before it writes the secret.
+  it("checks that git ignores the env file and the secret file before the write", () => {
+    const step = steps[4] ?? "";
+    const ignore = step.indexOf(
+      "Run `git check-ignore .dev.vars` on Workers, or `git check-ignore .env` on Node and Bun.",
+    );
+    expect(ignore).toBeGreaterThan(-1);
+    expect(step).toContain("If git does not ignore the file, add it to `.gitignore` first.");
+    expect(step).toContain("Give a new path outside the project folder");
+    expect(step).toContain("A path in the project must pass `git check-ignore <file>` first.");
+    expect(ignore).toBeLessThan(step.indexOf("`authtempo secret --version 1 --out <file>`"));
+    expect(ignore).toBeLessThan(step.indexOf("Then copy the value"));
+  });
+
+  // Fix round 1, review M4: the copy runs in the shell, so the value never enters the transcript.
+  // The command was run on 2026-12-12 in sh, bash, zsh, and dash on macOS, and in Debian and Alpine.
+  it("copies the secret with a shell command", () => {
+    expect(steps[4]).toContain(
+      'Then copy the value with a shell command, such as `echo "AUTH_SECRET=$(cat <file>)" >> .env`.',
+    );
+    expect(steps[4]).toContain("Do not read the secret file with a tool that shows it.");
+  });
+
+  // Fix round 1, review M1, M2, M3.
+  it("names the npm rule, the config file of mcp, and the version path with no server", () => {
+    expect(rules).toContain(
+      "- Install each package from npm by its name. Never use a `workspace:*` version.",
+    );
+    expect(steps[0]).toContain("The command writes one config file in this folder.");
+    expect(steps[0]).toContain("write to the database of `DATABASE_URL`");
+    expect(steps[1]).toContain("With no server, tell me that you cannot check the docs version");
+  });
+
   it("is the text of the start row, with no final line feed", () => {
     const start = PROMPTS.find((r) => r.kind === "start");
     expect(start?.id).toBe("get-started");
