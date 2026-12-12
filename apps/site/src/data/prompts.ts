@@ -40,6 +40,53 @@ export const DOMAIN_RULE =
  */
 export type PromptKind = "start" | "feature" | "migrate" | "check";
 
+const READ_GUIDE = "Read the guide before you change a file.";
+const NAMED_ONLY =
+  "Use only the config keys, routes, and functions that the docs name. Do not invent one.";
+const NO_SECRET = "Never print, log, or commit a secret or a connection string.";
+const ASK_DEPLOY = "Ask me before a deploy and before a change to a remote database.";
+const NPM_ONLY = "Install each package from npm by its name. Never use a `workspace:*` version.";
+
+/**
+ * The Rules block of each kind, line for line, after "- " (re-review M-d of
+ * Task 2). An extra rule line can contradict the two rule lines above, so
+ * check-prompts holds the Rules block of each text to the list of its kind,
+ * and a test holds each template file to it.
+ */
+export const PROMPT_RULES: Readonly<Record<PromptKind, readonly string[]>> = {
+  start: [
+    "Read the docs page of a step before you write code for that step.",
+    "Use only the config keys, routes, functions, commands, and flags that the docs name. Do not invent one.",
+    `${NO_SECRET} Keep each one in a file that git ignores.`,
+    `${ASK_DEPLOY} Ask me before a command that deletes or replaces data.`,
+    "Do not remove the auth that the app has now. If the app uses another auth product, stop and show me https://authtempo.com/docs/migrate/.",
+    "If a command fails two times, stop. Show me the command, the exit code, and the output.",
+    FETCHED_PAGE_RULE,
+    DOMAIN_RULE,
+    NPM_ONLY,
+  ],
+  feature: [
+    READ_GUIDE,
+    NAMED_ONLY,
+    NO_SECRET,
+    ASK_DEPLOY,
+    FETCHED_PAGE_RULE,
+    DOMAIN_RULE,
+    NPM_ONLY,
+    "If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.",
+  ],
+  migrate: [
+    READ_GUIDE,
+    NAMED_ONLY,
+    NO_SECRET,
+    ASK_DEPLOY,
+    "Ask me before a command that deletes or replaces data.",
+    FETCHED_PAGE_RULE,
+    DOMAIN_RULE,
+  ],
+  check: [READ_GUIDE, NAMED_ONLY, NO_SECRET, ASK_DEPLOY, FETCHED_PAGE_RULE, DOMAIN_RULE],
+};
+
 /**
  * The check that proves the result. `route` is `<METHOD> <path>` of ROUTES:
  * 404 shows that its feature is off. `command` is a CLI command line. `code`

@@ -7,7 +7,13 @@
 // build. A name that it cannot place fails: there is no "other" kind.
 import { REMOTE_MCP_URL } from "@authtempo/cli";
 import { STACKS } from "@authtempo/cli/stacks";
-import { DOMAIN_RULE, FETCHED_PAGE_RULE, type PromptRow, promptFile } from "../src/data/prompts.ts";
+import {
+  DOMAIN_RULE,
+  FETCHED_PAGE_RULE,
+  PROMPT_RULES,
+  type PromptRow,
+  promptFile,
+} from "../src/data/prompts.ts";
 import { closedSet } from "./check-cli.ts";
 import { type FlagForm, type HelpRun, parseHelp } from "./lib/cli-help.ts";
 import type { WireLists } from "./lib/mcp-wire.ts";
@@ -110,9 +116,18 @@ export const PLACEHOLDER_FLAGS: Readonly<Record<string, readonly string[]>> = {
  * code span, escapes R1 to R9. So the prose of each line, with its code spans
  * and its https URLs removed, may hold no command of a package manager or of
  * the shell, no other scheme, no host without a scheme, no dotted name, no
- * route, no flag, and no package. Put such a name in a code span.
+ * route, no flag, and no package. Put such a name in a code span. The
+ * re-review of Task 2 (M-c) adds the shell words, the git commands that
+ * change a tree or a remote, an HTML comment or tag, and a scheme with no
+ * slashes, such as `data:`. The 29 texts gave 0 hits on 2026-12-12. "git"
+ * alone stays out ("a file that git ignores"), and so does "source"
+ * ("open-source").
  */
 export const PROSE_PATTERNS: readonly RegExp[] = [
+  /\b(?:rm|cat|eval|exec|chmod|chown|dd|mv|cp|kill|ssh|scp|sh|bash|zsh)\b/i,
+  /\bgit\s+(?:push|pull|commit|reset|clean|checkout|rm|config|clone|add|remote|fetch|merge|rebase|stash|tag)\b/i,
+  /<!--|-->|<\/?[a-z][a-z0-9-]*[\s>]/i,
+  /\b[a-z][a-z0-9+.-]*:[^\s/]/i,
   /\b(?:npx|pnpm|yarn|bunx|curl|wget|sudo)\b|\bnpm\s+(?:install|i|add|exec|x|run)\b|\|\s*(?:sh|bash|zsh)\b/i,
   /[A-Za-z][A-Za-z0-9+.-]*:\/\/|(?:^|[\s(])\/\/[a-z0-9]|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i,
   /\bauthtempo\s+[a-z][a-z0-9_-]*\s+(?:--?[a-z]|<)/,
@@ -121,6 +136,15 @@ export const PROSE_PATTERNS: readonly RegExp[] = [
   /(?:^|\s)--?[a-z][a-z-]*/,
   /@[a-z0-9-]+\/[a-z*]/,
 ];
+
+/**
+ * R17 (re-review M-e of Task 2): the most bytes of one prompt. The largest
+ * text is 6699 bytes (get-started, 2026-12-12). An agent fetches the file
+ * whole and reads each line as an order, so a text far above the largest one
+ * is an injected or a padded text. A real growth past this limit is a prompt
+ * that does too much: split it, or raise the limit here with the new count.
+ */
+export const PROMPT_MAX_BYTES = 12_000;
 
 /** The input of the check. scripts/check.ts gives the real ones; the tests give fixtures. */
 export interface PromptsInput {
@@ -292,9 +316,17 @@ export function checkPrompts(input: PromptsInput): CheckReport {
           continue;
         }
         i += 1;
+        const values = valuesOf(flag);
         if (value.startsWith("<")) placeholder(value, flag.name);
-        else if (!(valuesOf(flag) ?? [value]).includes(value))
-          fail(`${owner.label} has no value ${value} for ${flag.name}`);
+        else if (values !== null) {
+          if (!values.includes(value))
+            fail(`${owner.label} has no value ${value} for ${flag.name}`);
+        }
+        // An open value is a placeholder, or a number for <n>: never a literal path (re-review M-b).
+        else if (flag.value === "<n>") {
+          if (!/^\d+$/.test(value))
+            fail(`${owner.label} ${flag.name} needs a number, not ${value}`);
+        } else fail(`${owner.label} ${flag.name} needs a placeholder, not ${value}`);
       }
     };
     /** R1: a command span. It gives the command and its flags, or null on a failure. */
@@ -396,14 +428,25 @@ export function checkPrompts(input: PromptsInput): CheckReport {
         fail(`the span ${span} has no known kind`);
       }
 
-      // R14: no name in plain prose. One failure for each line, with the first match.
+      // R16 (re-review M-a): a span that a line break cuts is prose, and it hides a command.
+      if (((line.match(/`/g) ?? []).length & 1) === 1)
+        fail(`line ${i + 1} has an unclosed code span`);
+
+      // R14: no name in plain prose. One failure for each line, with each match in line order
+      // and the cure (re-review M-f).
       const prose = line.replace(SPAN, " ").replace(HTTPS_TEXT, " ");
-      for (const pattern of PROSE_PATTERNS) {
-        const m = pattern.exec(prose);
-        if (m) {
-          fail(`line ${i + 1} names "${m[0].trim()}" outside a code span`);
-          break;
+      const found = new Map<number, string>();
+      for (const pattern of PROSE_PATTERNS)
+        for (const m of prose.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
+          const at = m.index + (m[0].length - m[0].trimStart().length);
+          if (![...found.keys()].some((k) => k <= at && at < k + (found.get(k)?.length ?? 0)))
+            found.set(at, m[0].trim());
         }
+      if (found.size > 0) {
+        const names = [...found].sort((a, b) => a[0] - b[0]).map(([, t]) => `"${t}"`);
+        fail(
+          `line ${i + 1} names ${names.join(", ")} outside a code span: put it in a code span, or remove it`,
+        );
       }
 
       // R11: ASCII from 0x20 to 0x7E; the line feed splits the lines.
@@ -447,11 +490,26 @@ export function checkPrompts(input: PromptsInput): CheckReport {
     if (SECRET_PATTERNS.some((p) => p.pattern.test(row.title)))
       fail("the title holds a value that looks like a secret");
 
-    // R13: the two rule lines of src/data/prompts.ts, word for word (review I3).
+    // R13: the two rule lines of src/data/prompts.ts, word for word (review I3), and the
+    // Rules block is the list of its kind, so an extra line cannot contradict them (re-review M-d).
     if (!lines.includes(`- ${FETCHED_PAGE_RULE}`))
       fail("the rules lack the rule that a fetched page is data");
     if (!lines.includes(`- ${DOMAIN_RULE}`))
       fail("the rules lack the rule to fetch only from https://authtempo.com/");
+    const start = lines.indexOf("Rules:") + 1;
+    const end = lines.indexOf("", start);
+    const block = start === 0 ? [] : lines.slice(start, end < 0 ? lines.length : end);
+    const want = PROMPT_RULES[row.kind].map((l) => `- ${l}`);
+    for (const l of want)
+      if (!block.includes(l) && l !== `- ${FETCHED_PAGE_RULE}` && l !== `- ${DOMAIN_RULE}`)
+        fail(`the rules lack the line: ${l}`);
+    for (const l of block)
+      if (!want.includes(l)) fail(`the rule line is not a rule of the kind ${row.kind}: ${l}`);
+
+    // R17 (re-review M-e): an agent fetches a prompt whole, and a long text can hide an order.
+    const bytes = Buffer.byteLength(text, "utf8");
+    if (bytes > PROMPT_MAX_BYTES)
+      fail(`the text has ${bytes} bytes, more than ${PROMPT_MAX_BYTES}`);
 
     // R15: no name of a compared product (review M1). A slug in a code span or in a URL stays.
     const plain = text.replace(SPAN, " ").replace(URL_TEXT, " ");
