@@ -1,3 +1,4 @@
+import { CSP_HOSTS } from "../src/data/site-analytics.ts";
 import { scriptHash } from "./check-script.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
@@ -22,9 +23,21 @@ const FIXED: readonly [directive: string, value: string][] = [
   ["base-uri", "'self'"],
   ["object-src", "'none'"],
   // Ruling 12 of the plan 11b lane: Starlight, Expressive Code, and Pagefind
-  // draw icons as data: images in CSS. A data: image sends no request.
-  ["img-src", "'self' data:"],
+  // draw icons as data: images in CSS. A data: image sends no request. The
+  // hosts of Google Analytics 4 come from CSP_HOSTS, the one list (plan
+  // 2026-12-12-site-analytics Task 1; fact P3, the Google CSP guide, last
+  // updated 2026-12-08, read 2026-12-12). The template gives each host its reason.
+  ["img-src", ["'self'", "data:", ...CSP_HOSTS.img].join(" ")],
+  // Ruling Q3 of the same plan: connect-src starts narrow. A host that a live
+  // page needs is added to CSP_HOSTS with its reason, not here.
+  ["connect-src", ["'self'", ...CSP_HOSTS.connect].join(" ")],
 ];
+
+/**
+ * The script hosts of the policy: CSP_HOSTS.script, the host of gtm.js only.
+ * No other host, no wildcard host, and no scheme source.
+ */
+const SCRIPT_HOSTS: readonly string[] = CSP_HOSTS.script;
 
 /** The directives of the policy, and no other (ruling 13 of the plan 11b lane). */
 export const DIRECTIVES: readonly string[] = [
@@ -228,18 +241,26 @@ export function checkCsp(
       r.failures.push(`the policy has ${name} ${got.join(" ")}, not ${name} ${value}`);
   }
 
+  // Plan 2026-12-12-site-analytics Task 1: after the two keywords, script-src
+  // holds the hosts of CSP_HOSTS.script and hashes, and nothing else. So
+  // 'unsafe-inline', 'unsafe-eval', 'strict-dynamic', a nonce, a wildcard, or
+  // a scheme fails here. A Custom HTML tag of the container needs one of them
+  // to run (U3), so this rule keeps the container to Google tags.
   const script = policy.get("script-src") ?? [];
   if (script[0] !== "'self'" || script[1] !== "'wasm-unsafe-eval'")
     r.failures.push("script-src does not start with 'self' 'wasm-unsafe-eval'");
+  const allowed = ["'self'", "'wasm-unsafe-eval'", ...SCRIPT_HOSTS, "and hashes"].join(", ");
   const hashes = new Set<string>();
   for (const source of script.slice(2)) {
+    if (SCRIPT_HOSTS.includes(source)) continue;
     const m = /^'(sha256-[A-Za-z0-9+/]+={0,2})'$/.exec(source);
     if (m?.[1] === undefined)
-      r.failures.push(
-        `script-src holds ${source}; it allows only 'self', 'wasm-unsafe-eval', and hashes`,
-      );
+      r.failures.push(`script-src holds ${source}; it allows only ${allowed}`);
     else hashes.add(m[1]);
   }
+  for (const host of SCRIPT_HOSTS)
+    if (!script.slice(2).includes(host))
+      r.failures.push(`script-src lacks ${host}; it holds each host of CSP_HOSTS.script`);
   r.counts.hashes = hashes.size;
   for (const [hash, page] of built)
     if (!hashes.has(hash)) r.failures.push(`${page} has an inline script with no hash: ${hash}`);

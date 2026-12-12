@@ -10,8 +10,27 @@
 # Starlight and Expressive Code write the style attributes, and a hash cannot cover a style attribute.
 # img-src data: Starlight, Expressive Code, and Pagefind draw their icons as data: images in CSS.
 # A data: image is bytes in the style sheet; it sends no request (ruling 12 of the plan 11b lane).
+# The hosts of Google Tag Manager and Google Analytics 4 (plan 2026-12-12-site-analytics, Task 1).
+# CSP_HOSTS of src/data/site-analytics.ts is the one list. check-csp fails a host that is not in it,
+# and fails a host of it that this line lacks. Change both together, or the check fails the build.
+# Source of each host: the table "Google Analytics without any Ads features" (fact P3) of
+# developers.google.com/tag-platform/security/guides/csp, last updated 2026-12-08, read 2026-12-12.
+# script-src https://www.googletagmanager.com: the browser loads gtm.js, the container of the tag, from this host (fact P1).
+# img-src https://www.googletagmanager.com: the guide names it for img-src; the tag in gtm.js can send a request as an image to it.
+# img-src https://*.google-analytics.com: Google Analytics 4 takes page data on hosts of this domain; the guide names it for img-src.
+# connect-src https://www.googletagmanager.com: the guide names it for connect-src; the tag in gtm.js can send a fetch to it.
+# connect-src https://*.google-analytics.com: Google Analytics 4 takes page data by fetch or beacon on hosts of this domain.
+# connect-src https://*.analytics.google.com: the narrow form of the https://*.google.com of the guide (ruling Q3); see below.
+# No https://*.google.com: that domain also serves content of users, so it is too wide (plan decision 3).
+# The narrow host is not yet verified on a live page (U4). Task 6 step 4 reads the browser console;
+# a refused request adds one exact host here, with its reason (ruling Q3).
+# No frame-src: the site has no noscript iframe of Tag Manager (plan decision 2, ruling Q4).
+# The iframe gives Google Analytics 4 no data, and it would send a request with no consent default.
+# script-src holds no 'unsafe-inline', no 'unsafe-eval', no 'strict-dynamic', and no nonce. So a
+# Custom HTML tag or a Custom JavaScript variable of the container cannot run (plan decision 5).
+# check-csp fails each of these sources. Preview Mode of Tag Manager does not work on this site (fact P4).
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' {{SCRIPT_HASHES}}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com {{SCRIPT_HASHES}}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://www.googletagmanager.com https://*.google-analytics.com; connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   Referrer-Policy: no-referrer
   X-Content-Type-Options: nosniff
   Permissions-Policy: camera=(), microphone=(), geolocation=()
