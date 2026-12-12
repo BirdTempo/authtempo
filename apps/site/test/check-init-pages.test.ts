@@ -130,8 +130,9 @@ describe("INIT_PAGES and INIT_PENDING", () => {
     });
   });
 
+  // Task 7 of the tutorials plan, step 1: the list stays empty.
   it("holds no stack: Tasks 1 and 2 wrote the five pages from init", () => {
-    expect(INIT_PENDING).toEqual([]);
+    expect(INIT_PENDING, "a pending entry is a page that still needs a clone").toEqual([]);
   });
 });
 

@@ -377,10 +377,18 @@ describe("checkNpmOnly", () => {
       expect(r.failures).toEqual([]);
       // 152 at the base. Task 3 fixed 37 lines: 5 index, 5 add, 11 wrangler, 8 titles, 8 single lines.
       // Task 1 fixed 17 (11 on start/workers-d1.mdx, 6 on start/mcp-server.mdx), and Task 2
-      // fixed 32 on the three Postgres tutorials. Each hit left is an allowed one.
-      expect(r.counts.hits).toBe(66);
-      expect(r.counts.allowed).toBe(66);
-      expect(r.counts.pending).toBe(NPM_ONLY_PENDING.length);
+      // fixed 32 on the three Postgres tutorials. Each hit left is an allowed one. Task 7, after
+      // the rebase on main: the 26 prompts of the second wave add 26 prompt rule lines "Never use
+      // a `workspace:*` version" (28 to 54 on the docs pages), which the entry of page * allows.
+      expect(r.counts.hits).toBe(92);
+      expect(r.counts.allowed).toBe(92);
+      expect(r.counts.pending).toBe(0);
+    });
+
+    // Task 7 of the tutorials plan, step 1: the list stays empty. A new hit gets a fix or
+    // an allow entry with a reason, never a pending entry.
+    it("holds NPM_ONLY_PENDING empty", () => {
+      expect(NPM_ONLY_PENDING, "a pending entry is a page that still needs a clone").toEqual([]);
     });
 
     /** The real tree with one added line on a page, and the real lists. */
