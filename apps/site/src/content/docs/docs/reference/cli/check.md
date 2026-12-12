@@ -38,7 +38,7 @@ Rules:
 Steps:
 1. With the authtempo MCP server, use its prompt `check-deployment`. It gives the steps and the tools.
 2. With no server, fetch https://authtempo.com/docs/reference/cli/check/index.md, and do each step of the guide.
-3. Run `authtempo check <base url>`, and show me each line that is not a pass.
+3. Run `authtempo check <base url>`, and show me each line that is not a pass. With no CLI in the app, run `npx -y @authtempo/cli check <base url>`.
 4. Tell me the result. Then list the work that needs me. The list holds each fix that needs a deploy, and each check that needs the operator secret.
 ```
 

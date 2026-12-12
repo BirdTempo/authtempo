@@ -95,7 +95,7 @@ describe("checkLlms", () => {
       prompts: 29,
     });
     expect(r.exempt).toEqual([
-      `${REMOTE_MCP_URL}: the remote MCP server is a planned address, not a file of the build`,
+      `${REMOTE_MCP_URL}: the remote MCP server is a live address, not a file of the build`,
     ]);
     expect(b.llms.startsWith("# authtempo\n\n> ")).toBe(true);
     expect(b.llms).toContain(`- [Codes](${TWIN}): Every code of the fixture, with its status.`);

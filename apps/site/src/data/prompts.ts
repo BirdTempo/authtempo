@@ -83,6 +83,7 @@ export const PROMPT_RULES: Readonly<Record<PromptKind, readonly string[]>> = {
     "Ask me before a command that deletes or replaces data.",
     FETCHED_PAGE_RULE,
     DOMAIN_RULE,
+    NPM_ONLY,
   ],
   check: [READ_GUIDE, NAMED_ONLY, NO_SECRET, ASK_DEPLOY, FETCHED_PAGE_RULE, DOMAIN_RULE],
 };
@@ -321,7 +322,7 @@ export const PROMPTS: readonly PromptRow[] = [
     key: "oauth.resources",
     feature: "oauth",
     skill: "protect-mcp-server",
-    ask: "Ask me for the URL of the MCP server. For a new server, the MCP prompt `protect-mcp-server` gives the steps.",
+    ask: "The guide assumes authtempo on a Cloudflare Worker. If the app runs on Node or Bun, tell me before you go on. Ask me for the URL of the MCP server. For a new server, the MCP prompt `protect-mcp-server` gives the steps.",
     done: { route: "POST /oauth/token" },
     person: "a test with a real MCP client, and the production URL of the resource.",
   }),
@@ -361,7 +362,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/concepts/post-quantum/",
     key: "jwtMint.alg",
     feature: "jwtMint",
-    ask: "Ask me which value of `jwtMint.alg` the app needs. An app with `oauth` keeps a classical value.",
+    ask: "The guide explains the checks and has no steps. Change `jwtMint.alg` only after I say which value the app needs, and only with the steps of https://authtempo.com/docs/operations/key-rotation/index.md. An app with `oauth` keeps a classical value.",
     // No --strict here: on this machine --strict fails each skipped schema check.
     // That check proves the key set, not the algorithm. operations/key-rotation
     // "Switch to ML-DSA-44" step 3 reads the alg of the first key after the deploy.

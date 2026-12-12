@@ -101,7 +101,7 @@ export function checkLlms(
     r.counts.links = (r.counts.links ?? 0) + 1;
     if (url === REMOTE_MCP_URL) {
       mcp = section;
-      r.exempt?.push(`${url}: the remote MCP server is a planned address, not a file of the build`);
+      r.exempt?.push(`${url}: the remote MCP server is a live address, not a file of the build`);
       continue;
     }
     // A prompt file (Task 2 of the agent quickstarts) is under ## Prompts only.

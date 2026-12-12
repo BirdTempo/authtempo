@@ -47,7 +47,7 @@ Steps:
 ## Before you start
 
 - A coding agent that can run a shell command. [The agents guide](/docs/guides/agents/) lists the editors that `authtempo mcp` sets up.
-- Node 22.13 or newer on your machine. The CLI and the MCP server need it.
+- Node 22.13 or newer on your machine. The CLI and the MCP server need it. The `node` stack runs a `.ts` file, so it needs Node 22.18 or newer.
 - A project folder, empty or with an app. [Choose your stack](/docs/start/) lists the stacks that `authtempo init` writes. The folder must be a git repository. The agent stops if it is not.
 
 ## Steps

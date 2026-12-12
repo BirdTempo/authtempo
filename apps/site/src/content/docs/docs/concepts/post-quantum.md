@@ -38,7 +38,7 @@ Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/concepts/post-quantum/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `jwtMint.alg`. Ask me which value of `jwtMint.alg` the app needs. An app with `oauth` keeps a classical value.
+4. Do each step of the guide in this app. The config key of this feature is `jwtMint.alg`. The guide explains the checks and has no steps. Change `jwtMint.alg` only after I say which value the app needs, and only with the steps of https://authtempo.com/docs/operations/key-rotation/index.md. An app with `oauth` keeps a classical value.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Run `authtempo check <base url>`. Exit code 0 shows that no check failed.
 7. Tell me each file that you changed. Then list the work that needs me. The list holds a read of `GET /jwks` after the deploy. Its first key must have the `alg` of `jwtMint.alg`. The local check proves the key set, not the algorithm. The line `key_agreement` of `authtempo check` with the public URL shows the group of the TLS connection.

@@ -43,7 +43,7 @@ Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/mcp-server/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `oauth.resources`. Ask me for the URL of the MCP server. For a new server, the MCP prompt `protect-mcp-server` gives the steps.
+4. Do each step of the guide in this app. The config key of this feature is `oauth.resources`. The guide assumes authtempo on a Cloudflare Worker. If the app runs on Node or Bun, tell me before you go on. Ask me for the URL of the MCP server. For a new server, the MCP prompt `protect-mcp-server` gives the steps.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Start the app. Send `POST /oauth/token` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
 7. Tell me each file that you changed. Then list the work that needs me. The list holds a test with a real MCP client, and the production URL of the resource.
