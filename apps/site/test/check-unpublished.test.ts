@@ -1,5 +1,8 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { INIT_PAGES, INIT_PENDING } from "../scripts/check-init-pages.ts";
 import { checkUnpublished, type UnpublishedInput } from "../scripts/check-unpublished.ts";
+import { initInstallInputs } from "../scripts/lib/init-install.ts";
 import { docsPages, readRepoFile } from "../scripts/lib/load.ts";
 import { summaryLine } from "../scripts/lib/report.ts";
 import { INIT_COMMAND } from "../src/data/npm-only.ts";
@@ -160,6 +163,32 @@ describe("check-unpublished", () => {
     it("needs the init command at no version but one above 0.0.0", () => {
       const pages = [page(initPage, NOTE), page("docs/b.mdx", NOTE)];
       expect(failures({ ...withInit(pages), version: "0.0.0" })).toEqual([]);
+    });
+
+    it("gives each caller the same inputs: a pending stack keeps the registry install", () => {
+      expect(initInstallInputs([]).initPages).toEqual(INIT_INSTALL_PAGES);
+      expect(initInstallInputs(["workers-d1"]).initPages).toEqual(["docs/start/mcp-server.mdx"]);
+      expect(initInstallInputs(["workers-d1", "mcp-server"]).initPages).toEqual([]);
+      expect(initInstallInputs([]).initText).toBe(INIT_COMMAND);
+      expect(initInstallInputs().initPages).toEqual(
+        INIT_INSTALL_PAGES.filter(
+          (page) => !INIT_PENDING.some((stack) => INIT_PAGES[stack] === page),
+        ),
+      );
+    });
+
+    it("needs no built CLI: the release scripts import this chain and build none", () => {
+      // scripts/release/test/rewrite-unpublished.test.ts imports initInstallInputs. A package
+      // entry of @authtempo/cli points at dist, so the chain reads the source of stacks.ts.
+      for (const file of [
+        "scripts/lib/init-install.ts",
+        "scripts/check-init-pages.ts",
+        "scripts/lib/md-table.ts",
+      ]) {
+        const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+        expect(text, file).not.toMatch(/from "@authtempo\/cli/);
+        expect(text, file).not.toMatch(/from "\.\/lib\/cli-help\.ts"/);
+      }
     });
 
     it("lists the two start tutorials, both in UNPUBLISHED_PAGES", () => {

@@ -5,10 +5,12 @@
 // fixes. Its rules may fail. A pending stack that passes each rule fails, so
 // the list only shrinks.
 import { dirname, join } from "node:path";
-import { STACK_INFO, STACKS, type Stack } from "@authtempo/cli/stacks";
+// The source of stacks.ts, not the package entry: the file imports nothing, so the release
+// scripts, which build no CLI, can import this check (the entry builds the same file).
+import { STACK_INFO, STACKS, type Stack } from "../../../packages/cli/src/stacks.ts";
 import { initCommand } from "../src/data/npm-only.ts";
-import { tableRows } from "./lib/cli-help.ts";
 import type { Page } from "./lib/markdown.ts";
+import { tableRows } from "./lib/md-table.ts";
 import { DOCS, REPO } from "./lib/paths.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 

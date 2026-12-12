@@ -27,12 +27,7 @@ import { matrixClaims } from "../src/data/compare-matrix.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
 import { expectedJsonLd } from "../src/data/json-ld.ts";
-import {
-  INIT_COMMAND,
-  NPM_ONLY_ALLOW,
-  NPM_ONLY_PENDING,
-  NPM_ONLY_RULES,
-} from "../src/data/npm-only.ts";
+import { NPM_ONLY_ALLOW, NPM_ONLY_PENDING, NPM_ONLY_RULES } from "../src/data/npm-only.ts";
 import { PROMPTS } from "../src/data/prompts.ts";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
 import { REPO_ROOT } from "../src/data/repo.ts";
@@ -40,7 +35,6 @@ import { SITE } from "../src/data/site.ts";
 import { TAG_SRC, tagSetupText } from "../src/data/site-analytics.ts";
 import {
   CHANGELOG_EMPTY,
-  INIT_INSTALL_PAGES,
   PRE_RELEASE_EXEMPT,
   PRE_RELEASE_PATTERN,
   PRE_RELEASE_SENTENCES,
@@ -75,7 +69,7 @@ import { checkFonts } from "./check-fonts.ts";
 import { checkFrontmatter, pageUrl } from "./check-frontmatter.ts";
 import { checkGuidePages } from "./check-guide-pages.ts";
 import { checkIcons } from "./check-icons.ts";
-import { INIT_PAGES, INIT_PENDING } from "./check-init-pages.ts";
+import { INIT_PENDING } from "./check-init-pages.ts";
 import { checkJsonLd } from "./check-json-ld.ts";
 import { checkLimitConstants, coreConstants } from "./check-limit-constants.ts";
 import { checkLimits, DYNAMIC_LIMITS } from "./check-limits.ts";
@@ -119,6 +113,7 @@ import { EXPORT_ENTRIES } from "./lib/entries.ts";
 import { factChecks } from "./lib/fact-checks.ts";
 import { readChangelogs, readVersions } from "./lib/feed.ts";
 import { loadCliBuild, runInitPages } from "./lib/init-input.ts";
+import { initInstallInputs } from "./lib/init-install.ts";
 import { coreSources, limitWindows } from "./lib/limit-windows.ts";
 import {
   distBytes,
@@ -668,12 +663,7 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         pages: docsPages(),
         listed: UNPUBLISHED_PAGES,
         install: REGISTRY_INSTALL,
-        // A tutorial that INIT_PENDING still lists keeps the registry install until its task
-        // rewrites it. The task removes the stack, and the page then needs the init command.
-        initPages: INIT_INSTALL_PAGES.filter(
-          (page) => !INIT_PENDING.some((stack) => INIT_PAGES[stack] === page),
-        ),
-        initText: INIT_COMMAND,
+        ...initInstallInputs(),
       }),
   },
   // Task 0 of the tutorials from init: no docs page needs a clone, a workspace, or a file of the repo.
