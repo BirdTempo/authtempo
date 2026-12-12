@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TEST_URL_NAME } from "../../../apps/site/src/data/npm-only.js";
 
 // release/smoke/smoke.mjs in the apps phase: an app that runs no kit holds
 // no kit tool. The phase read node_modules/<tool> at the top level only, so a
@@ -625,11 +626,14 @@ if (existsSync("TYPE_ERROR")) {
       mode === "no-base" ? "AUTH_SECRET=\n" : "AUTH_SECRET=\nBASE_URL=http://localhost:8787\n",
     );
     // The own test of each fixture scaffold (finding F1 of T11): it records the env file and
-    // the Postgres key that it sees, and fails with the lines of vitest in mode own-test-fails.
+    // whether the Postgres key is set (never its value), and fails with the lines of vitest in
+    // mode own-test-fails. TEST_URL_NAME keeps the name of the key out of this file, as in
+    // packages/cli/test/init.test.ts, so the port scan of the site reads no helper here.
     const ownTest = `import { appendFileSync, existsSync, readFileSync } from "node:fs";
 const file = existsSync(".dev.vars") ? ".dev.vars" : ".env";
 const text = existsSync(file) ? readFileSync(file, "utf8") : "";
-appendFileSync(process.env.SMOKE_TEST_RECORD + "/own-test.log", [file, /^AUTH_SECRET=\\S{43}$/m.test(text) ? "secret" : "no-secret", process.env.TEMPO_AUTH_PG_URL ? "pg" : "no-pg"].join(" ") + "\\n");
+const pg = Object.keys(process.env).includes(${JSON.stringify(TEST_URL_NAME)});
+appendFileSync(process.env.SMOKE_TEST_RECORD + "/own-test.log", [file, /^AUTH_SECRET=\\S{43}$/m.test(text) ? "secret" : "no-secret", pg ? "pg" : "no-pg"].join(" ") + "\\n");
 if (existsSync("OWN_TEST_FAILS")) {
   console.log(" FAIL  test/sign-in.test.ts > the mail transport of the scaffold");
   console.log("      Tests  5 failed | 18 passed (23)");
