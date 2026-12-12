@@ -120,7 +120,7 @@ WorkOS exports no password hash, so no password moves. Each user signs in by a m
 The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`.
 
 ```sh
-authtempo import workos --users users.json --identities identities.json --memberships memberships.json --organizations organizations.json --target postgres --url-env DATABASE_URL --dry-run
+pnpm exec authtempo import workos --users users.json --identities identities.json --memberships memberships.json --organizations organizations.json --target postgres --url-env DATABASE_URL --dry-run
 ```
 
 ### Move
@@ -133,20 +133,20 @@ Run the real import on a copy of the database only. The one real import into the
 4. Run the same command without `--dry-run`, with `--url-env COPY_URL`. On D1, run the import Worker without `"remote": true`, so it writes the local copy.
 
 ```sh
-authtempo import workos --users users.json --identities identities.json --memberships memberships.json --organizations organizations.json --target postgres --url-env COPY_URL
+pnpm exec authtempo import workos --users users.json --identities identities.json --memberships memberships.json --organizations organizations.json --target postgres --url-env COPY_URL
 ```
 
 ### Verify
 
-1. Run `authtempo import verify` with the same files on the copy. It exits 0 only when the copy holds the whole export.
-2. Run `authtempo check <base url>` against the API.
+1. Run `pnpm exec authtempo import verify` with the same files on the copy. It exits 0 only when the copy holds the whole export.
+2. Run `pnpm exec authtempo check <base url>` against the API.
 3. Sign in once with a known user by a magic link, and once by each social provider of the export. Do it at step 13 of [The cutover](/docs/migrate/cutover/): before that step, the real database holds no user.
 4. Drop the copy, and on D1 delete `copy.sql`, when `import verify` exits 0. The copy holds every user of the export.
 5. Delete the four files after the cutover.
 
 ```sh
-authtempo import verify workos --users users.json --identities identities.json --memberships memberships.json --organizations organizations.json --target postgres --url-env COPY_URL
-authtempo check https://api.example.com
+pnpm exec authtempo import verify workos --users users.json --identities identities.json --memberships memberships.json --organizations organizations.json --target postgres --url-env COPY_URL
+pnpm exec authtempo check https://api.example.com
 ```
 
 The test below imports the fixture export, signs a user in by a magic link, and sets a password by a reset.

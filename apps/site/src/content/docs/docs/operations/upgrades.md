@@ -29,7 +29,7 @@ sidebar:
 The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`.
 
 ```sh
-authtempo migrate --target d1 --database my-app --remote
+pnpm exec authtempo migrate --target d1 --database my-app --remote
 ```
 
 4. On Postgres, apply them once per deploy, before the first request.
@@ -37,13 +37,13 @@ authtempo migrate --target d1 --database my-app --remote
 The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`.
 
 ```sh
-authtempo migrate --target postgres --url-env DATABASE_URL
+pnpm exec authtempo migrate --target postgres --url-env DATABASE_URL
 ```
 
 5. With the compatibility package, add `--tables compat` to the command of step 3 or step 4.
 6. On D1, that command copies each new compat file under the next number of the app.
 7. Deploy the new code.
-8. Run `authtempo check` with the base URL of the API.
+8. Run `pnpm exec authtempo check` with the base URL of the API.
 9. Sign in once by each method that the API serves.
 
 ## Upgrade with the CLI

@@ -101,7 +101,7 @@ The zone setting "Post-quantum hybrid" makes Cloudflare refuse an origin that ca
 `authtempo check` makes one TLS handshake with the host of the base URL. It offers `X25519MLKEM768` first and three classical groups after it, as a browser does. The check `key_agreement` passes when the host chooses that group with TLS 1.3. A host with a classical group gives the skip `post_quantum_off`.
 
 ```sh
-authtempo check https://api.example.com --strict
+pnpm exec authtempo check https://api.example.com --strict
 ```
 
 With `--strict`, that skip is a failure, and the command exits 1. Run it after each deploy when you promise the group to your users. [authtempo check](/docs/reference/cli/check/#key_agreement) lists each code of the check.
@@ -109,12 +109,12 @@ With `--strict`, that skip is a failure, and the command exits 1. Run it after e
 `authtempo check --outbound` makes the same handshake with each outbound host. It reads the hosts that the config and the rows name from the operator route, the database of `--target`, and each `--outbound-host`. It gives one line `outbound_key_agreement` for each host. A database hop gets the TLS request of its protocol first, and the probe sends no user and no password.
 
 ```sh
-authtempo check https://api.example.com --outbound --target postgres --url-env DATABASE_URL --outbound-host api.resend.com --strict
+pnpm exec authtempo check https://api.example.com --outbound --target postgres --url-env DATABASE_URL --outbound-host api.resend.com --strict
 ```
 
 With `--strict`, each skip of the outbound check is a failure, except `loopback`. A database URL on this machine fails `--strict` when the base URL is on another machine. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists the hosts that you must give by hand, and each code.
 
-Run `authtempo check --outbound` after each deploy and on a schedule, such as each day. A provider can change its group with no deploy of yours, and the command finds the change only at its next run. Other parties choose some hosts of the list, such as the provider of a customer. [Hosts that others choose](/docs/reference/cli/check/#hosts-that-others-choose) tells how to run the check for them.
+Run `pnpm exec authtempo check --outbound` after each deploy and on a schedule, such as each day. A provider can change its group with no deploy of yours, and the command finds the change only at its next run. Other parties choose some hosts of the list, such as the provider of a customer. [Hosts that others choose](/docs/reference/cli/check/#hosts-that-others-choose) tells how to run the check for them.
 
 ## The report of a running process
 

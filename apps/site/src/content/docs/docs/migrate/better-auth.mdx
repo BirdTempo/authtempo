@@ -83,9 +83,9 @@ The password rows stay in the `account` table. Core verifies a Better Auth hash,
 The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`.
 
 ```sh
-authtempo migrate --target postgres --url-env DATABASE_URL --tables compat --dry-run
-authtempo migrate --target d1 --database <database> --remote --tables compat --dry-run
-authtempo migrate --target sqlite --file <path> --tables compat --dry-run
+pnpm exec authtempo migrate --target postgres --url-env DATABASE_URL --tables compat --dry-run
+pnpm exec authtempo migrate --target d1 --database <database> --remote --tables compat --dry-run
+pnpm exec authtempo migrate --target sqlite --file <path> --tables compat --dry-run
 ```
 
 ### Move
@@ -117,11 +117,11 @@ authtempo migrate --target sqlite --file <path> --tables compat --dry-run
 
 ### Verify
 
-1. Run `authtempo check <base url>` against the API.
+1. Run `pnpm exec authtempo check <base url>` against the API.
 2. Sign in once with a known user by each method: the password, the magic link, and each social provider.
 
 ```sh
-authtempo check https://api.example.com
+pnpm exec authtempo check https://api.example.com
 ```
 
 The test below runs the sample against a database in memory. It also shows the error at start.

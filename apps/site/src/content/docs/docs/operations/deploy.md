@@ -32,7 +32,7 @@ sidebar:
 8. Off Workers, pass `clientIp`, and read only the header that your server or proxy sets. Without it, every request with no client IP is one client for each per-IP limit. In the body budget, it is one client of 4 MiB.
 9. Deploy.
 10. Sign in once by each method that the API serves.
-11. Run `authtempo check` with the base URL of the API. Each check must pass, or skip for a feature that is off.
+11. Run `pnpm exec authtempo check` with the base URL of the API. Each check must pass, or skip for a feature that is off.
 12. Point a probe at `GET /auth/health`. With `observe.readiness: true`, point the readiness probe at `GET /auth/ready`.
 
 ## The probes

@@ -55,7 +55,7 @@ Steps:
 
 1. Open the database with the driver of the app. Set a busy timeout on `node:sqlite` and on `bun:sqlite`.
 2. Wrap the handle with the entry of its driver, such as `nodeSqlite(db)`.
-3. Run `applySqliteMigrations(driver)` at each start, or run `authtempo migrate --target sqlite` before the start.
+3. Run `applySqliteMigrations(driver)` at each start, or run `pnpm exec authtempo migrate --target sqlite` before the start.
 4. Pass `createSqliteAdapter(driver)` and `createSqliteLimiter(driver)` to `createAuth`.
 
 <Code code={sample} lang="ts" title="authtempo on a SQLite file through node:sqlite" />

@@ -72,7 +72,7 @@ Steps:
 The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`.
 
 ```sh
-authtempo import firebase --users users.json --firebase-rounds 8 --firebase-mem-cost 14 --formats firescrypt --target postgres --url-env DATABASE_URL --dry-run
+pnpm exec authtempo import firebase --users users.json --firebase-rounds 8 --firebase-mem-cost 14 --formats firescrypt --target postgres --url-env DATABASE_URL --dry-run
 ```
 
 ### Move
@@ -85,19 +85,19 @@ Run the real import on a copy of the database only. The one real import into the
 4. Run the same command without `--dry-run`, with `--url-env COPY_URL`. On D1, run the import Worker without `"remote": true`, so it writes the local copy.
 
 ```sh
-authtempo import firebase --users users.json --firebase-rounds 8 --firebase-mem-cost 14 --formats firescrypt --target postgres --url-env COPY_URL
+pnpm exec authtempo import firebase --users users.json --firebase-rounds 8 --firebase-mem-cost 14 --formats firescrypt --target postgres --url-env COPY_URL
 ```
 
 ### Verify
 
-1. Run `authtempo import verify` with the same files on the copy. It exits 0 only when the copy holds the whole export.
-2. Run `authtempo check <base url>` against the API.
+1. Run `pnpm exec authtempo import verify` with the same files on the copy. It exits 0 only when the copy holds the whole export.
+2. Run `pnpm exec authtempo check <base url>` against the API.
 3. Sign in once with a known user and the old password, and once by each other method of the app. Do it at step 13 of [The cutover](/docs/migrate/cutover/): before that step, the real database holds no user.
 4. Drop the copy, and on D1 delete `copy.sql`, when `import verify` exits 0. The copy holds every user of the export.
 
 ```sh
-authtempo import verify firebase --users users.json --firebase-rounds 8 --firebase-mem-cost 14 --formats firescrypt --target postgres --url-env COPY_URL
-authtempo check https://api.example.com
+pnpm exec authtempo import verify firebase --users users.json --firebase-rounds 8 --firebase-mem-cost 14 --formats firescrypt --target postgres --url-env COPY_URL
+pnpm exec authtempo check https://api.example.com
 ```
 
 <Code code={test} lang="ts" title="The test of this guide" />

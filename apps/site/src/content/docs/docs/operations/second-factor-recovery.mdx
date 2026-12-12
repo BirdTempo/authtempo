@@ -63,11 +63,11 @@ The test below turns the factor off and signs in with the password alone.
 
 Update 2026-10-21 by plan 12f: the operator tools do step 5 with a record. The text above stays as it was published.
 
-1. Run `authtempo users search <base url> --email <address>`. Copy the user id from the `ID` column.
+1. Run `npx -y @authtempo/cli users search <base url> --email <address>`. Copy the user id from the `ID` column.
 2. Run this command for step 5 above. The command needs the reason and the three proof flags.
 
 ```sh
-authtempo users second-factor-off <base url> <user id> --reason "<reason>" --proof-method <method> --proof-reference <case id> --proof-checked-at <time> --yes
+npx -y @authtempo/cli users second-factor-off <base url> <user id> --reason "<reason>" --proof-method <method> --proof-reference <case id> --proof-checked-at <time> --yes
 ```
 
 The rules of the flags:

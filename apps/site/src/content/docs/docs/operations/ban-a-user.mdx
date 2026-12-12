@@ -22,13 +22,13 @@ sidebar:
 
 Do the steps in this order. Each step names what breaks when you skip it.
 
-1. Run `authtempo users search <base url> --email <address>`. Copy the user id from the `ID` column.
+1. Run `npx -y @authtempo/cli users search <base url> --email <address>`. Copy the user id from the `ID` column.
    - The ban takes a user id, not an address.
-2. Run `authtempo users ban <base url> <user id> --reason "<reason>" --yes`. Add `--until <date>` for a ban with an end.
+2. Run `npx -y @authtempo/cli users ban <base url> <user id> --reason "<reason>" --yes`. Add `--until <date>` for a ban with an end.
    - The reason goes into the audit row. A later reader sees why you acted.
    - The command prints `banned <user id>; audit row <id>` on stdout.
    - Exit 1 with a `warning:` line on stderr means that the end of the OAuth refresh families failed. Do the step of the warning below.
-3. Run `authtempo users get <base url> <user id>`. Read the `BAN` column: `no-end`, or the end of the ban.
+3. Run `npx -y @authtempo/cli users get <base url> <user id>`. Read the `BAN` column: `no-end`, or the end of the ban.
    - A `-` means that no ban holds. Read the stop text of step 2.
 4. Make sure that the sweep runs at least once an hour.
    - The sweep ends the sessions that the call left, and sends the sign-out messages to OAuth clients.
@@ -37,7 +37,7 @@ Do the steps in this order. Each step names what breaks when you skip it.
    - A server that checks the signature alone accepts the JWT until its `exp`.
 6. Tell each resource server that reads an OAuth access token to call the introspection route.
    - Introspection answers `active: false` for a token of a banned user. The signature alone does not show the ban.
-7. Run `authtempo audit list <base url> --user <user id>`. Find the row whose `ID` is the audit row id of step 2. It has the action `ban`.
+7. Run `npx -y @authtempo/cli audit list <base url> --user <user id>`. Find the row whose `ID` is the audit row id of step 2. It has the action `ban`.
    - The row is the record of the act. Without the check, you do not see a refused act.
    - Find the row by its id, not by its place. The rows of one act share a millisecond, and rows that two isolates write in one millisecond have no defined order.
 
@@ -82,7 +82,7 @@ Warning: OAuth refresh families of the user can stay when the ban exits 1 with t
 warning: the act ran, but the end of the OAuth refresh families failed (familyEndFailed); run authtempo sessions end <base url> <user id> with a secret of the sessions scope
 ```
 
-Then run `authtempo sessions end <base url> <user id> --reason "<reason>" --yes` with a secret of the scope `sessions`. It reads the refresh tokens of the user again, and ends each family. Exit 0 means that no family stays.
+Then run `npx -y @authtempo/cli sessions end <base url> <user id> --reason "<reason>" --yes` with a secret of the scope `sessions`. It reads the refresh tokens of the user again, and ends each family. Exit 0 means that no family stays.
 :::
 
 ## If it fails

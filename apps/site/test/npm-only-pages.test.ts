@@ -76,6 +76,25 @@ describe("the single-line fixes of Task 3", () => {
     expect(found).toEqual([]);
   });
 
+  it("starts no line of an sh fence with a bare authtempo command, outside the CLI reference", () => {
+    // Ruling T1: a step runs as written for a reader whose CLI is a dev dependency. The usage blocks
+    // of docs/reference/cli/ name a command and are held to --help by check-cli. A pending page
+    // belongs to Task 1 or 2.
+    const pending = new Set(NPM_ONLY_PENDING.map((p) => p.page));
+    const bare = /^\s*authtempo [a-z]/;
+    const found: string[] = [];
+    for (const page of pages) {
+      if (page.path.startsWith("docs/reference/cli/") || pending.has(page.path)) continue;
+      let inSh = false;
+      for (const [i, line] of page.source.split("\n").entries()) {
+        const fence = /^\s*```(\w*)/.exec(line);
+        if (fence) inSh = !inSh && /^(sh|bash|shell)$/.test(fence[1] ?? "");
+        else if (inSh && bare.test(line)) found.push(`${page.path}:${i + 1}`);
+      }
+    }
+    expect(found).toEqual([]);
+  });
+
   it("gives the npm form of each wrangler and add command", () => {
     for (const path of [
       "docs/operations/backups.md",
