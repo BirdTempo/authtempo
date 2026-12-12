@@ -68,6 +68,16 @@ export const SERVICES = [
 export const MISSING_HINT = "Run: node scripts/test-servers.mjs up (pnpm test runs it for you)";
 
 /**
+ * The same end for a helper inside an example that `authtempo init` renders
+ * into a new app (Task 5 of the tutorials plan). That app has no scripts/
+ * folder and no test servers, so the hint names the local Postgres of the
+ * docker run step of its README.md. The test of the ports ties each such copy
+ * to this text.
+ */
+export const SCAFFOLD_HINT =
+  "Set it to the URL of a local Postgres where the test may make a database: the docker run step of README.md starts one.";
+
+/**
  * The ports of the set that docker-compose.yml runs for the main worktree.
  * They came before this table, and docs and habits name them, so slot 0 keeps them.
  * @type {Readonly<Record<string, number>>}

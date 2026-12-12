@@ -14,7 +14,7 @@ function serverUrl(name: string): string {
   const url = process.env[name];
   if (url === undefined || url === "")
     throw new Error(
-      `${name} is not set. Set it to the URL of a local Postgres, such as postgres://tempo:tempo@localhost:5439/tempo_auth: the docker run step of README.md starts one.`,
+      `${name} is not set. Set it to the URL of a local Postgres where the test may make a database: the docker run step of README.md starts one.`,
     );
   return url;
 }

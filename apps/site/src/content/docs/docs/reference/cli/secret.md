@@ -1,6 +1,6 @@
 ---
 title: authtempo secret
-description: Make a new app secret or operator secret from 32 random bytes, printed once, written to a new private file, or written into the AUTH_SECRET line of an env file.
+description: Make a new app secret or operator secret from 32 random bytes. Print it once, write it to a new private file, or write it into an env file.
 type: reference
 sources:
   - packages/cli/src/commands/secret.ts
@@ -9,7 +9,7 @@ sidebar:
   order: 8
 ---
 
-**For:** an operator who adds a version of the app secret, who makes the operator secret of a deployment, or a developer who fills `AUTH_SECRET` of a new app.
+**For:** an operator who adds a version of the app secret or makes an operator secret, and a developer who fills `AUTH_SECRET` of a new app.
 
 **What it does:** this page lists the flags of `authtempo secret`, its JSON document, the rules of the generator, and the rules of `--env-file`.
 

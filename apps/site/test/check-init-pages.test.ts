@@ -322,8 +322,8 @@ describe("checkInitPages", () => {
   describe("I5: the steps of init", () => {
     it("case 8: holds the steps in order", () => {
       const steps = nextSteps("workers-d1", true);
-      // The list is install, cp, migrate, dev. The page puts migrate after dev.
-      const swapped = [steps[0], steps[1], steps[3], steps[2]] as string[];
+      // The list ends with migrate, dev. The page puts migrate after dev.
+      const swapped = [...steps.slice(0, -2), steps.at(-1), steps.at(-2)] as string[];
       expect(failures(input({}, { "workers-d1": { steps: swapped } }))).toEqual([
         "docs/start/workers-d1.mdx: the step pnpm dev is not after pnpm exec authtempo migrate --target d1",
       ]);
@@ -373,7 +373,8 @@ describe("checkInitPages", () => {
 
   describe("I6: the file table", () => {
     it("case 9: holds the file table", () => {
-      expect(REAL.node).toHaveLength(11);
+      // 12 from Task 5 of the tutorials plan: init adds pnpm-workspace.yaml (was 11).
+      expect(REAL.node).toHaveLength(12);
       const f = failures(
         input({}, { node: { rows: (p) => p.filter((x) => x !== "tsconfig.base.json") } }),
       );

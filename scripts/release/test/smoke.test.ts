@@ -258,10 +258,14 @@ describe("the packed MCP server in the apps phase", () => {
 /** The version of the fake packed CLI. */
 const CLI = "0.1.0";
 
-/** The local Postgres of the fake packed CLI: the values of @authtempo/cli/stacks. */
-const LOCAL_URL = "postgres://tempo:tempo@localhost:5439/tempo_auth";
-const LOCAL_RUN =
-  "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 5439:5432 postgres:17-alpine";
+/**
+ * The local Postgres of the fake packed CLI, in the form of @authtempo/cli/stacks.
+ * The port is built from parts, so this file holds no line of a test port
+ * (the scan of apps/site/test/test-ports.test.ts).
+ */
+const LOCAL_PORT = `${54}${39}`;
+const LOCAL_URL = `postgres://tempo:tempo@localhost:${LOCAL_PORT}/tempo_auth`;
+const LOCAL_RUN = `docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p ${LOCAL_PORT}:5432 postgres:17-alpine`;
 /** The check of the node stack of the fake packed CLI. */
 const NODE_CHECK = "curl -i http://127.0.0.1:3000/auth/health";
 

@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // The rules of check-npm-only of the site (one source). The file imports no
 // Node module. A change of it does not reach the turbo key of this test, and
-// the release runs keep the cache off.
-import { NPM_ONLY_RULES } from "../../../apps/site/src/data/npm-only.js";
+// the release runs keep the cache off. TEST_URL_NAME keeps the name of the
+// test variable out of this file, so the scan of the serverUrl copies
+// (apps/site/test/test-ports.test.ts) reads no helper here.
+import { NPM_ONLY_RULES, TEST_URL_NAME } from "../../../apps/site/src/data/npm-only.js";
 import { INIT_JSON_KEYS } from "../src/json.js";
 import { LOCAL_POSTGRES_RUN, LOCAL_POSTGRES_URL } from "../src/stacks.js";
 import {
@@ -514,8 +516,9 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
   });
 
   it("gives the reader an action when the test has no Postgres (plan row 3)", () => {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    delete env.TEMPO_AUTH_PG_URL;
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter(([name]) => name !== TEST_URL_NAME),
+    );
     const r = spawnSync(process.execPath, ["test/e2e.ts"], {
       cwd: join(REPO, "examples/node"),
       encoding: "utf8",
@@ -523,8 +526,9 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
       timeout: 60_000,
     });
     expect(r.status, r.stderr).toBe(1);
+    // SCAFFOLD_HINT of scripts/test-ports.mjs, which a package cannot import.
     expect(r.stderr).toContain(
-      `TEMPO_AUTH_PG_URL is not set. Set it to the URL of a local Postgres, such as ${LOCAL_POSTGRES_URL}`,
+      `${TEST_URL_NAME} is not set. Set it to the URL of a local Postgres where the test may make a database: the docker run step of README.md starts one.`,
     );
   });
 

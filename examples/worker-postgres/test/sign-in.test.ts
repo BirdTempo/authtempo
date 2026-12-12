@@ -15,7 +15,7 @@ function serverUrl(name: string): string {
   const url = processEnv[name];
   if (url === undefined || url === "")
     throw new Error(
-      `${name} is not set. Set it to the URL of a local Postgres, such as postgres://tempo:tempo@localhost:5439/tempo_auth: the docker run step of README.md starts one.`,
+      `${name} is not set. Set it to the URL of a local Postgres where the test may make a database: the docker run step of README.md starts one.`,
     );
   return url;
 }
@@ -46,7 +46,7 @@ beforeAll(async () => {
     // so name the error code when there is one.
     const why = (e as { code?: string }).code ?? (e as Error).message;
     throw new Error(
-      `this test needs Postgres at ${new URL(ADMIN_URL).host}: ${why}. Start it, or set TEMPO_AUTH_PG_URL to one that answers.`,
+      `this test needs Postgres at ${new URL(ADMIN_URL).host}: ${why}. Start it, or give the URL of a Postgres that answers.`,
     );
   } finally {
     await admin.end({ timeout: 5 });

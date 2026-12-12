@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { STACK_INFO, STACKS } from "@authtempo/cli/stacks";
 import { describe, expect, it } from "vitest";
 import {
   BASE,
@@ -7,6 +8,7 @@ import {
   MAX_SLOT,
   MISSING_HINT,
   portOf,
+  SCAFFOLD_HINT,
   SERVICES,
   SLOT_0,
   STRIDE,
@@ -99,6 +101,16 @@ const EXEMPT: { file: string; line?: RegExp }[] = [
   // slot of the test servers, so no test reads it. The test file pins the values as typed.
   { file: "apps/site/src/data/npm-only.ts" },
   { file: "apps/site/test/check-npm-only.test.ts" },
+  // The same database in the one source of the CLI (LOCAL_POSTGRES_URL and LOCAL_POSTGRES_RUN
+  // of @authtempo/cli/stacks), and the steps of init that the reference page shows (Task 5).
+  {
+    file: "packages/cli/src/stacks.ts",
+    line: /^\s*(export const LOCAL_POSTGRES_URL = |"docker run -d --name my-app-postgres )/,
+  },
+  {
+    file: "apps/site/src/content/docs/docs/reference/cli/init.md",
+    line: /^(docker run -d --name my-app-postgres |export DATABASE_URL='postgres:)/,
+  },
 ];
 
 /** Every text file of the trees, as a path from the repo root. */
@@ -166,16 +178,19 @@ describe("the machine checks of the test servers", () => {
   it("ties each copy of serverUrl and its message to scripts/test-ports.mjs", () => {
     // One fact in many files: each helper copies serverUrl, because a package
     // cannot import scripts/. This scan keeps each copy equal to the one text.
-    const canonical = [
-      "function serverUrl(name: string): string {",
-      "  const url = ENV[name];",
-      '  if (url === undefined || url === "")',
-      "    throw new Error(",
-      `      \`\${name} is not set. ${MISSING_HINT}\`,`,
-      "    );",
-      "  return url;",
-      "}",
-    ].join("\n");
+    const canonicalOf = (hint: string) =>
+      [
+        "function serverUrl(name: string): string {",
+        "  const url = ENV[name];",
+        '  if (url === undefined || url === "")',
+        "    throw new Error(",
+        `      \`\${name} is not set. ${hint}\`,`,
+        "    );",
+        "  return url;",
+        "}",
+      ].join("\n");
+    // A helper inside an example that init renders runs in a new app with no test servers.
+    const scaffolded = STACKS.map((s) => `examples/${STACK_INFO[s].example}/`);
     const names = SERVICES.map((s) => s.envVar);
     const helpers: string[] = [];
     for (const file of SOURCES) {
@@ -199,7 +214,9 @@ describe("the machine checks of the test servers", () => {
           "  const url = ENV[name];",
         ),
         file,
-      ).toBe(canonical);
+      ).toBe(
+        canonicalOf(scaffolded.some((p) => file.startsWith(p)) ? SCAFFOLD_HINT : MISSING_HINT),
+      );
       for (const m of text.matchAll(/\b(?:TEMPO_AUTH|AUTHTEMPO)_[A-Z0-9_]+_URL\b/g))
         expect(
           text.slice(Math.max(0, (m.index ?? 0) - 11), (m.index ?? 0) + m[0].length + 2),
