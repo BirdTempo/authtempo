@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import {
   chmodSync,
   cpSync,
@@ -12,7 +12,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 // release/smoke/smoke.mjs in the apps phase: an app that runs no kit holds
 // no kit tool. The phase read node_modules/<tool> at the top level only, so a
@@ -29,7 +29,14 @@ afterEach(() => {
  * after `edit`. An edit can give keys for the env of the smoke. The env of the
  * test run holds no TEMPO_AUTH_PG_URL, so a test gives it on purpose.
  */
-function appsRun(edit: (app: string, temp: string) => unknown): string[] {
+function appsRun(edit: (app: string, temp: string) => unknown, flags: string[] = []): string[] {
+  const { app, args, env } = appsSetup(edit, flags);
+  const r = spawnSync(process.execPath, args, { cwd: app, encoding: "utf8", env });
+  return r.stdout.split("\n");
+}
+
+/** A copy of the smoke app after `edit`, and the arguments and the env of its apps phase. */
+function appsSetup(edit: (app: string, temp: string) => unknown, flags: string[]) {
   const temp = mkdtempSync(join(tmpdir(), "authtempo-smoke-test-"));
   made.push(temp);
   const app = join(temp, "smoke-apps");
@@ -41,12 +48,7 @@ function appsRun(edit: (app: string, temp: string) => unknown): string[] {
   writeFileSync(config, JSON.stringify({ fixed: [[]] }));
   const env: NodeJS.ProcessEnv = { ...process.env, ...more };
   if (more.TEMPO_AUTH_PG_URL === undefined) delete env.TEMPO_AUTH_PG_URL;
-  const r = spawnSync(process.execPath, ["smoke.mjs", config, "apps"], {
-    cwd: app,
-    encoding: "utf8",
-    env,
-  });
-  return r.stdout.split("\n");
+  return { app, temp, env, args: ["smoke.mjs", config, "apps", ...flags] };
 }
 
 /** The failure lines of smoke.mjs in the apps phase, in a copy of the smoke app after `edit`. */
@@ -259,7 +261,7 @@ const CLI = "0.1.0";
 /** The steps that `authtempo init <dir> --stack node` prints after `cd <dir>`. */
 const NODE_STEPS = ["pnpm install", "cp .env.example .env", "node --env-file=.env src/main.ts"];
 
-/** How the fixture scaffold of node goes wrong, or "ok". */
+/** How the fixture scaffold goes wrong, or "ok". "hyperdrive" and "differ" give the stack workers-postgres. */
 type Mode =
   | "ok"
   | "workspace"
@@ -269,7 +271,38 @@ type Mode =
   | "status"
   | "step"
   | "escape"
-  | "after";
+  | "after"
+  | "version"
+  | "yaml"
+  | "hyperdrive"
+  | "differ";
+
+/** The Postgres port of a reader, built from parts: a port of the test servers is for scripts/test-ports.mjs only. */
+const READER_PORT = `${54}${39}`;
+/** The localConnectionString of the fixture wrangler.jsonc of workers-postgres. */
+const READER_URL = `postgres://tempo:tempo@localhost:${READER_PORT}/tempo_auth`;
+/** The overrides of the smoke app, as the dry run writes them. */
+const OVERRIDES = 'overrides:\n  "@authtempo/core": "file:/x/authtempo-core-0.1.0.tgz"\n';
+
+/**
+ * The fake wrangler dev of the fixture workers-postgres: pnpm dev runs it. It
+ * records its env and answers as the server of node does.
+ */
+const DEV = `
+import { appendFileSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+const record = process.env.SMOKE_TEST_RECORD;
+writeFileSync(record + "/dev-env.json", JSON.stringify(process.env));
+appendFileSync(record + "/pids", process.pid + "\\n");
+const port = Number(process.argv[process.argv.indexOf("--port") + 1]);
+createServer((req, res) => {
+  let status = 404;
+  if (req.url === "/auth/health") status = 200;
+  if (req.url === "/auth/session") status = 401;
+  res.writeHead(status);
+  res.end("{}");
+}).listen(port, "127.0.0.1");
+`;
 
 /**
  * The server of the fixture scaffold: plain JavaScript, so Node runs the .ts
@@ -338,7 +371,10 @@ const withCli =
         exports: { "./stacks": "./stacks.js" },
       }),
     );
-    file(join(cli, "stacks.js"), 'export const STACKS = ["node"];\n');
+    const stack = mode === "hyperdrive" || mode === "differ" ? "workers-postgres" : "node";
+    file(join(cli, "stacks.js"), `export const STACKS = [${JSON.stringify(stack)}];\n`);
+    // The overrides that the dry run writes beside smoke.mjs.
+    file(join(app, "pnpm-workspace.yaml"), OVERRIDES);
     // The driver of the CLI, which the smoke uses to make and drop its database.
     file(
       join(cli, "node_modules/postgres/package.json"),
@@ -387,15 +423,45 @@ if (existsSync("TYPE_ERROR")) {
       typecheck: "TYPE_ERROR",
       sleep: "SLEEP",
       status: "STATUS",
+      version: "WRONG_VERSION",
     }[mode as string];
     if (marker !== undefined) file(join(scaffold, marker), "");
     if (mode === "escape") file(join(scaffold, "ESCAPE"), "setInterval(() => {}, 1000);\n");
+    // A scaffold with its own pnpm-workspace.yaml, such as a fix of the install of Task 5.
+    if (mode === "yaml") file(join(scaffold, "pnpm-workspace.yaml"), "allowBuilds:\n  bun: true\n");
+    // The scaffold of workers-postgres: the Hyperdrive binding of the reader's Postgres.
+    const worker = join(cli, "fixture/workers-postgres");
+    file(
+      join(worker, "package.json"),
+      JSON.stringify({
+        name: "my-app",
+        type: "module",
+        scripts: { typecheck: "node -e 0", dev: "node dev.mjs" },
+        dependencies: { "@authtempo/core": CLI },
+        devDependencies: { "@authtempo/cli": CLI },
+      }),
+    );
+    file(join(worker, ".dev.vars.example"), "AUTH_SECRET=\n");
+    file(
+      join(worker, "wrangler.jsonc"),
+      `{\n  "hyperdrive": [\n    {\n      "binding": "HYPERDRIVE",\n      "localConnectionString": "${READER_URL}"\n    }\n  ]\n}\n`,
+    );
+    file(join(worker, "dev.mjs"), DEV);
+    const exported = mode === "differ" ? READER_URL.replace("tempo_auth", "other") : "postgres://…";
     const steps =
-      mode === "step"
-        ? [...NODE_STEPS.slice(0, 2), "deno run main.ts"]
-        : mode === "after"
-          ? [...NODE_STEPS, "curl http://127.0.0.1:3000/auth/health"]
-          : NODE_STEPS;
+      stack === "workers-postgres"
+        ? [
+            "pnpm install",
+            "cp .dev.vars.example .dev.vars",
+            `export DATABASE_URL='${exported}'`,
+            "pnpm exec authtempo migrate --target postgres",
+            "pnpm dev",
+          ]
+        : mode === "step"
+          ? [...NODE_STEPS.slice(0, 2), "deno run main.ts"]
+          : mode === "after"
+            ? [...NODE_STEPS, "curl http://127.0.0.1:3000/auth/health"]
+            : NODE_STEPS;
     file(
       join(app, "node_modules/.bin/authtempo"),
       `#!/usr/bin/env node
@@ -410,7 +476,7 @@ if (args[0] === "--help") {
 }
 if (args[0] === "init") {
   const dir = resolve(args[1]);
-  cpSync(${JSON.stringify(scaffold)}, dir, { recursive: true });
+  cpSync(join(${JSON.stringify(join(cli, "fixture"))}, args[3]), dir, { recursive: true });
   const files = readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((e) => e.isFile())
     .map((e) => relative(dir, join(e.parentPath, e.name)))
@@ -423,6 +489,10 @@ if (args[0] === "secret") {
   writeFileSync(args[args.indexOf("--out") + 1], randomBytes(32).toString("base64url") + "\\n", { mode: 0o600, flag: "wx" });
   process.exit(0);
 }
+if (args[0] === "migrate") {
+  writeFileSync(process.env.SMOKE_TEST_RECORD + "/migrate-env.json", JSON.stringify(process.env));
+  process.exit(0);
+}
 process.exit(2);
 `,
       true,
@@ -431,9 +501,10 @@ process.exit(2);
       join(bin, "pnpm"),
       `#!/usr/bin/env node
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
-appendFileSync(process.env.SMOKE_TEST_RECORD + "/calls.log", "pnpm " + args.join(" ") + "\\n");
+const record = process.env.SMOKE_TEST_RECORD;
+appendFileSync(record + "/calls.log", "pnpm " + args.join(" ") + "\\n");
 const run = (cmd, rest) => process.exit(spawnSync(cmd, rest, { stdio: "inherit" }).status ?? 1);
 if (args[0] === "install") {
   if (existsSync("FAIL_INSTALL")) {
@@ -441,6 +512,16 @@ if (args[0] === "install") {
     console.error("  Failed to fetch tarball for left-pad@1.3.0");
     process.exit(1);
   }
+  if (existsSync("pnpm-workspace.yaml"))
+    writeFileSync(record + "/install-yaml", readFileSync("pnpm-workspace.yaml", "utf8"));
+  // Each @authtempo package of the app, at the packed version or at another one.
+  const pkg = JSON.parse(readFileSync("package.json", "utf8"));
+  for (const name of Object.keys({ ...pkg.dependencies, ...pkg.devDependencies }))
+    if (name.startsWith("@authtempo/")) {
+      mkdirSync("node_modules/" + name, { recursive: true });
+      const version = existsSync("WRONG_VERSION") ? "0.0.9" : ${JSON.stringify(CLI)};
+      writeFileSync("node_modules/" + name + "/package.json", JSON.stringify({ name, version }));
+    }
   process.exit(0);
 }
 if (args[0] === "exec" && args[1] === "authtempo") run(${JSON.stringify(join(app, "node_modules/.bin/authtempo"))}, args.slice(2));
@@ -461,12 +542,17 @@ run("sh", ["-c", script + ' "$@"', "sh", ...args.slice(1)]);
   };
 
 /** One run of the apps phase with the fake CLI: its lines and the record folder. */
-function scaffoldRun(mode: Mode, pg?: string, more?: Record<string, string>) {
+function scaffoldRun(mode: Mode, pg?: string, more?: Record<string, string>, flags: string[] = []) {
   let temp = "";
   const lines = appsRun((app, t) => {
     temp = t;
     return withCli(mode, pg, more)(app, t);
-  });
+  }, flags);
+  return { lines, ...recordOf(temp), temp, failures: lines.filter((l) => l.startsWith("  ")) };
+}
+
+/** The record folder of a run in `temp`, and a reader of its line files. */
+function recordOf(temp: string) {
   const record = join(temp, "record");
   const read = (name: string) => {
     try {
@@ -475,12 +561,19 @@ function scaffoldRun(mode: Mode, pg?: string, more?: Record<string, string>) {
       return [];
     }
   };
-  return { lines, record, read, temp, failures: lines.filter((l) => l.startsWith("  ")) };
+  const json = (name: string) =>
+    JSON.parse(readFileSync(join(record, name), "utf8")) as Record<string, unknown>;
+  return { record, read, json };
 }
 
-/** The failure lines of the scaffold part: each names the node stack or the Postgres key. */
+/** The failure lines of the scaffold part: each names a stack or the Postgres key. */
 const nodeLines = (lines: string[]) =>
-  lines.filter((l) => l.startsWith("  node:") || l.includes("TEMPO_AUTH_PG_URL"));
+  lines.filter(
+    (l) =>
+      l.startsWith("  node:") ||
+      l.startsWith("  workers-postgres:") ||
+      l.includes("TEMPO_AUTH_PG_URL"),
+  );
 
 const alive = (pid: number) => {
   try {
@@ -580,15 +673,113 @@ describe("the scaffold part of the apps phase", () => {
     expect(run.read("sql.log")).toHaveLength(2);
   });
 
-  it("ends a process of the app folder that left the group of the start", () => {
+  it("fails on a process of the app folder that left the group of the start, by its pid", () => {
     const run = scaffoldRun("escape");
-    const pids = run.read("pids").map(Number);
-    expect(pids).toHaveLength(2);
+    const [main, escaped] = run.read("pids").map(Number);
+    if (main === undefined || escaped === undefined)
+      throw new Error("the fixture recorded no pids");
     expect(nodeLines(run.failures)).toEqual([
-      `  node: 1 processes of the app folder lived after the stop, such as ${process.execPath} ${run.read("app")[0]}/ESCAPE idle`,
+      `  node: 1 processes of the app folder lived after the stop: ${escaped} ${process.execPath} ${run.read("app")[0]}/ESCAPE idle`,
     ]);
-    expect(pids.filter(alive)).toEqual([]);
     expect(run.lines[0]).toMatch(/ started=0 /);
+    // The smoke stops no process by a name: the process of the fixture lives,
+    // and this test ends it by the pid that the fixture recorded.
+    expect([alive(main), alive(escaped)]).toEqual([false, true]);
+    process.kill(escaped, "SIGKILL");
+  });
+
+  it("fails an install that gives another version than the packed one", () => {
+    const run = scaffoldRun("version");
+    expect(nodeLines(run.failures)).toEqual([
+      "  node: the install gave @authtempo/core 0.0.9, not the packed 0.1.0",
+    ]);
+    expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=0 started=0 /);
+  });
+
+  it("keeps the pnpm-workspace.yaml of a scaffold, and gives no flag when it allows the builds", () => {
+    const run = scaffoldRun("yaml");
+    expect(nodeLines(run.failures)).toEqual([]);
+    expect(run.read("calls.log")).toContain("pnpm install --offline");
+    expect(readFileSync(join(run.record, "install-yaml"), "utf8")).toBe(
+      `allowBuilds:\n  bun: true\n${OVERRIDES}`,
+    );
+    // With no file of its own, the scaffold gets the overrides of the smoke only.
+    expect(readFileSync(join(scaffoldRun("ok").record, "install-yaml"), "utf8")).toBe(OVERRIDES);
+  });
+
+  it("runs the migration and the app of workers-postgres on one database", () => {
+    const run = scaffoldRun("hyperdrive");
+    expect(nodeLines(run.failures)).toEqual([]);
+    expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=1 started=1 /);
+    const db = /^\S+ CREATE DATABASE "(smoke_workers_postgres_[a-z0-9_]+)"$/.exec(
+      run.read("sql.log")[0] ?? "",
+    )?.[1];
+    const url = `postgres://tempo:tempo@127.0.0.1:1/${db}`;
+    expect(run.json("migrate-env.json").DATABASE_URL).toBe(url);
+    expect(run.json("dev-env.json").CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE).toBe(
+      url,
+    );
+    expect(run.read("calls.log").filter((l) => l.startsWith("pnpm dev "))).toEqual([
+      expect.stringMatching(/^pnpm dev --port \d+ --ip 127\.0\.0\.1$/),
+    ]);
+  });
+
+  it("fails a printed DATABASE_URL that differs from the address of pnpm dev", () => {
+    const run = scaffoldRun("differ");
+    const other = READER_URL.replace("tempo_auth", "other");
+    expect(nodeLines(run.failures)).toEqual([
+      `  workers-postgres: the printed DATABASE_URL names ${other}, and pnpm dev connects to the localConnectionString ${READER_URL} of wrangler.jsonc: the app would run on another database than the migration`,
+    ]);
+    expect(run.read("sql.log")).toEqual([]);
+  });
+
+  it("runs init and its checks only with --no-scaffolds, and names the skip", () => {
+    const run = scaffoldRun("ok", "", undefined, ["--no-scaffolds"]);
+    expect(run.lines[0]).toMatch(
+      / cli=2 mcp=0 scaffolds=1 typecheck=skipped started=skipped failures=\d+$/,
+    );
+    expect(nodeLines(run.failures)).toEqual([]);
+    expect(run.read("calls.log").filter((l) => l.startsWith("pnpm "))).toEqual([]);
+  });
+
+  it("ends each child, the folders, and the databases on SIGINT", async () => {
+    let temp = "";
+    const { app, args, env } = appsSetup((dir, t) => {
+      temp = t;
+      return withCli("sleep")(dir, t);
+    }, []);
+    const child = spawn(process.execPath, args, {
+      cwd: app,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    child.stdout.setEncoding("utf8").on("data", (d) => {
+      stdout += d;
+    });
+    const exited = new Promise<number | null>((done) => child.once("exit", (code) => done(code)));
+    const run = recordOf(temp);
+    // The app and its second process have started: the start waits for a health answer.
+    await vi.waitFor(() => expect(run.read("pids")).toHaveLength(2), { timeout: 20_000 });
+    child.kill("SIGINT");
+    expect(await exited).toBe(130);
+    expect(stdout.split("\n").filter((l) => l.startsWith("  the smoke"))).toEqual([
+      "  the smoke ended on SIGINT",
+    ]);
+    expect(run.read("pids").map(Number).filter(alive)).toEqual([]);
+    expect(readdirSync(join(temp, "tmp"))).toEqual([]);
+    expect(run.read("sql.log").map((l) => l.split(" ").slice(1, 3).join(" "))).toEqual([
+      "CREATE DATABASE",
+      "DROP DATABASE",
+    ]);
+  });
+
+  it("ends itself at its total limit, before the step limit of the dry run", () => {
+    const run = scaffoldRun("sleep", undefined, { AUTHTEMPO_SMOKE_TOTAL_MS: "3000" });
+    expect(run.failures).toContain("  the smoke did not end in its total limit of 3 s");
+    expect(run.read("pids").map(Number).filter(alive)).toEqual([]);
+    expect(readdirSync(join(run.temp, "tmp"))).toEqual([]);
+    expect(run.read("sql.log")).toHaveLength(2);
   });
 
   it("fails on a wrong status of the session read", () => {

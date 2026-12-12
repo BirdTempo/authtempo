@@ -78,6 +78,15 @@ const exempt = readJson(join(here, "exempt.json"));
 const kits = readJson(join(here, "kits.json"));
 const PHASES = ["apps", "kits"];
 const phase = process.argv[3];
+/**
+ * --no-scaffolds: the apps phase runs init and its checks for each stack, and
+ * no install, typecheck, or start. Only the dry run inside release:check at
+ * the tag gives it: the step "Dry run the tarballs" of the same job runs the
+ * whole scaffold part on the tarballs that npm receives (fix round 1 of Task 6
+ * of the tutorials plan, ruling T2). The summary line then says skipped.
+ */
+const FLAGS = process.argv.slice(4);
+const NO_SCAFFOLDS = FLAGS.includes("--no-scaffolds");
 
 const failures = [];
 const names = Object.keys({ ...own.dependencies, ...own.devDependencies })
@@ -102,6 +111,8 @@ else {
 }
 
 if (!PHASES.includes(phase)) failures.push(`give the phase, one of ${PHASES.join(", ")}`);
+for (const flag of FLAGS)
+  if (flag !== "--no-scaffolds") failures.push(`unknown argument ${flag}; give --no-scaffolds`);
 
 let entries = 0;
 let exempted = 0;
@@ -279,6 +290,9 @@ const LIMITS = {
   step: 120_000,
   start: Number(process.env.AUTHTEMPO_SMOKE_START_MS ?? 90_000),
   stop: 10_000,
+  // Below STEP_TIMEOUT_MS of scripts/release/src/lib/run-sync.ts, 20 minutes.
+  // A test sets AUTHTEMPO_SMOKE_TOTAL_MS, as for the start.
+  total: Number(process.env.AUTHTEMPO_SMOKE_TOTAL_MS ?? 900_000),
 };
 
 /** The Postgres of the run. The dry run gives it to this child only. */
@@ -292,6 +306,7 @@ const PG_MISSING = "TEMPO_AUTH_PG_URL is not set, so no Postgres stack can start
 const appEnv = { ...process.env, NO_COLOR: "1" };
 delete appEnv.TEMPO_AUTH_PG_URL;
 delete appEnv.AUTHTEMPO_SMOKE_START_MS;
+delete appEnv.AUTHTEMPO_SMOKE_TOTAL_MS;
 
 /** A measured time, such as 1.2. */
 const seconds = (ms) => (ms / 1000).toFixed(1);
@@ -327,16 +342,34 @@ function groupAlive(pid) {
 }
 
 /**
- * Each process whose command names the folder `app`, as [pid, command], from
- * ps of macOS and of Linux. The smoke process itself is never one.
+ * Each process of this user whose command names the folder `app`, as [pid,
+ * command], from ps of macOS and of Linux. The smoke process itself is never
+ * one. The smoke only reports such a process: it stops a process only by the
+ * pid or the process group of a child that it started.
  */
 function processesOf(app) {
-  const r = spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", timeout: 10_000 });
+  const r = spawnSync("ps", ["-axo", "pid=,uid=,command="], { encoding: "utf8", timeout: 10_000 });
+  const uid = process.getuid?.();
   return nonEmpty(r.stdout ?? "")
-    .map((line) => /^(\d+)\s+(.*)$/.exec(line))
-    .filter((m) => m !== null && Number(m[1]) !== process.pid && m[2].includes(`${app}/`))
-    .map((m) => [Number(m[1]), m[2]]);
+    .map((line) => /^(\d+)\s+(\d+)\s+(.*)$/.exec(line))
+    .filter(
+      (m) =>
+        m !== null &&
+        Number(m[1]) !== process.pid &&
+        (uid === undefined || Number(m[2]) === uid) &&
+        m[3].includes(`${app}/`),
+    )
+    .map((m) => [Number(m[1]), m[3]]);
 }
+
+/**
+ * The process group of each child of the scaffold part that has not ended.
+ * Each child starts with detached: true, so a Ctrl-C of the terminal does
+ * not reach it. The cleanup of a signal ends each group of this set.
+ */
+const liveGroups = new Set();
+/** True from the start of the cleanup of a signal or of the total limit. No new child starts. */
+let ending = false;
 
 const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
 
@@ -378,8 +411,11 @@ const freePort = () =>
  * group gets SIGKILL too, so no step leaves a process behind.
  */
 function runLimited(cmd, args, cwd, env, ms) {
+  if (ending)
+    return Promise.resolve({ status: null, stdout: "", stderr: "the smoke ends", timedOut: false });
   return new Promise((done) => {
     const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    liveGroups.add(child.pid);
     let stdout = "";
     let stderr = "";
     let timedOut = false;
@@ -395,11 +431,13 @@ function runLimited(cmd, args, cwd, env, ms) {
     }, ms);
     child.once("error", (error) => {
       clearTimeout(timer);
+      liveGroups.delete(child.pid);
       done({ status: null, stdout, stderr: `${stderr}${String(error)}`, timedOut });
     });
     child.once("close", (code, signal) => {
       clearTimeout(timer);
       signalGroup(child.pid, "SIGKILL");
+      liveGroups.delete(child.pid);
       done({ status: code ?? signal, stdout, stderr, timedOut });
     });
   });
@@ -508,6 +546,7 @@ async function get(url, headers, ms) {
  * waits for the port to close. Answers true when each part passed.
  */
 async function startApp(stack, app, cmd, args, env, port) {
+  if (ending) return false;
   const label = [cmd, ...args].join(" ");
   const child = spawn(cmd, args, {
     cwd: app,
@@ -515,6 +554,7 @@ async function startApp(stack, app, cmd, args, env, port) {
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
   });
+  liveGroups.add(child.pid);
   let output = "";
   let exit = null;
   const keep = (d) => {
@@ -569,18 +609,16 @@ async function startApp(stack, app, cmd, args, env, port) {
         passed = false;
       }
     }
+    liveGroups.delete(child.pid);
     // A child can start its own process group: on 2026-12-12 a pnpm exec
     // wrangler dev of another project ran workerd in a group of its own. Its
     // command names the binary in the node_modules of the app, so this read
-    // finds such a process by the folder of the app.
+    // finds such a process by the folder of the app. The smoke stops no
+    // process by a name: the failure line gives each pid to the person.
     const left = processesOf(app);
     if (left.length > 0) {
-      for (const [pid] of left)
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {}
       failures.push(
-        `${stack}: ${left.length} processes of the app folder lived after the stop, such as ${left[0]?.[1]}`,
+        `${stack}: ${left.length} processes of the app folder lived after the stop: ${left.map(([pid, command]) => `${pid} ${command}`).join("; ")}`,
       );
       passed = false;
     }
@@ -679,13 +717,45 @@ async function runCli() {
     if (step === "pnpm install") {
       // The overrides of the smoke install name the tarballs, because the
       // exact versions are on no registry yet (the dry run writes the file).
+      // A pnpm-workspace.yaml of the scaffold stays, and gets the overrides at
+      // its end. When it has allowBuilds, the install gets no --allow-build
+      // flag, so the smoke proves the file that a reader gets.
       const overrides = join(here, "pnpm-workspace.yaml");
-      if (existsSync(overrides)) copyFileSync(overrides, join(app, "pnpm-workspace.yaml"));
-      const flags = (ALLOW_BUILDS[stack] ?? []).map((name) => `--allow-build=${name}`);
+      const ownFile = join(app, "pnpm-workspace.yaml");
+      const own = existsSync(ownFile) ? readFileSync(ownFile, "utf8") : null;
+      if (own !== null && /^overrides:/m.test(own)) {
+        failures.push(
+          `${stack}: the pnpm-workspace.yaml of the scaffold has overrides, so the smoke cannot add the tarballs`,
+        );
+        return false;
+      }
+      if (existsSync(overrides)) {
+        const add = readFileSync(overrides, "utf8");
+        writeFileSync(
+          ownFile,
+          own === null ? add : `${own}${own.endsWith("\n") ? "" : "\n"}${add}`,
+        );
+      }
+      const flags =
+        own !== null && /^allowBuilds:/m.test(own)
+          ? []
+          : (ALLOW_BUILDS[stack] ?? []).map((name) => `--allow-build=${name}`);
       let at = Date.now();
       if (!(await pnpmStep(stack, app, ["install", "--offline", ...flags], appEnv, LIMITS.install)))
         return false;
       state.times.push(`install ${seconds(Date.now() - at)} s`);
+      // Each @authtempo package of the install is the packed version: the
+      // tarball of the run, not a copy of a registry.
+      const scaffold = readJson(join(app, "package.json"));
+      for (const dep of Object.keys({ ...scaffold.dependencies, ...scaffold.devDependencies })) {
+        if (!dep.startsWith("@authtempo/")) continue;
+        const file = join(app, "node_modules", dep, "package.json");
+        const got = existsSync(file) ? readJson(file).version : "no package";
+        if (got !== cliVersion) {
+          failures.push(`${stack}: the install gave ${dep} ${got}, not the packed ${cliVersion}`);
+          return false;
+        }
+      }
       // Not a printed step: the proof that the scaffold compiles with the packed types.
       at = Date.now();
       const tc = await runLimited("pnpm", ["typecheck"], app, appEnv, LIMITS.typecheck);
@@ -724,8 +794,25 @@ async function runCli() {
       state.fileKeys = [...text.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map((m) => m[1]);
       return true;
     }
-    if (/^export DATABASE_URL=/.test(step)) {
-      // The step holds a placeholder. The smoke gives the address of a new database.
+    const exported = /^export DATABASE_URL=(.+)$/.exec(step);
+    if (exported !== null) {
+      // A reader's pnpm dev connects to the localConnectionString of
+      // wrangler.jsonc, and this address feeds only the migration. So a real
+      // address here must be that one, or the app runs on another database than
+      // the migration. A placeholder (…) stands for the address of the
+      // tutorial, which is the localConnectionString.
+      const printed = (exported[1] ?? "").replace(/^'(.*)'$/, "$1").replace(/^"(.*)"$/, "$1");
+      const config = existsSync(join(app, "wrangler.jsonc"))
+        ? readFileSync(join(app, "wrangler.jsonc"), "utf8")
+        : "";
+      const local = /"localConnectionString"\s*:\s*"([^"]+)"/.exec(config)?.[1];
+      if (local !== undefined && !printed.includes("…") && printed !== local) {
+        failures.push(
+          `${stack}: the printed DATABASE_URL names ${printed}, and pnpm dev connects to the localConnectionString ${local} of wrangler.jsonc: the app would run on another database than the migration`,
+        );
+        return false;
+      }
+      // The smoke gives the address of a new database in place of the reader's.
       const url = await newDatabase(stack);
       if (url === null) return false;
       state.env.DATABASE_URL = url;
@@ -752,6 +839,8 @@ async function runCli() {
       // localConnectionString of wrangler.jsonc (read 2026-12-12 in
       // wrangler-dist/cli.js, applyHyperdriveEnvVars). The scaffold names the
       // port 5439 of the reader's Postgres; the Postgres of the run has another.
+      // The key stands for that address only: the export step above holds the
+      // reader's migration to the same address as the reader's pnpm dev.
       const config = existsSync(join(app, "wrangler.jsonc"))
         ? readFileSync(join(app, "wrangler.jsonc"), "utf8")
         : "";
@@ -793,6 +882,7 @@ async function runCli() {
   // The real path: wrangler starts workerd by its real path, and macOS links
   // /var to /private/var. processesOf then finds each process of an app.
   const tmp = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-smoke-")));
+  scaffoldTmp = tmp;
   const at = Date.now();
   try {
     for (const stack of stacks) {
@@ -800,6 +890,8 @@ async function runCli() {
       if (init === null) continue;
       scaffolds++;
       initFiles.set(stack, init.out.files);
+      // --no-scaffolds: init and its checks only. The summary line says skipped.
+      if (NO_SCAFFOLDS) continue;
       const state = { tmp, env: {}, port: null, fileKeys: [], times: [], started: false };
       const next = init.out.next;
       for (const [i, step] of next.entries()) {
@@ -814,18 +906,80 @@ async function runCli() {
   } finally {
     await dropDatabases();
     rmSync(tmp, { recursive: true, force: true });
+    scaffoldTmp = null;
   }
-  console.error(`smoke: the scaffold part took ${seconds(Date.now() - at)} s`);
+  console.error(
+    NO_SCAFFOLDS
+      ? "smoke: the install, the typecheck, and the start of each scaffold did not run (--no-scaffolds)"
+      : `smoke: the scaffold part took ${seconds(Date.now() - at)} s`,
+  );
   if (!cliStepSeen)
     failures.push("no next step of any stack runs authtempo, so the step rule proves nothing");
   // A stack that stopped early has its own failure. This line also catches a
   // part that did not run at all, which would otherwise look like a pass.
   const n = stacks.length;
-  if (scaffolds !== n || typechecked !== n || started !== n)
+  if (NO_SCAFFOLDS) {
+    if (scaffolds !== n)
+      failures.push(`the smoke counts scaffolds=${scaffolds} for ${n} stacks of the packed CLI`);
+  } else if (scaffolds !== n || typechecked !== n || started !== n)
     failures.push(
       `the smoke counts scaffolds=${scaffolds} typecheck=${typechecked} started=${started} for ${n} stacks of the packed CLI`,
     );
 }
+
+/** The answers of the packed MCP server. */
+let mcpAnswers = 0;
+/** The temp folder of the scaffolds while it exists. Its app folders hold an env file with a secret. */
+let scaffoldTmp = null;
+/** The child and the root folder of the MCP part while they exist. */
+let mcpChild = null;
+let mcpRoot = null;
+
+/** The summary line, then each failure line. */
+function printReport() {
+  const verdict = failures.length === 0 ? "PASS" : "FAIL";
+  const skipped = (count) => (NO_SCAFFOLDS && phase === "apps" ? "skipped" : count);
+  console.log(
+    `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${skipped(typechecked)} started=${skipped(started)} failures=${failures.length}`,
+  );
+  for (const failure of failures) console.log(`  ${failure}`);
+}
+
+/**
+ * The cleanup of a signal or of the total limit, as the finally blocks do it
+ * on a normal end. It ends each live group of a child of the smoke and the
+ * MCP child, by their own pids, drops the databases, and removes the temp
+ * folders. Then it prints the report and exits with `code`.
+ */
+async function end(reason, code) {
+  if (ending) return;
+  ending = true;
+  failures.push(reason);
+  for (const pid of liveGroups) signalGroup(pid, "SIGKILL");
+  mcpChild?.kill("SIGKILL");
+  await until(() => [...liveGroups].every((pid) => !groupAlive(pid)), LIMITS.stop);
+  await dropDatabases();
+  for (const dir of [scaffoldTmp, mcpRoot])
+    if (dir !== null) rmSync(dir, { recursive: true, force: true });
+  printReport();
+  process.exit(code);
+}
+
+// Each child starts in its own process group, so a signal to the smoke does
+// not reach it. Without these handlers, a Ctrl-C leaves a server, an app
+// folder with a secret, and the databases.
+for (const [signal, code] of [
+  ["SIGINT", 130],
+  ["SIGTERM", 143],
+  ["SIGHUP", 129],
+])
+  process.on(signal, () => void end(`the smoke ended on ${signal}`, code));
+// The dry run kills its step with SIGKILL at STEP_TIMEOUT_MS (20 minutes),
+// and a SIGKILL runs no cleanup. So the smoke ends itself first.
+const totalTimer = setTimeout(
+  () => void end(`the smoke did not end in its total limit of ${limitText(LIMITS.total)}`, 1),
+  LIMITS.total,
+);
 
 // After each declaration of the scaffold part, which runCli reads.
 if (phase === "apps") await runCli();
@@ -837,7 +991,6 @@ const MCP_QUERY = "magic link";
 const MCP_DIR = "app";
 
 // The packed MCP server, run as an editor runs it, in the apps phase only.
-let mcpAnswers = 0;
 if (phase === "apps" && names.includes(MCP)) await runMcp();
 
 /**
@@ -847,13 +1000,16 @@ if (phase === "apps" && names.includes(MCP)) await runMcp();
  * empty search, or a scaffold that differs from init is a failure.
  */
 async function runMcp() {
+  if (ending) return;
   const bin = join(here, "node_modules", ".bin", "authtempo-mcp");
   const version = readJson(join(here, "node_modules", MCP, "package.json")).version;
   const root = mkdtempSync(join(tmpdir(), "authtempo-smoke-mcp-"));
+  mcpRoot = root;
   const child = spawn(bin, ["--root", root], {
     stdio: ["pipe", "pipe", "pipe"],
     env: { ...process.env, NO_COLOR: "1" },
   });
+  mcpChild = child;
   let stderr = "";
   let rest = "";
   let exit = null;
@@ -977,13 +1133,14 @@ async function runMcp() {
   } finally {
     child.stdin.end();
     await closed;
+    mcpChild = null;
     rmSync(root, { recursive: true, force: true });
+    mcpRoot = null;
   }
 }
 
-const verdict = failures.length === 0 ? "PASS" : "FAIL";
-console.log(
-  `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${typechecked} started=${started} failures=${failures.length}`,
-);
-for (const failure of failures) console.log(`  ${failure}`);
+// A signal or the total limit runs end(), which prints the report and exits.
+if (ending) await new Promise(() => {});
+clearTimeout(totalTimer);
+printReport();
 if (failures.length > 0) process.exit(1);
