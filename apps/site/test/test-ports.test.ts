@@ -111,6 +111,11 @@ const EXEMPT: { file: string; line?: RegExp }[] = [
     file: "apps/site/src/content/docs/docs/reference/cli/init.md",
     line: /^(docker run -d --name my-app-postgres |export DATABASE_URL='postgres:)/,
   },
+  // The fake packed CLI of the smoke test gives the same two values, as the real stacks entry does.
+  {
+    file: "scripts/release/test/smoke.test.ts",
+    line: /^\s*(const LOCAL_URL = |"docker run -d --name my-app-postgres )/,
+  },
 ];
 
 /** Every text file of the trees, as a path from the repo root. */

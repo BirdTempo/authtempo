@@ -259,22 +259,31 @@ describe("the packed MCP server in the apps phase", () => {
 const CLI = "0.1.0";
 
 /**
- * The local Postgres of the fake packed CLI, in the form of @authtempo/cli/stacks.
- * The port is built from parts, so this file holds no line of a test port
- * (the scan of apps/site/test/test-ports.test.ts).
+ * The local Postgres of the fake packed CLI, the values of @authtempo/cli/stacks.
+ * The scan of apps/site/test/test-ports.test.ts exempts these two lines: the
+ * reader's database, not a slot of the test servers.
  */
-const LOCAL_PORT = `${54}${39}`;
-const LOCAL_URL = `postgres://tempo:tempo@localhost:${LOCAL_PORT}/tempo_auth`;
-const LOCAL_RUN = `docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p ${LOCAL_PORT}:5432 postgres:17-alpine`;
+const LOCAL_URL = "postgres://tempo:tempo@localhost:5439/tempo_auth";
+const LOCAL_RUN =
+  "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine";
+const LOCAL_WAIT =
+  "docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'";
+/** A docker run step that binds each interface and names a major tag only (mode "docker"). */
+const OPEN_RUN = LOCAL_RUN.replace("-p 127.0.0.1:", "-p ").replace(
+  "postgres:17.12-alpine",
+  "postgres:17-alpine",
+);
 /** The check of the node stack of the fake packed CLI. */
 const NODE_CHECK = "curl -i http://127.0.0.1:3000/auth/health";
 
 /** The steps that `authtempo init <dir> --stack node` prints after `cd <dir>` (ruling Q3). */
 const NODE_STEPS = [
+  "git init",
   LOCAL_RUN,
   "pnpm install",
+  LOCAL_WAIT,
   "cp .env.example .env",
-  "pnpm exec authtempo secret --env-file .env",
+  "pnpm exec authtempo secret --write-env .env",
   "node --env-file=.env src/main.ts",
 ];
 
@@ -299,7 +308,8 @@ type Mode =
   | "shown"
   | "export"
   | "local-other"
-  | "wide";
+  | "wide"
+  | "docker";
 
 /** The Postgres port of a reader, built from parts: a port of the test servers is for scripts/test-ports.mjs only. */
 const READER_PORT = `${54}${39}`;
@@ -410,7 +420,8 @@ const withCli =
         `export const STACKS = [${JSON.stringify(stack)}];`,
         `export const STACK_INFO = { node: { check: ${JSON.stringify(checks.node)} }, "workers-postgres": { check: ${JSON.stringify(checks["workers-postgres"])} } };`,
         `export const LOCAL_POSTGRES_URL = ${JSON.stringify(LOCAL_URL)};`,
-        `export const LOCAL_POSTGRES_RUN = ${JSON.stringify(LOCAL_RUN)};`,
+        `export const LOCAL_POSTGRES_RUN = ${JSON.stringify(mode === "docker" ? OPEN_RUN : LOCAL_RUN)};`,
+        `export const LOCAL_POSTGRES_WAIT = ${JSON.stringify(LOCAL_WAIT)};`,
         "",
       ].join("\n"),
     );
@@ -510,6 +521,8 @@ if (existsSync("TYPE_ERROR")) {
     file(join(worker, "dev.mjs"), DEV);
     const exported = mode === "differ" ? READER_URL.replace("tempo_auth", "other") : "postgres://…";
     const exportStep = (url: string) => `export DATABASE_URL='${url}'`;
+    // The steps up to the secret step: git init, the Postgres, the install, the wait, cp, the secret.
+    const upToSecret = NODE_STEPS.slice(0, 6);
     const steps =
       stack === "workers-postgres"
         ? [
@@ -520,17 +533,16 @@ if (existsSync("TYPE_ERROR")) {
             "pnpm dev",
           ]
         : mode === "step"
-          ? [...NODE_STEPS.slice(0, 2), "deno run main.ts"]
+          ? [...NODE_STEPS.slice(0, 4), "deno run main.ts"]
           : mode === "after"
             ? [...NODE_STEPS, "curl http://127.0.0.1:3000/auth/health"]
             : mode === "export"
-              ? [
-                  ...NODE_STEPS.slice(0, 4),
-                  exportStep("postgres://tempo:tempo@localhost:5432/other"),
-                ]
+              ? [...upToSecret, exportStep("postgres://tempo:tempo@localhost:5432/other")]
               : mode === "local-other"
-                ? [...NODE_STEPS.slice(0, 4), exportStep(LOCAL_URL), "pnpm dev"]
-                : NODE_STEPS;
+                ? [...upToSecret, exportStep(LOCAL_URL), "pnpm dev"]
+                : mode === "docker"
+                  ? NODE_STEPS.map((s) => (s === LOCAL_RUN ? OPEN_RUN : s))
+                  : NODE_STEPS;
     file(
       join(app, "node_modules/.bin/authtempo"),
       `#!/usr/bin/env node
@@ -555,8 +567,13 @@ if (args[0] === "init") {
   process.exit(0);
 }
 if (args[0] === "secret") {
-  // --env-file: the value into the AUTH_SECRET line, mode 0600, and no value on screen.
-  const file = args[args.indexOf("--env-file") + 1];
+  // --write-env: the value into the AUTH_SECRET line, mode 0600, and no value on screen.
+  // As the real CLI, it refuses a folder with no git work tree, so the ok row proves git init.
+  if (!existsSync(".git")) {
+    console.error("stopped: no git work tree holds " + process.cwd());
+    process.exit(2);
+  }
+  const file = args[args.indexOf("--write-env") + 1];
   const value = randomBytes(32).toString("base64url");
   writeFileSync(file, readFileSync(file, "utf8").replace(/^AUTH_SECRET=$/m, "AUTH_SECRET=" + value), { mode: 0o600 });
   chmodSync(file, existsSync("WIDE") ? 0o644 : 0o600);
@@ -673,8 +690,8 @@ describe("the scaffold part of the apps phase", () => {
       `authtempo init ${app?.[1]} --stack node --json`,
       "pnpm install --offline",
       "pnpm typecheck",
-      "pnpm exec authtempo secret --env-file .env",
-      "authtempo secret --env-file .env",
+      "pnpm exec authtempo secret --write-env .env",
+      "authtempo secret --write-env .env",
     ]);
     // The install read the build list of the scaffold, with the overrides after it.
     expect(run.read("workspace.yaml")).toEqual([
@@ -772,13 +789,25 @@ describe("the scaffold part of the apps phase", () => {
   it("fails a secret step that prints the value", () => {
     const run = scaffoldRun("shown");
     expect(nodeLines(run.failures)).toEqual([
-      "  node: pnpm exec authtempo secret --env-file .env printed the value of AUTH_SECRET",
+      "  node: pnpm exec authtempo secret --write-env .env printed the value of AUTH_SECRET",
     ]);
     // The failure line names the step, never the value.
     expect(run.lines.join("\n")).not.toMatch(/[A-Za-z0-9_-]{43}/);
     expect(nodeLines(scaffoldRun("wide").failures)).toEqual([
-      "  node: .env has mode 644 after pnpm exec authtempo secret --env-file .env, not 600",
+      "  node: .env has mode 644 after pnpm exec authtempo secret --write-env .env, not 600",
     ]);
+  });
+
+  it("fails a docker run step that binds each interface or names a major tag only", () => {
+    const run = scaffoldRun("docker");
+    expect(nodeLines(run.failures)).toEqual([
+      "  node: the docker run step binds its port to more than 127.0.0.1",
+      "  node: the docker run step names no full version tag of the image",
+      "  node: the docker run step gives another user, password, database, or port than LOCAL_POSTGRES_URL",
+    ]);
+    // The stack stops before its install, and no database is made.
+    expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=0 started=0 /);
+    expect(run.read("sql.log")).toEqual([]);
   });
 
   it("ends a server that never answers at its limit, with each process of its group", () => {

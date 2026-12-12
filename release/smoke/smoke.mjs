@@ -38,10 +38,11 @@
 // The smoke runs each printed step as printed (ruling Q3 of the tutorials
 // plan, Task 5). It changes only what the release machine needs, and each
 // item has its reason at its code:
-// - the docker run step: a new database on the Postgres of the run
-//   (TEMPO_AUTH_PG_URL) stands in for the container, and each later place
-//   that names the address of that step (LOCAL_POSTGRES_URL of the packed
-//   CLI) gets the address of the new database, after a check that it names it;
+// - the docker run step and the wait step: a new database on the Postgres of
+//   the run (TEMPO_AUTH_PG_URL) stands in for the container, after a check
+//   of the command (dockerRunFaults). Each later place that names the address
+//   of that step (LOCAL_POSTGRES_URL of the packed CLI) gets the address of
+//   the new database, after a check that it names it;
 // - pnpm install gets --offline, and the overrides that name the tarballs go
 //   at the end of the scaffold's own pnpm-workspace.yaml, whose allowBuilds
 //   stays as init wrote it (a scaffold with no such file gets ALLOW_BUILDS);
@@ -739,6 +740,33 @@ async function runCli() {
   let facts = null;
 
   /**
+   * The faults of the printed docker run step, as text after "the docker run
+   * step". The smoke does not run the command, so it checks what the reader
+   * gets: the port binds 127.0.0.1 only (the password is a known value), the
+   * image has a full version tag, the container is the one of the wait step,
+   * and the values are those of LOCAL_POSTGRES_URL.
+   */
+  function dockerRunFaults(step) {
+    const faults = [];
+    const bind = / -p 127\.0\.0\.1:(\d+):5432 /.exec(step);
+    if (bind === null) faults.push("binds its port to more than 127.0.0.1");
+    if (!/ postgres:\d+\.\d+(?:\.\d+)?-alpine$/.test(step))
+      faults.push("names no full version tag of the image");
+    const name = /--name (\S+) /.exec(step)?.[1];
+    const waits = /^docker exec (\S+) /.exec(facts.wait)?.[1];
+    if (name === undefined || name !== waits)
+      faults.push(`names the container ${name ?? "none"}, and the wait step ${waits ?? "none"}`);
+    const url = new URL(facts.url);
+    const env = (key) => new RegExp(` -e ${key}=(\\S+) `).exec(step)?.[1];
+    const given = [env("POSTGRES_USER"), env("POSTGRES_PASSWORD"), env("POSTGRES_DB"), bind?.[1]];
+    const named = [url.username, url.password, url.pathname.slice(1), url.port];
+    // The failure names no value: one of them is a password.
+    if (given.join(" ") !== named.join(" "))
+      faults.push("gives another user, password, database, or port than LOCAL_POSTGRES_URL");
+    return faults;
+  }
+
+  /**
    * The env file of a server stack before its start, as the start reads it.
    * DATABASE_URL must name the address of the docker run step, and BASE_URL
    * the origin of the printed check. The smoke then gives the new database,
@@ -789,12 +817,36 @@ async function runCli() {
       }
       return true;
     }
+    if (step === "git init") {
+      // As printed: the secret step writes only in a git work tree.
+      const r = await runLimited("git", ["init"], app, appEnv, LIMITS.step);
+      if (r.timedOut || r.status !== 0) {
+        failures.push(`${stack}: git init exited ${r.status}: ${errorText(r)}`);
+        return false;
+      }
+      return true;
+    }
     if (step === facts.run) {
       // The reader's container listens on port 5439 of the reader's machine.
       // The smoke starts no container: a new database on the Postgres of the
       // run stands in for it. Each later place that names facts.url gets it.
+      // The command must still hold what keeps the reader safe and the steps
+      // in agreement (fix round 1 of Task 5, I1).
+      const wrong = dockerRunFaults(step);
+      if (wrong.length > 0) {
+        for (const w of wrong) failures.push(`${stack}: the docker run step ${w}`);
+        return false;
+      }
       state.db = await newDatabase(stack);
       return state.db !== null;
+    }
+    if (step === facts.wait) {
+      // The wait of the reader. The database of the run answered its CREATE DATABASE.
+      if (state.db === null) {
+        failures.push(`${stack}: the step ${step} came before the docker run step`);
+        return false;
+      }
+      return true;
     }
     if (step === "pnpm install") {
       // The overrides of the smoke install name the tarballs, because the
@@ -858,7 +910,7 @@ async function runCli() {
       copyFileSync(join(app, from), join(app, to));
       return true;
     }
-    const secret = /^pnpm exec authtempo secret --env-file (\S+)$/.exec(step);
+    const secret = /^pnpm exec authtempo secret --write-env (\S+)$/.exec(step);
     if (secret !== null) {
       // As printed. The value goes into the file only: no line of the step may
       // hold it, and the smoke never prints it.
@@ -984,7 +1036,12 @@ async function runCli() {
   try {
     const m = await import("@authtempo/cli/stacks");
     stacks = m.STACKS;
-    facts = { info: m.STACK_INFO, url: m.LOCAL_POSTGRES_URL, run: m.LOCAL_POSTGRES_RUN };
+    facts = {
+      info: m.STACK_INFO,
+      url: m.LOCAL_POSTGRES_URL,
+      run: m.LOCAL_POSTGRES_RUN,
+      wait: m.LOCAL_POSTGRES_WAIT,
+    };
   } catch (error) {
     failures.push(`@authtempo/cli/stacks does not load: ${String(error).split("\n")[0]}`);
     return;
@@ -993,8 +1050,14 @@ async function runCli() {
     failures.push("@authtempo/cli/stacks names no stack");
     return;
   }
-  if (typeof facts.url !== "string" || typeof facts.run !== "string") {
-    failures.push("@authtempo/cli/stacks gives no LOCAL_POSTGRES_URL or LOCAL_POSTGRES_RUN");
+  if (
+    typeof facts.url !== "string" ||
+    typeof facts.run !== "string" ||
+    typeof facts.wait !== "string"
+  ) {
+    failures.push(
+      "@authtempo/cli/stacks gives no LOCAL_POSTGRES_URL, LOCAL_POSTGRES_RUN, or LOCAL_POSTGRES_WAIT",
+    );
     return;
   }
   // The real path: wrangler starts workerd by its real path, and macOS links
