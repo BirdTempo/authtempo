@@ -1,0 +1,11 @@
+---
+// biome-ignore-all lint/correctness/noUnusedImports: the template uses each import, and Biome 2.5.15 reads the frontmatter only
+// The tag of the Google Tag Manager container on each root page (brand spec
+// 19, amended 2026-12-12): each entry of TAG_HEAD, rendered as Head.astro of
+// Starlight 0.42.6 renders a head entry, so the root pages and the docs pages
+// hold the same bytes. This component has no style on purpose: in a layout
+// with scoped styles, Astro adds a class attribute to each element, and the
+// setup script must have no attribute (check-script, check-tag).
+import { TAG_HEAD } from "../data/tag-head.ts";
+---
+{TAG_HEAD.map(({ tag: Tag, attrs, content }) => <Tag {...attrs} set:html={content} />)}

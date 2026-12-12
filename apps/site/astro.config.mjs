@@ -12,6 +12,7 @@ import { searchIndex } from "./scripts/lib/search-index.ts";
 import { parseTokens } from "./scripts/lib/tokens.ts";
 import { findRoot } from "./src/data/repo.ts";
 import { SITE } from "./src/data/site.ts";
+import { TAG_HEAD } from "./src/data/tag-head.ts";
 
 // One source for the paper color: the theme-color metas of the docs read tokens.css (brand spec 13).
 const tokens = parseTokens(
@@ -63,8 +64,9 @@ export default defineConfig({
   build: { format: "directory" },
   // Starlight 0.42.6 turns Astro's prefetch on when this key is absent, and
   // Astro then puts its prefetch module script on every page (read 2026-10-19).
-  // A root page holds one script, the theme toggle, and check-script fails on
-  // any other (brand spec 12, decision 1). The docs pages lose hover prefetch.
+  // A root page holds the theme toggle, the tag setup, and the tag, and
+  // check-script fails on any other script (brand spec 12, decision 1; brand
+  // spec 19, amended 2026-12-12). The docs pages lose hover prefetch.
   prefetch: false,
   vite: {
     // The pages import sample files of examples/ with ?raw. The dev server
@@ -165,6 +167,12 @@ export default defineConfig({
           },
         },
         { tag: "meta", attrs: { property: "og:image", content: `${SITE.origin}/og.png` } },
+        // Brand spec 19, amended 2026-12-12: the setup script, then the tag of
+        // the Google Tag Manager container, from the one source. Starlight 0.42.6
+        // sorts the head by rank (dist/utils/head.js, sortHead, read 2026-12-12):
+        // each script has rank 80, and Array.prototype.sort is stable, so the two
+        // keep this order. check-tag holds the order on each built page.
+        ...TAG_HEAD,
       ],
     }),
     // After starlight(): the hook of Starlight writes the search index, and

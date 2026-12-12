@@ -31,6 +31,7 @@ import { PROMPTS } from "../src/data/prompts.ts";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
 import { REPO_ROOT } from "../src/data/repo.ts";
 import { SITE } from "../src/data/site.ts";
+import { TAG_SRC, tagSetupText } from "../src/data/site-analytics.ts";
 import {
   CHANGELOG_EMPTY,
   PRE_RELEASE_EXEMPT,
@@ -97,6 +98,7 @@ import { checkSecurityPolicy, readPolicyInput } from "./check-security-policy.ts
 import { checkSentences } from "./check-sentences.ts";
 import { checkSitePages, MINIMUM_ENTRIES } from "./check-site-pages.ts";
 import { checkSize, sizesOf } from "./check-size.ts";
+import { checkTag, tagFiles } from "./check-tag.ts";
 import { checkTerms } from "./check-terms.ts";
 import { checkTokens } from "./check-tokens.ts";
 import { checkUnpublished } from "./check-unpublished.ts";
@@ -502,13 +504,28 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
     run: () => checkIcons(readSiteFile("public/icons.svg") ?? "", ICON_NAMES),
   },
   {
-    // Brand spec 12: one hashed inline script on the root pages, and no other
-    // code. Site update Task 5: at most one JSON-LD data script beside it.
+    // Brand spec 12, and 19 as amended 2026-12-12: two hashed inline scripts on
+    // the root pages, the toggle and the tag setup, and one script file, the tag.
+    // Site update Task 5: at most one JSON-LD data script beside them.
     name: "check-script",
     run: () =>
       checkScript({
         toggle: readSiteFile("src/scripts/theme-toggle.js") ?? "",
+        setup: tagSetupText(),
+        tagSrc: TAG_SRC,
         rootPages: rootPages(),
+      }),
+  },
+  // Plan 2026-12-12-site-analytics Task 2: each page holds the setup, then the
+  // tag, in the head, and no agent file holds the tag.
+  {
+    name: "check-tag",
+    run: () =>
+      checkTag({
+        pages: distPages(),
+        files: tagFiles(distFiles(), distText),
+        setup: tagSetupText(),
+        tagSrc: TAG_SRC,
       }),
   },
   // Plan 11b Task 3 and plan 2026-12-12-site-analytics Task 1: no page loads a file of
