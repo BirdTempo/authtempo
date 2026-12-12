@@ -299,7 +299,9 @@ describe("authtempo mcp (plan 11e Task 2)", () => {
       expect(entry.url, id).toBe(REMOTE);
       expect(entry, id).not.toHaveProperty("command");
     }
-    expect(runBin(["mcp", "--help"]).stdout).toContain("It serves the docs tools only");
+    const help = runBin(["mcp", "--help"]).stdout;
+    expect(help).toContain("It serves the docs tools only");
+    expect(help).not.toContain("not live");
   });
 
   it("writes no value of the environment", () => {
