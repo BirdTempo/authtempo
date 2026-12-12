@@ -16,8 +16,15 @@
   // The Worker script counts each read of an agent file (plan
   // 2026-12-12-site-analytics, Task 4). It runs only for the paths of
   // assets.run_worker_first below. It serves the answer of the assets unchanged,
-  // and it never waits for the count. Remove "main", "binding", and
-  // "run_worker_first" to serve each file as a static asset again.
+  // and it never waits for the count.
+  // The way back to static files (review I1): remove these four keys, all of
+  // them: "main", "assets.binding", "assets.run_worker_first", and "vars". Then
+  // each file is a free static asset again, no script runs, and the count stops.
+  // check-worker-config accepts all four keys (the count) or none (static
+  // files); with some of them it fails and names the keys. In the static form
+  // no bundle reads dist/count-manifest.json, so check-count-manifest has
+  // nothing to hold: the guard prints it as PASS static=1 with an exempt line.
+  // The other keys can stay. Then deploy as before.
   "main": "worker/index.ts",
   // The same date as examples/worker. From compatibility date 2026-08-04
   // Workers turn nodejs_compat on by default (packages/mcp/wrangler.jsonc). The

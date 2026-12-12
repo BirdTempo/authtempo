@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseJsonc } from "../scripts/check-worker-config.ts";
-import { distMissing, guardHint, guardReports } from "../scripts/lib/guard.ts";
-import { SITE } from "../scripts/lib/paths.ts";
+import { distMissing, guardHint, guardReports, readConfig } from "../scripts/lib/guard.ts";
+import { REPO, SITE } from "../scripts/lib/paths.ts";
 import type { CheckReport } from "../scripts/lib/report.ts";
 
 // Ruling 14 of the plan 11b lane: wrangler runs the build command before each
@@ -71,6 +71,46 @@ describe("the deploy guard", () => {
     );
   });
 
+  // Review I1: the way back to static files ships. No bundle reads the
+  // manifest then, so check-count-manifest holds nothing and says so.
+  it("passes the static form, and reads no manifest for it", () => {
+    const config = parseJsonc(readFileSync(`${SITE}wrangler.jsonc`, "utf8")) as {
+      main?: string;
+      vars?: unknown;
+      assets: Record<string, unknown>;
+    };
+    delete config.main;
+    delete config.vars;
+    delete config.assets.binding;
+    delete config.assets.run_worker_first;
+    const reports = guardReports({
+      pages: new Map(),
+      headers: null,
+      files: new Set(),
+      feed: { feed: null, versions: [], changelogs: [], dates: {}, start: "2026-10-14T00:00:00Z" },
+      config,
+      manifest: null,
+      ignore: null,
+    });
+    expect(reports[2]).toMatchObject({ failures: [], counts: { static: 1 } });
+    expect(reports[3]).toEqual({
+      name: "check-count-manifest",
+      counts: { static: 1 },
+      failures: [],
+      exempt: ["the config has no Worker script, so no bundle reads dist/count-manifest.json"],
+    });
+  });
+
+  // Review M5: a config that is not JSONC gets a FAIL line with the next step, not a stack.
+  it("names the file when wrangler.jsonc does not parse", () => {
+    expect(readConfig('{ "a": 1, } // ok')).toEqual({ config: { a: 1 }, failure: null });
+    const bad = readConfig('{ "a": 1 "b": 2 }');
+    expect(bad.config).toBeNull();
+    expect(bad.failure).toMatch(
+      /^apps\/site\/wrangler\.jsonc is not JSONC \(.+\); fix the file, then deploy again$/,
+    );
+  });
+
   // Ruling 16: the hint names the template when the written headers fail.
   it("names the next step: the build, the template, or the feed data", () => {
     const report = (name: string, failures: string[]): CheckReport => ({
@@ -131,6 +171,8 @@ describe("the deploy guard", () => {
       // check-count-manifest reads the path rule of worker/count.ts.
       for (const dir of ["scripts", "src/data", "worker"])
         cpSync(`${SITE}${dir}`, join(tmp, "apps/site", dir), { recursive: true });
+      // check-worker-config reads wrangler.jsonc with the JSONC parser of the CLI.
+      cpSync(`${REPO}packages/cli/src/jsonc.ts`, join(tmp, "packages/cli/src/jsonc.ts"));
       writeFileSync(join(tmp, "pnpm-workspace.yaml"), "packages: []\n");
       const r = spawnSync(process.execPath, [join(tmp, "apps/site/scripts/guard-deploy.ts")], {
         encoding: "utf8",

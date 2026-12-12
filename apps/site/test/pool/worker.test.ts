@@ -421,6 +421,26 @@ describe("the site Worker", () => {
     expect(waited).toEqual([]);
   });
 
+  // Review M4: each step of the count, also the rule of the event, runs inside
+  // the try. A later path rule that throws (such as decodeURIComponent on a bad
+  // escape) must give the reader the answer of the assets unchanged.
+  it("never fails an answer when the rule of the event throws", async () => {
+    const spy = spySink();
+    const w = createWorker({
+      createSink: spy.make,
+      classify: () => {
+        throw new URIError("URI malformed");
+      },
+    });
+    const { ctx, waited } = testContext();
+    const r = await w.fetch(get("/llms.txt"), ENV, ctx);
+    const direct = await ENV.ASSETS.fetch(get("/llms.txt"));
+    expect(await seen(r)).toEqual(await seen(direct));
+    expect(r.status).toBe(200);
+    expect(waited).toEqual([]);
+    expect(spy.send).not.toHaveBeenCalled();
+  });
+
   it("serves no manifest and no ignore file", async () => {
     for (const path of ["/count-manifest.json", "/.assetsignore"])
       expect((await SELF.fetch(url(path))).status, path).toBe(404);

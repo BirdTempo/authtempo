@@ -2,7 +2,7 @@ import { COUNT_PATTERNS, MEASUREMENT_ID } from "../../src/data/site-analytics.ts
 import { checkCountManifest } from "../check-count-manifest.ts";
 import { checkCsp } from "../check-csp.ts";
 import { checkFeed, type FeedInput } from "../check-feed.ts";
-import { checkWorkerConfig } from "../check-worker-config.ts";
+import { checkWorkerConfig, isStaticForm, parseJsonc } from "../check-worker-config.ts";
 import type { CheckReport } from "./report.ts";
 
 /** The next step of a dist that the build did not write. */
@@ -31,12 +31,41 @@ export function guardReports(input: {
   /** The text of dist/.assetsignore, or null. */
   ignore: string | null;
 }): CheckReport[] {
+  // In the static form (review I1) no bundle reads the manifest, so the check
+  // holds nothing. It says so on an exempt line and does not fail, so a fault
+  // of the manifest never stops the way back to static files.
+  const manifest: CheckReport = isStaticForm(input.config)
+    ? {
+        name: "check-count-manifest",
+        counts: { static: 1 },
+        failures: [],
+        exempt: ["the config has no Worker script, so no bundle reads dist/count-manifest.json"],
+      }
+    : checkCountManifest({ manifest: input.manifest, files: input.files, ignore: input.ignore });
   return [
     checkCsp(input.pages, input.headers, input.files),
     checkFeed(input.feed),
     checkWorkerConfig(input.config, COUNT_PATTERNS, MEASUREMENT_ID),
-    checkCountManifest({ manifest: input.manifest, files: input.files, ignore: input.ignore }),
+    manifest,
   ];
+}
+
+/**
+ * The parsed text of wrangler.jsonc, or a failure line with the next step
+ * (review M5). The parser reads comments and trailing commas, as wrangler does.
+ */
+export function readConfig(
+  text: string,
+): { config: unknown; failure: null } | { config: null; failure: string } {
+  try {
+    return { config: parseJsonc(text), failure: null };
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    return {
+      config: null,
+      failure: `apps/site/wrangler.jsonc is not JSONC (${message}); fix the file, then deploy again`,
+    };
+  }
 }
 
 /**

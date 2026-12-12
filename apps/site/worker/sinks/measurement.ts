@@ -23,7 +23,18 @@ import type { CountEvent, CountSink } from "../count.ts";
  */
 export const MEASUREMENT_ENDPOINT = "https://www.google-analytics.com/mp/collect";
 
-/** The time limit of one send. After it, the send aborts and ends, so a hung call ends. */
+/**
+ * The time limit of one send. After it, the send aborts and ends, so a hung call ends.
+ *
+ * The platform limit, read 2026-12-13 (review M3): for an HTTP request,
+ * "`ctx.waitUntil()` can extend execution for up to 30 seconds after the
+ * response is sent or the client disconnects". The 30 seconds are shared by
+ * each waitUntil call of the request. A promise that has not settled then is
+ * canceled. Sources: developers.cloudflare.com/workers/runtime-apis/context/
+ * (modified 2026-11-18) and /workers/platform/limits/ (modified 2026-11-25).
+ * The Worker gives one send to waitUntil, so 2 000 ms is far under 30 000 ms:
+ * the send ends by its own timer, not by a cancel of the platform.
+ */
 export const SEND_LIMIT_MS = 2_000;
 
 /** The most characters of a param value (P7). */
@@ -35,7 +46,7 @@ export interface MeasurementPayload {
   events: [
     {
       name: string;
-      params: { path: string; file_kind: string; client: string; status: number };
+      params: { path: string; file_kind: string; client: string; status: 200 };
     },
   ];
 }
@@ -44,6 +55,9 @@ export interface MeasurementPayload {
  * The payload of one event. `client_id` is the fixed id of the client class
  * (ruling Q9), so the payload holds no id of a person. A client that is not a
  * name of CLIENT_CLASSES goes as `other`, so no free text reaches the call.
+ * `status` is always 200: only a full read is an event (ruling G4). It stays in
+ * the payload because the analytics page and the custom dimension of the owner
+ * (plan, owner step 7) name it, and it holds no request data.
  */
 export function toPayload(event: CountEvent): MeasurementPayload {
   const client = CLIENT_CLASSES.includes(event.client) ? event.client : "other";

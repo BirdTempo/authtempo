@@ -162,7 +162,10 @@ describe("count: classify and the payload", () => {
     expect(classify(get("/llms.txt"), 404)).toBeNull();
     expect(classify(get("/llms.txt"), 206)).toBeNull();
     expect(classify(get("/docs/start/"), 200)).toBeNull();
-    expect(event(get("/llms.txt"), 304).status).toBe(304);
+    // Ruling G4: the count is of full reads only. A 304 means that the client
+    // already holds the file, so the module itself gives no event for it.
+    expect(classify(get("/llms.txt"), 304)).toBeNull();
+    expect(event(get("/llms.txt"), 200).status).toBe(200);
   });
 
   it("8. obeys the limits", () => {

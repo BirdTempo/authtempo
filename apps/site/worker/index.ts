@@ -12,12 +12,18 @@
  * of the ASSETS binding too (U5, proven by the pool tests).
  *
  * Then it counts the read. It counts a GET whose answer is 200 and whose path
- * is a row of dist/count-manifest.json, the files of the build (ruling G3). A
- * HEAD, a 304, a 404, and an invented path send nothing. The send goes to
- * ctx.waitUntil, and the script never awaits it. So a slow, failed, or hung
- * send never delays or changes an answer. A fault in the count drops the count,
- * never the answer. The script holds no console call: a log would hold the IP
- * and the user-agent.
+ * is a row of dist/count-manifest.json, the files of the build (ruling G3). The
+ * count is of full reads only (ruling G4):
+ * - A HEAD is not counted: its answer has no body, so the client read no file.
+ * - A 304 is not counted: the client already holds the file from an earlier
+ *   read, and only asks if it changed. The analytics page says that a cached
+ *   read is not counted.
+ * - A 404 and an invented path are not counted: no file of the build was read.
+ * The send goes to ctx.waitUntil, and the script never awaits it. So a slow,
+ * failed, or hung send never delays or changes an answer. Each step of the
+ * count runs inside the try: a fault in the count drops the count, never the
+ * answer (review M4). The script holds no console call: a log would hold the
+ * IP and the user-agent.
  */
 import COUNTED_PATHS from "#count-manifest";
 import { classify } from "./count.ts";
@@ -31,20 +37,28 @@ export interface Env extends SinkEnv {
 /** The paths that the Worker counts: the agent files of the build. */
 const COUNTED: ReadonlySet<string> = new Set(COUNTED_PATHS);
 
-/** The event of an answer, or null: only a counted file with status 200 is a read. */
-function countable(request: Request, response: Response) {
-  if (response.status !== 200) return null;
+/**
+ * The event of an answer, or null. The manifest gate is here; the rule of the
+ * method and of the status (GET with 200 only, ruling G4) is in classify, the
+ * one source of that rule.
+ */
+function countable(request: Request, response: Response, rule: typeof classify) {
   if (!COUNTED.has(new URL(request.url).pathname)) return null;
-  return classify(request, response.status);
+  return rule(request, response.status);
 }
 
-/** The handler of the Worker. A test gives its own `createSink`. */
-export function createWorker(deps: { createSink: typeof createSink }) {
+/**
+ * The handler of the Worker. A test gives its own `createSink`, and can give
+ * its own `classify` (the rule of the event) to prove that a fault of the rule
+ * stays inside the try.
+ */
+export function createWorker(deps: { createSink: typeof createSink; classify?: typeof classify }) {
+  const rule = deps.classify ?? classify;
   return {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
       const response = await env.ASSETS.fetch(request);
       try {
-        const event = countable(request, response);
+        const event = countable(request, response, rule);
         const sink = event === null ? null : deps.createSink(env);
         if (event !== null && sink !== null) ctx.waitUntil(sink.send(event));
       } catch {

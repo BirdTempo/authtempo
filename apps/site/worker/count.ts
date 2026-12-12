@@ -7,7 +7,8 @@
  * two calls, `createSink(env)` and `sink.send(event)`.
  *
  * The event holds the event name, the path with no query and no fragment, the
- * kind of file, a client class from a fixed list, and the status. It never
+ * kind of file, a client class from a fixed list, and the status, which is
+ * always 200: only a full read is counted (ruling G4). It never
  * holds an IP, a part of the user-agent, a query, a cookie, a referrer, another
  * header value, or an id of a person. The site does not honour Global Privacy
  * Control (owner ruling Q5 of 2026-12-12), so no header changes the count.
@@ -16,13 +17,17 @@
  */
 import { COUNT_EVENT, CRAWLER_CLASSES, type FileKind } from "../src/data/site-analytics.ts";
 
-/** One read of an agent file. Each value comes from a fixed set or from the checked path. */
+/**
+ * One full read of an agent file. Each value comes from a fixed set or from the
+ * checked path. `status` is always 200 (ruling G4): it states that the answer
+ * was the whole file, and a sink sends it as one of the four values of the page.
+ */
 export interface CountEvent {
   name: typeof COUNT_EVENT;
   path: string;
   kind: FileKind;
   client: string;
-  status: 200 | 304;
+  status: 200;
 }
 
 /** The place where an event goes. `send` never rejects, and it ends in a short time. */
@@ -81,14 +86,15 @@ export function clientClass(userAgent: string | null): string {
 }
 
 /**
- * The event of one answer, or null when the answer is no read of an agent
- * file: a method that is not GET, a status that is not 200 or 304, or a path
- * with no kind. The path is the pathname only, so no query and no fragment
- * reach the event.
+ * The event of one answer, or null when the answer is no full read of an agent
+ * file: a method that is not GET, a status that is not 200, or a path with no
+ * kind. The count is of full reads only (ruling G4, 2026-12-13): a HEAD has no
+ * body, and a 304 means that the client already holds the file from an earlier
+ * read. The path is the pathname only, so no query and no fragment reach the event.
  */
 export function classify(request: Request, status: number): CountEvent | null {
   if (request.method !== "GET") return null;
-  if (status !== 200 && status !== 304) return null;
+  if (status !== 200) return null;
   const pathname = new URL(request.url).pathname;
   const kind = fileKind(pathname);
   if (kind === null) return null;

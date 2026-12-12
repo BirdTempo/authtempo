@@ -7,15 +7,16 @@
 // 2026-12-12-site-analytics Task 4 the site has a Worker script. So the guard
 // also runs check-worker-config on wrangler.jsonc (the script runs for the
 // agent paths only, and vars hold no secret) and check-count-manifest on the
-// list of the counted files that the bundle reads. The last line names the
-// next step: the build, the template, the config, or the feed data.
+// list of the counted files that the bundle reads. In the static form of
+// wrangler.jsonc (no Worker script) no bundle reads that list, so the guard
+// prints check-count-manifest as PASS static=1 with an exempt line. The last
+// line names the next step: the build, the template, the config, or the feed data.
 import { existsSync, readFileSync } from "node:fs";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
 import { REPO_ROOT } from "../src/data/repo.ts";
 import { ASSETS_IGNORE, MANIFEST_FILE } from "./check-count-manifest.ts";
-import { parseJsonc } from "./check-worker-config.ts";
 import { readChangelogs, readVersions } from "./lib/feed.ts";
-import { distMissing, guardHint, guardReports } from "./lib/guard.ts";
+import { distMissing, guardHint, guardReports, readConfig } from "./lib/guard.ts";
 import { distFiles, distPages } from "./lib/load.ts";
 import { DIST, SITE } from "./lib/paths.ts";
 import { summaryLine } from "./lib/report.ts";
@@ -24,6 +25,13 @@ import { summaryLine } from "./lib/report.ts";
 const missing = distMissing(existsSync(DIST));
 if (missing !== null) {
   console.error(`guard-deploy: FAIL ${missing}`);
+  process.exit(1);
+}
+// wrangler.jsonc as wrangler reads it, with comments and trailing commas. A
+// text that does not parse stops here with a FAIL line, not with a stack.
+const { config, failure } = readConfig(readFileSync(`${SITE}wrangler.jsonc`, "utf8"));
+if (failure !== null) {
+  console.error(`guard-deploy: FAIL ${failure}`);
   process.exit(1);
 }
 const read = (file: string) =>
@@ -50,12 +58,14 @@ const reports = guardReports({
     dates: RELEASE_DATES,
     start: FEED_START,
   },
-  // wrangler.jsonc with its comments removed: the file that this deploy reads.
-  config: parseJsonc(readFileSync(`${SITE}wrangler.jsonc`, "utf8")),
+  config,
   manifest: parsed(read(MANIFEST_FILE)),
   ignore: read(ASSETS_IGNORE),
 });
-for (const r of reports) console.log(`guard-deploy: ${summaryLine(r)}`);
+for (const r of reports) {
+  console.log(`guard-deploy: ${summaryLine(r)}`);
+  for (const e of r.exempt ?? []) console.log(`guard-deploy: ${r.name}: exempt: ${e}`);
+}
 const failures = reports.flatMap((r) => r.failures.map((f) => `${r.name}: ${f}`));
 for (const f of failures) console.error(`guard-deploy: ${f}`);
 if (failures.length > 0) {
