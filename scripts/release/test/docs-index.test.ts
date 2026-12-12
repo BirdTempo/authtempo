@@ -22,12 +22,15 @@ const page = (path: string) => ({
   links: [],
 });
 
+/** A full commit, as git archive writes it into the release copy. */
+const COMMIT = "5a02a1e19d6f3b0c7e8a9b1c2d3e4f5a6b7c8d9e";
+
 /** The text of an agent index with `paths` as its pages. */
-const indexText = (paths: string[]) =>
+const indexText = (paths: string[], commit = COMMIT) =>
   JSON.stringify({
     header: {
       format: 1,
-      commit: "abc",
+      commit,
       builtFrom: "apps/site",
       pages: paths.length,
       sections: 0,
@@ -41,13 +44,27 @@ const indexText = (paths: string[]) =>
 
 const SKILLS = JSON.stringify([{ name: "check-deployment", markdown: "# Check" }]);
 const FILES = ["package.json", DOCS_INDEX_FILE, SKILLS_FILE, "skills/check-deployment/SKILL.md"];
-const run = (change: Partial<Parameters<typeof docsIndexFailures>[0]> = {}) =>
-  docsIndexFailures({
-    files: FILES,
-    index: indexText(["/docs/", "/docs/start/"]),
-    skills: SKILLS,
-    ...change,
+/** The packed texts by path; a test changes one of them, or the file list. */
+const run = (
+  change: {
+    files?: string[];
+    index?: string | null;
+    skills?: string | null;
+    skill?: string | null;
+  } = {},
+) => {
+  const texts: Record<string, string | null> = {
+    [DOCS_INDEX_FILE]:
+      "index" in change ? (change.index ?? null) : indexText(["/docs/", "/docs/start/"]),
+    [SKILLS_FILE]: "skills" in change ? (change.skills ?? null) : SKILLS,
+    "skills/check-deployment/SKILL.md": "skill" in change ? (change.skill ?? null) : "# Check",
+  };
+  const files = change.files ?? FILES;
+  return docsIndexFailures({
+    files,
+    read: (path) => (files.includes(path) ? (texts[path] ?? null) : null),
   });
+};
 
 describe("the docs index of the packed MCP server", () => {
   it("names the package and the two files that the copy of the index writes", () => {
@@ -77,6 +94,22 @@ describe("the docs index of the packed MCP server", () => {
     cut.header.pages = 2;
     expect(run({ index: JSON.stringify(cut) }).failures).toEqual([
       "dist/agent/index.json: the agent index is not valid: header.pages: header.pages differs from the number of pages",
+    ]);
+  });
+
+  // Fix round 1 of task 8, M1: the release copy has no .git, so the index
+  // named the commit "unknown". git archive now fills it.
+  it("fails an index that names no full commit", () => {
+    for (const commit of ["unknown", "5a02a1e19", COMMIT.toUpperCase()])
+      expect(run({ index: indexText(["/docs/"], commit) }).failures, commit).toEqual([
+        `dist/agent/index.json names the commit ${commit}, not the 40 hex digits of the commit of the release`,
+      ]);
+  });
+
+  // Fix round 1 of task 8, M2: the names alone passed a pack with old text.
+  it("fails a skill pack whose text differs from the packed skill", () => {
+    expect(run({ skill: "# Check, an older text" }).failures).toEqual([
+      "dist/agent/skills.json holds another text of the skill check-deployment than skills/check-deployment/SKILL.md",
     ]);
   });
 

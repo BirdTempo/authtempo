@@ -150,6 +150,11 @@ describe("the packed MCP server in the apps phase", () => {
     expect(mcpLines(appsPhase(withMcp(server("0.1.0", []))))).toEqual([
       '  docs.search "magic link" answered no result from the packed docs index',
     ]);
+    // Fix round 1 of task 8, M3: a hit outside the docs is no answer from the docs index.
+    const blog = { path: "/blog/x/", title: "X", heading: "X" };
+    expect(mcpLines(appsPhase(withMcp(server("0.1.0", [HIT, blog]))))).toEqual([
+      `  docs.search "magic link" answered a hit with no docs path: ${JSON.stringify(blog)}`,
+    ]);
     expect(mcpLines(appsPhase(withMcp(server("0.0.0", [HIT]))))).toEqual([
       "  authtempo-mcp: initialize names the server version 0.0.0, not the packed version 0.1.0",
     ]);

@@ -6,12 +6,7 @@ import { basename, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { type Deprecation, readDeprecations } from "./lib/deprecations.ts";
-import {
-  DOCS_INDEX_FILE,
-  DOCS_INDEX_PACKAGE,
-  docsIndexFailures,
-  SKILLS_FILE,
-} from "./lib/docs-index.ts";
+import { DOCS_INDEX_PACKAGE, docsIndexFailures } from "./lib/docs-index.ts";
 import {
   ALWAYS_SHIPPED,
   BINARY_EXTENSIONS,
@@ -605,8 +600,7 @@ export function checkTarballs(
     if (name === DOCS_INDEX_PACKAGE)
       for (const f of docsIndexFailures({
         files: t.files,
-        index: texts.get(DOCS_INDEX_FILE) ?? null,
-        skills: texts.get(SKILLS_FILE) ?? null,
+        read: (path) => texts.get(path) ?? null,
       }).failures)
         failures.push(`${name}@${t.manifest.version}: ${f}`);
     for (const [f, text] of texts) {

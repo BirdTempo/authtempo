@@ -685,7 +685,7 @@ describe("check-pack", () => {
       const index = {
         header: {
           format: 1,
-          commit: "abc",
+          commit: "5a02a1e19d6f3b0c7e8a9b1c2d3e4f5a6b7c8d9e",
           builtFrom: "apps/site",
           pages: 1,
           sections: 0,

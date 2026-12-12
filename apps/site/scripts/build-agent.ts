@@ -22,8 +22,16 @@ import { DIST, DOCS, REPO } from "./lib/paths.ts";
 import { buildPromptFiles } from "./lib/prompt-files.ts";
 import { rootPathOf, siteTwin } from "./lib/site-twins.ts";
 
-/** The commit of the tree, or "unknown" when the tree has no git. */
+/**
+ * The commit of the tree. The release copy is a `git archive` with no .git,
+ * and git writes the commit into src/data/commit.txt there (export-subst in
+ * .gitattributes). In a checkout the file holds its template, so git gives
+ * the commit. With neither, "unknown". check-pack fails "unknown" in a
+ * release tarball of @authtempo/mcp (fix round 1 of task 8, M1).
+ */
 function commitOf(): string {
+  const archived = readFileSync(resolve(REPO, "apps/site/src/data/commit.txt"), "utf8").trim();
+  if (/^[0-9a-f]{40}$/.test(archived)) return archived;
   try {
     return execFileSync("git", ["rev-parse", "HEAD"], { cwd: REPO, encoding: "utf8" }).trim();
   } catch {

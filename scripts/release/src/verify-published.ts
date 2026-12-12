@@ -26,7 +26,7 @@ import {
   DOCS_INDEX_FILE,
   DOCS_INDEX_PACKAGE,
   docsIndexFailures,
-  SKILLS_FILE,
+  docsIndexReads,
 } from "./lib/docs-index.ts";
 import { PUBLIC_REGISTRY, TAG_PREFIX, WORKFLOW_FILE } from "./lib/release-facts.ts";
 import { releasedNames } from "./lib/released.ts";
@@ -327,12 +327,10 @@ async function publishedIndexFailures(
     return fail("the tarball bytes differ from the integrity of the version document");
   try {
     const t = readTarballBytes(bytes, url);
-    const wanted = [DOCS_INDEX_FILE, SKILLS_FILE].filter((f) => t.files.includes(f));
-    const texts = packedTexts(t.bytes, wanted);
+    const texts = packedTexts(t.bytes, docsIndexReads(t.files));
     const faults = docsIndexFailures({
       files: t.files,
-      index: texts.get(DOCS_INDEX_FILE) ?? null,
-      skills: texts.get(SKILLS_FILE) ?? null,
+      read: (path) => texts.get(path) ?? null,
     }).failures;
     return { faults, missing: !t.files.includes(DOCS_INDEX_FILE) };
   } catch (error) {

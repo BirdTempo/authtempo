@@ -1,0 +1,3 @@
+# git archive writes the commit into this file, so a release copy with no .git
+# knows its commit (apps/site/scripts/build-agent.ts).
+apps/site/src/data/commit.txt export-subst
