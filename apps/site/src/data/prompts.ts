@@ -161,9 +161,78 @@ const TRACKED_ENV =
   "If `git ls-files --error-unmatch .env` exits 0, git tracks that file: stop and ask me. On Workers, run it on `.dev.vars`.";
 
 /**
- * The first wave: each guide with a row in FEATURES or PACKAGE_FEATURES, or
- * with an MCP skill, whose result one check proves. A later row is one more
- * entry here. Each `ask` and `person` was read against its guide on 2026-12-12.
+ * The plan of the second wave, ruling 7: the client id and the secret come
+ * from the person only. Each provider guide copies them to the secret store.
+ */
+const PROVIDER_SECRET = `Ask me for the real client id and client secret of the app at the provider. Never invent one: if I give none, stop. Keep the secret in the env file that holds \`AUTH_SECRET\`. ${TRACKED_ENV}`;
+
+/**
+ * A provider row of the second wave (family 1): the guide of one social
+ * provider. The rows share one ask, one person text, and one check, so the
+ * family has one source. `extra` is the ask of that one guide. `at` names the
+ * provider in the person text. Six provider guides say "sign in once with a
+ * real account". The TikTok and WeChat guides do not, so the person text
+ * holds that sign-in for each row. The start route answers 302 and calls no
+ * provider, so the check proves the route and not a sign-in.
+ */
+function provider(
+  slug: string,
+  label: string,
+  key: string,
+  extra = "",
+  o: { host?: string; at?: string } = {},
+): PromptRow {
+  return feature(`social-${slug}`, {
+    title: `Add sign-in with ${label}`,
+    name: `the sign-in with ${label}`,
+    host: o.host ?? `/docs/guides/providers/${slug}/`,
+    key,
+    feature: "social",
+    ask: extra === "" ? PROVIDER_SECRET : `${PROVIDER_SECRET} ${extra}`,
+    done: { route: "GET /social/:provider/start" },
+    person: `the app at ${o.at ?? label} as the guide sets it, and its real client id and secret. It also holds one sign-in with a real account. The check of step 6 proves that the start route is on. It does not prove a sign-in.`,
+  });
+}
+
+/**
+ * An SSO row of the second wave (family 2): the guide of one customer
+ * directory. R15 of check-prompts refuses the name of a compared product in
+ * the text, and Okta and Entra are such names. So the text says "customer
+ * directory", and only `title` and the URL of the guide name the product. Do
+ * not put `label` in `name`, `ask`, or `person`. The console steps belong to
+ * the admin of the customer, so the agent writes the connection code only.
+ */
+function directory(slug: string, label: string): PromptRow {
+  return feature(`sso-${slug}`, {
+    title: `Connect ${label} SSO`,
+    name: "SSO with a customer directory",
+    host: `/docs/guides/sso-${slug}/`,
+    key: "sso",
+    feature: "sso",
+    ask: "The key `sso` needs `organizations`. A connection needs a verified domain of the organization, by the steps of `/docs/guides/sso/`. Ask me for the kind, OIDC or SAML. Ask me for each value that the guide says to copy. Never invent one: if I give none, stop. Each step in the admin console of the customer is for a person. Write only the code that creates the connection.",
+    done: { route: "GET /sso/connections" },
+    person:
+      "each step in the admin console of the customer, and the client secret or the SAML values. It also holds a test sign-in with a real account of the customer directory. The check of step 6 proves that the SSO routes are on. It does not prove a connection.",
+  });
+}
+
+/**
+ * The limiter rule of `anonymous`, `passkey.signUp`, and `phone`: each daily
+ * cap counts for the deployment, so `createAuth` refuses a limiter that counts
+ * per isolate (packages/core/src/config.ts). Each guide passes the limiter of
+ * the adapter as `limiter`.
+ */
+const SHARED_LIMITER =
+  "Pass the limiter of the database adapter as `limiter`. `createAuth` refuses a limiter that counts per isolate.";
+
+/**
+ * The prompts of two waves. The first wave: each guide with a row in FEATURES
+ * or PACKAGE_FEATURES, or with an MCP skill, whose result one check proves.
+ * The second wave (plan 2026-12-12-open-items/prompts2-plan.md) follows
+ * `check-deployment`: the provider guides, the directory guides, then the
+ * single guides. Each `ask` and `person` was read against its guide on
+ * 2026-12-12. A row of the second wave says what its check proves, and what
+ * it does not.
  */
 export const PROMPTS: readonly PromptRow[] = [
   {
@@ -403,6 +472,207 @@ export const PROMPTS: readonly PromptRow[] = [
     done: { command: "authtempo check <base url>" },
     person: "each fix that needs a deploy, and each check that needs the operator secret.",
   },
+  provider("discord", "Discord", "social.discord"),
+  provider("facebook", "Facebook", "social.facebook"),
+  provider(
+    "gitlab",
+    "GitLab",
+    "social.gitlab",
+    "Ask me if the app uses a GitLab instance of its own. For one, set `social.gitlab.issuer` to its https origin.",
+  ),
+  provider(
+    "microsoft",
+    "Microsoft",
+    "social.microsoft",
+    "Ask me for the tenant, for `social.microsoft.tenant`.",
+  ),
+  provider("slack", "Slack", "social.slack"),
+  // The guide names the provider X. The key and the route name it by the last part of the key.
+  provider(
+    "x",
+    "X",
+    "social.twitter",
+    "The route names this provider by the last part of the key.",
+  ),
+  provider(
+    "tiktok",
+    "TikTok",
+    "social.oauth2",
+    "TikTok names the client id the client key. Add the entry that the guide names to `social.oauth2`. A user of this provider has no address.",
+  ),
+  provider(
+    "wechat",
+    "WeChat",
+    "social.oauth2",
+    "WeChat names them the AppID and the AppSecret. Add the entry that the guide names to `social.oauth2`. A user of this provider has no address.",
+  ),
+  // Ruling 6 of the controller: the key that step 1 of the guide sets. The other kinds name their own keys.
+  provider(
+    "providers",
+    "GitHub, LinkedIn, or another provider",
+    "social.github",
+    "It is the GitHub preset. Ask me which one the app needs: GitHub, LinkedIn, an OpenID Connect provider, or an OAuth 2.0 provider. For another one, use the key of its step: `social.linkedin`, `social.oidc`, or `social.oauth2`.",
+    { host: "/docs/guides/social-providers/", at: "the provider" },
+  ),
+  directory("okta", "Okta"),
+  directory("entra", "Entra ID"),
+  directory("google", "Google Workspace"),
+  feature("sso-setup-link", {
+    title: "Add SSO setup links",
+    name: "the SSO setup links",
+    host: "/docs/guides/sso-setup-link/",
+    key: "sso.setup",
+    feature: "ssoSetup",
+    ask: "It needs `sso` and `organizations`. `createAuth` fails at the start when `account.notices` is false. Each owner who manages the setup needs a second factor. Ask me for the life of a link in hours, from 1 to 168, for `sso.setup.ttlHours`.",
+    done: { route: "GET /sso/setup-links/list" },
+    person:
+      "the second factor of each owner, and the link for the IT admin. It also holds the read of each preview before an activation, and a test with a real directory. The check of step 6 proves that the setup routes are on. It does not prove a setup.",
+  }),
+  feature("phone", {
+    title: "Add phone codes",
+    name: "the sign-in with a phone code",
+    host: "/docs/guides/phone/",
+    key: "phone",
+    feature: "phone",
+    ask: `\`phone.regions\` is required and has no default. Ask me for the calling-code prefixes. Ask me if a code to an unknown number may make a user, for \`phone.signUp\`. Ask me for the SMS supplier, and write a port that only sends the text. ${SHARED_LIMITER} On Workers, pass the \`waitUntil\` of the host, as the guide says. Else the answer time tells whether a number has an account. In step 6, send an empty body, so that no SMS goes out.`,
+    done: { route: "POST /phone/request" },
+    person:
+      "the account of the SMS supplier with its sender and its regions. It also holds one real SMS through the port, and a sign-in with its code. The check of step 6 proves that the phone routes are on. It does not prove a send.",
+  }),
+  feature("username", {
+    title: "Add usernames",
+    name: "the sign-in with a username",
+    host: "/docs/guides/username/",
+    key: "username",
+    feature: "username",
+    ask: "It needs the password sign-in. Ask me for the shortest and the longest name, and the reserved names, for `username.minLength`, `username.maxLength`, and `username.reserved`.",
+    done: { route: "GET /username/available" },
+    person:
+      "a review of the reserved names before the deploy. The check of step 6 proves that the username routes are on. It does not prove a sign-in by name.",
+  }),
+  feature("anonymous", {
+    title: "Add anonymous sessions",
+    name: "anonymous sessions for guests",
+    host: "/docs/guides/anonymous/",
+    key: "anonymous",
+    feature: "anonymous",
+    ask: `Ask me for the life of a guest in days, for \`anonymous.ttlDays\`. ${SHARED_LIMITER} Add the sweep of \`/docs/guides/sweep/\`. Move the data of a guest only on a verified proof, as the guide says.`,
+    done: { route: "POST /anonymous/sign-in" },
+    person:
+      "the schedule of the sweep on the host, and a review of the move of guest data. The check of step 6 proves that the anonymous routes are on. It does not prove a move of data.",
+  }),
+  feature("multi-session", {
+    title: "Add several accounts in one browser",
+    name: "several accounts in one browser",
+    host: "/docs/guides/multi-session/",
+    key: "multiSession",
+    feature: "multiSession",
+    ask: "Ask me for the most sessions in one browser, from 2 to 10, for `multiSession.max`.",
+    done: { route: "GET /multi-session" },
+    person:
+      "a test with two real accounts in one browser. The check of step 6 proves that the routes of several accounts are on. It does not prove a switch.",
+  }),
+  feature("passkey-sign-up", {
+    title: "Add the passkey sign-up",
+    name: "the sign-up with a passkey",
+    host: "/docs/guides/passkey-sign-up/",
+    key: "passkey.signUp",
+    feature: "passkeySignUp",
+    ask: `It needs \`passkey\`. ${SHARED_LIMITER} Ask me for the daily cap, for \`passkey.signUp.dailyCap\`.`,
+    done: { route: "POST /passkey/sign-up/options" },
+    person:
+      "a test with a real passkey on each kind of device. The check of step 6 proves that the sign-up routes are on. It does not prove a new user.",
+  }),
+  // The nonce route exists for the Google and Apple providers only, so the ask names the provider.
+  feature("one-tap", {
+    title: "Add Google One Tap",
+    name: "the sign-in with Google One Tap",
+    host: "/docs/guides/one-tap/",
+    key: "social.idToken",
+    feature: "socialIdToken",
+    ask: "It needs the Google sign-in, and it is on by default with `social.google`. Ask me for the client id of each Android or iOS app, for `social.google.audiences`. In step 6, put the name of the Google provider in place of `:provider`.",
+    done: { route: "POST /social/:provider/id-token/nonce" },
+    person:
+      "the Google project with its web client id, and a test with a real Google account. The check of step 6 proves that the nonce route is on. It does not prove a sign-in.",
+  }),
+  feature("native-apple", {
+    title: "Add the native Apple sheet",
+    name: "the sign-in with the native Apple sheet",
+    host: "/docs/guides/native-apple/",
+    key: "social.idToken",
+    feature: "socialIdToken",
+    ask: "It needs the Apple sign-in, and it is on by default with `social.apple`. Ask me for the bundle id of the app, for `social.apple.audiences`. In step 6, put the name of the Apple provider in place of `:provider`.",
+    done: { route: "POST /social/:provider/id-token/nonce" },
+    person:
+      "the Apple developer account, and the app code that shows the sheet. It also holds a test on a real device. The check of step 6 proves that the nonce route is on. It does not prove a sign-in.",
+  }),
+  feature("handoff", {
+    title: "Add the sign-in from a native or desktop app",
+    name: "the sign-in from a native or desktop app",
+    host: "/docs/guides/handoff/",
+    key: "handoff",
+    feature: "handoff",
+    ask: "Ask me for the app scheme, for `handoff.schemes`. Ask me if the app is Expo or Electron. Leave `handoff.devRedirectPattern` unset in production.",
+    done: { route: "GET /handoff/start" },
+    person:
+      "the registration of the scheme, and a test with the real app on a device. The check of step 6 proves that the handoff routes are on. It does not prove a sign-in.",
+  }),
+  feature("split-origins", {
+    title: "Run the app on another origin",
+    name: "a browser app on another origin",
+    host: "/docs/guides/split-origins/",
+    key: "appURL",
+    feature: null,
+    ask: "Ask me for the exact origin of the browser app, for `appURL` and `trustedOrigins`. Ask me if the app is on another site. For one, the guide sets a value of `cookie`. In step 6, start the app first. Give its local URL as `<base url>`.",
+    done: { command: "authtempo check <base url>" },
+    person:
+      "the production origin of the app, and a test in a real browser on each origin. The check of step 6 proves the mount, the origin rule, and the cookie. It does not prove a request from the origin of the app.",
+  }),
+  feature("operator-tools", {
+    title: "Turn on the operator tools",
+    name: "the operator tools",
+    host: "/docs/guides/operator-tools/",
+    key: "operator",
+    feature: "operator",
+    ask: "Ask me for each job that needs an operator secret, and its scopes. Ask me which tools to turn on, such as `operator.users`. Make each secret with `authtempo secret --operator --out <file>`. Give a path outside the project folder, or a path that passes `git check-ignore <file>`. Put only the SHA-256 that it prints in `operator.secrets`. Never show the value.",
+    done: { route: "GET /operator/info" },
+    person:
+      "the store of each operator secret, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove a secret.",
+  }),
+  // GET /organizations/audit belongs to the feature organizations, so its check proves organizations only.
+  feature("organization-audit", {
+    title: "Read the audit of an organization",
+    name: "the audit of an organization",
+    host: "/docs/guides/organization-audit/",
+    key: "organizations",
+    feature: "organizations",
+    ask: "It needs schema version 18 or later. Run `authtempo migrate --target <target> --dry-run` with the target of the app, and show me the list. Ask me before you apply a migration.",
+    done: { route: "GET /organizations/audit" },
+    person:
+      "a review of who may read the audit. It also holds the export for a customer with the operator secret. The check of step 6 proves that `organizations` is on. It does not prove the audit rows.",
+  }),
+  feature("sqlite", {
+    title: "Run authtempo on SQLite",
+    name: "the SQLite adapter",
+    host: "/docs/guides/sqlite/",
+    key: "storage",
+    feature: "adapter-sqlite",
+    ask: "It runs on Node or Bun. On Workers, use D1 or a remote libSQL database, as the guide says. Ask me for the path of the database file. Pass the limiter of the SQLite adapter as `limiter`. In step 6, start the app first. Give the database file as `<file>`, and the local URL of the app as `<base url>`.",
+    done: { command: "authtempo check <base url> --target sqlite --file <file>" },
+    person:
+      "the production database file or libSQL URL, and its backup. The check of step 6 proves the routes and the schema of the file. It does not prove the limiter.",
+  }),
+  feature("mysql", {
+    title: "Run authtempo on MySQL",
+    name: "the MySQL adapter",
+    host: "/docs/guides/mysql/",
+    key: "storage",
+    feature: "adapter-mysql",
+    ask: `It needs a MySQL server at version 8.4 or later. Ask me for the server and the database name. Ask me before you create a database. Keep the connection string in \`DATABASE_URL\` of the env file. ${TRACKED_ENV} Pass the limiter of the MySQL adapter as \`limiter\`. In step 6, start the app first. Give the local URL of the app as \`<base url>\`.`,
+    done: { command: "authtempo check <base url> --target mysql" },
+    person:
+      "the MySQL server with a TLS certificate, and the production connection string. The check of step 6 proves the routes and the schema of the database. It does not prove the limiter.",
+  }),
 ];
 
 /** The file of a prompt, from apps/site/ and from the root of the built site. */

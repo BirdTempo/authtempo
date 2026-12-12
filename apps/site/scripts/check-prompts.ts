@@ -35,7 +35,8 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
   "@authtempo/*":
     "the scope of each package of authtempo, the only packages that a prompt installs",
   "<dir>": "the placeholder of the folder of the app",
-  "<file>": "the placeholder of a new file that git ignores",
+  "<file>":
+    "the placeholder of a file: a new secret file that git ignores after --out, or the SQLite database file after --file",
   "<stack>": "the placeholder of a value of STACKS, which the prompt lists",
   "<target>": "the placeholder of a value of --target, which the prompt lists",
   "<base url>": "the placeholder of the origin of the app, as the help of authtempo check names it",
@@ -44,7 +45,12 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
   key_agreement: "the line of authtempo check for the TLS group; the test holds it to CHECK_IDS",
   alg: "the field of a key in the answer of GET /jwks, which jwtMint.alg sets",
   "workspace:*": "the version form of a workspace, which a prompt forbids for an app",
-  DATABASE_URL: "the variable of the database that the local MCP server writes to",
+  DATABASE_URL:
+    "the variable of the database that the local MCP server writes to, and the default variable of --url-env of authtempo check",
+  // The plan of the second wave, risk 1: on Workers with no waitUntil, the answer time of a
+  // phone code request tells whether a number has an account (guides/phone.mdx).
+  waitUntil:
+    "the function of the host that runs work after the answer; the phone guide passes it to the handler on Workers",
   ".gitignore": "the file that tells git which files to ignore",
   "git check-ignore .dev.vars":
     "the git command that proves that git ignores the secret file on Workers",
@@ -110,7 +116,8 @@ export const SECRET_PATTERNS: readonly { name: string; pattern: RegExp; exempt: 
 export const PLACEHOLDER_FLAGS: Readonly<Record<string, readonly string[]>> = {
   "<dir>": [],
   "<base url>": [],
-  "<file>": ["--out"],
+  // --file of authtempo check takes the SQLite database file (the sqlite prompt of the second wave).
+  "<file>": ["--out", "--file"],
   "<stack>": ["--stack"],
   "<target>": ["--target"],
 };
@@ -123,7 +130,8 @@ export const PLACEHOLDER_FLAGS: Readonly<Record<string, readonly string[]>> = {
  * route, no flag, and no package. Put such a name in a code span. The
  * re-review of Task 2 (M-c) adds the shell words, the git commands that
  * change a tree or a remote, an HTML comment or tag, and a scheme with no
- * slashes, such as `data:`. The 29 texts gave 0 hits on 2026-12-12. "git"
+ * slashes, such as `data:`. The 29 texts gave 0 hits on 2026-12-12, and so
+ * did the 55 texts of the second wave on the same day. "git"
  * alone stays out ("a file that git ignores"), and so does "source"
  * ("open-source").
  */

@@ -17,11 +17,47 @@ import {
   START_PAGE,
 } from "../src/data/prompts.ts";
 
-// Plan "agent docs and quickstarts" Task 0. The rows of the first wave, the
-// text builder, and the three page shells. Task 2 holds each name of a text to
-// the CLI, the MCP server, and the build; this file holds the data itself.
+// Plan "agent docs and quickstarts" Task 0, and the plan of the second wave
+// (2026-12-12-open-items/prompts2-plan.md). The rows of both waves, the text
+// builder, and the three page shells. check-prompts holds each name of a text
+// to the CLI, the MCP server, and the build; this file holds the data itself.
 
-/** The ids of the table "The prompts of the first wave", in its order. */
+/** The social providers of the second wave: one row each from provider(). */
+const PROVIDERS = [
+  "social-discord",
+  "social-facebook",
+  "social-gitlab",
+  "social-microsoft",
+  "social-slack",
+  "social-x",
+  "social-tiktok",
+  "social-wechat",
+  "social-providers",
+];
+/** The SSO guides of one customer directory: one row each from directory(). */
+const DIRECTORIES = ["sso-okta", "sso-entra", "sso-google"];
+
+/** The ids of the second wave, after the first wave: family 1, family 2, then the single rows. */
+const WAVE_2 = [
+  ...PROVIDERS,
+  ...DIRECTORIES,
+  "sso-setup-link",
+  "phone",
+  "username",
+  "anonymous",
+  "multi-session",
+  "passkey-sign-up",
+  "one-tap",
+  "native-apple",
+  "handoff",
+  "split-origins",
+  "operator-tools",
+  "organization-audit",
+  "sqlite",
+  "mysql",
+];
+
+/** The ids of the table "The prompts of the first wave", in its order, then the second wave. */
 const WAVE = [
   "get-started",
   "passkeys",
@@ -52,6 +88,7 @@ const WAVE = [
   "migrate-supabase",
   "migrate-workos",
   "check-deployment",
+  ...WAVE_2,
 ];
 
 const row = (id: string): PromptRow => {
@@ -61,11 +98,15 @@ const row = (id: string): PromptRow => {
 };
 
 describe("PROMPTS", () => {
-  it("holds the 29 rows of the wave, in the order of the table, each id one time", () => {
+  it("holds the 55 rows of the two waves, in the order of the tables, each id one time", () => {
     expect(PROMPTS.map((r) => r.id)).toEqual(WAVE);
-    expect(new Set(PROMPTS.map((r) => r.id)).size).toBe(29);
+    expect(new Set(PROMPTS.map((r) => r.id)).size).toBe(55);
+    expect(WAVE_2).toHaveLength(26);
   });
 
+  // The four tests below loop over each row of PROMPTS, so they hold the 26 rows of the
+  // second wave too: each host is a page, each key is a config key, each feature is a
+  // feature, and each route is a route of that feature.
   it("names a page of the content tree as the host of each row", () => {
     const urls = new Set(docsPages().map((p) => pageUrl(p.path)));
     for (const r of PROMPTS) expect(urls.has(r.host), `${r.id}: ${r.host}`).toBe(true);
@@ -248,6 +289,89 @@ describe("promptText", () => {
   it("refuses a feature row with no key for the slot key", () => {
     const bad: PromptRow = { ...row("passkeys"), key: null };
     expect(() => promptText(bad)).toThrow("the row passkeys has no value for the slot key");
+  });
+});
+
+describe("the second wave", () => {
+  // Family 1: provider() makes each row, so the eight provider pages and the page of the
+  // other providers share one ask, one person text, and one check.
+  it("gives each provider row the start route of social, and the same need of a real secret", () => {
+    for (const id of PROVIDERS) {
+      const r = row(id);
+      expect(r.kind, id).toBe("feature");
+      expect(r.feature, id).toBe("social");
+      expect(r.skill, id).toBeNull();
+      expect(r.done, id).toEqual({ route: "GET /social/:provider/start" });
+      expect(r.key?.startsWith("social."), id).toBe(true);
+      const slug = id.slice("social-".length);
+      expect(r.host, id).toBe(
+        id === "social-providers"
+          ? "/docs/guides/social-providers/"
+          : `/docs/guides/providers/${slug}/`,
+      );
+      expect(r.ask, id).toContain(
+        "Ask me for the real client id and client secret of the app at the provider. Never invent one: if I give none, stop.",
+      );
+      expect(r.person, id).toContain("It also holds one sign-in with a real account.");
+      expect(r.person, id).toContain(
+        "The check of step 6 proves that the start route is on. It does not prove a sign-in.",
+      );
+    }
+  });
+
+  // Family 2: directory() makes each row. R15 forbids the product name in the text, so the
+  // text says "customer directory", and only the title and the URL name the product.
+  it("gives each directory row the key sso, the connection route, and no product name in the text", () => {
+    for (const id of DIRECTORIES) {
+      const r = row(id);
+      expect(r.key, id).toBe("sso");
+      expect(r.feature, id).toBe("sso");
+      expect(r.done, id).toEqual({ route: "GET /sso/connections" });
+      expect(r.host, id).toBe(`/docs/guides/${id}/`);
+      expect(r.name, id).toBe("SSO with a customer directory");
+      expect(r.ask, id).toContain("Never invent one: if I give none, stop.");
+      expect(r.person, id).toContain("a real account of the customer directory");
+      expect(promptText(r), id).not.toMatch(/Okta|Entra|Workspace/);
+    }
+    expect(row("sso-okta").title).toBe("Connect Okta SSO");
+  });
+
+  // Each gap of a guide that the plan of the second wave lists: the row states the need
+  // as the guide and the code have it (packages/core/src/config.ts for the start errors).
+  it("states each need of the guide that the plan lists as a gap", () => {
+    const needs: [string, string][] = [
+      ["phone", "`phone.regions` is required and has no default."],
+      ["phone", "On Workers, pass the `waitUntil` of the host"],
+      ["phone", "In step 6, send an empty body, so that no SMS goes out."],
+      ["anonymous", "`createAuth` refuses a limiter that counts per isolate."],
+      ["passkey-sign-up", "`createAuth` refuses a limiter that counts per isolate."],
+      ["phone", "`createAuth` refuses a limiter that counts per isolate."],
+      ["anonymous", "Add the sweep of `/docs/guides/sweep/`."],
+      ["social-x", "The route names this provider by the last part of the key."],
+      ["social-tiktok", "It also holds one sign-in with a real account."],
+      ["social-wechat", "It also holds one sign-in with a real account."],
+      ["sso-setup-link", "`createAuth` fails at the start when `account.notices` is false."],
+      ["sso-setup-link", "Each owner who manages the setup needs a second factor."],
+      ["one-tap", "In step 6, put the name of the Google provider in place of `:provider`."],
+      ["native-apple", "In step 6, put the name of the Apple provider in place of `:provider`."],
+      ["organization-audit", "It does not prove the audit rows."],
+      ["split-origins", "It does not prove a request from the origin of the app."],
+      ["sqlite", "In step 6, start the app first. Give the database file as `<file>`,"],
+      ["mysql", "In step 6, start the app first."],
+      ["split-origins", "In step 6, start the app first."],
+    ];
+    for (const [id, need] of needs) expect(promptText(row(id)), id).toContain(need);
+  });
+
+  it("says in each row what its check proves and what it does not", () => {
+    for (const id of WAVE_2)
+      expect(row(id).person, id).toMatch(/The check of step 6 proves .+ It does not prove /);
+  });
+
+  // Ruling 6 of the controller: the key that the first step of the guide sets.
+  it("gives the page of the other providers the key of its first step", () => {
+    expect(row("social-providers").key).toBe("social.github");
+    for (const id of ["one-tap", "native-apple"]) expect(row(id).key, id).toBe("social.idToken");
   });
 });
 

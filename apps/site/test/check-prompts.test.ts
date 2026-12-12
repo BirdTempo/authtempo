@@ -146,11 +146,11 @@ function rowEdit(id: string, change: Partial<PromptRow>) {
 const failures = (over: Partial<PromptsInput>) => checkPrompts(input(over)).failures;
 
 describe("checkPrompts: the real prompts", () => {
-  it("passes each of the 29 prompts, and reads each kind of name", () => {
+  it("passes each of the 55 prompts, and reads each kind of name", () => {
     const r = checkPrompts(input());
     expect(r.failures).toEqual([]);
     expect(r.name).toBe("check-prompts");
-    expect(r.counts.prompts).toBe(29);
+    expect(r.counts.prompts).toBe(55);
     for (const key of ["spans", "commands", "flags", "urls", "tools"])
       expect(r.counts[key], key).toBeGreaterThan(0);
   });
@@ -190,8 +190,10 @@ describe("R1: each command, flag, and value", () => {
     const helps = input().helps.map((h) =>
       h.command === "secret" ? { command: "secret", output: "", error: "exit 1: boom" } : h,
     );
+    // The operator-tools prompt of the second wave names `authtempo secret --operator` too.
     expect(failures({ helps })).toEqual([
       "get-started: authtempo secret --help failed: exit 1: boom",
+      "operator-tools: authtempo secret --help failed: exit 1: boom",
     ]);
   });
 
@@ -290,6 +292,26 @@ describe("R1: each command, flag, and value", () => {
     const dir = edit("get-started", "--out <file>", "--out <dir>");
     expect(failures({ texts: dir })).toEqual([
       "get-started: the placeholder <dir> belongs to a position, not to --out",
+    ]);
+  });
+
+  // The plan of the second wave: the sqlite prompt gives the database file after --file of
+  // authtempo check. So <file> takes --file too, and still no other flag and no position.
+  it("takes <file> after --file of authtempo check, and refuses another placeholder or a path there", () => {
+    const span = "`authtempo check <base url> --target sqlite --file <file>`";
+    expect(TEXTS.get("sqlite")).toContain(span);
+    expect(PLACEHOLDER_FLAGS["<file>"]).toEqual(["--out", "--file"]);
+    const dir = edit("sqlite", "--file <file>`", "--file <dir>`");
+    expect(failures({ texts: dir })).toEqual([
+      "sqlite: the placeholder <dir> belongs to a position, not to --file",
+    ]);
+    const path = edit("sqlite", "--file <file>`", "--file ./auth.db`");
+    expect(failures({ texts: path })).toEqual([
+      "sqlite: authtempo check --file needs a placeholder, not ./auth.db",
+    ]);
+    const stack = edit("sqlite", "--file <file>`", "--file <stack>`");
+    expect(failures({ texts: stack })).toEqual([
+      "sqlite: the placeholder <stack> belongs to --stack, not to --file",
     ]);
   });
 
