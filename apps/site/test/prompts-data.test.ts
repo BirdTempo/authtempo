@@ -1,0 +1,198 @@
+import { ERRORS } from "@authtempo/core";
+import { ROUTES } from "@authtempo/core/routes";
+import { describe, expect, it } from "vitest";
+import { checkFrontmatter, pageUrl } from "../scripts/check-frontmatter.ts";
+import { configKeyPaths } from "../scripts/lib/config-keys.ts";
+import { docsPages, readRepoFile } from "../scripts/lib/load.ts";
+import { parseFrontmatter } from "../scripts/lib/markdown.ts";
+import { promptText, promptTexts } from "../scripts/lib/prompts.ts";
+import { FEATURES, PACKAGE_FEATURES } from "../src/data/features.ts";
+import {
+  EXISTING_APP_GUIDE,
+  PROMPTS,
+  PROMPTS_PAGE,
+  type PromptRow,
+  promptFile,
+  promptUrl,
+  START_PAGE,
+} from "../src/data/prompts.ts";
+
+// Plan "agent docs and quickstarts" Task 0. The rows of the first wave, the
+// text builder, and the three page shells. Task 2 holds each name of a text to
+// the CLI, the MCP server, and the build; this file holds the data itself.
+
+/** The ids of the table "The prompts of the first wave", in its order. */
+const WAVE = [
+  "get-started",
+  "passkeys",
+  "magic-link",
+  "email-code",
+  "password",
+  "social",
+  "second-factor",
+  "organizations",
+  "roles-and-permissions",
+  "teams",
+  "sso",
+  "scim",
+  "api-tokens",
+  "jwt",
+  "oauth-provider",
+  "mcp-server",
+  "agent-grants",
+  "captcha",
+  "breach-check",
+  "post-quantum",
+  "migrate-auth0",
+  "migrate-authjs",
+  "migrate-better-auth",
+  "migrate-clerk",
+  "migrate-cognito",
+  "migrate-firebase",
+  "migrate-supabase",
+  "migrate-workos",
+  "check-deployment",
+];
+
+const row = (id: string): PromptRow => {
+  const r = PROMPTS.find((p) => p.id === id);
+  if (!r) throw new Error(`no row ${id}`);
+  return r;
+};
+
+describe("PROMPTS", () => {
+  it("holds the 29 rows of the wave, in the order of the table, each id one time", () => {
+    expect(PROMPTS.map((r) => r.id)).toEqual(WAVE);
+    expect(new Set(PROMPTS.map((r) => r.id)).size).toBe(29);
+  });
+
+  it("names a page of the content tree as the host of each row", () => {
+    const urls = new Set(docsPages().map((p) => pageUrl(p.path)));
+    for (const r of PROMPTS) expect(urls.has(r.host), `${r.id}: ${r.host}`).toBe(true);
+  });
+
+  it("names a config key of createAuth as the key of each row that has one", () => {
+    const keys = new Set(configKeyPaths());
+    for (const r of PROMPTS)
+      if (r.key !== null) expect(keys.has(r.key), `${r.id}: ${r.key}`).toBe(true);
+    expect(PROMPTS.filter((r) => r.kind === "feature").every((r) => r.key !== null)).toBe(true);
+  });
+
+  it("names a key of FEATURES or PACKAGE_FEATURES as the feature of each row that has one", () => {
+    for (const r of PROMPTS)
+      if (r.feature !== null)
+        expect(
+          Object.hasOwn(FEATURES, r.feature) || Object.hasOwn(PACKAGE_FEATURES, r.feature),
+          `${r.id}: ${r.feature}`,
+        ).toBe(true);
+  });
+
+  it("names a route of ROUTES with the feature of the row, and a code of ERRORS", () => {
+    for (const r of PROMPTS) {
+      if ("route" in r.done) {
+        const [method, path] = r.done.route.split(" ");
+        expect(
+          ROUTES.some((x) => x.method === method && x.path === path && x.feature === r.feature),
+          `${r.id}: ${r.done.route}`,
+        ).toBe(true);
+      }
+      if ("code" in r.done) expect(Object.hasOwn(ERRORS, r.done.code), r.id).toBe(true);
+    }
+  });
+
+  it("gives the skill of a migrate or check row as its done check", () => {
+    for (const r of PROMPTS.filter((p) => p.kind === "migrate"))
+      expect(r.done, r.id).toEqual({ skill: r.id });
+    for (const r of PROMPTS.filter((p) => p.kind === "migrate" || p.kind === "check"))
+      expect(r.skill, r.id).toBe(r.id);
+    expect(row("mcp-server").skill).toBe("protect-mcp-server");
+  });
+
+  it("gives the file and the URL of a prompt", () => {
+    expect(promptFile("passkeys")).toBe("prompts/passkeys.txt");
+    expect(promptUrl("passkeys")).toBe("https://authtempo.com/prompts/passkeys.txt");
+  });
+});
+
+describe("promptText", () => {
+  it("fills each slot of each row", () => {
+    const texts = promptTexts();
+    expect([...texts.keys()]).toEqual(WAVE);
+    for (const [id, text] of texts) {
+      expect(text, id).not.toMatch(/\{[a-z_]+\}/);
+      expect(text.endsWith("\n"), id).toBe(false);
+    }
+  });
+
+  // Steps 4 and 6 are the plan text, word for word. Step 7 splits the sentence of
+  // the plan into two, because check-sentences allows 20 words in a numbered step.
+  it("gives the three step lines of passkeys", () => {
+    const text = promptText(row("passkeys"));
+    expect(text).toContain(
+      "4. Do each step of the guide in this app. The config key of this feature is `passkey`. Ask me for the registrable domain of `passkey.rpID` and for each origin of `passkey.origins`.",
+    );
+    expect(text).toContain(
+      "6. Prove the result. Start the app. Send `POST /passkey/authenticate/options` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.",
+    );
+    expect(text).toContain(
+      "7. Tell me each file that you changed. Then list the work that needs me. The list holds a test with a real passkey on each kind of device, and the production domain of `passkey.rpID`.",
+    );
+    expect(text).toContain("The guide is https://authtempo.com/docs/guides/passkeys/index.md.");
+    expect(text).toContain("call `docs.read` with the path `/docs/guides/passkeys/`.");
+  });
+
+  it("asks for a name of the config in place of a route segment", () => {
+    // The start route exists for each provider of the config only, so another name answers 404 too.
+    expect(promptText(row("social"))).toContain(
+      "Send `GET /social/:provider/start` under the base path of the auth routes. Put a name that the config holds in place of `:provider`. A status 404",
+    );
+  });
+
+  it("names the skill in a migrate prompt, and the command in the check prompt", () => {
+    expect(promptText(row("migrate-auth0"))).toContain("use its prompt `migrate-auth0`.");
+    expect(promptText(row("check-deployment"))).toContain("Run `authtempo check <base url>`");
+  });
+
+  it("refuses a template slot that the builder lacks", () => {
+    const read = () => "Add {name} with {nope}.";
+    expect(() => promptText(row("passkeys"), read)).toThrow(
+      "the template names the slot nope, which the builder lacks",
+    );
+  });
+
+  it("refuses a slot that stays in the text", () => {
+    const bad: PromptRow = { ...row("passkeys"), ask: "Ask me for {domain}." };
+    expect(() => promptText(bad)).toThrow("the text of passkeys keeps the slot domain");
+  });
+
+  it("refuses a feature row with no key for the slot key", () => {
+    const bad: PromptRow = { ...row("passkeys"), key: null };
+    expect(() => promptText(bad)).toThrow("the row passkeys has no value for the slot key");
+  });
+});
+
+describe("the three page shells", () => {
+  const shells = [
+    { url: START_PAGE, title: "Start with your coding agent", type: "tutorial" },
+    { url: EXISTING_APP_GUIDE, title: "Add authtempo to an existing app", type: "how-to" },
+    { url: PROMPTS_PAGE, title: "Prompts for a coding agent", type: "reference" },
+  ];
+
+  it("gives each shell its title, its type, and the parts of its template", () => {
+    const pages = docsPages();
+    for (const s of shells) {
+      const page = pages.find((p) => pageUrl(p.path) === s.url);
+      expect(page, s.url).toBeDefined();
+      if (!page) continue;
+      const fm = parseFrontmatter(page.source);
+      expect(fm?.fields.title, s.url).toBe(s.title);
+      expect(fm?.fields.type, s.url).toBe(s.type);
+      expect(checkFrontmatter([page], readRepoFile).failures, s.url).toEqual([]);
+    }
+  });
+
+  it("puts the start page after the stack page in the sidebar", () => {
+    const page = docsPages().find((p) => pageUrl(p.path) === START_PAGE);
+    expect(page?.source).toMatch(/\nsidebar:\n {2}order: 1\.5\n/);
+  });
+});

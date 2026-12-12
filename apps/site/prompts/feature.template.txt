@@ -1,0 +1,18 @@
+Add {name} to this app. The app already runs authtempo.
+The guide is {guide_url}.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+- Ask me before a deploy and before a change to a remote database.
+- If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+
+Steps:
+1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `{guide_path}`. With no server, fetch the URL above.
+2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
+3. Find the file that calls `createAuth`, and read the config of the app.
+4. Do each step of the guide in this app. The config key of this feature is `{key}`. {ask}
+5. Run the tests and the typecheck of the app.
+6. Prove the result. {done}
+7. Tell me each file that you changed. Then list the work that needs me. The list holds {person}

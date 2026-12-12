@@ -1,0 +1,13 @@
+Check the authtempo deployment of this app.
+The guide is {guide_url}.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+
+Steps:
+1. With the authtempo MCP server, use its prompt `{skill}`. It gives the steps and the tools.
+2. With no server, fetch {guide_url}, and do each step of the guide.
+3. Run `authtempo check <base url>`, and show me each line that is not a pass.
+4. Tell me the result. Then list the work that needs me. The list holds {person}
