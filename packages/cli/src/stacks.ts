@@ -15,8 +15,10 @@ export type Stack = (typeof STACKS)[number];
  * DATABASE_URL of the .env.example of node and bun) and the one command that
  * starts it in Docker (ruling Q4 of the tutorials plan). test/init.test.ts
  * holds the values of the command to the address, and the address to each file.
+ * The host is 127.0.0.1, the one address that the bind of the command opens
+ * (review 2 of Task 5, R2-M10): a name such as localhost could resolve to ::1.
  */
-export const LOCAL_POSTGRES_URL = "postgres://tempo:tempo@localhost:5439/tempo_auth";
+export const LOCAL_POSTGRES_URL = "postgres://tempo:tempo@127.0.0.1:5439/tempo_auth";
 /**
  * The port binds to 127.0.0.1 only: the password is a known test value, so
  * no other host may reach the database. The image has a full version tag, so

@@ -66,7 +66,14 @@ The `node` stack and the `bun` stack need Node 22.18 or newer. Node runs their `
 
 `init` prints these steps after `cd my-app`. Each one runs as printed, and the release check runs them from the packed CLI. The start runs in the foreground, so the check runs in a second terminal.
 
-`git init` comes first, because the secret step writes only into a file that git ignores in a git work tree. Inside a git repository of your own, skip it. The Postgres stacks start a database in Docker on `127.0.0.1` only, and wait until it answers. Stop and remove it with `docker rm -f my-app-postgres`.
+`git init` comes first, because the secret step writes only into a file that git ignores in a git work tree. When the new folder is inside a git work tree already, `init` prints no `git init`. It prints `No git init: the app is inside the git repository at <top folder>.` in its place, and the other steps stay the same. When git is missing or cannot answer, `init` prints `git init` and a line that tells you to skip it inside a repository of your own.
+
+The Postgres stacks start a database in Docker on `127.0.0.1` only, and wait until it answers. After the check, `init` prints these lines:
+
+- The local Postgres is for development only: its password tempo is public.
+- Put no real user data in it, and keep its bind to 127.0.0.1.
+- Deploy with a database that has its own strong password.
+- When you finish, remove the container and its data: `docker rm -f -v my-app-postgres`
 
 ### `workers-d1`
 
@@ -92,7 +99,7 @@ pnpm install
 docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'
 cp .dev.vars.example .dev.vars
 pnpm exec authtempo secret --write-env .dev.vars
-export DATABASE_URL='postgres://tempo:tempo@localhost:5439/tempo_auth'
+export DATABASE_URL='postgres://tempo:tempo@127.0.0.1:5439/tempo_auth'
 pnpm exec authtempo migrate --target postgres
 pnpm dev
 ```

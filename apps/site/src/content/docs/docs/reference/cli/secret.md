@@ -72,7 +72,9 @@ The document of a stop or a usage error holds `kind: "app"`, each other key empt
 
 `--write-env` is the secret step that [authtempo init](/docs/reference/cli/init/) prints. The name is not `--env-file`, because Node reads that flag itself and stops on a missing file.
 
-The command writes only when git proves that the file is safe. A git work tree must hold the folder, git must not track the file, and git must ignore the file and its temp file. With no git or no work tree, use `--out` and copy the value by hand.
+The command writes only when git proves that the file is safe. A git work tree must hold the folder, git must not track the file, and git must ignore the file and its temp file. Each work tree around that one must also not track the file and must ignore both, because an outer repository can take the files of a nested one. With no git or no work tree, use `--out` and copy the value by hand.
+
+Each git call runs with no `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG*`, or ceiling key of your env, and with `core.fsmonitor=false`. The ignore rules can come from `.gitignore`, `.git/info/exclude`, or the global excludes file of your git config.
 
 - The command fills an `AUTH_SECRET` line with no value, in each form that dotenv, Node, and Bun read: `AUTH_SECRET=`, `AUTH_SECRET=""`, `export AUTH_SECRET=`, or `AUTH_SECRET:`.
 - It keeps each other line. A file with no such line gets a new last line. A missing file becomes a new file with the one line.
@@ -90,9 +92,12 @@ Each check runs before the draw. A refusal draws no value, changes no byte, and 
 | git does not ignore the file | `git does not ignore <file>, so a commit could take the secret` |
 | git does not ignore the temp file | `git does not ignore <file>.authtempo-tmp, the file that the command writes first` |
 | The temp file exists | `<file>.authtempo-tmp exists: another run writes <file> now, or a run stopped before its end` |
-| The name has another case than on the disk | `<file> is <name on the disk> on the disk` |
+| A work tree around it tracks the file, or does not ignore it or its temp file | `git of <outer> tracks <file>`, or `git of <outer> does not ignore <file>` |
+| The name has another case or Unicode form than on the disk | `<file> is <name on the disk> on the disk` |
+| git tracks a name that equals the name under case folding or Unicode form | `git tracks <path>, and a disk that ignores case or Unicode form reads it as <name>` |
 | A link, a missing folder, or a name that ends in `.example` | `is a link`, `the folder <dir> does not exist`, or a usage error |
-| A line with a value, also `AUTH_SECRET: <value>` | `<file> gives AUTH_SECRET a value: the command replaces no secret` |
+| A file that starts with a byte order mark | `<file> starts with a byte order mark, and Node does not read its first line` |
+| A line with a value, also `AUTH_SECRET: <value>` or `AUTH_SECRET : <value>` | `<file> gives AUTH_SECRET a value: the command replaces no secret` |
 | A comment on the empty line | `<file> has a comment on the AUTH_SECRET line` |
 | A quoted value over more than one line | `<file> has a quoted value over more than one line at line <n>` |
 | Two `AUTH_SECRET` lines | `<file> has 2 AUTH_SECRET lines: keep one` |

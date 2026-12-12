@@ -3,11 +3,14 @@ import { parseArgs } from "node:util";
 import { COMMON_OPTIONS, oneOf, parseOrUsage } from "../args.js";
 import type { Command } from "../command.js";
 import { Stop, UsageError } from "../errors.js";
+import { noRepository, runGit } from "../git.js";
 import { INIT_HELP } from "../help/init.js";
 import type { InitJson } from "../json.js";
-import { printJson, sayer } from "../output.js";
+import { type Ctx, printJson, sayer } from "../output.js";
+import { LOCAL_POSTGRES_RUN } from "../stacks.js";
 import {
   nextSteps,
+  POSTGRES_WARNINGS,
   readTemplates,
   STACK_INFO,
   STACKS,
@@ -16,6 +19,25 @@ import {
 } from "../templates.js";
 
 const OPTIONS = { ...COMMON_OPTIONS, stack: { type: "string" } } as const;
+
+/**
+ * Where the folder of the app is: inside a git work tree (with its top
+ * folder), outside each one, or unknown when git is missing or answers with
+ * another error. The git call has the clean env of src/git.ts.
+ */
+async function workTreeOf(
+  ctx: Ctx,
+  dir: string,
+): Promise<{ kind: "inside"; top: string } | { kind: "outside" } | { kind: "unknown" }> {
+  try {
+    const r = await runGit(ctx, dir, ["rev-parse", "--show-toplevel"]);
+    if (r.status === 0 && r.stdout.trim() !== "") return { kind: "inside", top: r.stdout.trim() };
+    if (noRepository(r)) return { kind: "outside" };
+  } catch {
+    // No git, or an io with no child process (the MCP server).
+  }
+  return { kind: "unknown" };
+}
 
 /** A path as a shell reads it: in single quotes when it holds a space or a character of the shell. */
 export function shellPath(path: string): string {
@@ -63,16 +85,29 @@ export const initCommand: Command = {
       ctx.writeNew(join(dir, f.path), f.text);
       say(`wrote ${f.path}`);
     }
-    const next = [
-      ...(given === "." ? [] : [`cd ${shellPath(given)}`]),
-      ...nextSteps(stack, !UNPUBLISHED),
-    ];
+    // Ruling T6 of Task 5: a git init inside a work tree of the reader makes
+    // a nested repository, which the outer repository then reads badly. So
+    // init asks git where the new folder is, and prints git init only outside
+    // each work tree.
+    const where = await workTreeOf(ctx, dir);
+    const steps = nextSteps(stack, !UNPUBLISHED).filter(
+      (s) => s !== "git init" || where.kind !== "inside",
+    );
+    const next = [...(given === "." ? [] : [`cd ${shellPath(given)}`]), ...steps];
     say("");
     say("Next:");
     for (const step of next) say(`  ${step}`);
+    if (where.kind === "inside")
+      say(`No git init: the app is inside the git repository at ${where.top}.`);
+    if (where.kind === "unknown")
+      say(
+        "Skip git init when the folder is inside a git repository of your own: git could not answer here.",
+      );
     // The start runs in the foreground, so the check runs in a second terminal.
     say("Check, in a second terminal:");
     say(`  ${STACK_INFO[stack].check}`);
+    if (STACK_INFO[stack].before.includes(LOCAL_POSTGRES_RUN))
+      for (const line of POSTGRES_WARNINGS) say(line);
     say(`Docs: https://authtempo.com/docs/start/${STACK_INFO[stack].page}/`);
     // On stderr, so stdout and the --json document stay the same at publication.
     if (UNPUBLISHED) ctx.err(UNPUBLISHED_NOTE);

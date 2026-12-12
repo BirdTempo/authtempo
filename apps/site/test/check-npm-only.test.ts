@@ -40,9 +40,9 @@ describe("the shared names", () => {
     expect(INIT_COMMAND).toBe("npx -y @authtempo/cli init my-app --stack ");
     expect(initCommand("node")).toBe("npx -y @authtempo/cli init my-app --stack node");
     expect(SECRET_COMMAND).toBe("pnpm exec authtempo secret --version 1 --out secret.txt");
-    expect(LOCAL_POSTGRES_URL).toBe("postgres://tempo:tempo@localhost:5439/tempo_auth");
+    expect(LOCAL_POSTGRES_URL).toBe("postgres://tempo:tempo@127.0.0.1:5439/tempo_auth");
     expect(LOCAL_POSTGRES_RUN).toBe(
-      "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 5439:5432 postgres:17-alpine",
+      "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine",
     );
     expect(TEST_URL_NAME).toBe("TEMPO_AUTH_PG_URL");
   });

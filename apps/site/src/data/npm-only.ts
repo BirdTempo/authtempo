@@ -16,14 +16,19 @@ export function initCommand(stack: string): string {
 export const SECRET_COMMAND = "pnpm exec authtempo secret --version 1 --out secret.txt";
 
 /**
- * The database that the scaffold of a Postgres stack names: the database of
- * the compose file of the repo, so no file of the scaffold changes.
+ * The database that the scaffold of a Postgres stack names. The same text as
+ * LOCAL_POSTGRES_URL of @authtempo/cli/stacks (Task 5): 127.0.0.1, the one
+ * address that the bind of the docker run step opens.
  */
-export const LOCAL_POSTGRES_URL = "postgres://tempo:tempo@localhost:5439/tempo_auth";
+export const LOCAL_POSTGRES_URL = "postgres://tempo:tempo@127.0.0.1:5439/tempo_auth";
 
-/** One command that starts a Postgres with the values of LOCAL_POSTGRES_URL. */
+/**
+ * One command that starts a Postgres with the values of LOCAL_POSTGRES_URL:
+ * the text of LOCAL_POSTGRES_RUN of @authtempo/cli/stacks, bound to
+ * 127.0.0.1 only, with a full version tag (Task 5).
+ */
 export const LOCAL_POSTGRES_RUN =
-  "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 5439:5432 postgres:17-alpine";
+  "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine";
 
 /** The variable that the tests of a Postgres scaffold read for their database. */
 export const TEST_URL_NAME = "TEMPO_AUTH_PG_URL";

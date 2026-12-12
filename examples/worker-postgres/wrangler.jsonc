@@ -19,7 +19,7 @@
       "id": "00000000000000000000000000000000",
       // `wrangler dev` connects here instead: the local Postgres of the docker
       // run step of README.md. The DATABASE_URL of the migration names it too.
-      "localConnectionString": "postgres://tempo:tempo@localhost:5439/tempo_auth"
+      "localConnectionString": "postgres://tempo:tempo@127.0.0.1:5439/tempo_auth"
     }
   ],
   // Workers Logs keeps the events of the Workers Logs sink of

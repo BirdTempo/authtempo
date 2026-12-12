@@ -172,6 +172,23 @@ const BUILD_REASONS: Readonly<Record<string, string>> = {
   bun: "its install script links the Bun binary that pnpm exec bun runs",
 };
 
+/** The name of the container of the local Postgres, from the one command (stacks.ts). */
+const CONTAINER = /--name (\S+) /.exec(LOCAL_POSTGRES_RUN)?.[1] ?? "";
+
+/**
+ * The warning lines of the local Postgres (review 2 of Task 5). `init`
+ * prints them after the check of a Postgres stack, and the README holds
+ * them. The bind to 127.0.0.1 keeps other hosts out, not other users or
+ * containers of the same machine, so the database is for local development
+ * only. Each line has 20 words or less.
+ */
+export const POSTGRES_WARNINGS: readonly string[] = [
+  "The local Postgres is for development only: its password tempo is public.",
+  "Put no real user data in it, and keep its bind to 127.0.0.1.",
+  "Deploy with a database that has its own strong password.",
+  `When you finish, remove the container and its data: docker rm -f -v ${CONTAINER}`,
+];
+
 /**
  * The four files that each stack adds: the README, the ignore list, the list
  * of the secrets, and the build list of pnpm. AUTH_SECRET stays empty: the
@@ -182,15 +199,17 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
   const info = STACK_INFO[stack];
   const steps = nextSteps(stack, published);
   const copy = info.secrets.replace(/\.example$/, "");
-  // The name of the container, from the one command (stacks.ts).
-  const container = /--name (\S+) /.exec(LOCAL_POSTGRES_RUN)?.[1] ?? "";
+  const container = CONTAINER;
   const postgres = !info.before.includes(LOCAL_POSTGRES_RUN)
     ? []
     : [
         info.secrets === ".env.example"
           ? `The \`docker run\` step starts a local Postgres in Docker, on 127.0.0.1 only. \`DATABASE_URL\` of \`${info.secrets}\` names it. For another Postgres, change that line of \`${copy}\`.`
           : "The `docker run` step starts a local Postgres in Docker, on 127.0.0.1 only. The `export` step and `localConnectionString` of `wrangler.jsonc` name it. For another Postgres, change both.",
-        `The \`docker exec\` step waits until the database answers, at most 30 seconds. Stop and remove it with \`docker rm -f ${container}\`.`,
+        "The `docker exec` step waits until the database answers, at most 30 seconds.",
+        "",
+        ...POSTGRES_WARNINGS.slice(0, -1),
+        `When you finish, remove the container and its data: \`docker rm -f -v ${container}\``,
         "",
       ];
   const builds = info.builds.join(" and ");
@@ -211,7 +230,7 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
       : "If another process holds port 8787, run `pnpm dev --port <port>`, and use that port in the check.",
     "",
     ...postgres,
-    `The secret step writes a new value into the empty \`AUTH_SECRET\` line of \`${copy}\`, and prints no value. It writes only when git proves that the file is safe: a git work tree holds it, and git ignores it and does not track it. So \`git init\` comes first. Inside a git repository of your own, skip \`git init\`.`,
+    `The secret step writes a new value into the empty \`AUTH_SECRET\` line of \`${copy}\`, and prints no value. It writes only when git proves that the file is safe: a git work tree holds it, and git ignores it and does not track it. So \`git init\` comes first. Inside a git repository of your own, \`init\` prints no \`git init\`: skip it.`,
     "",
     `\`${info.secrets}\` gives \`AUTH_SECRET\` no value${info.secrets === ".env.example" ? ", and names only the local Postgres" : ""}. Do not commit a copy with values: \`.gitignore\` lists \`${copy}*\`.`,
     "",

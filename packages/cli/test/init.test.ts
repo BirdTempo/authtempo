@@ -1,6 +1,16 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // The rules of check-npm-only of the site (one source). The file imports no
 // Node module. A change of it does not reach the turbo key of this test, and
@@ -49,6 +59,25 @@ const fresh = (name: string) => {
   made.push(dir);
   return dir;
 };
+/** A new folder outside each git work tree: under the system temp folder (ruling T6 of Task 5). */
+const outside = (name: string) => {
+  const dir = join(realpathSync(mkdtempSync(join(tmpdir(), "authtempo-init-"))), name);
+  made.push(dirname(dir));
+  return dir;
+};
+
+/**
+ * The top folder of the work tree that holds this package, as git names it.
+ * A folder of fresh() is inside it, so init prints no git init there.
+ */
+const TOP = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+  cwd: PKG,
+  encoding: "utf8",
+}).stdout.trim();
+const INSIDE_LINE = `No git init: the app is inside the git repository at ${TOP}.`;
+/** The steps of a folder inside a work tree: the printed steps with no git init. */
+const insideSteps = (stack: Stack) =>
+  nextSteps(stack, !UNPUBLISHED).filter((s) => s !== "git init");
 
 beforeEach(({ onTestFailed }) => {
   const start = made.length;
@@ -235,8 +264,9 @@ describe("authtempo init (spec 19)", () => {
           .map((l) => l.slice("wrote ".length)),
       ).toEqual(files.map((f) => f.path));
       for (const f of files) expect(readFileSync(join(dir, f.path), "utf8"), f.path).toBe(f.text);
+      // The folder is inside the work tree of this repository: init prints no git init.
       expect(r.stdout).toContain(
-        `\nNext:\n  cd ${dir}\n  ${nextSteps(stack, !UNPUBLISHED).join("\n  ")}\n`,
+        `\nNext:\n  cd ${dir}\n  ${insideSteps(stack).join("\n  ")}\n${INSIDE_LINE}\n`,
       );
       expect(linesOf(r.stdout).at(-1)).toBe(
         `Docs: https://authtempo.com/docs/start/${STACK_INFO[stack].page}/`,
@@ -257,7 +287,7 @@ describe("authtempo init (spec 19)", () => {
     // A published scaffold runs each authtempo step with pnpm exec (spec 33 item 11).
     const exec = UNPUBLISHED ? "" : "pnpm exec ";
     expect(r.stdout).toContain(
-      `\nNext:\n  cd ${dir}\n  git init\n  pnpm install\n  cp .dev.vars.example .dev.vars\n  ${exec}authtempo secret --write-env .dev.vars\n  ${exec}authtempo migrate --target d1\n  pnpm dev\nCheck, in a second terminal:\n  curl -i http://localhost:8787/auth/health\n`,
+      `\nNext:\n  cd ${dir}\n  pnpm install\n  cp .dev.vars.example .dev.vars\n  ${exec}authtempo secret --write-env .dev.vars\n  ${exec}authtempo migrate --target d1\n  pnpm dev\n${INSIDE_LINE}\nCheck, in a second terminal:\n  curl -i http://localhost:8787/auth/health\n`,
     );
     expect(linesOf(r.stdout).at(-1)).toBe("Docs: https://authtempo.com/docs/start/mcp-server/");
     for (const path of [
@@ -290,9 +320,7 @@ describe("authtempo init (spec 19)", () => {
     const dir = fresh("init a b");
     const r = runBin(["init", dir, "--stack", "node"]);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain(
-      `\nNext:\n  cd '${dir}'\n  git init\n  ${LOCAL_POSTGRES_RUN}\n  pnpm install\n`,
-    );
+    expect(r.stdout).toContain(`\nNext:\n  cd '${dir}'\n  ${LOCAL_POSTGRES_RUN}\n  pnpm install\n`);
     const odd = fresh("init-it's");
     const j = runBin(["init", odd, "--stack", "node", "--json"]);
     expect(j.status, j.stderr).toBe(0);
@@ -313,7 +341,7 @@ describe("authtempo init (spec 19)", () => {
     expect(Object.keys(doc).sort()).toEqual(Object.keys(INIT_JSON_KEYS).sort());
     expect(doc).toMatchObject({ stack: "node", dir });
     expect(doc.files).toEqual(templates.node.map((f) => f.path));
-    expect(doc.next).toEqual([`cd ${dir}`, ...nextSteps("node", !UNPUBLISHED)]);
+    expect(doc.next).toEqual([`cd ${dir}`, ...insideSteps("node")]);
   });
 
   it("writes nothing into a folder that holds one of its files", () => {
@@ -437,6 +465,14 @@ const CHECKS: Readonly<Record<Stack, string>> = {
   "mcp-server": "curl -i http://localhost:8787/auth/health",
 };
 
+/** The warning lines that init prints after the check of a Postgres stack (review 2), 20 words or less each. */
+const WARNINGS = [
+  "The local Postgres is for development only: its password tempo is public.",
+  "Put no real user data in it, and keep its bind to 127.0.0.1.",
+  "Deploy with a database that has its own strong password.",
+  "When you finish, remove the container and its data: docker rm -f -v my-app-postgres",
+];
+
 /** The text of one file of a stack at the version of this package. */
 const fileText = (stack: Stack, path: string) =>
   templates[stack].find((f) => f.path === path)?.text ?? "";
@@ -462,8 +498,12 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
       const r = runBin(["init", dir, "--stack", stack]);
       expect(r.status, r.stderr).toBe(0);
       expect(r.stdout, stack).toContain(
-        `\n  ${PRINTED[stack].at(-1)}\nCheck, in a second terminal:\n  ${CHECKS[stack]}\nDocs: `,
+        `\n  ${PRINTED[stack].at(-1)}\n${INSIDE_LINE}\nCheck, in a second terminal:\n  ${CHECKS[stack]}\n`,
       );
+      // The warning lines of the local Postgres, between the check and the Docs line (review 2).
+      const lines = linesOf(r.stdout);
+      const after = lines.slice(lines.indexOf(`  ${CHECKS[stack]}`) + 1, -1);
+      expect(after, stack).toEqual(PRINTED[stack].includes(LOCAL_POSTGRES_RUN) ? WARNINGS : []);
       const readme = fileText(stack, "README.md");
       PRINTED[stack].forEach((step, i) => {
         expect(readme, `${stack} ${step}`).toContain(`\n${i + 1}. Run \`${step}\`.\n`);
@@ -472,25 +512,73 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
     }
   });
 
+  it("prints git init outside each git work tree, and no line about it (ruling T6)", () => {
+    const dir = outside("my-app");
+    const r = runBin(["init", dir, "--stack", "workers-d1", "--json"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect((JSON.parse(r.stdout) as { next: string[] }).next).toEqual([
+      `cd ${dir}`,
+      ...nextSteps("workers-d1", !UNPUBLISHED),
+    ]);
+    expect(nextSteps("workers-d1", !UNPUBLISHED)[0]).toBe("git init");
+    // With --json the step lines go to stderr; neither line of a condition is there.
+    expect(
+      linesOf(r.stderr).filter((l) => l.startsWith("No git init") || l.startsWith("Skip git init")),
+    ).toEqual([]);
+  });
+
+  it("prints no git init inside a git work tree, and names its top folder (ruling T6)", () => {
+    const dir = fresh("init-inside");
+    const r = runBin(["init", dir, "--stack", "node", "--json"]);
+    expect(r.status, r.stderr).toBe(0);
+    expect((JSON.parse(r.stdout) as { next: string[] }).next).not.toContain("git init");
+    expect(linesOf(r.stderr)).toContain(INSIDE_LINE);
+  });
+
+  it("prints git init with a condition when git cannot answer (ruling T6)", () => {
+    const dir = fresh("init-no-git");
+    // A PATH with no git: the bin runs by the absolute path of node.
+    const empty = outside("empty");
+    mkdirSync(empty);
+    const r = runBin(["init", dir, "--stack", "workers-d1"], { env: { PATH: empty } });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain(`\nNext:\n  cd ${dir}\n  git init\n  pnpm install\n`);
+    expect(linesOf(r.stdout)).toContain(
+      "Skip git init when the folder is inside a git repository of your own: git could not answer here.",
+    );
+  });
+
   it("starts a Postgres with the values that the scaffold names, in each place", () => {
     const run = LOCAL_POSTGRES_RUN;
-    const env = (name: string) => new RegExp(`-e ${name}=(\\S+)`).exec(run)?.[1];
-    // Bound to this machine only: the password is a known test value.
-    const port = /-p 127\.0\.0\.1:(\d+):5432 /.exec(run)?.[1];
-    expect(
-      `postgres://${env("POSTGRES_USER")}:${env("POSTGRES_PASSWORD")}@localhost:${port}/${env("POSTGRES_DB")}`,
-    ).toBe(LOCAL_POSTGRES_URL);
-    // A full version tag, so the image does not move; a name, so the wait step and a removal find it.
-    expect(run).toMatch(/ postgres:\d+\.\d+-alpine$/);
-    const name = /--name (\S+) /.exec(run)?.[1];
+    // The exact word list: a second -p, --network, no -d, or any other flag fails (review 2, R2-M7).
+    // Bound to this machine only: the password is a known test value. A full version tag, so the
+    // image does not move; a name, so the wait step and a removal find it.
+    const words = run.split(" ");
+    expect(words).toHaveLength(14);
+    expect(words.slice(0, 4)).toEqual(["docker", "run", "-d", "--name"]);
+    expect(words.filter((w, i) => i > 3 && w.startsWith("-"))).toEqual(["-e", "-e", "-e", "-p"]);
+    const [, , , , name, , user, , password, , db, , bind, image] = words;
     expect(name).toBe("my-app-postgres");
+    expect(image).toMatch(/^postgres:\d+\.\d+-alpine$/);
+    const port = /^127\.0\.0\.1:(\d+):5432$/.exec(bind ?? "")?.[1];
+    const value = (word = "", key = "") =>
+      word.startsWith(`${key}=`) ? word.slice(key.length + 1) : "?";
+    // The URL names the address that the bind opens: 127.0.0.1, not localhost (R2-M10).
+    expect(
+      `postgres://${value(user, "POSTGRES_USER")}:${value(password, "POSTGRES_PASSWORD")}@127.0.0.1:${port}/${value(db, "POSTGRES_DB")}`,
+    ).toBe(LOCAL_POSTGRES_URL);
     expect(LOCAL_POSTGRES_WAIT).toBe(
-      `docker exec ${name} timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U ${env("POSTGRES_USER")} -q; do sleep 1; done'`,
+      `docker exec ${name} timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U ${value(user, "POSTGRES_USER")} -q; do sleep 1; done'`,
     );
-    for (const stack of ["workers-postgres", "node", "bun"] as const)
-      expect(fileText(stack, "README.md"), stack).toContain(
-        `Stop and remove it with \`docker rm -f ${name}\`.`,
-      );
+    // The removal takes the volume too, so no data of the app stays on the disk (R2-M6).
+    for (const stack of ["workers-postgres", "node", "bun"] as const) {
+      const readme = fileText(stack, "README.md");
+      for (const line of WARNINGS.slice(0, 3)) expect(readme, stack).toContain(line);
+      expect(readme, stack).toContain(`\`docker rm -f -v ${name}\``);
+    }
+    expect(WARNINGS.at(-1)).toBe(
+      `When you finish, remove the container and its data: docker rm -f -v ${name}`,
+    );
     // wrangler dev reads localConnectionString; the migration reads the export step. One address.
     expect(fileText("workers-postgres", "wrangler.jsonc")).toContain(
       `"localConnectionString": "${LOCAL_POSTGRES_URL}"`,

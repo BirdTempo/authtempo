@@ -63,8 +63,10 @@ The next steps that `init` prints run as printed: `git init`, a `docker run`
 of a local Postgres on `127.0.0.1` for the Postgres stacks, `pnpm install`, a
 wait for that Postgres, the copy of the secrets file,
 `pnpm exec authtempo secret --write-env <file>`, the migration on Workers,
-and the start. Then it prints one `curl` of `GET /auth/health`. The release
-smoke runs the same steps from the packed CLI.
+and the start. Then it prints one `curl` of `GET /auth/health`, and for a
+Postgres stack, the lines that keep that database for local development
+only. Inside a git work tree, `init` prints no `git init` and names the
+repository. The release smoke runs the same steps from the packed CLI.
 
 ## migrate
 
