@@ -3,12 +3,18 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "imports": {
+    "#count-manifest": {
+      "types": "./worker/count-manifest.d.ts",
+      "default": "./dist/count-manifest.json"
+    }
+  },
   "scripts": {
     "dev": "ASTRO_TELEMETRY_DISABLED=1 astro dev",
     "build": "ASTRO_TELEMETRY_DISABLED=1 astro build --force && node scripts/build-agent.ts && node scripts/write-headers.ts && node scripts/build-feed.ts",
-    "typecheck": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.pool.json",
     "write:prompts": "node scripts/write-prompts.ts",
-    "test": "ASTRO_TELEMETRY_DISABLED=1 astro build --force && node scripts/build-agent.ts && node scripts/write-headers.ts && node scripts/build-feed.ts && { node scripts/check.ts; c=$?; vitest run; v=$?; [ $c -eq 0 ] && [ $v -eq 0 ]; }",
+    "test": "ASTRO_TELEMETRY_DISABLED=1 astro build --force && node scripts/build-agent.ts && node scripts/write-headers.ts && node scripts/build-feed.ts && { node scripts/check.ts; c=$?; vitest run; v=$?; vitest run -c vitest.pool.config.ts; p=$?; [ $c -eq 0 ] && [ $v -eq 0 ] && [ $p -eq 0 ]; }",
     "preview": "ASTRO_TELEMETRY_DISABLED=1 astro build --force && node scripts/build-agent.ts && node scripts/write-headers.ts && node scripts/build-feed.ts && WRANGLER_SEND_METRICS=false wrangler dev",
     "measure:performance": "node scripts/measure-performance.ts",
     "preview:smoke": "ASTRO_TELEMETRY_DISABLED=1 astro build --force && node scripts/build-agent.ts && node scripts/write-headers.ts && node scripts/build-feed.ts && node scripts/preview-smoke.ts"
@@ -37,6 +43,8 @@
     "@authtempo/demo": "workspace:*",
     "@authtempo/mcp": "workspace:*",
     "@authtempo/observe": "workspace:*",
+    "@cloudflare/vitest-plugin": "1.4.0",
+    "@cloudflare/workers-types": "5.20261007.1",
     "@types/node": "24.19.1",
     "astro": "7.3.8",
     "jose": "6.2.12",

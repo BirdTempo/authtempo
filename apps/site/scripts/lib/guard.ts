@@ -1,41 +1,65 @@
+import { COUNT_PATTERNS, MEASUREMENT_ID } from "../../src/data/site-analytics.ts";
+import { checkCountManifest } from "../check-count-manifest.ts";
 import { checkCsp } from "../check-csp.ts";
 import { checkFeed, type FeedInput } from "../check-feed.ts";
+import { checkWorkerConfig } from "../check-worker-config.ts";
 import type { CheckReport } from "./report.ts";
 
 /** The next step of a dist that the build did not write. */
 const BUILD_STEP =
-  "run `pnpm --filter @authtempo/site build`; it writes dist/_headers and dist/feed.xml";
+  "run `pnpm --filter @authtempo/site build`; it writes dist/_headers, dist/feed.xml, and dist/count-manifest.json";
 
 /**
  * The checks of the deploy guard (ruling 14 of the plan 11b lane). check-csp
  * holds the written headers. check-feed holds dist/feed.xml (review of Task
  * 7, Low 3). build-feed.ts can fail after write-headers.ts wrote the headers.
  * That dist has no feed, so the footer and head links answer 404.
+ * check-worker-config holds wrangler.jsonc: the Worker runs for the count
+ * patterns only, and vars hold no secret. check-count-manifest holds the list
+ * of the counted files, which the bundle reads, to the dist of the upload
+ * (plan 2026-12-12-site-analytics, Task 4 and ruling G3).
  */
 export function guardReports(input: {
   pages: ReadonlyMap<string, string>;
   headers: string | null;
   files: ReadonlySet<string>;
   feed: FeedInput;
+  /** The parsed wrangler.jsonc. */
+  config: unknown;
+  /** The parsed dist/count-manifest.json, or null when it is missing. */
+  manifest: unknown;
+  /** The text of dist/.assetsignore, or null. */
+  ignore: string | null;
 }): CheckReport[] {
-  return [checkCsp(input.pages, input.headers, input.files), checkFeed(input.feed)];
+  return [
+    checkCsp(input.pages, input.headers, input.files),
+    checkFeed(input.feed),
+    checkWorkerConfig(input.config, COUNT_PATTERNS, MEASUREMENT_ID),
+    checkCountManifest({ manifest: input.manifest, files: input.files, ignore: input.ignore }),
+  ];
 }
 
 /**
  * The next step of a failed guard (ruling 16 of the plan 11b lane). A missing
- * written file, or a template left in dist, asks for the build. A header of
- * a written dist/_headers that fails comes from public/_headers.template, so
- * a new build gives the same fault, and the hint names the template.
+ * written file, a template left in dist, or a manifest of another build asks
+ * for the build. A header of a written dist/_headers that fails comes from
+ * public/_headers.template, so a new build gives the same fault, and the hint
+ * names the template. A fault of wrangler.jsonc needs no build.
  */
 export function guardHint(input: {
   reports: readonly CheckReport[];
   headers: string | null;
   feed: string | null;
 }): string {
-  const csp = input.reports.find((r) => r.name === "check-csp")?.failures ?? [];
+  const failed = (name: string) => input.reports.find((r) => r.name === name)?.failures ?? [];
+  const csp = failed("check-csp");
   const unbuilt = csp.some((f) => f.includes("_headers.template") || f.includes("is missing"));
-  if (input.headers === null || input.feed === null || unbuilt) return BUILD_STEP;
+  const manifest = failed("check-count-manifest");
+  if (input.headers === null || input.feed === null || unbuilt || manifest.length > 0)
+    return BUILD_STEP;
   if (csp.length > 0) return "fix public/_headers.template, then run the build again";
+  if (failed("check-worker-config").length > 0)
+    return "fix apps/site/wrangler.jsonc as check-worker-config names; no build is needed";
   return "fix RELEASE_DATES or the changelog that check-feed names, then run the build again";
 }
 

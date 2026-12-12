@@ -17,5 +17,9 @@
   // modules; astro build checks them. tsc checks the samples, the checks, and the tests.
   // src/data holds plain TypeScript that the checks and the pages share. It imports
   // no Astro module, so tsc checks it (plan 11b1).
-  "include": ["samples", "scripts", "test", "src/data"]
+  "include": ["samples", "scripts", "test", "src/data"],
+  // The Worker and its pool tests have the Workers types, not the Node types:
+  // tsconfig.pool.json checks them (plan 2026-12-12-site-analytics, Task 4).
+  // worker/count.ts is also checked here, through the imports of the Node tests.
+  "exclude": ["test/pool"]
 }

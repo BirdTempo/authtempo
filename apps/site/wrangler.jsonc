@@ -4,6 +4,7 @@
   // Wrangler sets workers_dev to true when no route is given, so the first
   // deploy would publish a workers.dev URL. Publication is the owner's call:
   // the owner turns these two on at publication (wrangler docs, read 2026-10-14).
+  // check-worker-config fails each of the two when it is not false.
   "workers_dev": false,
   "preview_urls": false,
   // The one public address of the site, set at publication on 2026-11-13. Cloudflare makes
@@ -12,13 +13,26 @@
   // workers_dev false, the Worker has no public address. The www host has no record and
   // no route on purpose: a second host would serve the same pages twice.
   "routes": [{ "pattern": "authtempo.com", "custom_domain": true }],
-  // The same date as examples/worker. The Worker has no script, so the
-  // Node.js compatibility flags change nothing here.
+  // The Worker script counts each read of an agent file (plan
+  // 2026-12-12-site-analytics, Task 4). It runs only for the paths of
+  // assets.run_worker_first below. It serves the answer of the assets unchanged,
+  // and it never waits for the count. Remove "main", "binding", and
+  // "run_worker_first" to serve each file as a static asset again.
+  "main": "worker/index.ts",
+  // The same date as examples/worker. From compatibility date 2026-08-04
+  // Workers turn nodejs_compat on by default (packages/mcp/wrangler.jsonc). The
+  // Worker uses Web APIs only, so these two flags turn it off. With them, the
+  // dry run warns on a node: import but still exits 0 (wrangler 4.148.0, seen
+  // 2026-12-13). So test/check-worker-config.test.ts fails each import of the
+  // Worker that is not its own file, the data file, or the manifest.
   "compatibility_date": "2026-09-30",
+  "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2"],
   // Ruling 14 of the plan 11b lane. wrangler runs this command before each
   // deploy, dry run, and dev start. It fails when dist/_headers lacks the CSP
   // of this build, or when dist/_headers.template is still there. Without it,
-  // `astro build` then `wrangler deploy` ships a site with no CSP. It does not
+  // `astro build` then `wrangler deploy` ships a site with no CSP. It also
+  // holds this file (check-worker-config) and the manifest of the counted files
+  // (check-count-manifest). It does not
   // build: a build here would rewrite dist while check.ts reads it (its
   // check-deploy row runs the dry run), and would build twice in preview.
   // The command runs in the shell's folder, not in the folder of this file.
@@ -28,15 +42,40 @@
   "build": { "command": "node scripts/guard-deploy.ts" },
   "assets": {
     "directory": "./dist",
+    // The Worker reads each file through this binding.
+    "binding": "ASSETS",
     // A path with no file answers the nearest 404.html with status 404.
     // "single-page-application" answers 200 for every miss and hides a broken
     // link from the link check and from a crawler (Cloudflare static assets
     // page, read 2026-10-14).
-    "not_found_handling": "404-page"
-  }
-  // No "main": with no Worker script a request for a missing file answers 404,
-  // and requests to static assets are free (Cloudflare docs, read 2026-10-14).
+    "not_found_handling": "404-page",
+    // The paths where the Worker runs first: COUNT_PATTERNS of
+    // src/data/site-analytics.ts, the one source; check-worker-config holds this
+    // list to it. A request that matches no pattern is served by the assets and
+    // runs no script (fact P9, Cloudflare static assets binding page, read
+    // 2026-12-12). "Requests to static assets are free and unlimited"; a request
+    // that runs the script is billed (fact P10, billing page, modified
+    // 2026-11-12, read 2026-12-12). So each HTML page stays free. Never use true:
+    // each page would run the script and be billed. On Workers Free, a request
+    // above the daily limit gets 429 in place of the file (P10); the account is
+    // on Workers Paid (ruling Q6). At most 100 entries (P9).
+    "run_worker_first": [
+      "/llms*.txt",
+      "/index.md",
+      "/*/index.md",
+      "/prompts/*",
+      "/robots.txt",
+      "/agent/index.json"
+    ]
+  },
+  // No log: a log of the Worker would hold the IP and the user-agent of each read.
+  "observability": { "enabled": false },
+  // The Measurement ID only. GA_API_SECRET is a Worker secret, never a var: the
+  // owner sets it with `wrangler secret put GA_API_SECRET`. A var is in the repo
+  // and in each deploy log. With no secret, the Worker serves each file and
+  // sends nothing. check-worker-config fails each other key of vars.
+  "vars": { "GA_MEASUREMENT_ID": "G-K7J07TSRRQ" }
   // Limits, read 2026-10-14: 20,000 files per Worker version on Workers Free,
   // 100,000 on Workers Paid, 25 MiB per file. check-size.ts keeps a margin.
-  // Plan 11a never deploys this Worker. The owner publishes.
+  // The owner publishes this Worker.
 }

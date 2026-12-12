@@ -101,7 +101,8 @@ export function measurementSink(id: string, secret: string, send: typeof fetch):
         await answer.body?.cancel();
       })().then(drop, drop);
       return Promise.race([post, limit]).then(() => {
-        clearTimeout(timer);
+        // The Workers types take a number or null, not undefined (tsconfig.pool.json).
+        if (timer !== undefined) clearTimeout(timer);
       });
     },
   };
