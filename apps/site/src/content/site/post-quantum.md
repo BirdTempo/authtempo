@@ -36,6 +36,8 @@ Core hashes each token with SHA-256, keys each code with HMAC-SHA256, and seals 
 
 Some parts stay classical, and core cannot change them: the certificate of the host, the ID tokens of social and SSO providers, and SAML signatures. ML-DSA-44 does not work with `oauth`, so an app with the OAuth provider signs its JWTs with a classical signature. No API of Workers shows the group of a `fetch`, so authtempo gives no signal for that hop. [What stays open](/docs/concepts/post-quantum/#what-stays-open) lists each point that stays open.
 
+On Node, the key agreement report of core reads the group of each new outbound connection that the runtime shows. It says `unknown` where the runtime names no group. A database driver that connects in plain and then upgrades to TLS, as the Postgres wire protocol does, is judged by its plain socket only. So the hop to the database stays `unknown`, and `authtempo check --outbound` is its evidence. On the measured Node versions with OpenSSL 3.0, a TLS socket of `tls.connect` gives no event, and the report says so at its start. [The report of a running process](/docs/concepts/post-quantum/#the-report-of-a-running-process) gives each answer, and [the key agreement report](/docs/reference/runtimes/#the-key-agreement-report) lists each measured Node version.
+
 ## One handshake, one machine, one time.
 
 Each check reads one handshake from one machine at one time. A pass shows what the host chooses when your machine offers the group. Another region, runtime, or time can get another group. A pass does not show what your deployment offers, or the group of the `fetch` of a Worker, which leaves from the edge. [The limit of one probe](/docs/reference/cli/check/#the-limit-of-one-probe) lists each hop that a pass does not show.

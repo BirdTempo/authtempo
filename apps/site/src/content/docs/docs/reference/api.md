@@ -344,15 +344,11 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 
 ## The transport report entry
 
-`@authtempo/core/transport-report` reports the TLS key agreement of each outbound connection of the Node.js thread that calls it. A diagnostics channel belongs to its thread, so the report of the main thread does not see a `worker_threads` Worker. Each Worker thread that makes outbound calls must call `reportKeyAgreement` with an `Auth` of its own. It is the one entry of core that loads a Node.js module, so a Cloudflare Worker does not import it.
+`@authtempo/core/transport-report` reports the TLS key agreement of the outbound connections that the runtime shows to the Node.js thread that calls it. A diagnostics channel belongs to its thread, so the report of the main thread does not see a `worker_threads` Worker. Each Worker thread that makes outbound calls must call `reportKeyAgreement` with an `Auth` of its own. It is the one entry of core that loads a Node.js module, so a Cloudflare Worker does not import it.
 
-What the report sees depends on the Node version. Each row is a measure of 2026-12-12. A version that is not in the table is not measured.
+Call `reportKeyAgreement` before the first outbound connection of the thread. A connection that is open at the call, such as a keep-alive socket or a database pool made at boot, is not reported while it stays open. The report cannot tell, so no notice comes. A socket that a native addon or a child process opens gives no event and no notice.
 
-| Node | Measured on | What the report sees |
-| --- | --- | --- |
-| 22.0.0, 22.13.0, 23.4.0, 24.0.0 | the official builds, CI job `node-versions` | A `fetch` hop, through undici, with `source` `fetch`. A plain socket of `net.connect`, of `http.request`, or of a database driver, as `unknown`. A direct `tls.connect`, an `https.request`, and an HTTP/2 session give no event: the runtime does not show a socket that `tls.connect` makes. The TLS library has no `X25519MLKEM768`, so each `fetch` hop over TLS is `no`. |
-| 24.7.0 | the official build, CI job `node-versions` | Each measured kind: `fetch`, a direct `tls.connect`, `net.connect`, `http.request`, `https.request`, HTTP/2, and the plain socket of a driver. A `fetch` hop has `source` `socket`: undici names it after the report judges it. A hop with `X25519MLKEM768` is `unknown`, `group_not_named`: the runtime gives no group name. |
-| 24.21.0, 26.10.0 | Homebrew builds with OpenSSL 3.6.5 | Each client socket. A `fetch` hop has `source` `fetch`. A hop with `X25519MLKEM768` is `yes`. |
+What the report sees depends on the Node version and the kind of socket. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) has the table of each measured version. [The report of a running process](/docs/concepts/post-quantum/#the-report-of-a-running-process) tells what each answer and each code means.
 
 At its start the report checks, with a socket of its own and no network, whether this Node shows a socket that `tls.connect` makes. When it does not, the sink gets one `outbound.report_limited` event with `tls_sockets_unseen` at each start of a report. On a runtime that sends it, a direct TLS socket, an `https` request, and an HTTP/2 session give no event. A `fetch` hop is still reported through undici. A plain socket, also the plain socket of a database driver, is still reported as `unknown`. `module_refused` in the same event says that the report could not load a Node.js module and reports nothing.
 

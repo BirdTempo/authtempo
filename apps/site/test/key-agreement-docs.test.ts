@@ -1,0 +1,233 @@
+import { readFileSync } from "node:fs";
+import { EVENTS } from "@authtempo/core/observe";
+import { describe, expect, it } from "vitest";
+import { MORE_HOPS, TRANSPORT_EXPECTED } from "../../../scripts/node-versions-plan.mjs";
+import { DOCS, REPO, SITE_CONTENT } from "../scripts/lib/paths.ts";
+
+// The docs of the key agreement report (plan q2 Task 5). The CI job
+// node-versions pins what the report says on each Node in TRANSPORT_EXPECTED.
+// That list is the one source of the Node tables: this test holds the two
+// tables of the runtimes page to it, and each other page links them.
+
+const read = (path: string) => readFileSync(path, "utf8");
+const RUNTIMES = read(`${DOCS}docs/reference/runtimes.md`);
+const CONCEPTS = read(`${DOCS}docs/concepts/post-quantum.md`);
+const OBSERVABILITY = read(`${DOCS}docs/operations/observability.mdx`);
+const API = read(`${DOCS}docs/reference/api.md`);
+const README = read(`${REPO}packages/core/README.md`);
+const SITE_PAGE = read(`${SITE_CONTENT}post-quantum.md`);
+const CHANGESET = read(`${REPO}.changeset/core-transport-report.md`);
+const PAGES = { CONCEPTS, RUNTIMES, OBSERVABILITY, API, README, SITE_PAGE, CHANGESET };
+
+const TABLE_LINK = "/docs/reference/runtimes/#the-key-agreement-report";
+
+/** The text under a heading of `level` hashes, up to the next heading of that level or higher. */
+function sectionOf(markdown: string, heading: string, level = 2): string {
+  const lines = markdown.split("\n");
+  const start = lines.indexOf(`${"#".repeat(level)} ${heading}`);
+  if (start === -1) throw new Error(`no heading "${heading}"`);
+  const end = lines.findIndex((l, i) => i > start && new RegExp(`^#{1,${level}} `).test(l));
+  return lines.slice(start + 1, end === -1 ? undefined : end).join("\n");
+}
+
+/** Each table of `text`: its header cells and the cells of each body row. */
+function tablesOf(text: string): { head: string[]; rows: string[][] }[] {
+  const cells = (l: string) =>
+    l
+      .slice(1, -1)
+      .split("|")
+      .map((c) => c.trim());
+  const tables: string[][][] = [];
+  let open = false;
+  for (const line of text.split("\n")) {
+    if (!line.startsWith("|")) {
+      open = false;
+      continue;
+    }
+    if (!open) tables.push([]);
+    open = true;
+    tables.at(-1)?.push(cells(line));
+  }
+  return tables.map((t) => ({ head: t[0] ?? [], rows: t.slice(2) }));
+}
+
+/** The code spans of a cell, in their order. */
+const codesOf = (cell: string) => [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1] ?? "");
+
+/** The values of an enum field of an event of core. */
+function valuesOf(event: string, field: string): readonly string[] {
+  const spec = (
+    EVENTS as Record<string, { fields: Record<string, { values?: readonly string[] }> }>
+  )[event];
+  const values = spec?.fields[field]?.values;
+  if (values === undefined) throw new Error(`${event}.${field} has no closed list`);
+  return values;
+}
+
+/** True for a row that the CI job measured on an official build; else a local measure. */
+const onCi = (reason: string) => reason.includes("Measured on CI");
+/** The cell "Measured" of a row: the date, the place, and the build. */
+const measuredCell = (date: string | undefined, reason: string) =>
+  onCi(reason)
+    ? `${date}, CI job \`node-versions\`, official build`
+    : `${date}, local, Homebrew build`;
+
+/** The head of each hop column of the second table, by the name of the hop in MORE_HOPS. */
+const HOP_HEADS: Record<string, string> = {
+  net: "`net.connect`",
+  http: "`http.request`",
+  https: "`https.request` with an agent",
+  driver: "A driver: plain, then `tls.connect`",
+  http2: "HTTP/2",
+};
+
+/** Text that no page of the report may hold: each claims more than CI measured. */
+const REFUSED = [
+  /\ball(?: \w+)? connections\b/i,
+  /\bevery(?: \w+)? connection\b/i,
+  /\beach client socket\b/i,
+  /\bdriver sockets are not seen\b/i,
+  /\bonly `?fetch`? hops are reported\b/i,
+  /socket_channel_silent/,
+];
+
+/** The rules of the review of Task 3 and 4 (I1, M4, M6) and of ruling J30, as each page states them. */
+const BEFORE_FIRST =
+  "Call `reportKeyAgreement` before the first outbound connection of the thread.";
+const OPEN_AT_CALL = "is not reported while it stays open";
+const NO_NOTICE = "The report cannot tell, so no notice comes.";
+const OUTSIDE_NET =
+  "A socket that a native addon or a child process opens gives no event and no notice.";
+const EACH_START = "one time at each start of a report";
+const UPGRADE =
+  "A database driver that connects in plain and then upgrades to TLS, as the Postgres wire protocol does, is judged by its plain socket only.";
+
+const REPORT_SECTION = sectionOf(CONCEPTS, "The report of a running process");
+const LIMITS = sectionOf(CONCEPTS, "The limits of the report", 3);
+const RUNTIMES_SECTION = sectionOf(RUNTIMES, "The key agreement report");
+const [BY_NODE, BY_KIND] = tablesOf(RUNTIMES_SECTION);
+
+describe("the docs of the key agreement report", () => {
+  it("has one row in each runtimes table for each Node that the job pins, in its order", () => {
+    const nodes = TRANSPORT_EXPECTED.map((r) => r.node);
+    expect(BY_NODE?.rows.map((cells) => cells[0])).toEqual(nodes);
+    expect(BY_KIND?.rows.map((cells) => cells[0])).toEqual(nodes);
+  });
+
+  it.each(TRANSPORT_EXPECTED.map((r) => [r.node, r] as const))(
+    "states the pinned values of Node %s",
+    (node, r) => {
+      const cells = BY_NODE?.rows.find((c) => c[0] === node) ?? [];
+      const [, openssl, measured, hybrid, classical, source, direct, start] = cells;
+      expect(openssl).toMatch(/^\d+\.\d+\.\d+$/);
+      expect(openssl?.startsWith(r.openssl)).toBe(true);
+      expect(measured).toBe(measuredCell(/\d{4}-\d{2}-\d{2}/.exec(r.reason)?.[0], r.reason));
+      expect(codesOf(hybrid ?? "")).toEqual(r.hybrid.split(" "));
+      expect(codesOf(classical ?? "")).toEqual(r.classical.split(" "));
+      expect(codesOf(source ?? "")).toEqual([r.fetchSource]);
+      expect(direct).toBe(r.socketEvents === 0 ? "no event" : "one event");
+      const notices = [...r.limited, ...(r.offer === null ? [] : [r.offer])];
+      expect(notices.length === 0 ? [start] : codesOf(start ?? "")).toEqual(
+        notices.length === 0 ? ["none"] : notices,
+      );
+    },
+  );
+
+  it("has one column for each socket kind that the job measures, in its order", () => {
+    expect(Object.keys(HOP_HEADS)).toEqual([...MORE_HOPS]);
+    expect(BY_KIND?.head).toEqual(["Node", "Measured", ...MORE_HOPS.map((h) => HOP_HEADS[h])]);
+  });
+
+  it.each(TRANSPORT_EXPECTED.map((r) => [r.node, r] as const))(
+    "states the pinned answer of each socket kind on Node %s",
+    (node, r) => {
+      const cells = BY_KIND?.rows.find((c) => c[0] === node) ?? [];
+      const date =
+        /(?:Hops measured on CI|node-versions-transport\.mjs on) (\d{4}-\d{2}-\d{2})/.exec(
+          r.reason,
+        )?.[1];
+      expect(date).toBeDefined();
+      expect(cells[1]).toBe(measuredCell(date, r.reason));
+      MORE_HOPS.forEach((name, i) => {
+        const hop = r.hops[name];
+        if (hop === undefined || hop === "measure")
+          throw new Error(`${node}: ${name} is not pinned`);
+        const cell = cells[i + 2] ?? "";
+        if (hop.events === 0) expect(cell).toBe("no event");
+        else expect(codesOf(cell)).toEqual(hop.answer?.split(" "));
+      });
+    },
+  );
+
+  it("keeps the Node tables in one page: the API reference and the README link them", () => {
+    const api = sectionOf(API, "The transport report entry");
+    expect(api).toContain(`(${TABLE_LINK})`);
+    expect(api).not.toMatch(/^\| Node \|/m);
+    expect(README).toContain(`(https://authtempo.com${TABLE_LINK})`);
+  });
+
+  it("names in the README the Node versions of the table, and no other", () => {
+    const part =
+      README.split("### `@authtempo/core/transport-report`")[1]?.split("\n### ")[0] ?? "";
+    const named = new Set(part.match(/\b2\d\.\d+\.\d+\b/g));
+    expect([...named].sort()).toEqual(TRANSPORT_EXPECTED.map((r) => r.node).sort());
+  });
+
+  it("names each answer and each code of the three events of the report", () => {
+    const codes = [
+      ...valuesOf("outbound.key_agreement", "postQuantum"),
+      ...valuesOf("outbound.key_agreement", "code"),
+      ...valuesOf("outbound.offer_classical", "code"),
+      ...valuesOf("outbound.report_limited", "code"),
+    ];
+    expect(codes).toContain("tls_sockets_unseen");
+    for (const code of codes) expect(REPORT_SECTION).toContain(`\`${code}\``);
+  });
+
+  it("links the rows of the three events on the events page", () => {
+    expect(REPORT_SECTION).toContain("(/docs/reference/events/#the-outbound-hops)");
+    expect(REPORT_SECTION).toContain("(/docs/reference/events/#the-fault-events)");
+    expect(REPORT_SECTION).toContain(`(${TABLE_LINK})`);
+  });
+
+  it.each(Object.entries(PAGES))("holds no claim past the measure in %s", (_name, text) => {
+    expect(REFUSED.filter((re) => re.test(text)).map(String)).toEqual([]);
+  });
+
+  it("states the start rule (I1) on each page that tells how to call the report", () => {
+    for (const text of [API, README, OBSERVABILITY, LIMITS]) {
+      expect(text).toContain(BEFORE_FIRST);
+      expect(text).toContain(OPEN_AT_CALL);
+    }
+    for (const text of [API, README, LIMITS]) expect(text).toContain(NO_NOTICE);
+    expect(OBSERVABILITY).toContain("so no notice comes");
+  });
+
+  it("states the sockets outside node:net (M6) and the notice at each start (M4)", () => {
+    for (const text of [API, README, LIMITS]) expect(text).toContain(OUTSIDE_NET);
+    for (const text of [REPORT_SECTION, OBSERVABILITY]) expect(text).toContain(EACH_START);
+  });
+
+  it("states the driver upgrade (J30) as the limit of the database hop, with its answer", () => {
+    for (const text of [LIMITS, README, sectionOf(SITE_PAGE, "What stays classical.")])
+      expect(text).toContain(UPGRADE);
+    expect(LIMITS).toContain("This is the main limit of the hop to the database.");
+    expect(LIMITS).toContain("`unknown`, with `socket_unseen`, on each Node");
+  });
+
+  it("states the status of the report on the page /post-quantum/, with no promise", () => {
+    const text = sectionOf(SITE_PAGE, "What stays classical.");
+    expect(text).toContain(
+      "On Node, the key agreement report of core reads the group of each new outbound connection that the runtime shows.",
+    );
+    expect(SITE_PAGE).not.toMatch(/\b(?:soon|later slice|next release|will add|planned)\b/i);
+  });
+
+  it("states the Node coverage and the three event names in the changeset of core", () => {
+    expect(CHANGESET).toContain(
+      "Breaking: `EventName` gains `outbound.key_agreement`, `outbound.offer_classical`, and `outbound.report_limited`; a switch over it needs three branches.",
+    );
+    expect(CHANGESET).toContain(BEFORE_FIRST.replace("`reportKeyAgreement`", "it").slice(0, -1));
+    expect(CHANGESET).toContain(`https://authtempo.com${TABLE_LINK}`);
+  });
+});
