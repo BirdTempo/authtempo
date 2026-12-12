@@ -7,7 +7,7 @@
 // build. A name that it cannot place fails: there is no "other" kind.
 import { REMOTE_MCP_URL } from "@authtempo/cli";
 import { STACKS } from "@authtempo/cli/stacks";
-import { type PromptRow, promptFile } from "../src/data/prompts.ts";
+import { DOMAIN_RULE, FETCHED_PAGE_RULE, type PromptRow, promptFile } from "../src/data/prompts.ts";
 import { closedSet } from "./check-cli.ts";
 import { type FlagForm, type HelpRun, parseHelp } from "./lib/cli-help.ts";
 import type { WireLists } from "./lib/mcp-wire.ts";
@@ -36,8 +36,7 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
   ":provider":
     "the segment of the route of the social sign-in, which the prompt asks the agent to fill",
   key_agreement: "the line of authtempo check for the TLS group; the test holds it to CHECK_IDS",
-  alg: "the field of a key in the answer of GET /jwks, which jwtMint.alg sets",
-  "workspace:*": "the version form of a workspace, which a prompt forbids for an app",
+  alg: "the field of a key in the answer of GET /jwks, which jwtMint.alg sets",  "workspace:*": "the version form of a workspace, which a prompt forbids for an app",
   DATABASE_URL: "the variable of the database that the local MCP server writes to",
   ".gitignore": "the file that tells git which files to ignore",
   "git check-ignore .dev.vars":
@@ -82,8 +81,44 @@ export const SECRET_PATTERNS: readonly { name: string; pattern: RegExp; exempt: 
     pattern: /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/i,
     exempt: false,
   },
+  {
+    // Review M7 of Task 2: a password in the query of a connection string.
+    name: "a secret in the query of a URL",
+    pattern: /[?&](?:password|passwd|secret|token|api[_-]?key)=[^&\s]+/i,
+    exempt: false,
+  },
   { name: "a PEM header", pattern: /-{5}BEGIN [A-Z ]+-{5}/, exempt: false },
   { name: "a token of core", pattern: /\b(?:ts|tk|to|sk)_[A-Za-z0-9_-]{8,}/, exempt: false },
+];
+
+/**
+ * M3 of the review of Task 2: the flags that may take each placeholder. An
+ * empty list is a placeholder that stands in a position, such as `<dir>` in
+ * `init <dir>`. A test holds each placeholder of PROMPT_LITERALS to a line here.
+ */
+export const PLACEHOLDER_FLAGS: Readonly<Record<string, readonly string[]>> = {
+  "<dir>": [],
+  "<base url>": [],
+  "<file>": ["--out"],
+  "<stack>": ["--stack"],
+  "<target>": ["--target"],
+};
+
+/**
+ * R14 (review I2 of Task 2): a name that stands in plain prose, and not in a
+ * code span, escapes R1 to R9. So the prose of each line, with its code spans
+ * and its https URLs removed, may hold no command of a package manager or of
+ * the shell, no other scheme, no host without a scheme, no dotted name, no
+ * route, no flag, and no package. Put such a name in a code span.
+ */
+export const PROSE_PATTERNS: readonly RegExp[] = [
+  /\b(?:npx|pnpm|yarn|bunx|curl|wget|sudo)\b|\bnpm\s+(?:install|i|add|exec|x|run)\b|\|\s*(?:sh|bash|zsh)\b/i,
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/|(?:^|[\s(])\/\/[a-z0-9]|\b[a-z0-9-]+(?:\.[a-z0-9-]+)+\//i,
+  /\bauthtempo\s+[a-z][a-z0-9_-]*\s+(?:--?[a-z]|<)/,
+  /\b[A-Za-z_][\w-]*\.[A-Za-z_][\w-]*/,
+  /\b(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\s+\//,
+  /(?:^|\s)--?[a-z][a-z-]*/,
+  /@[a-z0-9-]+\/[a-z*]/,
 ];
 
 /** The input of the check. scripts/check.ts gives the real ones; the tests give fixtures. */
@@ -100,8 +135,10 @@ export interface PromptsInput {
   routes: readonly { method: string; path: string; feature: string }[];
   keys: readonly string[];
   errors: readonly string[];
-  /** The folders of packages/. */
+  /** The released packages: fixed[0] of .changeset/config.json (review M5 of Task 2). */
   packages: readonly string[];
+  /** The names of the compared auth products: otherNames() (review M1 of Task 2). */
+  products: readonly string[];
 }
 
 /** A command span: the program, then the words and flags of the command. */
@@ -112,9 +149,10 @@ const WORD = /^[a-z][a-z0-9-]*$/;
 const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) (\/\S*)$/;
 const PACKAGE = /^@authtempo\/([a-z0-9-]+)$/;
 const SPAN = /`([^`\n]+)`/g;
-const URL_TEXT = /\bhttps?:\/\/[^\s`<>"')\]]+/g;
-/** The domain rule ends the origin: "https://authtempo.com/" and then a space, a stop, or the end. */
-const ORIGIN_ONLY = /https:\/\/authtempo\.com\/(?=[\s.,]|$)/;
+/** Each URL with any scheme, in any case (review I2 of Task 2): R2 then refuses each one but https. */
+const URL_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s`<>"')\]]+/gi;
+/** An https URL in lower case, which R2 holds: R14 removes it from the prose. */
+const HTTPS_TEXT = /https:\/\/[^\s`<>"')\]]+/g;
 
 /** One command that a span names, with the flags of its help. */
 interface Named {
@@ -125,6 +163,11 @@ interface Named {
 /** The values that a flag takes: STACKS for --stack, the closed set of the help, or null. */
 function valuesOf(flag: FlagForm): readonly string[] | null {
   return flag.name === "--stack" ? STACKS : closedSet(flag.value);
+}
+
+/** A text as a literal part of a regular expression. */
+function literal(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /** Each URL of a text, with the stop or comma of the sentence cut. */
@@ -144,7 +187,9 @@ function withoutPaths(text: string): string {
  * prompt. R1 commands and flags; R2 URLs; R3 docs paths; R4 tools; R5 MCP
  * prompts; R6 config keys; R7 routes and codes; R8 packages; R9 literals;
  * R10 secrets; R11 ASCII; R12 the files of dist/prompts/; R13 the rule that a
- * fetched page is data, and the rule to fetch only from the site.
+ * fetched page is data, and the rule to fetch only from the site, word for
+ * word. The review of Task 2 adds R14, no name in plain prose, and R15, no
+ * name of a compared product.
  */
 export function checkPrompts(input: PromptsInput): CheckReport {
   const r: CheckReport = {
@@ -160,8 +205,6 @@ export function checkPrompts(input: PromptsInput): CheckReport {
   const tools = new Set(wire.tools.map((t) => t.name));
   const mcpPrompts = new Set(wire.prompts.map((p) => p.name));
   const commands = input.helps.map((h) => h.command);
-  const mcpHelp = input.helps.find((h) => h.command === "mcp");
-  const mcpFlags = mcpHelp && mcpHelp.error === null ? parseHelp(mcpHelp.output).flags : [];
 
   for (const row of input.rows) {
     const text = input.texts.get(row.id);
@@ -195,20 +238,41 @@ export function checkPrompts(input: PromptsInput): CheckReport {
     )
       fail(`the MCP server has no prompt ${done.skill}`);
 
-    /** A placeholder token must be a placeholder of PROMPT_LITERALS. */
-    const placeholder = (token: string) => {
-      if (!Object.hasOwn(PROMPT_LITERALS, token))
+    /**
+     * A placeholder token must be a placeholder of PROMPT_LITERALS, after a flag
+     * that takes it, or in a position (review M3). `flag` is null for a position.
+     */
+    const placeholder = (token: string, flag: string | null) => {
+      if (!Object.hasOwn(PROMPT_LITERALS, token)) {
         fail(`the placeholder ${token} is not in PROMPT_LITERALS`);
+        return;
+      }
+      const owners = PLACEHOLDER_FLAGS[token] ?? [];
+      const own = owners.length === 0 ? "a position" : owners.join(" or ");
+      if (flag === null ? owners.length > 0 : !owners.includes(flag))
+        fail(`the placeholder ${token} belongs to ${own}, not to ${flag ?? "a position"}`);
     };
-    /** R1: the flags and values of `tokens`, against the flags of one or more commands. */
-    const flagsOf = (tokens: readonly string[], named: readonly Named[], bare: boolean) => {
+    /**
+     * R1: the flags and values of `tokens`, against the flags of one or more
+     * commands. Each token is a flag of the help, the value of that flag, or a
+     * placeholder. Each other word fails, such as `|`, `&&`, or `sh` (review I1).
+     */
+    const flagsOf = (
+      tokens: readonly string[],
+      named: readonly Named[],
+      bare: boolean,
+      label: string,
+    ) => {
       for (let i = 0; i < tokens.length; i++) {
         const token = tokens[i] ?? "";
         if (token.startsWith("<")) {
-          placeholder(token);
+          placeholder(token, null);
           continue;
         }
-        if (!token.startsWith("-")) continue;
+        if (!token.startsWith("-")) {
+          fail(`${label}: the word ${token} is no flag, value, or placeholder`);
+          return;
+        }
         const owner = named.find((n) => n.flags.some((f) => f.name === token || f.short === token));
         const flag = owner?.flags.find((f) => f.name === token || f.short === token);
         if (!owner || !flag) {
@@ -227,7 +291,7 @@ export function checkPrompts(input: PromptsInput): CheckReport {
           continue;
         }
         i += 1;
-        if (value.startsWith("<")) placeholder(value);
+        if (value.startsWith("<")) placeholder(value, flag.name);
         else if (!(valuesOf(flag) ?? [value]).includes(value))
           fail(`${owner.label} has no value ${value} for ${flag.name}`);
       }
@@ -263,7 +327,7 @@ export function checkPrompts(input: PromptsInput): CheckReport {
         return null;
       }
       const named = { label, flags: parseHelp(run.output).flags };
-      flagsOf(tokens.slice(k), [named], false);
+      flagsOf(tokens.slice(k), [named], false, label);
       return named;
     };
 
@@ -282,11 +346,8 @@ export function checkPrompts(input: PromptsInput): CheckReport {
         add("spans");
         if (COMMAND.test(span) || Object.hasOwn(PROMPT_LITERALS, span)) continue;
         if (span.startsWith("-")) {
-          flagsOf(
-            span.match(TOKEN) ?? [],
-            [{ label: "authtempo mcp", flags: mcpFlags }, ...step],
-            true,
-          );
+          // A bare flag belongs to a command of its own line, with no fallback (review M2).
+          flagsOf(span.match(TOKEN) ?? [], step, true, "the flag span");
           continue;
         }
         if (span.startsWith("/")) {
@@ -305,8 +366,14 @@ export function checkPrompts(input: PromptsInput): CheckReport {
         }
         if (tools.has(span)) {
           add("tools");
-          // R4: step 1 of the getting-started prompt works before the install, with the remote server.
-          if (row.kind === "start" && line.startsWith("1. ") && !wire.remote.tools.includes(span))
+          // R4: step 1 of the getting-started prompt works before the install, with the remote
+          // server. A feature or check prompt says "the authtempo MCP server", which a reader may
+          // run remote (review M4). A migrate prompt names the local tools migrate.plan and migrate.run.
+          const remote =
+            (row.kind === "start" && line.startsWith("1. ")) ||
+            row.kind === "feature" ||
+            row.kind === "check";
+          if (remote && !wire.remote.tools.includes(span))
             fail(`the remote server has no tool ${span}`);
           continue;
         }
@@ -317,8 +384,7 @@ export function checkPrompts(input: PromptsInput): CheckReport {
         if (values.has(span)) continue;
         const pkg = PACKAGE.exec(span);
         if (pkg) {
-          if (!input.packages.includes(pkg[1] ?? ""))
-            fail(`the package ${span} has no folder in packages/`);
+          if (!input.packages.includes(span)) fail(`the package ${span} is not released`);
           continue;
         }
         // R6: a dotted name under a key of the config is a key that the config lacks.
@@ -327,6 +393,16 @@ export function checkPrompts(input: PromptsInput): CheckReport {
           continue;
         }
         fail(`the span ${span} has no known kind`);
+      }
+
+      // R14: no name in plain prose. One failure for each line, with the first match.
+      const prose = line.replace(SPAN, " ").replace(HTTPS_TEXT, " ");
+      for (const pattern of PROSE_PATTERNS) {
+        const m = pattern.exec(prose);
+        if (m) {
+          fail(`line ${i + 1} names "${m[0].trim()}" outside a code span`);
+          break;
+        }
       }
 
       // R11: ASCII from 0x20 to 0x7E; the line feed splits the lines.
@@ -362,17 +438,25 @@ export function checkPrompts(input: PromptsInput): CheckReport {
       }
     }
 
-    // R10: no secret shape. The message does not show the value.
+    // R10: no secret shape. The message does not show the value. The title goes to
+    // llms.txt and to the prompts page, so R10 reads it too (review M7).
     const rest = withoutPaths(text);
     if (SECRET_PATTERNS.some((p) => p.pattern.test(p.exempt ? rest : text)))
       fail("a value that looks like a secret");
+    if (SECRET_PATTERNS.some((p) => p.pattern.test(row.title)))
+      fail("the title holds a value that looks like a secret");
 
-    // R13: the two rules of the review of Task 0.
-    const rules = lines.filter((l) => l.startsWith("- "));
-    if (!rules.some((l) => /\bfetch/i.test(l) && /\bdata\b/i.test(l)))
+    // R13: the two rule lines of src/data/prompts.ts, word for word (review I3).
+    if (!lines.includes(`- ${FETCHED_PAGE_RULE}`))
       fail("the rules lack the rule that a fetched page is data");
-    if (!rules.some((l) => /\bonly\b/i.test(l) && ORIGIN_ONLY.test(l)))
+    if (!lines.includes(`- ${DOMAIN_RULE}`))
       fail("the rules lack the rule to fetch only from https://authtempo.com/");
+
+    // R15: no name of a compared product (review M1). A slug in a code span or in a URL stays.
+    const plain = text.replace(SPAN, " ").replace(URL_TEXT, " ");
+    for (const name of input.products)
+      if (new RegExp(`(?<![\\w.-])${literal(name)}(?![\\w-])`).test(plain))
+        fail(`the text names the product ${name}`);
   }
 
   // R12: dist/prompts/ holds the text of the builder for each row, and no other file.

@@ -1,5 +1,4 @@
 import { REMOTE_MCP_URL } from "@authtempo/cli";
-import { PROMPTS, type PromptRow } from "../src/data/prompts.ts";
 import { pageUrl } from "./check-frontmatter.ts";
 import { SITE_ORIGIN } from "./lib/agent.ts";
 import {
@@ -12,6 +11,7 @@ import {
   TOP_LEVEL_SECTION,
 } from "./lib/agent-files.ts";
 import type { Page } from "./lib/markdown.ts";
+import { promptItems } from "./lib/prompt-files.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
 const ITEM = /^- \[([^\]]+)\]\((\S+)\): (\S.*)$/;
@@ -57,7 +57,8 @@ function headingOf(path: string, groups: Readonly<Record<string, string>>): stri
  * the sidebar order and the sidebar group of each URL path. `rootPaths` are
  * the URL paths of the root pages of the build: each is listed once under
  * Site by its twin, in SITE_ORDER (Task 4 of the site update). `prompts` are
- * the rows of the prompt files: each is listed once under Prompts, in their order.
+ * the lines of the prompt files that the builder gives (`promptItems()`): each
+ * stands once under Prompts, byte for byte, in their order.
  */
 export function checkLlms(
   files: ReadonlySet<string>,
@@ -68,7 +69,7 @@ export function checkLlms(
   groups: Readonly<Record<string, string>>,
   rootPaths: readonly string[],
   groupTexts?: ReadonlyMap<string, string>,
-  prompts: readonly Pick<PromptRow, "id" | "title">[] = PROMPTS,
+  prompts: readonly string[] = promptItems(),
 ): CheckReport {
   const r: CheckReport = {
     name: "check-llms",
@@ -82,7 +83,7 @@ export function checkLlms(
     if (/^# /.test(line)) r.failures.push(`llms.txt holds a second H1: ${line}`);
 
   const listed: string[] = [];
-  const promptLines: { id: string; title: string; section: string }[] = [];
+  const promptLines: { id: string; line: string; section: string }[] = [];
   const sections = new Map<string, string[]>();
   let section = "";
   let mcp: string | null = null;
@@ -106,7 +107,7 @@ export function checkLlms(
     // A prompt file (Task 2 of the agent quickstarts) is under ## Prompts only.
     const prompt = PROMPT_LINK.exec(url)?.[1];
     if (prompt !== undefined) {
-      promptLines.push({ id: prompt, title: m[1] ?? "", section });
+      promptLines.push({ id: prompt, line, section });
       if (!files.has(url.slice(SITE_ORIGIN.length + 1)))
         r.failures.push(`a link names no file: ${url}`);
       if (section !== PROMPTS_SECTION)
@@ -185,20 +186,20 @@ export function checkLlms(
       );
   }
 
-  // The prompt lines against PROMPTS, both ways: each row once with its title, in the order of PROMPTS.
+  // The prompt lines against the lines of the builder, both ways: each once, byte for byte
+  // (the title, the URL, and the notes), in the order of PROMPTS. Review M6 of Task 2.
   r.counts.prompts = promptLines.length;
-  for (const row of prompts) {
-    const lines = promptLines.filter((l) => l.id === row.id);
-    if (lines.length === 0) r.failures.push(`prompts/${row.id}.txt is not listed`);
-    else if (lines.length > 1)
-      r.failures.push(`prompts/${row.id}.txt is listed ${lines.length} times`);
+  const ids: string[] = [];
+  for (const want of prompts) {
+    const id = PROMPT_LINK.exec(ITEM.exec(want)?.[2] ?? "")?.[1] ?? want;
+    ids.push(id);
+    const lines = promptLines.filter((l) => l.id === id);
+    if (lines.length === 0) r.failures.push(`prompts/${id}.txt is not listed`);
+    else if (lines.length > 1) r.failures.push(`prompts/${id}.txt is listed ${lines.length} times`);
     for (const l of lines.slice(0, 1))
-      if (l.title !== row.title)
-        r.failures.push(
-          `prompts/${row.id}.txt has the title ${l.title}; PROMPTS gives ${row.title}`,
-        );
+      if (l.line !== want)
+        r.failures.push(`prompts/${id}.txt: the line is not the line of the builder: ${l.line}`);
   }
-  const ids = prompts.map((row) => row.id);
   for (const id of new Set(promptLines.map((l) => l.id)))
     if (!ids.includes(id)) r.failures.push(`prompts/${id}.txt is listed, but PROMPTS lacks it`);
   const inSection = [

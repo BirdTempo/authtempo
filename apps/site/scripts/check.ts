@@ -439,7 +439,9 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         routes: ROUTES,
         keys: configKeyPaths(),
         errors: Object.keys(ERRORS),
-        packages: packageFolders(),
+        // The released set, not each folder: a prompt installs from npm (review M5 of Task 2).
+        packages: releaseFacts().released,
+        products: otherNames(),
       }),
   },
   {
