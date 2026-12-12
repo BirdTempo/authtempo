@@ -24,6 +24,12 @@
 //
 // No check is skipped in silence. The run prints the packages that do not
 // promise the Node, and the counts must be the row of REQUIRED_CHECKS.
+//
+//   node scripts/node-versions.mjs <version> --transport
+//
+// runs the transport part only, with its 3 checks (TRANSPORT_ONLY_CHECKS): the
+// steps of TRANSPORT_NODES, the official builds of versions that only a local
+// Homebrew build had measured (ruling J32 of plan q2, 2026-12-13).
 // This file runs on Node 22.0.0: no type stripping, and no import.meta.main.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -39,16 +45,21 @@ import {
   ML_DSA_FLOOR,
   planOf,
   REQUIRE_ESM_FLOOR,
+  TRANSPORT_ONLY_CHECKS,
   transportFailures,
   verdictOf,
 } from "./node-versions-plan.mjs";
 
-const wanted = process.argv[2];
+const [wanted, flag, ...rest] = process.argv.slice(2);
 const version = process.versions.node;
-if (wanted === undefined) {
-  console.error("node-versions: FAIL usage: node scripts/node-versions.mjs <version>");
+if (wanted === undefined || (flag !== undefined && flag !== "--transport") || rest.length > 0) {
+  console.error(
+    "node-versions: FAIL usage: node scripts/node-versions.mjs <version> [--transport]",
+  );
   process.exit(2);
 }
+/** Ruling J32: the transport part only, for a step of TRANSPORT_NODES. */
+const transportOnly = flag === "--transport";
 if (wanted !== version) {
   console.error(`node-versions: FAIL this is Node ${version}, not ${wanted}`);
   process.exit(2);
@@ -392,7 +403,7 @@ const plan = planOf(
 for (const name of released)
   if (!packages.has(name)) failures.push(`${name} is released, and is not a package folder`);
 
-for (const specifier of plan.entries) {
+for (const specifier of transportOnly ? [] : plan.entries) {
   entries += 1;
   let error = null;
   try {
@@ -409,7 +420,11 @@ try {
   const mlDsa = compareVersions(version, ML_DSA_FLOOR) >= 0;
   const algs = ["EdDSA", "ES256", "RS256", ...(mlDsa ? ["ML-DSA-44"] : [])];
   const promised = new Set(plan.promised);
-  for (const name of ["memory", ...(promised.has("@authtempo/adapter-sqlite") ? ["sqlite"] : [])]) {
+  // J32: a transport-only step runs no flow, no CLI, and no require check.
+  const storeNames = transportOnly
+    ? []
+    : ["memory", ...(promised.has("@authtempo/adapter-sqlite") ? ["sqlite"] : [])];
+  for (const name of storeNames) {
     const withStore = (file, run) => async () => {
       const store = await stores[name](join(dir, file));
       try {
@@ -431,11 +446,11 @@ try {
         withStore("refuse.db", (store) => refuseMlDsa(name, store)),
       );
   }
-  if (promised.has("@authtempo/cli")) await part("the CLI", () => cli(dir));
+  if (!transportOnly && promised.has("@authtempo/cli")) await part("the CLI", () => cli(dir));
   // Core promises each Node of the job, so the part runs on each; the counts hold that.
   if (promised.has("@authtempo/core")) await part("the transport report", transport);
   // The version decides, as for ML-DSA: a probe with a fault would hide the fault.
-  if (promised.has("@authtempo/core")) {
+  if (!transportOnly && promised.has("@authtempo/core")) {
     if (compareVersions(version, REQUIRE_ESM_FLOOR) >= 0)
       await part("the require of core", requireCore);
     else console.log(`node-versions: require skipped: no require(esm) before ${REQUIRE_ESM_FLOOR}`);
@@ -447,7 +462,14 @@ try {
 for (const text of plan.notPromised) console.log(`node-versions: not promised: ${text}`);
 const verdict = verdictOf(
   { version, packages: plan.promised.length, entries, checks, failures },
-  plan.required,
+  transportOnly
+    ? {
+        from: version,
+        packages: plan.promised.length,
+        entries: 0,
+        checks: TRANSPORT_ONLY_CHECKS,
+      }
+    : plan.required,
 );
 console.log(verdict.line);
 for (const failure of verdict.failures) console.log(`  ${failure}`);

@@ -72,6 +72,12 @@ export const REQUIRED_CHECKS = [
  */
 export const REQUIRE_ESM_FLOOR = "22.12.0";
 
+/**
+ * The checks of `node scripts/node-versions.mjs <version> --transport`: the 3
+ * checks of the transport part, and no other (ruling J32, 2026-12-13).
+ */
+export const TRANSPORT_ONLY_CHECKS = 3;
+
 /** -1, 0, or 1 for two versions of the form x.y.z. */
 export function compareVersions(a, b) {
   const pa = a.split(".").map(Number);
@@ -158,6 +164,16 @@ export const TRANSPORT_GROUP = "X25519MLKEM768";
 export const MEASURE = "measure";
 
 /**
+ * The OpenSSL link of a build (ruling J32, 2026-12-13): an official build
+ * carries its own OpenSSL (`bundled`); a Homebrew build links the OpenSSL of
+ * the system (`shared`, node_shared_openssl true). A line names its link, and
+ * the row of a line is the row of its Node and its link: an official build on
+ * CI is held to the job row, a Homebrew build to the local row.
+ */
+export const OPENSSL_LINKS = ["bundled", "shared"];
+const [BUNDLED, SHARED] = OPENSSL_LINKS;
+
+/**
  * The two channels that the report reads (packages/core/src/transport-report.ts
  * at cd3f321ca: ruling J22 took out undici:client:beforeConnect).
  */
@@ -232,6 +248,7 @@ const SILENT = "tls_sockets_unseen";
  * own socket, so it sends `tls_sockets_unseen` one time (J26).
  */
 const OPENSSL_3_0 = {
+  opensslLink: BUNDLED,
   // CI run 3: each plain socket shows on net.client.socket; a socket of tls.connect does not.
   hops: {
     net: MEASURED_PLAIN,
@@ -256,13 +273,15 @@ const OPENSSL_3_0 = {
 const OPENSSL_3_0_REASON = `has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. This runtime does not publish TLS client sockets: net.client.socket fired for no socket that tls.connect makes (the fetch socket, the tls.connect socket, https, http2). So the fetch hop comes through connected only, and a direct TLS socket gives 0 events. ${ON_CI} The notice: the probe of the start calls the same Socket.prototype.connect as tls.connect, so it sees no publish and the report sends tls_sockets_unseen one time (code of f25a25898, socketChannelPublishes; CI run 2 showed it). ${HOPS_ON_CI} A plain socket (net.connect, http.request, the plain socket of the driver) does show: 1 event, unknown, loopback. https and http2 give 0 events.`;
 /** A row of a local Node that measure.md read (Homebrew builds, OpenSSL 3.6.5, 2026-12-12). */
 const MEASURED_HERE = {
-  // Final review M6: one prefix for each build of this version.
+  opensslLink: SHARED,
+  // Final review M6: one prefix for each build of this version. Since J32 an
+  // official build links its bundled OpenSSL and goes to the job row instead.
   openssl: [
     { prefix: "3.6.", build: "Homebrew (shared OpenSSL 3.6.5), measured here 2026-12-12" },
     {
       prefix: "3.5.",
       build:
-        "official (OpenSSL 3.5.8 for 24.21.0 and 26.10.0, nodejs.org/dist/index.json read 2026-12-13); not measured here",
+        "a build that links a shared OpenSSL 3.5, as a Linux distribution can; not measured here",
     },
   ],
   start: NOW,
@@ -288,7 +307,7 @@ const MEASURED_HERE = {
   },
 };
 const MEASURED_HERE_REASON =
-  "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires net.client.socket, then connected in the secureConnect of undici, before the microtask of the judge; tls.connect fires net.client.socket. The hops of MORE_HOPS: measured with node-versions-transport.mjs on 2026-12-13. The OpenSSL pin names each build: the Homebrew build links 3.6, which this machine measured; the official build links 3.5.8 (the release index), and no run here measured its other values.";
+  "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires net.client.socket, then connected in the secureConnect of undici, before the microtask of the judge; tls.connect fires net.client.socket. The hops of MORE_HOPS: measured with node-versions-transport.mjs on 2026-12-13. The OpenSSL pin names each build that links a shared OpenSSL: the Homebrew build links 3.6, which this machine measured. The official build of this version (OpenSSL 3.5.8 bundled, the release index) is held to the job row of TRANSPORT_NODES (ruling J32).";
 /**
  * A row of an official Node with OpenSSL 3.5 that names no hybrid group, as CI
  * read it: 24.7.0 (runs 1 to 3, 2026-12-12 and 2026-12-13) and 22.24.0 (run 5,
@@ -296,6 +315,7 @@ const MEASURED_HERE_REASON =
  * so the probe sees its publish and no notice comes.
  */
 const OPENSSL_3_5_UNNAMED = {
+  opensslLink: BUNDLED,
   start: NOW,
   runtimeHasGroup: true,
   offer: null,
@@ -382,6 +402,28 @@ export const TRANSPORT_EXPECTED = [
   },
   { node: "24.21.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
   { node: "26.10.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
+  // Ruling J32: the official build of each version that only Homebrew had
+  // measured (TRANSPORT_NODES of release-facts.ts). Open in each value for one
+  // CI run (OPEN_UNTIL_NEXT_RUN of node-versions.test.ts, 2026-12-13).
+  ...["24.21.0", "26.10.0"].map((node) => ({
+    node,
+    opensslLink: BUNDLED,
+    openssl: MEASURE,
+    start: MEASURE,
+    runtimeHasGroup: MEASURE,
+    offer: MEASURE,
+    hybrid: MEASURE,
+    hybridKeyInfo: MEASURE,
+    classical: MEASURE,
+    fetchSource: MEASURE,
+    fetchChannels: MEASURE,
+    fetchOrder: MEASURE,
+    socketChannels: MEASURE,
+    socketEvents: MEASURE,
+    limited: MEASURE,
+    hops: Object.fromEntries(MORE_HOPS.map((name) => [name, MEASURE])),
+    reason: `Not measured yet: the official build of ${node} (OpenSSL 3.5.8 bundled, nodejs.org/dist/index.json read 2026-12-13). Only a Homebrew build of this version was measured, and no official build measured so far says yes. The next CI run measures each value; the hard rules hold the line until then.`,
+  })),
 ];
 
 const isObject = (value) => typeof value === "object" && value !== null;
@@ -410,7 +452,17 @@ export function transportFailures(line, version) {
   if (line.node !== version) return [`the line is of Node ${line.node}, not ${version}`];
   if (line.error !== null) return [`the script stopped: ${line.error}`];
   const failures = [];
-  const row = TRANSPORT_EXPECTED.find((r) => r.node === version);
+  // J32: the row of the Node and of the OpenSSL link of its build.
+  const link = line.opensslLink;
+  if (!OPENSSL_LINKS.includes(link))
+    failures.push(`the OpenSSL link is ${show(link)}, not "bundled" or "shared"`);
+  const rows = TRANSPORT_EXPECTED.filter((r) => r.node === version);
+  const row = rows.find((r) => r.opensslLink === link);
+  // A version with rows for another build only: no line goes to the hard rules in silence.
+  if (rows.length > 0 && row === undefined)
+    failures.push(
+      `the line of ${version} has the OpenSSL link ${show(link)}, and its rows are for ${rows.map((r) => show(r.opensslLink)).join(" and ")}`,
+    );
   const pin = (field, actual, expected) => {
     if (row === undefined || expected === MEASURE || show(actual) === show(expected)) return;
     failures.push(`the row of ${version}: ${field} is ${show(actual)}, not ${show(expected)}`);
@@ -485,7 +537,15 @@ export function transportFailures(line, version) {
       if (kind === "fetch") {
         if (!channels.includes(CONNECTED))
           failures.push(`${where}: no channel showed the fetch hop`);
-      } else expected = row?.socketEvents ?? (silent ? 0 : 1);
+      }
+      // An open row (J32) has no socketEvents yet: the notice decides, as with no row.
+      else
+        expected =
+          row?.socketEvents === undefined || row.socketEvents === MEASURE
+            ? silent
+              ? 0
+              : 1
+            : row.socketEvents;
       if (hop.events !== expected)
         failures.push(`${where}: the report named the hop ${hop.events} times, not ${expected}`);
       // J26: never 0 socket events with no notice, and never the notice with a socket event.
@@ -553,6 +613,11 @@ export function transportFailures(line, version) {
           failures.push(
             `${where}: ${hop.events} events, and the notice ${SILENT} is ${silent ? "there" : "not there"}`,
           );
+      } else if (row?.hops?.[name] === MEASURE) {
+        // An open row (J32) allows 0 or 1 events of a plain socket: no run has
+        // shown that its channel fires on that build.
+        if (hop.events !== 0 && hop.events !== 1)
+          failures.push(`${where}: the report named the socket ${hop.events} times, not 0 or 1`);
       } else if (hop.events !== 1)
         failures.push(`${where}: the report named the socket ${hop.events} times, not 1`);
       const answer = hop.events === 1 ? answerOf(hop) : null;

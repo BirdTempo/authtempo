@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { CI_BASE, checkWorkflows, entry, readYaml } from "../src/check-workflows.ts";
-import { NODE_FLOOR, NPM_FLOOR, PACKAGE_NODES } from "../src/lib/release-facts.ts";
+import { NODE_FLOOR, NPM_FLOOR, PACKAGE_NODES, TRANSPORT_NODES } from "../src/lib/release-facts.ts";
 import { summaryLine } from "../src/lib/report.ts";
 
 // Each case reads the real workflow files and changes one part, so a copy of
@@ -117,7 +117,8 @@ describe("check-workflows", () => {
     const r = check(CI, RELEASE);
     expect(r.failures).toEqual([]);
     // 24 uses: the setup-node of Node 22.24.0 is the 24th (final review M7, 2026-12-13).
-    expect(summaryLine(r)).toBe("check-workflows: PASS files=3 uses=24 pinned=24 failures=0");
+    // 26: the setup-node of the transport Nodes 24.21.0 and 26.10.0 (ruling J32).
+    expect(summaryLine(r)).toBe("check-workflows: PASS files=3 uses=26 pinned=26 failures=0");
   });
 
   // Ruling S8 of the site update (2026-12-12): the weekly run of the fact checks, 30 days ahead.
@@ -208,8 +209,8 @@ describe("check-workflows", () => {
       check(CI, swap(RELEASE, CHECKOUT + HISTORY, `actions/checkout@v5${HISTORY}`)).counts,
     ).toEqual({
       files: 3,
-      uses: 24,
-      pinned: 23,
+      uses: 26,
+      pinned: 25,
     });
   });
 
@@ -461,7 +462,12 @@ describe("check-workflows", () => {
       [...job.matchAll(/node-version: "([\d.]+)"|node-versions\.mjs ([\d.]+)/g)].map(
         (m) => m[1] ?? m[2],
       ),
-    ).toEqual(["26.10.0", ...PACKAGE_NODES.flatMap((v) => [v, v])]);
+    ).toEqual([
+      "26.10.0",
+      ...PACKAGE_NODES.flatMap((v) => [v, v]),
+      // Ruling J32: the official builds of the versions that only Homebrew had measured.
+      ...TRANSPORT_NODES.flatMap((v) => [v, v]),
+    ]);
     PACKAGE_NODES.forEach((v, k) => {
       const step = 6 + 2 * k;
       // Another Node, also a newer one above NODE_FLOOR, is not the proof of this step.
@@ -474,8 +480,9 @@ describe("check-workflows", () => {
       // The steps after it move up, so a setup can also fail at its new place.
       const wholeRun = k === 0 ? run(v) : `${run(v)}        if: ${GO_ON}\n`;
       expect(ciFailures(swapNodes(CI, wholeRun, ""))).toContain(
-        // 5 steps of setup and build, then a setup and a run for each of 6 Nodes (final review M7).
-        "ci.yml: jobs.node-versions: 16 steps, not the 17 steps of the rule",
+        // 5 steps of setup and build, then a setup and a run for each of 6 Nodes
+        // (final review M7) and of 2 transport Nodes (J32).
+        "ci.yml: jobs.node-versions: 20 steps, not the 21 steps of the rule",
       );
       // A step that fails and does not fail the job proves nothing.
       expect(
@@ -511,8 +518,23 @@ describe("check-workflows", () => {
         ciFailures(swapNodes(CI, goOnRun, goOnRun.replace("!cancelled()", "always()"))),
       ).toEqual([`ci.yml: jobs.node-versions: step ${step + 1} ${NOT_ON}`]);
     });
+    // Ruling J32: each step of TRANSPORT_NODES runs the transport part only, after a failed Node too.
+    TRANSPORT_NODES.forEach((v, k) => {
+      const step = 6 + 2 * (PACKAGE_NODES.length + k);
+      const transport = `      - run: node scripts/node-versions.mjs ${v} --transport\n`;
+      expect(ciFailures(swapNodes(CI, transport, run(v)))).toEqual([
+        `ci.yml: jobs.node-versions: step ${step + 1} is not node scripts/node-versions.mjs ${v} --transport`,
+      ]);
+      expect(ciFailures(swapNodes(CI, `${transport}        if: ${GO_ON}\n`, transport))).toEqual([
+        `ci.yml: jobs.node-versions: step ${step + 1} ${NOT_ON}`,
+      ]);
+    });
     // The build runs on the pinned Node, and that step keeps the floor of the workflows.
-    expect(ciFailures(swapNodes(CI, setup("26.10.0"), setup("22.0.0")))).toEqual([
+    // The install that follows names the build setup: 26.10.0 is also a transport Node.
+    const install = "      - run: pnpm install --frozen-lockfile\n";
+    expect(
+      ciFailures(swapNodes(CI, `${setup("26.10.0")}${install}`, `${setup("22.0.0")}${install}`)),
+    ).toEqual([
       `ci.yml: jobs.node-versions step 3: node-version 22.0.0 is not a full version at or above ${NODE_FLOOR}`,
     ]);
     // The build with no --force can take a dist of another run from a cache.
@@ -954,7 +976,7 @@ describe("check-workflows", () => {
 
   it("reads the three files of the tree", () => {
     expect(entry(root)).toEqual({
-      lines: ["check-workflows: PASS files=3 uses=24 pinned=24 failures=0"],
+      lines: ["check-workflows: PASS files=3 uses=26 pinned=26 failures=0"],
       code: 0,
     });
   });

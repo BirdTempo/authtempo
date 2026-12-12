@@ -79,6 +79,11 @@ try {
 const line = {
   node: process.versions.node,
   openssl: process.versions.openssl ?? null,
+  // J32: "shared" when this Node links the OpenSSL of the system (a Homebrew
+  // build: node_shared_openssl true on 26.10.0 and 24.21.0, read 2026-12-13),
+  // else "bundled", the OpenSSL that an official build carries. It chooses the
+  // row of the table: a local row for a shared build, a job row for a bundled one.
+  opensslLink: process.config?.variables?.node_shared_openssl === true ? "shared" : "bundled",
   defaultCurve: String(tls.DEFAULT_ECDH_CURVE),
   runtimeHasGroup,
   offer: null,

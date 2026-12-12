@@ -189,3 +189,21 @@ jobs:
           package-manager-cache: false
       - run: node scripts/node-versions.mjs 24.7.0
         if: ${{ !cancelled() }}
+      # The transport part only, on the official build of each version that only
+      # a local Homebrew build had measured (TRANSPORT_NODES, ruling J32 of plan
+      # q2, 2026-12-13). On every official build measured before, no hop says
+      # yes. Without these steps the docs name a yes that no official build showed.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 24.21.0 --transport
+        if: ${{ !cancelled() }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "26.10.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 26.10.0 --transport
+        if: ${{ !cancelled() }}

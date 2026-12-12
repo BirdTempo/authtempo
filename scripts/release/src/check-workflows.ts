@@ -20,6 +20,7 @@ import {
   NODE_FLOOR,
   PACKAGE_NODES,
   TAG_PREFIX,
+  TRANSPORT_NODES,
   WORKFLOW_FILE,
 } from "./lib/release-facts.ts";
 import { type Report, reportLines, requireCounts } from "./lib/report.ts";
@@ -339,6 +340,12 @@ const JOBS: Record<string, Record<string, Job>> = {
             { run: `node scripts/node-versions.mjs ${node}`, ...goOn },
           ];
         }),
+        // Ruling J32: the official build of each version that only Homebrew had
+        // measured, for the transport part only, also after a failed Node.
+        ...TRANSPORT_NODES.flatMap((node): Step[] => [
+          { ...NODE, node, goOn: true },
+          { run: `node scripts/node-versions.mjs ${node} --transport`, goOn: true },
+        ]),
       ],
     },
   },

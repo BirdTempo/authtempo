@@ -37,10 +37,16 @@ export declare const REQUIRE_ESM_FLOOR: string;
 export declare const REPORT_LIMIT_CODES: readonly string[];
 /** The other kinds of client socket of the transport line, by name. */
 export declare const MORE_HOPS: readonly string[];
+/** The OpenSSL links of a build: bundled (official) and shared (Homebrew), ruling J32. */
+export declare const OPENSSL_LINKS: readonly string[];
+/** The checks of a transport-only step (`--transport`), ruling J32. */
+export declare const TRANSPORT_ONLY_CHECKS: number;
 
-/** What the transport part must print on one Node, with the reason. */
+/** What the transport part must print on one Node and one build, with the reason. */
 export interface TransportRow {
   node: string;
+  /** The OpenSSL link of the build of the row: with `node`, the key of the row. */
+  opensslLink: string;
   /** One prefix on a job row; on a local row, one prefix for each named build. */
   openssl: string | readonly { prefix: string; build: string }[];
   start: "now" | "later";

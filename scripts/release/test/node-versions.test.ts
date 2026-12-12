@@ -22,7 +22,7 @@ import {
   transportFailures,
   verdictOf,
 } from "../../node-versions-plan.mjs";
-import { NODE_FLOOR, PACKAGE_NODES } from "../src/lib/release-facts.ts";
+import { NODE_FLOOR, PACKAGE_NODES, TRANSPORT_NODES } from "../src/lib/release-facts.ts";
 import { releasedNames } from "../src/lib/released.ts";
 import { readWorkspace } from "../src/lib/workspace.ts";
 
@@ -178,17 +178,19 @@ describe("scripts/node-versions.mjs", () => {
       status: 2,
       err: `node-versions: FAIL this is Node ${process.versions.node}, not 22.0.1`,
     });
-    expect(run()).toEqual({
-      status: 2,
-      err: "node-versions: FAIL usage: node scripts/node-versions.mjs <version>",
-    });
+    const usage =
+      "node-versions: FAIL usage: node scripts/node-versions.mjs <version> [--transport]";
+    expect(run()).toEqual({ status: 2, err: usage });
+    // Ruling J32: one flag only, for the transport-only steps.
+    expect(run(process.versions.node, "--transprot")).toEqual({ status: 2, err: usage });
+    expect(run(process.versions.node, "--transport", "x")).toEqual({ status: 2, err: usage });
   });
 
   // Review I1: a built entry that ends the process gave exit 0 and no verdict.
   // Each case runs the real script over a small workspace with one package.
   // With `report`, the one package is a stand-in of core with the entry
   // ./transport-report, so the transport part of the script runs.
-  const runWith = (entry: string, report?: string) => {
+  const runWith = (entry: string, report?: string, ...flags: string[]) => {
     const dir = mkdtempSync(join(tmpdir(), "authtempo-node-versions-test-"));
     try {
       const name = report === undefined ? "x" : "core";
@@ -225,7 +227,7 @@ describe("scripts/node-versions.mjs", () => {
       }
       const r = spawnSync(
         process.execPath,
-        [join(dir, "scripts/node-versions.mjs"), process.versions.node],
+        [join(dir, "scripts/node-versions.mjs"), process.versions.node, ...flags],
         { encoding: "utf8", timeout: 60_000 },
       );
       return { status: r.status, out: r.stdout, err: r.stderr };
@@ -288,6 +290,20 @@ describe("scripts/node-versions.mjs", () => {
     expect(r.status).toBe(1);
   });
 
+  // Ruling J32: a step of TRANSPORT_NODES runs the transport part only, with its 3 checks.
+  it("runs the transport part only with --transport, and counts its 3 checks", () => {
+    const crash = `${IN_CHILD} process.kill(process.pid, "SIGSEGV");`;
+    const r = runWith("export const createAuth = () => ({});", crash, "--transport");
+    expect(r.out).toContain(
+      `node-versions: FAIL node=${process.versions.node} packages=1 entries=0 checks=3 failures=3`,
+    );
+    expect(r.out).toContain('the transport child exit: got [null,"SIGSEGV"], expected [0,null]');
+    // No entry load, no flow, and no require check runs.
+    expect(r.out).not.toContain("memory EdDSA");
+    expect(r.out).not.toContain("node-versions: require");
+    expect(r.status).toBe(1);
+  });
+
   it("quotes the refusal of core", () => {
     // The script compares the text of the ConfigError with its own copy. A copy
     // that core no longer throws fails on each Node without ML-DSA-44.
@@ -327,6 +343,8 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   interface Line {
     node: string;
     openssl: string;
+    /** J32: `shared` when Node links a system OpenSSL (Homebrew), else `bundled` (official). */
+    opensslLink: string;
     defaultCurve: string;
     runtimeHasGroup: boolean;
     offer: string | null;
@@ -419,6 +437,8 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   const line26 = (node = "26.10.0"): Line => ({
     node,
     openssl: "3.6.5",
+    // A Homebrew build links the OpenSSL of the system.
+    opensslLink: "shared",
     defaultCurve: "auto",
     runtimeHasGroup: true,
     offer: null,
@@ -444,6 +464,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   const line22 = (node = "22.0.0", openssl = "3.0.13+quic"): Line => ({
     ...line26(node),
     openssl,
+    opensslLink: "bundled",
     runtimeHasGroup: false,
     offer: "runtime_no_ml_kem",
     offerEvents: 1,
@@ -477,6 +498,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   const line247 = (node = "24.7.0"): Line => {
     const line = line26(node);
     line.openssl = "3.5.2";
+    line.opensslLink = "bundled";
     line.hybrid.raw = { keyInfo: {}, protocol: "TLSv1.3" };
     line.hybrid.fetch = { ...hop("socket", null, FETCH), order: LATE_ORDER };
     line.hybrid.socket = hop("socket", null, [NET]);
@@ -534,7 +556,8 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     expect(transportFailures(line22("24.0.0", "3.0.16"), "24.0.0")).toEqual([]);
     expect(transportFailures(line247(), "24.7.0")).toEqual([]);
     // A 24.7.0 that names the group differs from the pins: a change of the runtime fails.
-    expect(transportFailures({ ...line26("24.7.0"), openssl: "3.5.2" }, "24.7.0")).toContain(
+    const named247 = { ...line26("24.7.0"), openssl: "3.5.2", opensslLink: "bundled" };
+    expect(transportFailures(named247, "24.7.0")).toContain(
       'the row of 24.7.0: hybrid.fetch answer is "yes", not "unknown group_not_named"',
     );
     // A Node with no row gets the hard rules only.
@@ -858,12 +881,31 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     );
   });
 
-  /** The rows of the job and of the local measure: each is pinned. */
-  const PINNED_ROWS = TRANSPORT_EXPECTED;
+  /** The key of a row: its Node and the OpenSSL link of its build (ruling J32). */
+  const keyOf = (r: { node: string; opensslLink: string }) => `${r.node} ${r.opensslLink}`;
+  /**
+   * The rows that may hold MEASURE, in each value, for one CI run: the
+   * official builds of the versions that only a Homebrew build had measured
+   * (ruling J32, 2026-12-13). The next round pins them from the CI log and
+   * removes this list.
+   */
+  const OPEN_UNTIL_NEXT_RUN = {
+    date: "2026-12-13",
+    rows: TRANSPORT_NODES.map((node) => `${node} bundled`),
+  };
+  const PINNED_ROWS = TRANSPORT_EXPECTED.filter(
+    (r) => !OPEN_UNTIL_NEXT_RUN.rows.includes(keyOf(r)),
+  );
 
   it("has a row with a reason for each Node of the job, and the group of core", () => {
-    const rows = new Map(TRANSPORT_EXPECTED.map((r) => [r.node, r]));
-    for (const version of PACKAGE_NODES) expect(rows.get(version)?.node, version).toBe(version);
+    // A job row is of an official build: its OpenSSL is bundled.
+    const rows = new Map(
+      TRANSPORT_EXPECTED.filter((r) => r.opensslLink === "bundled").map((r) => [r.node, r]),
+    );
+    for (const version of [...PACKAGE_NODES, ...TRANSPORT_NODES])
+      expect(rows.get(version)?.node, version).toBe(version);
+    for (const version of TRANSPORT_NODES)
+      expect(rows.get(version)?.reason, version).toContain("Not measured yet");
     for (const row of TRANSPORT_EXPECTED) expect(row.reason.length, row.node).toBeGreaterThan(40);
     // The CI runs of 2026-12-12 pinned each value of the rows of the job, with its source.
     for (const version of PACKAGE_NODES.filter((v) => v !== NODE_22_OPENSSL_3_5)) {
@@ -916,11 +958,28 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
           : [],
     );
 
-  it("allows no MEASURE in any row: each value is pinned", () => {
-    // CI run 5 (2026-12-13) pinned the last open row, 22.24.0.
-    for (const row of TRANSPORT_EXPECTED) expect(measuredLater(row), row.node).toEqual([]);
-    // The six Nodes of the job and the two local Nodes: eight rows, each pinned.
-    expect(TRANSPORT_EXPECTED.map((r) => r.node)).toEqual([...PACKAGE_NODES, "24.21.0", "26.10.0"]);
+  it("allows MEASURE only in the open rows, and there in each value", () => {
+    expect(OPEN_UNTIL_NEXT_RUN.date).toBe("2026-12-13");
+    for (const row of PINNED_ROWS) expect(measuredLater(row), keyOf(row)).toEqual([]);
+    // An open row is open in each value, so no value of it is a guess.
+    for (const key of OPEN_UNTIL_NEXT_RUN.rows) {
+      const open = TRANSPORT_EXPECTED.find((r) => keyOf(r) === key);
+      const { node: _node, reason: _reason, opensslLink: _link, ...values } = open as TransportRow;
+      expect(measuredLater(values).sort(), key).toEqual(
+        [
+          ...Object.keys(values).filter((k) => k !== "hops"),
+          ...["net", "http", "https", "driver", "http2"].map((h) => `hops.${h}`),
+        ].sort(),
+      );
+    }
+    // The six Nodes of the job, the two local Homebrew rows, and the official
+    // builds of those two versions (J32): ten rows.
+    expect(TRANSPORT_EXPECTED.map(keyOf)).toEqual([
+      ...PACKAGE_NODES.map((v) => `${v} bundled`),
+      "24.21.0 shared",
+      "26.10.0 shared",
+      ...TRANSPORT_NODES.map((v) => `${v} bundled`),
+    ]);
     // The test reads a nested MEASURE too.
     expect(measuredLater({ hybrid: MEASURE, hops: { net: MEASURE, http: {} } })).toEqual([
       "hybrid",
@@ -934,14 +993,13 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
         typeof row.openssl === "string" ? [row.openssl] : row.openssl.map((b) => b.prefix);
       for (const prefix of prefixes) expect(prefix, row.node).toMatch(/^\d+\.\d+\./);
       // A job row is one official build: one prefix. A local row names each build (final review M6).
-      if ((PACKAGE_NODES as readonly string[]).includes(row.node))
-        expect(typeof row.openssl, row.node).toBe("string");
+      if (row.opensslLink === "bundled") expect(typeof row.openssl, row.node).toBe("string");
       else
         for (const build of row.openssl as readonly { build: string }[])
           expect(build.build.length, row.node).toBeGreaterThan(20);
     }
     for (const node of ["24.21.0", "26.10.0"]) {
-      const openssl = TRANSPORT_EXPECTED.find((r) => r.node === node)?.openssl;
+      const openssl = TRANSPORT_EXPECTED.find((r) => keyOf(r) === `${node} shared`)?.openssl;
       expect(typeof openssl === "string" ? [] : openssl?.map((b) => b.prefix), node).toEqual([
         "3.6.",
         "3.5.",
@@ -950,7 +1008,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   });
 
   it("passes the OpenSSL of each build that a local row names", () => {
-    // Final review M6: the official build of 26.10.0 links 3.5.8 (nodejs.org/dist/index.json).
+    // Final review M6: a build that links a shared OpenSSL 3.5 passes the local row.
     expect(transportFailures({ ...line26(), openssl: "3.5.8" }, "26.10.0")).toEqual([]);
     expect(transportFailures({ ...line26(), openssl: "3.6.5" }, "26.10.0")).toEqual([]);
     fails(
@@ -961,12 +1019,68 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     );
   });
 
+  it("holds an official build to the job row and a Homebrew build to the local row (J32)", () => {
+    // The Homebrew line of 26.10.0 passes its local row.
+    expect(transportFailures(line26(), "26.10.0")).toEqual([]);
+    // The official build, with each hybrid hop unknown, passes the open job row ...
+    const official = { ...line247("26.10.0"), openssl: "3.5.8" };
+    expect(official.opensslLink).toBe("bundled");
+    expect(transportFailures(official, "26.10.0")).toEqual([]);
+    // ... and the same answers fail the local row: each build is held to its own row.
+    expect(transportFailures({ ...official, opensslLink: "shared" }, "26.10.0")).toContain(
+      'the row of 26.10.0: hybrid.fetch answer is "unknown group_not_named", not "yes"',
+    );
+    // A link with no row of its version fails: no line goes to the hard rules in silence.
+    expect(transportFailures({ ...line247(), opensslLink: "shared" }, "24.7.0")).toEqual([
+      'the line of 24.7.0 has the OpenSSL link "shared", and its rows are for "bundled"',
+    ]);
+    expect(transportFailures({ ...line247(), opensslLink: "static" }, "24.7.0")).toEqual([
+      'the OpenSSL link is "static", not "bundled" or "shared"',
+      'the line of 24.7.0 has the OpenSSL link "static", and its rows are for "bundled"',
+    ]);
+    // A Node with no row takes either link, under the hard rules.
+    expect(transportFailures({ ...line247("25.1.0"), opensslLink: "shared" }, "25.1.0")).toEqual(
+      [],
+    );
+  });
+
+  it("holds the open rows to the hard rules only", () => {
+    const node = "24.21.0";
+    const official = { ...line26(node), openssl: "3.5.8", opensslLink: "bundled" };
+    expect(transportFailures(official, node)).toEqual([]);
+    expect(transportFailures({ ...line247(node), openssl: "3.5.8" }, node)).toEqual([]);
+    // A plain socket may give 0 or 1 events there, never 2: no run has shown its channel.
+    const noNet = { ...official, hops: { ...official.hops, net: { ...unseen([]), raw: null } } };
+    expect(transportFailures(noNet, node)).toEqual([]);
+    fails(
+      official,
+      node,
+      set("hops.net.events", 2),
+      "hops.net: the report named the socket 2 times, not 0 or 1",
+    );
+    fails(
+      official,
+      node,
+      set("hops.https.raw", { keyInfo: {}, protocol: "TLSv1.3" }),
+      `hops.https: ${SAYS_YES}`,
+    );
+    // The notice exactly with 0 events of a TLS socket.
+    fails(
+      official,
+      node,
+      set("hybrid.socket", unseen([])),
+      "hybrid.socket: the report named the hop 0 times, not 1",
+      `hybrid.socket: ${NO_NOTICE}`,
+    );
+  });
+
   it("pins 22.24.0 as CI run 5 printed it: as 24.7.0, with OpenSSL 3.5.10", () => {
     const node = NODE_22_OPENSSL_3_5;
     const line = { ...line247(node), openssl: "3.5.10" };
     expect(transportFailures(line, node)).toEqual([]);
     // A change of the runtime fails: a hop that names the group, or a plain socket with no event.
-    expect(transportFailures({ ...line26(node), openssl: "3.5.10" }, node)).toContain(
+    const named = { ...line26(node), openssl: "3.5.10", opensslLink: "bundled" };
+    expect(transportFailures(named, node)).toContain(
       'the row of 22.24.0: hybrid.fetch answer is "yes", not "unknown group_not_named"',
     );
     fails(
@@ -1015,11 +1129,13 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       limited: ["tls_sockets_unseen"],
     });
     const pinned = (version: string) => {
+      // The job row of the version: the official build, whose OpenSSL is bundled.
       const {
         node: _node,
         reason: _reason,
+        opensslLink: _link,
         ...rest
-      } = TRANSPORT_EXPECTED.find((r) => r.node === version) ?? ({} as TransportRow);
+      } = TRANSPORT_EXPECTED.find((r) => keyOf(r) === `${version} bundled`) ?? ({} as TransportRow);
       return rest;
     };
     expect(pinned("22.0.0")).toEqual(old("3.0.13", "later"));

@@ -84,3 +84,16 @@ export const PACKAGE_NODES = [
   "24.0.0",
   "24.7.0",
 ] as const;
+
+/**
+ * The Node versions of the job node-versions that run the transport part only
+ * (`node scripts/node-versions.mjs <version> --transport`), after the steps of
+ * PACKAGE_NODES (ruling J32 of plan q2, 2026-12-13). They are the versions that
+ * only a local Homebrew build had measured: the official build of each is
+ * measured here, so one version has both measures. They are no floor and no
+ * edge of a promise, so they are not in PACKAGE_NODES: that list holds the
+ * versions where each entry and each flow must run, and a docs page reads it.
+ * Newer patches exist (24.24.0 and 26.15.0, nodejs.org/dist/index.json read
+ * 2026-12-13); these stay, so the two builds of one version can be compared.
+ */
+export const TRANSPORT_NODES = ["24.21.0", "26.10.0"] as const;
