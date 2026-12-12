@@ -40,7 +40,14 @@ const ROOT_PACKAGE = JSON.parse(readFileSync(new URL("package.json", ROOT), "utf
 const SCRIPTS = ROOT_PACKAGE.scripts;
 
 /** The capital names of the runbook that name a file, not an export: the hash list of the job check. */
-const FILE_NAMES = new Set(["SHA256SUMS"]);
+const FILE_NAMES = new Set([
+  "SHA256SUMS",
+  // The two Worker values of the site analytics. They are names of the env of
+  // a Worker, not exports. The test "the steps of the site analytics" holds
+  // each of them to worker/sink.ts and to wrangler.jsonc.
+  "GA_API_SECRET",
+  "GA_MEASUREMENT_ID",
+]);
 
 /** The folders whose .ts files may export a capital name of the runbook. */
 const EXPORT_DIRS = ["apps/site/src/data", "apps/site/scripts", "scripts/release/src"];
@@ -693,5 +700,134 @@ describe("docs/release/RUNBOOK.md", () => {
       const item = items.find((i) => i.includes("check-guides")) ?? "";
       expect(item).toContain(`${MAX_AGE_DAYS} days`);
     });
+  });
+});
+
+// Plan 2026-12-12-site-analytics Task 6. The dated block at the end of step 16
+// is the one ordered list of the owner steps of the site analytics. The gate
+// (steps 1 to 6) comes before the deploy. This test holds that order, and holds
+// each value that the block names to the file that consumes it.
+describe("RUNBOOK.md, the steps of the site analytics", () => {
+  const SITE = new URL("apps/site/", ROOT);
+  const read = (path: string) => readFileSync(new URL(path, SITE), "utf8");
+  const step16 = stepOf(TEXT, "At each release", 16);
+  const block = step16.slice(step16.indexOf("Dated 2026-12-13, the steps of the site analytics."));
+  const mine = block.split("\n").filter((l) => /^ {3}\d+\. /.test(l));
+  /** The first sentence of a numbered line: the name of the step. */
+  const title = (line: string) => /^\s*\d+\. ([^.]+\.)/.exec(line)?.[1] ?? "";
+
+  it("keeps the older dated lines of step 16 and adds the block after them", () => {
+    expect(step16.indexOf("Dated 2026-12-12, deploy the MCP Worker")).toBeGreaterThan(-1);
+    expect(step16.indexOf("Dated 2026-12-12, deploy the MCP Worker")).toBeLessThan(
+      step16.indexOf("Dated 2026-12-13, the steps of the site analytics."),
+    );
+  });
+
+  it("puts the gate of the probe before the deploy, and the reads after it", () => {
+    expect(mine.map(title)).toEqual([
+      "Turn user-provided data collection off.",
+      "Set the enhanced measurement events.",
+      "Keep Google signals off and link no Ads account.",
+      "Set the data retention of Google Analytics.",
+      "Check the Tag Manager container, and publish it.",
+      "Run the probe.",
+      "Deploy the site.",
+      "Set the Worker secret.",
+      "Add the four custom dimensions.",
+      "Compare the CSP header with the build.",
+      "Compare the setup hash of the live page.",
+      "Run the probe again.",
+      "Compare `/llms.", // the title stops at the dot of llms.txt
+      "Read the live pages in a browser.",
+      "Read one counted event in Google Analytics.",
+    ]);
+    expect(block).toContain(
+      "Steps 1 to 6 are a gate before the deploy of step 7. Do not deploy while step 6 fails.",
+    );
+    expect(block).toContain("The machine control of this gate is the deploy guard");
+  });
+
+  it("adds the probe to the pre-release checks of step 1", () => {
+    const step = stepOf(TEXT, "At each release", 1);
+    expect(step).toContain("cd apps/site && node scripts/probe-container.ts");
+    expect(step).toContain(
+      'A release must not pack the page "Analytics on this site" into the tarball of `@authtempo/mcp` while the probe fails.',
+    );
+    expect(step).toContain("Without it, a published package cannot change");
+  });
+
+  it("says the consequence of each step", () => {
+    for (const line of mine)
+      expect(
+        sentencesOf(line).some((t) => /^(Without (?:it|them),|If )/.test(t)),
+        line,
+      ).toBe(true);
+  });
+
+  it("names the secret, the var, the probe, and the URLs that the code consumes", () => {
+    const secret = "GA_API_SECRET";
+    expect(read("worker/sink.ts")).toContain(`${secret}?: string`);
+    expect(read("wrangler.jsonc")).not.toMatch(new RegExp(`"${secret}"`));
+    expect(block).toContain(`cd apps/site && pnpm exec wrangler secret put ${secret}`);
+    expect(block).toContain(
+      `Dated 2026-12-12, set \`${secret}\` before or after the deploy; without it, the Worker serves each file and counts nothing.`,
+    );
+    expect(read("wrangler.jsonc")).toContain('"vars": { "GA_MEASUREMENT_ID": "G-K7J07TSRRQ" }');
+    expect(read("src/data/site-analytics.ts")).toContain('MEASUREMENT_ID = "G-K7J07TSRRQ"');
+    expect(read("src/data/site-analytics.ts")).toContain('TAG_CONTAINER_ID = "GTM-KW2ZCGC3"');
+    expect(block).toContain("`G-K7J07TSRRQ`");
+    expect(block).toContain("`GTM-KW2ZCGC3`");
+    expect(existsSync(new URL("scripts/probe-container.ts", SITE))).toBe(true);
+    expect(block).toContain("cd apps/site && node scripts/probe-container.ts");
+    expect(block).toContain("probe-container: PASS");
+    expect(read("scripts/lib/container.ts")).toContain("probe-container: PASS");
+    expect(read("wrangler.jsonc")).toContain('"pattern": "authtempo.com"');
+    for (const url of ["https://authtempo.com/", "https://authtempo.com/llms.txt"])
+      expect(block).toContain(url);
+  });
+
+  it("names the four keys of the way back, each in wrangler.jsonc", () => {
+    const config = read("wrangler.jsonc");
+    for (const key of ["main", "assets.binding", "assets.run_worker_first", "vars"]) {
+      expect(block, key).toContain(`\`${key}\``);
+      expect(config, key).toContain(`"${key.split(".").pop()}"`);
+    }
+  });
+
+  it("states what the count includes and what it leaves out", () => {
+    const worker = read("worker/count.ts");
+    expect(worker).toContain('request.method !== "GET"');
+    expect(worker).toContain("status !== 200");
+    expect(block).toContain(
+      "The Worker counts a GET with status 200 of a file of the build manifest.",
+    );
+    for (const left of [
+      "a cached read (304)",
+      "a HEAD",
+      "a partial read",
+      "a path that is not a file",
+    ])
+      expect(block, left).toContain(left);
+  });
+
+  it("lists the account controls and the three events of the owner decision", () => {
+    for (const control of [
+      "one user with the Publish permission",
+      "2-step verification",
+      "no custom template",
+    ])
+      expect(block, control).toContain(control);
+    const measurement = read("src/data/site-analytics.ts");
+    expect(measurement).toContain('ENHANCED_MEASUREMENT_DECIDED = "2026-12-13"');
+    for (const on of ["page views", "outbound clicks", "file downloads"])
+      expect(block, on).toContain(on);
+    for (const off of ["scroll", "site search", "form interactions", "video engagement"])
+      expect(block, off).toContain(off);
+    expect(block).toContain("user-provided data collection off");
+  });
+
+  it("tells what to do when the probe still fails", () => {
+    expect(block).toContain("Do not edit the probe to make it pass.");
+    expect(block).toContain("stop and report each line of its output.");
   });
 });
