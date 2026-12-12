@@ -17,7 +17,7 @@ metadata:
 - The environment of the server holds the connection string, in `DATABASE_URL` or in the variable of its `--url-env` flag.
 - Never put a connection string, a key, or a password in a tool input or in a file.
 - The database has the tables of authtempo. Run `authtempo migrate --target postgres` first.
-- Run each `authtempo` command through the package manager of the app: `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`. Never use `npm exec authtempo`, which drops flags. With another package manager, ask the person for the form.
+- Run each `authtempo` command through the package manager of the app: `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`. Never use `npm exec authtempo`, which drops flags. With another package manager, ask the person for the form. If the app has no `@authtempo/cli`, run `npx -y @authtempo/cli` in place of `authtempo`.
 
 ## Steps
 

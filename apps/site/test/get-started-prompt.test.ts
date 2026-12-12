@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { STACK_INFO, STACKS } from "@authtempo/cli/stacks";
 import { describe, expect, it } from "vitest";
 import { SITE } from "../scripts/lib/paths.ts";
 import { promptText } from "../scripts/lib/prompts.ts";
@@ -14,11 +15,16 @@ const lines = text.split("\n");
 /** The numbered steps, by their number. */
 const steps = lines.filter((l) => /^\d+\. /.test(l));
 
-/** The count of an AUTH_SECRET line with a value, in each form that dotenv and Node read. */
-const COUNT =
-  "grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env";
-/** The removal of an empty AUTH_SECRET line, which keeps the mode and the link of the file. */
-const REMOVAL = `t=$(mktemp); grep -vE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$' .env > "$t" || true; cat "$t" > .env; rm "$t"`;
+/**
+ * The secret step that `authtempo init` prints for each stack, from STACK_INFO of the CLI (the
+ * one source), with the env file as the placeholder `<file>` of the prompt. Task 7 of the
+ * tutorials plan: the prompt runs the same step for a new app and for an existing app.
+ */
+const SECRET_STEPS = STACKS.map((stack) => {
+  const step = STACK_INFO[stack].next.find((s) => s.startsWith("authtempo secret ")) ?? "";
+  const file = step.split(" ").at(-1) ?? "";
+  return { stack, step, file, form: step.replace(/ \S+$/, " <file>") };
+});
 
 /** The guide for an existing app, and its numbered steps by number. */
 const guide = readFileSync(`${SITE}src/content/docs/docs/guides/existing-app.mdx`, "utf8");
@@ -72,32 +78,40 @@ describe("prompts/get-started.txt", () => {
     expect(ask).toBeLessThan(step.indexOf("Run `authtempo migrate --target <target> --dry-run`"));
   });
 
-  // Fix round 2, N2, and ruling Q2 of fix round 3: another product can read AUTH_SECRET, so a
-  // line with a value stops the agent. An empty placeholder is no secret: the agent removes it, so
-  // the file ends with one AUTH_SECRET line. The commands were run on 2026-12-12 in sh, bash, zsh,
-  // and dash on macOS, and in Debian and Alpine, on .env and .dev.vars, with an empty line, a line
-  // with a value, no line, and no final newline. Fix round 4: `cat` keeps the mode, the owner, the
-  // inode, and a symlink of the file, where `mv` gave mode 0600. `|| true` covers a file that holds
-  // only the empty line, where `grep -v` exits 1. A missing file counts as 0 and gets no removal.
-  // Run on 2026-12-12 in the same 8 shells, on .env and .dev.vars, with a symlink and a missing file.
-  // Final review B-M4: the count also sees `export AUTH_SECRET=x`, a leading space, and
-  // `AUTH_SECRET = x`, and the removal takes each empty form. Run on 2026-12-12 in the same
-  // 8 shells on 11 line forms, with `AUTH_SECRET_OLD=x` and `MY_AUTH_SECRET=x` counted as 0.
-  it("stops at an AUTH_SECRET line with a value, and removes an empty one", () => {
+  // Task 7 of the tutorials plan, after the rebase on main: `authtempo init` prints the secret
+  // step `authtempo secret --write-env <file>`, which fills the empty AUTH_SECRET line. Main's
+  // step 5 then counted the line with a value and stopped above 0, so an agent that did the
+  // printed steps stopped one step too early. Now step 4 leaves the secret to step 5, and step 5
+  // runs the printed step for a new app and for an existing app. The command refuses a line with
+  // a value, a tracked file, and a file that git does not ignore (packages/cli/src/commands/secret.ts),
+  // so the count, the removal, the secret file, and the hand copy are gone.
+  it("runs the secret step that init prints, and leaves it to step 5 after init", () => {
+    expect(SECRET_STEPS.map((s) => s.form)).toEqual(
+      STACKS.map(() => "authtempo secret --write-env <file>"),
+    );
+    expect([...new Set(SECRET_STEPS.map((s) => s.file))].sort()).toEqual([".dev.vars", ".env"]);
     const step = steps[4] ?? "";
-    const count = step.indexOf(`Run \`${COUNT}\``);
-    const missing = step.indexOf("If the file does not exist, the count is 0.");
-    const stop = step.indexOf(
-      "If the count is above 0, stop and ask me. Do not remove or replace that line.",
+    const run = step.indexOf(
+      "Then run `authtempo secret --write-env <file>`, with `.dev.vars` on Workers or `.env` on Node and Bun as `<file>`.",
     );
-    const empty = step.indexOf(
-      `If the count is 0 and the file exists, remove an empty \`AUTH_SECRET\` line with \`${REMOVAL}\`.`,
+    expect(run).toBeGreaterThan(-1);
+    for (const s of SECRET_STEPS)
+      expect(STACK_INFO[s.stack].secrets.startsWith(s.file), s.stack).toBe(true);
+    expect(step).toContain("The command of step 4 prints the same step.");
+    const refuse = step.indexOf("If it refuses, show me its message and stop.");
+    expect(refuse).toBeGreaterThan(run);
+    expect(step).toContain("Never ask me for the secret, and never print or paste it.");
+    for (const gone of ["grep -cE", "mktemp", "--out <file>", "the count", "secret file"])
+      expect(step, gone).not.toContain(gone);
+    expect(steps[3]).toContain(
+      "Do each next step that it prints, but the secret, the migration, and the start: steps 5 and 7 do them.",
     );
-    expect(count).toBeGreaterThan(-1);
-    expect(missing).toBeGreaterThan(count);
-    expect(stop).toBeGreaterThan(count);
-    expect(empty).toBeGreaterThan(stop);
-    expect(empty).toBeLessThan(step.indexOf("Then copy the value"));
+  });
+
+  // The guide of step 4 gives the same command, so the prompt and the page cannot drift.
+  it("gives the same secret step on the guide for an existing app", () => {
+    expect(guide).toContain("\npnpm exec authtempo secret --write-env .env\n");
+    expect(guide).not.toMatch(/--out|grep -cE|mktemp/);
   });
 
   // Fix round 4, M3: the git check comes before step 4 writes any code.
@@ -123,8 +137,7 @@ describe("prompts/get-started.txt", () => {
     expect(tracked).toBeGreaterThan(-1);
     expect(ignore).toBeGreaterThan(tracked);
     expect(again).toBeGreaterThan(ignore);
-    expect(again).toBeLessThan(step.indexOf(`Run \`${COUNT}\``));
-    expect(again).toBeLessThan(step.indexOf("`authtempo secret --version 1 --out <file>`"));
+    expect(again).toBeLessThan(step.indexOf("`authtempo secret --write-env <file>`"));
   });
 
   // Final review B-I2: step 4 does only the guide steps that add the packages, the auth module,
@@ -145,36 +158,17 @@ describe("prompts/get-started.txt", () => {
       expect(guideSteps.get(n), `guide step ${n}`).not.toMatch(/AUTH_SECRET|migrate|check/);
     expect(step).toContain("Steps 5 to 7 below do the rest of that guide.");
     expect(step).not.toContain("do the steps of https://authtempo.com/docs/guides/existing-app/");
-    expect(step).toContain(
-      "Do each next step that it prints, but the migration and the start: steps 5 and 7 do them.",
-    );
   });
 
-  // Fix round 1, review I2: the agent proves that git ignores each file before it writes the secret.
-  it("checks that git ignores the env file and the secret file before the write", () => {
+  // Fix round 1, review I2: the agent proves that git ignores the env file before the write.
+  // The secret step proves it again, with each outer repository (ruling T6 of the tutorials plan).
+  it("checks that git ignores the env file before the write", () => {
     const step = steps[4] ?? "";
     const ignore = step.indexOf(
       "Run `git check-ignore .dev.vars` on Workers, or `git check-ignore .env` on Node and Bun.",
     );
     expect(ignore).toBeGreaterThan(-1);
-    expect(step).toContain("Give a new path outside the project folder");
-    expect(step).toContain("A path in the project must pass `git check-ignore <file>` first.");
-    expect(ignore).toBeLessThan(step.indexOf("`authtempo secret --version 1 --out <file>`"));
-    expect(ignore).toBeLessThan(step.indexOf("Then copy the value"));
-  });
-
-  // Fix round 1, review M4, and fix round 2, N3 and N4: the copy runs in the shell, so the value
-  // never enters the transcript. The first echo ends a last line with no newline. The command was
-  // run on 2026-12-12 in sh, bash, zsh, and dash on macOS, and in Debian and Alpine, on a file
-  // with a final newline and on one without.
-  it("copies the secret with a shell command, then deletes the secret file", () => {
-    const step = steps[4] ?? "";
-    const copy = step.indexOf(
-      'Then copy the value with a shell command, such as `(echo; echo "AUTH_SECRET=$(cat <file>)") >> .env`.',
-    );
-    expect(copy).toBeGreaterThan(-1);
-    expect(step).toContain("Do not read the secret file with a tool that shows it.");
-    expect(step.indexOf("Delete the secret file after the copy.")).toBeGreaterThan(copy);
+    expect(ignore).toBeLessThan(step.indexOf("`authtempo secret --write-env <file>`"));
   });
 
   // Fix round 1, review M1, M2, M3.

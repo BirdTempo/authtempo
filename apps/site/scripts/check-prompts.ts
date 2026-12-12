@@ -39,7 +39,7 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
     "the scope of each package of authtempo, the only packages that a prompt installs",
   "<dir>": "the placeholder of the folder of the app",
   "<file>":
-    "the placeholder of a file: a new secret file that git ignores after --out, or the SQLite database file after --file",
+    "the placeholder of a file: a new secret file that git ignores after --out, the env file that git ignores after --write-env, or the SQLite database file after --file",
   "<stack>": "the placeholder of a value of STACKS, which the prompt lists",
   "<target>": "the placeholder of a value of --target, which the prompt lists",
   "<base url>": "the placeholder of the origin of the app, as the help of authtempo check names it",
@@ -66,13 +66,8 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
   "git ls-files --error-unmatch .env":
     "the git command that exits 0 for a tracked env file, which the prompt then stops at",
   "git check-ignore": "the git command of the second check, after a new line in .gitignore",
-  // Final review B-M4: each line form that dotenv and Node read, such as `export AUTH_SECRET=x`.
-  "grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env":
-    "the shell command that counts each AUTH_SECRET line with a value, and shows no value",
-  't=$(mktemp); grep -vE \'^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$\' .env > "$t" || true; cat "$t" > .env; rm "$t"':
-    "the shell command that removes an empty AUTH_SECRET line of the env file",
-  '(echo; echo "AUTH_SECRET=$(cat <file>)") >> .env':
-    "the shell command that copies the secret with no tool that shows it; R10 lets $( pass",
+  // Task 7 of the tutorials plan: the count, the removal, and the copy of the secret by hand
+  // left the getting-started prompt. `authtempo secret --write-env <file>` does all three.
 };
 
 /**
@@ -120,7 +115,8 @@ export const PLACEHOLDER_FLAGS: Readonly<Record<string, readonly string[]>> = {
   "<dir>": [],
   "<base url>": [],
   // --file of authtempo check takes the SQLite database file (the sqlite prompt of the second wave).
-  "<file>": ["--out", "--file"],
+  // --write-env of authtempo secret takes the env file (Task 7 of the tutorials plan).
+  "<file>": ["--out", "--file", "--write-env"],
   "<stack>": ["--stack"],
   "<target>": ["--target"],
 };

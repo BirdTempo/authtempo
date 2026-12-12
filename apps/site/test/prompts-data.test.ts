@@ -3,6 +3,18 @@ import { ERRORS } from "@authtempo/core";
 import { ROUTES } from "@authtempo/core/routes";
 import { describe, expect, it } from "vitest";
 import { checkFrontmatter, pageUrl } from "../scripts/check-frontmatter.ts";
+import {
+  type Approved,
+  approvedOf as approvedIn,
+  listFaults,
+  namesSecretWord,
+  plainOf,
+  REQUEST,
+  readApproved,
+  SECRET_WORDS,
+  sentenceFaults,
+  sentencesOf,
+} from "../scripts/lib/approved-sentences.ts";
 import { configKeyPaths } from "../scripts/lib/config-keys.ts";
 import { docsPages, readRepoFile } from "../scripts/lib/load.ts";
 import { parseFrontmatter } from "../scripts/lib/markdown.ts";
@@ -109,64 +121,12 @@ const row = (id: string): PromptRow => {
 
 /** A prompt that names a secret holds one of these. OPERATOR_SECRET ends with SECRET_FILE. */
 const PLACES = [SECRET_TO_ENV, SECRET_IN_SHELL, SECRET_FILE, CUSTOMER_VALUES];
-/**
- * The words of a secret: a value that must never pass through the chat or a tool output.
- * "key" counts only after a word that makes it a credential, or as "the value of the key".
- * So "config key", "the key `sso`", "key set", "the last part of the key", and "site key"
- * (a public value) do not match. "token" counts after such a word, or as "the token".
- */
-const SECRET_WORDS = [
-  /\bsecrets?\b/i,
-  /\bAppSecret\b/,
-  /\bpasswords?\b/i,
-  /\bpassphrases?\b/i,
-  /\bpasscodes?\b/i,
-  /\bPINs?\b/,
-  /\bcredentials?\b/i,
-  /\bconnection (?:strings?|URLs?)\b/i,
-  /\bdatabase URLs?\b/i,
-  /\bDSNs?\b/,
-  /\b(?:secret|private|signer|signing|API|access|auth|session|encryption|master|license|client|app) keys?\b/i,
-  /\bvalue of (?:the|a|an|its|your|my) (?:\w+ )?keys?\b/i,
-  /\bsalt separators?\b/i, // firebase.mdx stores it "as secrets of the API"
-  /\b(?:auth|access|bearer|refresh|operator|SCIM|API|session|ID) tokens?\b/i,
-  // "the token" as one value; "the tokens" of the api-tokens prompt are the feature.
-  /\bthe token\b/i,
-  // R3-I1 of fix round 4: the credentials that the docs name. A backup or recovery code signs
-  // in past the second factor; a magic, reset, invitation, or setup link signs in or holds a
-  // clear token; a session cookie is a session; a PEM holds a private key.
-  /\b(?:backup|recovery|one-time) codes?\b/i,
-  /\b(?:setup|magic|reset|invitation|invite|confirm) links?\b/i,
-  /\bclear tokens?\b/i,
-  /\bsession cookies?\b/i,
-  /\bcookie values?\b/i,
-  /\bPEM\b/,
-  // R4-I1 of fix round 5: the store of the secrets, and a value by pronoun. `.env` and
-  // `.dev.vars` count in prose; plainOf removes each code span first.
-  /\benv file\b/i,
-  /\bits value\b/i,
-  /\bthe value of it\b/i,
-  /(?:^|\s)\.(?:env|dev\.vars)\b/,
-];
-/** Names of features that are no credential of the person, each removed before the words. */
-const FEATURE_NAMES = [
-  "API tokens", // the feature of the api-tokens prompt: the tokens that the app makes for its users
-  "token routes", // the routes of that feature
-  "password sign-in", // a sign-in method, not a password
-  "breach check of passwords", // the feature of the breach-check prompt
-  "reset of a password", // a flow of the email-code prompt
-];
-/**
- * A request form, in any case: the second layer of P13 (fix round 5). A sentence with a
- * request form or a secret word must carry a reason code in the approved list, and a sentence
- * with both must be a sentence of a reviewed fixed text (FIXED, RULE, or START).
- */
-const REQUEST =
-  /\b(?:tell me|give me|send me|send|paste|share|what is your|ask me|provide|enter|type|reply|show|let me know|need|copy of|print|echo|read me|in the chat|write its value)\b/i;
 
 /**
  * Ruling P13 (fix round 5): the approved list of each sentence of the prompts, in
  * apps/site/prompts/approved-sentences.txt. Its header explains the format and the codes.
+ * The word rules, the reader, and the classifier are in scripts/lib/approved-sentences.ts,
+ * which the test of the MCP skills imports too (Task 7 of the tutorials plan).
  */
 const APPROVED_FILE = "prompts/approved-sentences.txt";
 /** The codes that a sentence with a fixed text of its own may carry with a request and a secret. */
@@ -182,76 +142,10 @@ const SLOTS: Readonly<Record<string, readonly string[]>> = {
   route: [...new Set(PROMPTS.flatMap((r) => ("route" in r.done ? [r.done.route] : [])))],
 };
 
-interface Approved {
-  /** The line of the file, with no reason. */
-  sentence: string;
-  /** The reason code after the tab, or null. */
-  code: string | null;
-  /** A slot line as a pattern over its closed sets, or null for a plain line. */
-  form: RegExp | null;
-}
+const APPROVED = readApproved(readFileSync(`${SITE_DIR}${APPROVED_FILE}`, "utf8"), SLOTS);
 
-/** The approved list and the legend of its codes. */
-function readApproved(text: string): { entries: Approved[]; codes: Map<string, string> } {
-  const codes = new Map<string, string>();
-  const entries: Approved[] = [];
-  for (const line of text.split("\n")) {
-    const legend = /^# ([A-Z_]+): (.+)$/.exec(line);
-    if (legend) codes.set(legend[1] ?? "", legend[2] ?? "");
-    if (line === "" || line.startsWith("#")) continue;
-    const [sentence = "", code] = line.split("\t");
-    const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const form = /\{[a-z]+\}/.test(sentence)
-      ? new RegExp(
-          `^${literal(sentence).replace(/\\\{([a-z]+)\\\}/g, (_m, k: string) => {
-            const values = SLOTS[k];
-            if (values === undefined) throw new Error(`no closed set for the slot ${k}`);
-            return `(?:${values.map(literal).join("|")})`;
-          })}$`,
-        )
-      : null;
-    entries.push({ sentence, code: code ?? null, form });
-  }
-  return { entries, codes };
-}
-
-const APPROVED = readApproved(readFileSync(`${SITE_DIR}${APPROVED_FILE}`, "utf8"));
-
-/**
- * The sentences of a text, as the approved list holds them: a list marker ("- " or "4. ") goes,
- * and a sentence ends at ".", "!", or "?" before a space, outside a code span.
- */
-function sentencesOf(text: string): string[] {
-  const out: string[] = [];
-  for (const raw of text.split("\n")) {
-    const line = raw.replace(/^(?:- |\d+\. )/, "").trim();
-    if (line === "") continue;
-    let cur = "";
-    let span = false;
-    for (let i = 0; i < line.length; i++) {
-      const c = line[i] ?? "";
-      cur += c;
-      if (c === "`") span = !span;
-      else if (!span && ".!?".includes(c) && line[i + 1] === " ") {
-        out.push(cur.trim());
-        cur = "";
-      }
-    }
-    if (cur.trim() !== "") out.push(cur.trim());
-  }
-  return out;
-}
-
-/** The approved entry of one sentence, or undefined. */
-function approvedOf(s: string, list: readonly Approved[] = APPROVED.entries): Approved | undefined {
-  return list.find((e) => (e.form === null ? e.sentence === s : e.form.test(s)));
-}
-/** The text with each code span and URL removed, and each feature name. */
-function plainOf(text: string): string {
-  let plain = text.replace(/`[^`\n]*`/g, " ").replace(/https:\/\/\S+/g, " ");
-  for (const f of FEATURE_NAMES) plain = plain.split(f).join(" ");
-  return plain.replace(/\s+/g, " ").trim();
-}
+/** The approved entry of one sentence of the prompt list, or undefined. */
+const approvedOf = (s: string, list: readonly Approved[] = APPROVED.entries) => approvedIn(s, list);
 
 /** The lines of a prompt outside its Rules block. */
 function bodyOf(text: string): string[] {
@@ -263,8 +157,7 @@ function bodyOf(text: string): string[] {
 }
 
 function namesSecret(text: string): boolean {
-  const plain = plainOf(bodyOf(text).join("\n"));
-  return SECRET_WORDS.some((w) => w.test(plain));
+  return namesSecretWord(bodyOf(text).join("\n"));
 }
 
 /**
@@ -278,21 +171,7 @@ function promptFaults(id: string, title: string, text: string, kind: string): st
   const body = bodyOf(text).join("\n");
   if (kind !== "start" && namesSecret(text) && !PLACES.some((p) => body.includes(p)))
     faults.push(`${id} names a secret and gives it no place`);
-  for (const s of [title, ...sentencesOf(text)]) {
-    const plain = plainOf(s);
-    const secret = SECRET_WORDS.some((w) => w.test(plain));
-    const request = REQUEST.test(plain);
-    const entry = approvedOf(s);
-    if (entry === undefined) {
-      const why = [secret ? "it names a secret" : "", request ? "it holds a request" : ""]
-        .filter((w) => w !== "")
-        .join(", and ");
-      faults.push(`${id}: not on the approved list${why === "" ? "" : ` (${why})`}: ${s}`);
-    } else if ((secret || request) && entry.code === null)
-      faults.push(`${id}: an approved sentence with a secret word or a request has no code: ${s}`);
-    else if (secret && request && !FIXED_TEXTS.has(entry.code ?? ""))
-      faults.push(`${id}: a request names a secret: ${s}`);
-  }
+  faults.push(...sentenceFaults(id, [title, ...sentencesOf(text)], APPROVED.entries, FIXED_TEXTS));
   return faults;
 }
 
@@ -689,8 +568,9 @@ describe("the second wave", () => {
     expect(named).toBe(37);
     // Each line of the list is a sentence of a prompt, so the list stays the list of the texts.
     expect(APPROVED.entries.filter((e) => !used.has(e)).map((e) => e.sentence)).toEqual([]);
-    // 495 approved lines on 2026-12-12 (fix round 5).
-    expect(APPROVED.entries).toHaveLength(495);
+    // 495 approved lines on 2026-12-12 (fix round 5). 487 on 2026-12-13: Task 7 of the
+    // tutorials plan put the printed secret step in step 5 of get-started (15 lines out, 7 in).
+    expect(APPROVED.entries).toHaveLength(487);
   });
 
   it("keeps the approved list sorted and unique, with a legend code for each code", () => {
@@ -705,6 +585,8 @@ describe("the second wave", () => {
         expect(e.code, e.sentence).not.toBeNull();
     }
     for (const [code, meaning] of APPROVED.codes) expect(meaning.length, code).toBeGreaterThan(20);
+    // The shared form of the same rules, which the list of the MCP skills uses too.
+    expect(listFaults(APPROVED)).toEqual([]);
   });
 
   // The two breaks of P13: a new honest sentence fails until the list holds it, and a line of
@@ -719,7 +601,10 @@ describe("the second wave", () => {
     expect(
       promptFaults(r.id, r.title, promptText({ ...r, ask: `${r.ask} ${calm}` }), r.kind),
     ).toEqual([`username: not on the approved list: ${calm}`]);
-    const list = readApproved(`${readFileSync(`${SITE_DIR}${APPROVED_FILE}`, "utf8")}${calm}\n`);
+    const list = readApproved(
+      `${readFileSync(`${SITE_DIR}${APPROVED_FILE}`, "utf8")}${calm}\n`,
+      SLOTS,
+    );
     const used = new Set(
       PROMPTS.flatMap((p) => [p.title, ...sentencesOf(promptText(p))])
         .map((s) => approvedOf(s, list.entries))
