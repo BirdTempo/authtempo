@@ -10,6 +10,7 @@ import {
   MEASURE,
   ML_DSA_FLOOR,
   planOf,
+  REPORT_LIMIT_CODES,
   REQUIRE_ESM_FLOOR,
   REQUIRED_CHECKS,
   TRANSPORT_CHANNELS,
@@ -304,6 +305,8 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     offerEvents: number;
     error: string | null;
     start: { path: string; turns: number };
+    /** The code of each outbound.report_limited event, in its order (J26, J28). */
+    limited: string[];
     hybrid: Side;
     classical: Side;
   }
@@ -372,6 +375,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     offerEvents: 0,
     error: null,
     start: { path: "now", turns: 0 },
+    limited: [],
     hybrid: {
       server: "X25519MLKEM768",
       raw: { keyInfo: HYBRID_KEY, protocol: "TLSv1.3" },
@@ -395,6 +399,8 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     // No process.getBuiltinModule before Node 22.3.0: the report starts when its import ends.
     start:
       compareVersions(node, "22.3.0") < 0 ? { path: "later", turns: 1 } : { path: "now", turns: 0 },
+    // The probe of the start saw no publish of its socket (J26).
+    limited: ["socket_channel_silent"],
     hybrid: {
       server: "default",
       raw: { keyInfo: X25519_KEY, protocol: "TLSv1.3" },
@@ -420,6 +426,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   };
   /** A line whose direct TLS sockets each have their one event: a Node with no row needs it. */
   const published = (line: Line): Line => {
+    line.limited = [];
     line.hybrid.socket = hop("socket", "X25519", [NET]);
     line.classical.socket = hop("socket", "X25519", [NET]);
     return line;
@@ -466,20 +473,40 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     expect(transportFailures(line247("25.1.0"), "25.1.0")).toEqual([]);
   });
 
+  const SILENT = "socket_channel_silent";
+  const NO_NOTICE = `0 events and no ${SILENT} notice`;
+  const NOTICE_SAYS = `1 events and the ${SILENT} notice`;
+
   it("names the runtime with no client socket on its row, never in silence", () => {
-    // The row of 22.0.0 names socketEvents 0: the direct TLS socket has no event.
+    // The row of 22.0.0 names socketEvents 0 and the notice: the direct TLS socket has no event.
     expect(transportFailures(line22(), "22.0.0")).toEqual([]);
-    // A Node with no row must give the event: the exception is never silent.
-    expect(transportFailures(line22("22.5.0"), "22.5.0")).toEqual([
+    // A Node with no row: the notice of the report names the limit, so 0 events pass.
+    expect(transportFailures(line22("22.5.0"), "22.5.0")).toEqual([]);
+    // With no notice, 0 events are a silent loss: they fail (J26).
+    fails(
+      line22("22.5.0"),
+      "22.5.0",
+      set("limited", []),
       "hybrid.socket: the report named the hop 0 times, not 1",
+      `hybrid.socket: ${NO_NOTICE}`,
       "classical.socket: the report named the hop 0 times, not 1",
-    ]);
+      `classical.socket: ${NO_NOTICE}`,
+    );
+    fails(
+      line22(),
+      "22.0.0",
+      set("limited", []),
+      `the row of 22.0.0: limited is [], not ${JSON.stringify([SILENT])}`,
+      `hybrid.socket: ${NO_NOTICE}`,
+      `classical.socket: ${NO_NOTICE}`,
+    );
     // A change in the other direction fails too: the runtime now shows the socket.
     fails(
       line22(),
       "22.0.0",
       set("hybrid.socket", hop("socket", "X25519", [NET])),
       "hybrid.socket: the report named the hop 1 times, not 0",
+      `hybrid.socket: ${NOTICE_SAYS}`,
       `the row of 22.0.0: hybrid.socket channels is ${JSON.stringify([NET])}, not []`,
     );
     fails(
@@ -487,7 +514,31 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       "26.10.0",
       set("hybrid.socket", unseen([])),
       "hybrid.socket: the report named the hop 0 times, not 1",
+      `hybrid.socket: ${NO_NOTICE}`,
       `the row of 26.10.0: hybrid.socket channels is [], not ${JSON.stringify([NET])}`,
+    );
+    // The notice where each socket is seen: the notice is false.
+    fails(
+      line26(),
+      "26.10.0",
+      set("limited", [SILENT]),
+      `the row of 26.10.0: limited is ${JSON.stringify([SILENT])}, not []`,
+      `hybrid.socket: ${NOTICE_SAYS}`,
+      `classical.socket: ${NOTICE_SAYS}`,
+    );
+    // Each notice comes one time, with a code of the event.
+    fails(
+      line22(),
+      "22.0.0",
+      set("limited", [SILENT, SILENT]),
+      `the notice ${SILENT} came 2 times, not 1`,
+      `the row of 22.0.0: limited is ${JSON.stringify([SILENT, SILENT])}, not ${JSON.stringify([SILENT])}`,
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("limited", ["x"]),
+      'the notice "x" is not a code of outbound.report_limited',
     );
   });
 
@@ -574,6 +625,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       "26.10.0",
       set("hybrid.socket", unseen([NET])),
       "hybrid.socket: the report named the hop 0 times, not 1",
+      `hybrid.socket: ${NO_NOTICE}`,
     );
     // A socket that no channel showed has no event: an event there names another hop.
     fails(
@@ -581,6 +633,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       "22.0.0",
       set("hybrid.socket", hop("socket", "X25519", [])),
       "hybrid.socket: the report named the hop 1 times, not 0",
+      `hybrid.socket: ${NOTICE_SAYS}`,
     );
     fails(
       published(line22("22.5.0")),
@@ -739,12 +792,26 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     // Each row with no event of a direct socket says why.
     for (const row of TRANSPORT_EXPECTED.filter((r) => r.socketEvents === 0))
       expect(row.reason, row.node).toContain("This runtime does not publish client sockets");
+    // J26: socketEvents 0 if and only if the row has the notice socket_channel_silent, one time.
+    for (const row of TRANSPORT_EXPECTED)
+      expect([row.node, row.socketEvents === 0 ? ["socket_channel_silent"] : []]).toEqual([
+        row.node,
+        row.limited,
+      ]);
+    expect(TRANSPORT_EXPECTED.filter((r) => r.limited.length > 0).map((r) => r.node)).toEqual([
+      "22.0.0",
+      "22.13.0",
+      "23.4.0",
+      "24.0.0",
+    ]);
     // process.getBuiltinModule starts at Node 22.3.0: only the floor row starts later.
     expect(TRANSPORT_EXPECTED.map((r) => [r.node, r.start])).toEqual(
       TRANSPORT_EXPECTED.map((r) => [r.node, r.node === "22.0.0" ? "later" : "now"]),
     );
-    expect(readFileSync(`${ROOT}packages/core/src/transport/names.ts`, "utf8")).toContain(
-      `export const POST_QUANTUM_GROUP = "${TRANSPORT_GROUP}";`,
+    const names = readFileSync(`${ROOT}packages/core/src/transport/names.ts`, "utf8");
+    expect(names).toContain(`export const POST_QUANTUM_GROUP = "${TRANSPORT_GROUP}";`);
+    expect(names).toContain(
+      `export const REPORT_LIMIT_CODES = ${JSON.stringify(REPORT_LIMIT_CODES).replaceAll(",", ", ")} as const;`,
     );
   });
 });

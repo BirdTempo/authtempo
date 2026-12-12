@@ -26,6 +26,10 @@
 // has a subscriber, and only then subscribes its own trace. The line names
 // the path ("now" or "later") and the count of turns.
 //
+// `limited` is the code of each `outbound.report_limited` event of the run
+// (J26, J28): `socket_channel_silent` when the probe of the start saw no
+// publish of client sockets, `module_refused` when the late import failed.
+//
 // A crash (a key read while the socket connects ends the process with
 // SIGSEGV, measure.md N1) prints no line: the parent counts that as a failure.
 // This file runs on Node 22.0.0: plain JavaScript, no type stripping. No
@@ -78,6 +82,7 @@ const line = {
   offerEvents: 0,
   error: null,
   start: null,
+  limited: [],
   hybrid: null,
   classical: null,
 };
@@ -126,6 +131,8 @@ async function serve(key, cert, curve) {
   return server.address().port;
 }
 
+/** Each event that the sink of the app got. */
+const events = [];
 let stage = "load";
 try {
   const { createAuth, createMemoryAdapter } = await import(pathToFileURL(coreFile).href);
@@ -134,7 +141,6 @@ try {
   const key = readFileSync(join(TLS_DIR, "leaf.key"), "utf8");
   const cert = readFileSync(join(TLS_DIR, "leaf-ip.crt"), "utf8");
 
-  const events = [];
   const auth = createAuth({
     baseURL: "https://api.example.com",
     // Fresh for each run, so this file holds no secret (as node-versions.mjs).
@@ -231,6 +237,8 @@ try {
 } catch (error) {
   line.error = `${stage}: ${String(error?.stack ?? error).split("\n")[0]}`;
 }
+// J26, J28: each notice of the whole run, also one that came after a fault.
+line.limited = events.filter((e) => e.name === "outbound.report_limited").map((e) => e.code);
 for (const name of CHANNELS) diagnostics.unsubscribe(name, onMessage);
 console.log(JSON.stringify(line));
 for (const server of servers) {

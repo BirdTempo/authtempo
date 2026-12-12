@@ -163,12 +163,22 @@ const X25519_KEY = { type: "ECDH", name: "X25519", size: 253 };
 const ON_CI =
   "Measured on CI 2026-12-12, official build (.superpowers/sdd/2026-12-12-q2/ci-node-versions-run1.log).";
 /**
+ * The codes of `outbound.report_limited` (REPORT_LIMIT_CODES of
+ * packages/core/src/transport/names.ts; node-versions.test.ts holds the two
+ * equal). The report sends each one time at most (J26, J28).
+ */
+export const REPORT_LIMIT_CODES = ["module_refused", "socket_channel_silent"];
+const SILENT = "socket_channel_silent";
+/**
  * A row of a Node with OpenSSL 3.0 that publishes no client socket, as the CI
  * run read it. The fetch hop comes through connected only, and is a `fetch`
  * hop. `socketEvents: 0` is the named exception of the rule "one event for
  * each hop": a direct TLS socket gives no event, because no channel shows it.
+ * The report says so itself: the probe of its start sees no publish of its
+ * own socket, so it sends `socket_channel_silent` one time (J26).
  */
 const OPENSSL_3_0 = {
+  limited: [SILENT],
   start: NOW,
   runtimeHasGroup: false,
   offer: "runtime_no_ml_kem",
@@ -181,7 +191,7 @@ const OPENSSL_3_0 = {
   socketChannels: [],
   socketEvents: 0,
 };
-const OPENSSL_3_0_REASON = `has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. This runtime does not publish client sockets: net.client.socket fired for neither the fetch socket nor the tls.connect socket. So the fetch hop comes through connected only, and a direct TLS socket gives 0 events. ${ON_CI}`;
+const OPENSSL_3_0_REASON = `has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. This runtime does not publish client sockets: net.client.socket fired for neither the fetch socket nor the tls.connect socket. So the fetch hop comes through connected only, and a direct TLS socket gives 0 events. ${ON_CI} The notice: the probe of the start calls the same Socket.prototype.connect as tls.connect, so it sees no publish and the report sends socket_channel_silent one time (code of f25a25898, socketChannelPublishes; the second CI run measures it).`;
 /** A row of a local Node that measure.md read (Homebrew builds, OpenSSL 3.6.5, 2026-12-12). */
 const MEASURED_HERE = {
   openssl: MEASURE,
@@ -196,6 +206,7 @@ const MEASURED_HERE = {
   fetchOrder: ["secureConnect", "connected", "microtask"],
   socketChannels: [NET],
   socketEvents: 1,
+  limited: [],
 };
 const MEASURED_HERE_REASON =
   "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires net.client.socket, then connected in the secureConnect of undici, before the microtask of the judge; tls.connect fires net.client.socket. The OpenSSL of an official build differs, so it stays open.";
@@ -213,7 +224,15 @@ const MEASURED_HERE_REASON =
  * microtask, so connected must come first for a `fetch` source (J22). Where
  * it does not, the hop is one `socket` hop. `socketEvents` is the count of
  * events of a direct TLS socket: 1, or 0 where the runtime publishes no
- * client socket. A Node with no row must give 1.
+ * client socket. `limited` is the code of each `outbound.report_limited`
+ * event, in its order.
+ *
+ * The rule of J26, held by node-versions.test.ts on each row and by
+ * transportFailures on each line: `socketEvents: 0` if and only if `limited`
+ * holds `socket_channel_silent` one time. A line with a socket hop of 0 events
+ * and no notice fails (the report is silent), and a line with the notice and
+ * a socket hop of 1 event fails (the notice is false). A Node with no row
+ * expects 0 socket events with the notice, else 1.
  */
 export const TRANSPORT_EXPECTED = [
   {
@@ -221,7 +240,7 @@ export const TRANSPORT_EXPECTED = [
     openssl: "3.0.13",
     ...OPENSSL_3_0,
     start: "later",
-    reason: `OpenSSL 3.0.13 ${OPENSSL_3_0_REASON} No process.getBuiltinModule before 22.3.0, so the report started later, after 1 turn.`,
+    reason: `OpenSSL 3.0.13 ${OPENSSL_3_0_REASON} No process.getBuiltinModule before 22.3.0, so the report started later, after 1 turn. The late start does not change the notice: the import of the modules ended (CI run 1 reported the fetch hops), so startLater sends no module_refused, and startReport runs the same probe, so one socket_channel_silent comes when the report starts. The script waits for that start before it reads the events.`,
   },
   {
     node: "22.13.0",
@@ -255,6 +274,8 @@ export const TRANSPORT_EXPECTED = [
     fetchOrder: ["secureConnect", "microtask", "connected"],
     socketChannels: [NET],
     socketEvents: 1,
+    // CI run 1 saw net.client.socket for each socket, so the probe sees its publish: no notice.
+    limited: [],
     reason: `OpenSSL 3.5.2 has the group, so the offer check passes and the hybrid server takes the group. The key data of the hybrid hop is {}: this Node names no TLSGroup (F2), so the hybrid hop is unknown, group_not_named. connected comes after the microtask of the judge, so the fetch hop is one socket hop. ${ON_CI}`,
   },
   { node: "24.21.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
@@ -318,6 +339,18 @@ export function transportFailures(line, version) {
     failures.push(
       `the start path is now, and the report subscribed after ${line.start.turns} turns`,
     );
+  // J26, J28: each notice of the report comes one time at most, with a code of the event.
+  const limited = Array.isArray(line.limited) ? line.limited : [];
+  if (!Array.isArray(line.limited))
+    failures.push(`the notices are ${show(line.limited)}, not a list`);
+  for (const code of new Set(limited)) {
+    const count = limited.filter((c) => c === code).length;
+    if (!REPORT_LIMIT_CODES.includes(code))
+      failures.push(`the notice ${show(code)} is not a code of outbound.report_limited`);
+    else if (count !== 1) failures.push(`the notice ${code} came ${count} times, not 1`);
+  }
+  pin("limited", limited, row?.limited);
+  const silent = limited.includes(SILENT);
 
   for (const side of ["hybrid", "classical"]) {
     const part = line[side];
@@ -340,15 +373,20 @@ export function transportFailures(line, version) {
       // J20: a fetch hop is reported one time, also when the order of the
       // channels differs. A direct TLS socket is reported one time, except on
       // a row that names socketEvents 0: there the runtime publishes no client
-      // socket (CI 2026-12-12). A Node with no row and no publisher fails, so
-      // the exception is never silent.
+      // socket (CI 2026-12-12). A Node with no row expects 0 only with the
+      // notice socket_channel_silent, so the exception is never silent.
       let expected = 1;
       if (kind === "fetch") {
         if (!channels.includes(CONNECTED))
           failures.push(`${where}: no channel showed the fetch hop`);
-      } else expected = row?.socketEvents ?? 1;
+      } else expected = row?.socketEvents ?? (silent ? 0 : 1);
       if (hop.events !== expected)
         failures.push(`${where}: the report named the hop ${hop.events} times, not ${expected}`);
+      // J26: never 0 socket events with no notice, and never the notice with a socket event.
+      if (kind === "socket" && hop.events === 0 && !silent)
+        failures.push(`${where}: 0 events and no ${SILENT} notice`);
+      if (kind === "socket" && hop.events === 1 && silent)
+        failures.push(`${where}: 1 events and the ${SILENT} notice`);
       pin(
         `${where} channels`,
         channels,

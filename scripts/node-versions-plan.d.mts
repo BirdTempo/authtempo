@@ -32,6 +32,7 @@ export declare const MEASURE: "measure";
 export declare const TRANSPORT_GROUP: string;
 export declare const TRANSPORT_CHANNELS: { net: string; connected: string };
 export declare const REQUIRE_ESM_FLOOR: string;
+export declare const REPORT_LIMIT_CODES: readonly string[];
 
 /** What the transport part must print on one Node, with the reason. */
 export interface TransportRow {
@@ -50,6 +51,8 @@ export interface TransportRow {
   socketChannels: readonly string[];
   /** The events of a direct TLS socket: 0 where the runtime publishes no client socket. */
   socketEvents: 0 | 1;
+  /** The code of each outbound.report_limited event, in its order. */
+  limited: readonly string[];
   reason: string;
 }
 
