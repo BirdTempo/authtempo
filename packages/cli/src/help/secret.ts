@@ -51,7 +51,7 @@ export const SECRET_HELP: HelpText = {
     },
     {
       flag: "--write-env <path>",
-      says: "Write the value into the AUTH_SECRET line of an env file with mode 0600, and print no value. The line must be empty or absent; a missing file is made. The command writes only when git proves that the file is safe: a git work tree holds it, git does not track it, and git ignores it. With no git or no work tree, use --out and copy the value. Do not give it with --out, --version, or --operator.",
+      says: "Write the value into the AUTH_SECRET line of an env file with mode 0600, and print no value. The line must be empty or absent; a missing file is made. The command writes only when git proves that the file is safe: in a git work tree, not tracked, and ignored. With no git or no work tree, use --out and copy the value. Do not give it with --out, --version, or --operator.",
     },
     ...COMMON_FLAGS,
   ],

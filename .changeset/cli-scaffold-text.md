@@ -2,7 +2,7 @@
 "@authtempo/cli": minor
 ---
 
-`authtempo secret --write-env <path>` writes a new app secret into the empty `AUTH_SECRET` line of an env file, with mode 0600, and prints no value. It writes only when git proves that the file is safe: a git work tree holds it, git does not track it, and git ignores it and its temp file. With no git or no work tree it refuses: use `--out` and copy the value. It also refuses a line that has a value.
+`authtempo secret --write-env <path>` writes a new app secret into the empty `AUTH_SECRET` line of an env file, with mode 0600, and prints no value. It writes only when git proves that the file is safe. A git work tree must hold it, git must not track it, and git must ignore it and its temp file. With no git or no work tree it refuses: use `--out` and copy the value. It also refuses a line that has a value.
 
 The next steps of `authtempo init` run as printed. Each stack starts with `git init`. A Postgres stack starts a local Postgres on `127.0.0.1` with `docker run`, and waits until it answers. Each stack fills `AUTH_SECRET` with `authtempo secret --write-env`. The Bun stack starts with `pnpm exec bun --env-file=.env`. `init` then prints a `curl` of `GET /auth/health`.
 
