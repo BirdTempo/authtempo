@@ -140,9 +140,9 @@ export const TRANSPORT_GROUP = "X25519MLKEM768";
 
 /**
  * The value of a row that no run has measured. Only the hard rules hold it.
- * The CI runs of 2026-12-12 pinned each value of the job rows. Round four
- * (2026-12-13) adds the hops of MORE_HOPS, MEASURE on the job rows until the
- * next CI run; node-versions.test.ts lists them, and allows no other.
+ * The CI runs of 2026-12-12 and 2026-12-13 pinned each value of the job rows,
+ * and node-versions.test.ts allows it in no row. A new value of a later round
+ * may use it for one CI run, with a list in that test.
  */
 export const MEASURE = "measure";
 
@@ -177,8 +177,18 @@ const ON_CI =
  * })`), and `http2.connect`. Each is one socket to a server of its own.
  */
 export const MORE_HOPS = ["net", "http", "https", "driver", "http2"];
-/** Each hop of MORE_HOPS still to measure on CI. */
-const HOPS_TO_MEASURE = Object.fromEntries(MORE_HOPS.map((name) => [name, MEASURE]));
+/**
+ * The hops whose socket `tls.connect` makes. Such a socket gives 0 events
+ * exactly on a Node whose line has the notice, and 1 event without it. The
+ * other hops make a plain socket (for `driver`, the plain socket under its TLS
+ * wrap): 1 event on each Node (CI run 3, 2026-12-13).
+ */
+const TLS_HOPS = ["https", "http2"];
+/** Where CI run 3 comes from: the hops of round four. */
+const HOPS_ON_CI =
+  "Hops measured on CI 2026-12-13, official build (.superpowers/sdd/2026-12-12-q2/ci-node-versions-run3.log).";
+/** A hop whose socket no channel showed: no event. */
+const UNSEEN_HOP = { channels: [], order: [], events: 0, error: null, source: null, answer: null };
 const MEASURED_PLAIN = {
   channels: [NET],
   order: ["connect", "microtask"],
@@ -211,7 +221,14 @@ const SILENT = "tls_sockets_unseen";
  * own socket, so it sends `tls_sockets_unseen` one time (J26).
  */
 const OPENSSL_3_0 = {
-  hops: HOPS_TO_MEASURE,
+  // CI run 3: each plain socket shows on net.client.socket; a socket of tls.connect does not.
+  hops: {
+    net: MEASURED_PLAIN,
+    http: MEASURED_PLAIN,
+    https: UNSEEN_HOP,
+    driver: MEASURED_PLAIN,
+    http2: UNSEEN_HOP,
+  },
   limited: [SILENT],
   start: NOW,
   runtimeHasGroup: false,
@@ -225,7 +242,7 @@ const OPENSSL_3_0 = {
   socketChannels: [],
   socketEvents: 0,
 };
-const OPENSSL_3_0_REASON = `has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. This runtime does not publish client sockets: net.client.socket fired for neither the fetch socket nor the tls.connect socket. So the fetch hop comes through connected only, and a direct TLS socket gives 0 events. ${ON_CI} The notice: the probe of the start calls the same Socket.prototype.connect as tls.connect, so it sees no publish and the report sends tls_sockets_unseen one time (code of f25a25898, socketChannelPublishes; CI run 2 showed it).`;
+const OPENSSL_3_0_REASON = `has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. This runtime does not publish TLS client sockets: net.client.socket fired for no socket that tls.connect makes (the fetch socket, the tls.connect socket, https, http2). So the fetch hop comes through connected only, and a direct TLS socket gives 0 events. ${ON_CI} The notice: the probe of the start calls the same Socket.prototype.connect as tls.connect, so it sees no publish and the report sends tls_sockets_unseen one time (code of f25a25898, socketChannelPublishes; CI run 2 showed it). ${HOPS_ON_CI} A plain socket (net.connect, http.request, the plain socket of the driver) does show: 1 event, unknown, loopback. https and http2 give 0 events.`;
 /** A row of a local Node that measure.md read (Homebrew builds, OpenSSL 3.6.5, 2026-12-12). */
 const MEASURED_HERE = {
   openssl: "3.6.",
@@ -319,8 +336,14 @@ export const TRANSPORT_EXPECTED = [
     socketEvents: 1,
     // CI run 1 saw net.client.socket for each socket, so the probe sees its publish: no notice.
     limited: [],
-    hops: HOPS_TO_MEASURE,
-    reason: `OpenSSL 3.5.2 has the group, so the offer check passes and the hybrid server takes the group. The key data of the hybrid hop is {}: this Node names no TLSGroup (F2), so the hybrid hop is unknown, group_not_named. connected comes after the microtask of the judge, so the fetch hop is one socket hop. ${ON_CI}`,
+    hops: {
+      net: MEASURED_PLAIN,
+      http: MEASURED_PLAIN,
+      https: { ...MEASURED_TLS, answer: "unknown group_not_named" },
+      driver: MEASURED_PLAIN,
+      http2: { ...MEASURED_TLS, answer: "unknown group_not_named" },
+    },
+    reason: `OpenSSL 3.5.2 has the group, so the offer check passes and the hybrid server takes the group. The key data of the hybrid hop is {}: this Node names no TLSGroup (F2), so the hybrid hop is unknown, group_not_named. connected comes after the microtask of the judge, so the fetch hop is one socket hop. ${ON_CI} ${HOPS_ON_CI} Each of the five hops gives 1 event; https and http2 name no group either: unknown, group_not_named.`,
   },
   { node: "24.21.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
   { node: "26.10.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
@@ -470,10 +493,12 @@ export function transportFailures(line, version) {
     }
   }
 
-  // The hops of MORE_HOPS (review I2). Until a row pins a hop, the hard rules
-  // hold: the parent holds no crash and no hang; here at most one event for
-  // its one socket, a valid answer, and the yes rule. An error of the hop is
-  // printed, and fails only where a row pins the hop.
+  // The hops of MORE_HOPS (review I2, pinned from CI run 3 on 2026-12-13).
+  // The hard rules on each Node: a socket of tls.connect (TLS_HOPS) gives 0
+  // events exactly with the notice, and 1 event exactly without it; a plain
+  // socket gives 1 event (for `driver`, its TLS wrap gives none, so a second
+  // event on its port fails); the driver stays `unknown` (J30); a valid
+  // answer; and the yes rule. Each row pins each hop, its error too.
   const more = line.hops;
   if (!isObject(more)) failures.push("hops: the line has no part");
   else
@@ -484,8 +509,13 @@ export function transportFailures(line, version) {
         failures.push(`${where}: the line has no hop`);
         continue;
       }
-      if (hop.events !== 0 && hop.events !== 1)
-        failures.push(`${where}: the report named the socket ${hop.events} times, not 0 or 1`);
+      if (TLS_HOPS.includes(name)) {
+        if (hop.events !== (silent ? 0 : 1))
+          failures.push(
+            `${where}: ${hop.events} events, and the notice ${SILENT} is ${silent ? "there" : "not there"}`,
+          );
+      } else if (hop.events !== 1)
+        failures.push(`${where}: the report named the socket ${hop.events} times, not 1`);
       const answer = hop.events === 1 ? answerOf(hop) : null;
       pin(
         where,
@@ -503,6 +533,13 @@ export function transportFailures(line, version) {
       const pq = hop.postQuantum;
       if (!["yes", "no", "unknown"].includes(pq) || (pq === "yes") !== (hop.code === null)) {
         failures.push(`${where}: postQuantum ${show(pq)} with code ${show(hop.code)}`);
+        continue;
+      }
+      // J30: the report judges a driver hop by its plain socket, so it never says yes or no.
+      if (name === "driver" && pq !== "unknown") {
+        failures.push(
+          `${where}: says ${pq}; a driver socket stays unknown by its plain socket (J30)`,
+        );
         continue;
       }
       if (pq !== "yes") continue;

@@ -394,6 +394,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     raw,
   });
   const HYBRID_RAW = { keyInfo: HYBRID_KEY, protocol: "TLSv1.3" };
+  const X25519_RAW = { keyInfo: X25519_KEY, protocol: "TLSv1.3" };
   /** The other hops on Node 26.10.0 and 24.21.0 (Homebrew, measured 2026-12-13). */
   const moreHops26 = (): Record<string, MoreHop> => ({
     net: plainHop(),
@@ -447,13 +448,14 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       socket: unseen([]),
     },
     classical: classical([CONNECTED], unseen([])),
-    // Not measured yet (round four): a socket that no channel shows has no event.
-    hops: Object.fromEntries(
-      ["net", "http", "https", "driver", "http2"].map((name) => [
-        name,
-        { ...unseen([]), raw: null },
-      ]),
-    ),
+    // CI run 3 (2026-12-13): each plain socket shows; a socket of tls.connect does not.
+    hops: {
+      net: plainHop(),
+      http: plainHop(),
+      https: { ...unseen([]), raw: X25519_RAW },
+      driver: plainHop(X25519_RAW),
+      http2: { ...unseen([]), raw: X25519_RAW },
+    },
   });
   /** The order of Node 24.7.0: connected after the microtask of the judge, so a fetch hop is a socket hop. */
   const LATE_ORDER = ["secureConnect", "microtask", "connected"];
@@ -468,6 +470,15 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     line.hybrid.fetch = { ...hop("socket", null, FETCH), order: LATE_ORDER };
     line.hybrid.socket = hop("socket", null, [NET]);
     line.classical.fetch = { ...hop("socket", "X25519", FETCH), order: LATE_ORDER };
+    // CI run 3 (2026-12-13): each socket shows; a TLS socket names no group.
+    const unnamed = { keyInfo: {}, protocol: "TLSv1.3" };
+    line.hops = {
+      net: plainHop(),
+      http: plainHop(),
+      https: { ...hop("socket", null, [NET]), raw: unnamed },
+      driver: plainHop(unnamed),
+      http2: { ...hop("socket", null, [NET]), raw: unnamed },
+    };
     return line;
   };
   /** A line whose direct TLS sockets each have their one event: a Node with no row needs it. */
@@ -475,6 +486,9 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     line.limited = [];
     line.hybrid.socket = hop("socket", "X25519", [NET]);
     line.classical.socket = hop("socket", "X25519", [NET]);
+    // The sockets of tls.connect of the other hops show too.
+    line.hops.https = { ...hop("socket", "X25519", [NET]), raw: X25519_RAW };
+    line.hops.http2 = { ...hop("socket", "X25519", [NET]), raw: X25519_RAW };
     return line;
   };
   const fails = (
@@ -522,6 +536,11 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   const SILENT = "tls_sockets_unseen";
   const NO_NOTICE = `0 events and no ${SILENT} notice`;
   const NOTICE_SAYS = `1 events and the ${SILENT} notice`;
+  /** The failures of the hops https and http2 when the notice and their events disagree. */
+  const tlsHops = (events: number, notice: string) =>
+    ["https", "http2"].map(
+      (name) => `hops.${name}: ${events} events, and the notice ${SILENT} is ${notice}`,
+    );
 
   it("names the runtime with no client socket on its row, never in silence", () => {
     // The row of 22.0.0 names socketEvents 0 and the notice: the direct TLS socket has no event.
@@ -537,6 +556,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       `hybrid.socket: ${NO_NOTICE}`,
       "classical.socket: the report named the hop 0 times, not 1",
       `classical.socket: ${NO_NOTICE}`,
+      ...tlsHops(0, "not there"),
     );
     fails(
       line22(),
@@ -545,6 +565,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       `the row of 22.0.0: limited is [], not ${JSON.stringify([SILENT])}`,
       `hybrid.socket: ${NO_NOTICE}`,
       `classical.socket: ${NO_NOTICE}`,
+      ...tlsHops(0, "not there"),
     );
     // A change in the other direction fails too: the runtime now shows the socket.
     fails(
@@ -571,6 +592,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       `the row of 26.10.0: limited is ${JSON.stringify([SILENT])}, not []`,
       `hybrid.socket: ${NOTICE_SAYS}`,
       `classical.socket: ${NOTICE_SAYS}`,
+      ...tlsHops(1, "there"),
     );
     // Each notice comes one time, with a code of the event.
     fails(
@@ -830,13 +852,16 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     for (const version of PACKAGE_NODES) expect(rows.get(version)?.node, version).toBe(version);
     for (const row of TRANSPORT_EXPECTED) expect(row.reason.length, row.node).toBeGreaterThan(40);
     // The CI runs of 2026-12-12 pinned each value of the rows of the job, with its source.
-    for (const version of PACKAGE_NODES)
-      expect(rows.get(version)?.reason, version).toContain(
-        "Measured on CI 2026-12-12, official build",
-      );
+    for (const version of PACKAGE_NODES) {
+      const reason = rows.get(version)?.reason;
+      expect(reason, version).toContain("Measured on CI 2026-12-12, official build");
+      // Round five: the hops of CI run 3.
+      expect(reason, version).toContain("Hops measured on CI 2026-12-13, official build");
+    }
     // Each row with no event of a direct socket says why.
+    // CI run 3: a plain socket shows there, so the text names TLS client sockets only.
     for (const row of TRANSPORT_EXPECTED.filter((r) => r.socketEvents === 0))
-      expect(row.reason, row.node).toContain("This runtime does not publish client sockets");
+      expect(row.reason, row.node).toContain("This runtime does not publish TLS client sockets");
     // J26: socketEvents 0 if and only if the row has the notice tls_sockets_unseen, one time.
     for (const row of TRANSPORT_EXPECTED)
       expect([row.node, row.socketEvents === 0 ? ["tls_sockets_unseen"] : []]).toEqual([
@@ -861,15 +886,6 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   });
 
   // Review M3: a row cannot be loosened with no failed test.
-  /**
-   * The only values that may be MEASURE, each a new hop of round four of Task 4
-   * (2026-12-13), only on a row of the job. Round five pins them from the CI
-   * log and removes this list.
-   */
-  const OPEN_UNTIL_ROUND_FIVE = {
-    date: "2026-12-13",
-    paths: ["hops.net", "hops.http", "hops.https", "hops.driver", "hops.http2"],
-  };
   /** Each path of a row whose value is MEASURE: a field, or a hop of `hops`. */
   const measuredLater = (row: object): string[] =>
     Object.entries(row).flatMap(([key, value]) =>
@@ -882,16 +898,9 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
           : [],
     );
 
-  it("allows MEASURE only for the new hops of round four, and only on a row of the job", () => {
-    expect(OPEN_UNTIL_ROUND_FIVE.date).toBe("2026-12-13");
-    for (const row of TRANSPORT_EXPECTED) {
-      const open = measuredLater(row);
-      if ((PACKAGE_NODES as readonly string[]).includes(row.node))
-        for (const path of open)
-          expect(OPEN_UNTIL_ROUND_FIVE.paths, `${row.node} ${path}`).toContain(path);
-      // A local row is a measure of this machine: each value is pinned.
-      else expect(open, row.node).toEqual([]);
-    }
+  it("allows no MEASURE in any row: each value is pinned", () => {
+    // Round five (2026-12-13) pinned the last open values, the hops of CI run 3.
+    for (const row of TRANSPORT_EXPECTED) expect(measuredLater(row), row.node).toEqual([]);
     // The test reads a nested MEASURE too.
     expect(measuredLater({ hybrid: MEASURE, hops: { net: MEASURE, http: {} } })).toEqual([
       "hybrid",
@@ -903,11 +912,21 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     for (const row of TRANSPORT_EXPECTED) expect(row.openssl, row.node).toMatch(/^\d+\.\d+\./);
   });
 
-  it("holds each row of the job to the values of the CI runs of 2026-12-12", () => {
-    // A literal copy of the lines of ci-node-versions-run1.log and run2.log. A
-    // change of a row must change this copy in the same commit.
+  it("holds each row of the job to the values of the CI runs", () => {
+    // A literal copy of the lines of ci-node-versions-run1.log, run2.log, and
+    // run3.log (the hops). A change of a row must change this copy in the same commit.
     const X25519 = { type: "ECDH", name: "X25519", size: 253 };
+    const plain = {
+      channels: [NET],
+      order: ["connect", "microtask"],
+      events: 1,
+      error: null,
+      source: "socket",
+      answer: "unknown loopback",
+    };
+    const none = { channels: [], order: [], events: 0, error: null, source: null, answer: null };
     const old = (openssl: string, start: string) => ({
+      hops: { net: plain, http: plain, https: none, driver: plain, http2: none },
       openssl,
       start,
       runtimeHasGroup: false,
@@ -926,7 +945,6 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       const {
         node: _node,
         reason: _reason,
-        hops: _hops,
         ...rest
       } = TRANSPORT_EXPECTED.find((r) => r.node === version) ?? ({} as TransportRow);
       return rest;
@@ -935,7 +953,16 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     expect(pinned("22.13.0")).toEqual(old("3.0.15", "now"));
     expect(pinned("23.4.0")).toEqual(old("3.0.15", "now"));
     expect(pinned("24.0.0")).toEqual(old("3.0.16", "now"));
+    const unnamed = {
+      channels: [NET],
+      order: ["secureConnect", "microtask"],
+      events: 1,
+      error: null,
+      source: "socket",
+      answer: "unknown group_not_named",
+    };
     expect(pinned("24.7.0")).toEqual({
+      hops: { net: plain, http: plain, https: unnamed, driver: plain, http2: unnamed },
       openssl: "3.5.2",
       start: "now",
       runtimeHasGroup: true,
@@ -952,14 +979,52 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     });
   });
 
-  it("holds each other hop to one event at most, and to the yes rule", () => {
-    // Until round five pins them on CI, the hard rules hold: no crash, no
-    // hang (the parent), and at most one event for each socket.
+  it("holds each other hop to its event count by its kind of socket, and to the yes rule", () => {
+    // A plain socket (net, http, the plain socket of driver) gives 1 event on each Node.
     fails(
       line26("25.1.0"),
       "25.1.0",
       set("hops.net.events", 2),
-      "hops.net: the report named the socket 2 times, not 0 or 1",
+      "hops.net: the report named the socket 2 times, not 1",
+    );
+    fails(
+      line22("22.5.0"),
+      "22.5.0",
+      set("hops.http", { ...unseen([]), raw: null }),
+      "hops.http: the report named the socket 0 times, not 1",
+    );
+    // A socket of tls.connect (https, http2) gives 0 events exactly with the notice.
+    fails(
+      line22("22.5.0"),
+      "22.5.0",
+      set("hops.https", { ...hop("socket", "X25519", [NET]), raw: X25519_RAW }),
+      `hops.https: 1 events, and the notice ${SILENT} is there`,
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("hops.http2", { ...unseen([]), raw: HYBRID_RAW }),
+      `hops.http2: 0 events, and the notice ${SILENT} is not there`,
+    );
+    // J30: the driver hop stays unknown by its plain socket: never yes and never no.
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("hops.driver", { ...hop("socket", "X25519", [NET]), raw: X25519_RAW }),
+      "hops.driver: says no; a driver socket stays unknown by its plain socket (J30)",
+    );
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("hops.driver", { ...hop("socket", "X25519MLKEM768", [NET]), raw: HYBRID_RAW }),
+      "hops.driver: says yes; a driver socket stays unknown by its plain socket (J30)",
+    );
+    // Its TLS wrap gives no second event on the same port: that is 2 events.
+    fails(
+      line26("25.1.0"),
+      "25.1.0",
+      set("hops.driver.events", 2),
+      "hops.driver: the report named the socket 2 times, not 1",
     );
     fails(
       line26("25.1.0"),
@@ -998,7 +1063,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       set("hops.net.code", null),
       'hops.net: postQuantum "unknown" with code null',
     );
-    // On a row of the job the hop is MEASURE: an error is printed, not a failure, for this run.
+    // Each row pins each hop: an error of a hop differs from the pin.
     expect(
       transportFailures(
         {
@@ -1007,8 +1072,9 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
         },
         "22.0.0",
       ),
-    ).toEqual([]);
-    // A local row pins each hop.
+    ).toEqual([
+      'the row of 22.0.0: hops.http2 is {"channels":[],"order":[],"events":0,"error":"ERR_X","source":null,"answer":null}, not {"channels":[],"order":[],"events":0,"error":null,"source":null,"answer":null}',
+    ]);
     const summary = (h: MoreHop) => ({
       channels: h.channels,
       order: h.order,
