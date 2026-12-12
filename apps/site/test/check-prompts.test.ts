@@ -146,11 +146,11 @@ function rowEdit(id: string, change: Partial<PromptRow>) {
 const failures = (over: Partial<PromptsInput>) => checkPrompts(input(over)).failures;
 
 describe("checkPrompts: the real prompts", () => {
-  it("passes each of the 29 prompts, and reads each kind of name", () => {
+  it("passes each of the 55 prompts, and reads each kind of name", () => {
     const r = checkPrompts(input());
     expect(r.failures).toEqual([]);
     expect(r.name).toBe("check-prompts");
-    expect(r.counts.prompts).toBe(29);
+    expect(r.counts.prompts).toBe(55);
     for (const key of ["spans", "commands", "flags", "urls", "tools"])
       expect(r.counts[key], key).toBeGreaterThan(0);
   });
@@ -177,6 +177,24 @@ describe("R1: each command, flag, and value", () => {
     expect(failures({ texts })).toEqual(["get-started: authtempo migrate has no flag --force"]);
   });
 
+  // Ruling P11 of fix round 3: `npx authtempo` and `yarn authtempo` run the CLI of the app
+  // with each flag, so check-prompts reads them as commands. `npm exec authtempo` is a literal.
+  it("reads `npx authtempo` and `yarn authtempo` as commands of the CLI", () => {
+    for (const form of ["npx authtempo", "yarn authtempo"]) {
+      const ok = edit(
+        "post-quantum",
+        "`authtempo check <base url>`",
+        `\`${form} check <base url>\``,
+      );
+      expect(failures({ texts: ok }), form).toEqual([]);
+      const bad = edit("post-quantum", "`authtempo check <base url>`", `\`${form} schema\``);
+      expect(failures({ texts: bad }), form).toEqual([
+        "post-quantum: authtempo has no command schema",
+      ]);
+    }
+    expect(PROMPT_LITERALS["npm exec authtempo"]).toContain("drops");
+  });
+
   it("refuses an unknown command and an unknown subcommand", () => {
     const texts = edit("post-quantum", "`authtempo check <base url>`", "`authtempo schema`");
     expect(failures({ texts })).toEqual(["post-quantum: authtempo has no command schema"]);
@@ -190,8 +208,15 @@ describe("R1: each command, flag, and value", () => {
     const helps = input().helps.map((h) =>
       h.command === "secret" ? { command: "secret", output: "", error: "exit 1: boom" } : h,
     );
+    // The operator-tools prompt of the second wave names `authtempo secret --operator` too, and
+    // fix round 2 (R-I2) gives it to the sso prompt and the three directory prompts.
     expect(failures({ helps })).toEqual([
       "get-started: authtempo secret --help failed: exit 1: boom",
+      "sso: authtempo secret --help failed: exit 1: boom",
+      "sso-okta: authtempo secret --help failed: exit 1: boom",
+      "sso-entra: authtempo secret --help failed: exit 1: boom",
+      "sso-google: authtempo secret --help failed: exit 1: boom",
+      "operator-tools: authtempo secret --help failed: exit 1: boom",
     ]);
   });
 
@@ -290,6 +315,26 @@ describe("R1: each command, flag, and value", () => {
     const dir = edit("get-started", "--out <file>", "--out <dir>");
     expect(failures({ texts: dir })).toEqual([
       "get-started: the placeholder <dir> belongs to a position, not to --out",
+    ]);
+  });
+
+  // The plan of the second wave: the sqlite prompt gives the database file after --file of
+  // authtempo check. So <file> takes --file too, and still no other flag and no position.
+  it("takes <file> after --file of authtempo check, and refuses another placeholder or a path there", () => {
+    const span = "`authtempo check <base url> --target sqlite --file <file>`";
+    expect(TEXTS.get("sqlite")).toContain(span);
+    expect(PLACEHOLDER_FLAGS["<file>"]).toEqual(["--out", "--file"]);
+    const dir = edit("sqlite", "--file <file>`", "--file <dir>`");
+    expect(failures({ texts: dir })).toEqual([
+      "sqlite: the placeholder <dir> belongs to a position, not to --file",
+    ]);
+    const path = edit("sqlite", "--file <file>`", "--file ./auth.db`");
+    expect(failures({ texts: path })).toEqual([
+      "sqlite: authtempo check --file needs a placeholder, not ./auth.db",
+    ]);
+    const stack = edit("sqlite", "--file <file>`", "--file <stack>`");
+    expect(failures({ texts: stack })).toEqual([
+      "sqlite: the placeholder <stack> belongs to --stack, not to --file",
     ]);
   });
 
@@ -616,7 +661,9 @@ describe("R17: a prompt is at most PROMPT_MAX_BYTES long", () => {
       `passkeys: the text has ${bytes} bytes, more than ${PROMPT_MAX_BYTES}`,
     ]);
     const largest = Math.max(...[...TEXTS.values()].map((t) => Buffer.byteLength(t, "utf8")));
-    expect(largest).toBeLessThan(PROMPT_MAX_BYTES * 0.6);
+    // 0.6 -> 0.65 in fix round 3 of the second wave: ruling P11 adds the package manager forms
+    // to step 5 of get-started.txt, which then has 7261 bytes (2026-12-12). The limit stays.
+    expect(largest).toBeLessThan(PROMPT_MAX_BYTES * 0.65);
   });
 });
 

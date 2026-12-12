@@ -24,8 +24,8 @@ export function moveGuestCart(carts: Carts) {
 
 /**
  * A guest session first, and the guest's cart moves at the first real
- * sign-in. Pass the limiter of your D1, Postgres, or MySQL adapter: the
- * daily cap counts per deployment. Only a test passes "isolate-for-tests",
+ * sign-in. Pass the limiter of your D1, Postgres, MySQL, or SQLite adapter:
+ * the daily cap counts per deployment. Only a test passes "isolate-for-tests",
  * and its cap then counts per isolate.
  */
 export function createGuestAuth(

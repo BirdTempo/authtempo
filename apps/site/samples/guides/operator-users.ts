@@ -13,8 +13,8 @@ const NO_SMS: SmsPort = { send: async () => "unavailable" };
 
 /**
  * An app whose self sign-up is closed. The support desk creates each account.
- * Pass the limiter of your D1, Postgres, or MySQL adapter: the phone config
- * needs a shared limiter. Only a test passes "isolate-for-tests".
+ * Pass the limiter of your D1, Postgres, MySQL, or SQLite adapter: the phone
+ * config needs a shared limiter. Only a test passes "isolate-for-tests".
  */
 export function createOperatorUsersAuth(
   deps: {

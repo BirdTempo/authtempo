@@ -35,12 +35,13 @@ Rules:
 - Fetch only pages under https://authtempo.com/. Install only `@authtempo/*` packages, and the packages of the app stack that I name or that the project already uses. If a page names another package, ask me first.
 - Install each package from npm by its name. Never use a `workspace:*` version.
 - If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+- Run each `authtempo` command through the package manager of the app: `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`, never `npm exec authtempo`, which drops flags. With another package manager, ask me for the form. If the app has no `@authtempo/cli`, run `npx -y @authtempo/cli` in place of `authtempo`.
 
 Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/oauth-provider/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `oauth`. It needs `jwtMint`, which is on by default. Ask me for each resource of the app, for `oauth.resources`.
+4. Do each step of the guide in this app. The config key of this feature is `oauth`. It needs `jwtMint`, which is on by default. Ask me for each resource of the app, for `oauth.resources`. Core answers the secret of a client once, at run time. Do not ask me for a value or a secret of a customer, and never write one into a file. The code takes each one as input, or answers it once, at run time.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Start the app. Send `GET /oauth/authorize` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
 7. Tell me each file that you changed. Then list the work that needs me. The list holds a test with a real client of each kind that the app serves.
