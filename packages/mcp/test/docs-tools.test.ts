@@ -15,11 +15,16 @@ import { assertFreshIndex, SITE_LLMS, siteIndex } from "./support/index.js";
  * `## Site` line, so a renamed or a second block fails here and never passes in silence.
  */
 function withoutSite(text: string): string {
+  return withoutBlock(text, "## Site");
+}
+
+/** The lines from `heading` up to the next H2 or the end, removed. It throws unless the text has exactly one `heading` line. */
+function withoutBlock(text: string, heading: string): string {
   const lines = text.split("\n");
-  const at = lines.flatMap((line, i) => (line === "## Site" ? [i] : []));
+  const at = lines.flatMap((line, i) => (line === heading ? [i] : []));
   const start = at[0];
   if (at.length !== 1 || start === undefined)
-    throw new Error(`llms.txt has ${at.length} "## Site" lines; the rule removes exactly one`);
+    throw new Error(`llms.txt has ${at.length} "${heading}" lines; the rule removes exactly one`);
   const next = lines.findIndex((line, i) => i > start && line.startsWith("## "));
   return [...lines.slice(0, start), ...(next < 0 ? [] : lines.slice(next))].join("\n");
 }
@@ -40,6 +45,15 @@ function withoutGroupFiles(text: string): string {
   if (kept.length === lines.length)
     throw new Error("llms.txt has no group file line; the rule removes at least one");
   return kept.join("\n");
+}
+
+/**
+ * The site llms.txt without the two blocks that the index does not hold: the
+ * Site block of the root pages, and the Prompts block of the prompt files
+ * (Task 2 of the agent quickstarts). Each strip removes exactly one block.
+ */
+function withoutSiteBlocks(text: string): string {
+  return withoutSite(withoutBlock(text, "## Prompts"));
 }
 
 type Session = Awaited<ReturnType<typeof connect>>;
@@ -196,8 +210,10 @@ describe("docs.read", () => {
     expect(r.title).toBe("authtempo docs index");
     // The site build writes llms.txt from the same index. The server rebuilds
     // the text, and this compare holds the two copies byte-equal, except the
-    // Site block of the root pages, which the index does not hold (ruling S4).
-    expect(r.markdown).toBe(withoutGroupFiles(withoutSite(readFileSync(SITE_LLMS, "utf8"))));
+    // Site block of the root pages, the Prompts block of the prompt files, and the
+    // group file lines, which the index does not hold (ruling S4; Tasks 1 and 2 of
+    // the agent quickstarts).
+    expect(r.markdown).toBe(withoutGroupFiles(withoutSiteBlocks(readFileSync(SITE_LLMS, "utf8"))));
     const links = r.links as string[];
     expect(links).toHaveLength(index.pages.length);
     expect([...links].sort()).toEqual(index.pages.map((p) => p.path).sort());
@@ -218,6 +234,13 @@ describe("docs.read", () => {
     expect(() => withoutSite(`${head}## Site\n\n- s\n\n## Site\n\n- u\n`)).toThrow(
       'llms.txt has 2 "## Site" lines',
     );
+    // The Prompts block goes the same way, and each of the two blocks must exist one time.
+    expect(withoutSiteBlocks(`${head}## Prompts\n\n- p\n\n## Site\n\n- s\n\n## Overview\n`)).toBe(
+      `${head}## Overview\n`,
+    );
+    expect(() => withoutSiteBlocks(`${head}## Site\n\n- s\n`)).toThrow(
+      'llms.txt has 0 "## Prompts" lines',
+    );
   });
 
   it("removes only the group file lines of llms.txt, and fails when it finds none", () => {
@@ -237,8 +260,9 @@ describe("docs.read", () => {
     const text = readFileSync(SITE_LLMS, "utf8");
     expect(text.split("\n").filter((line) => line === "## Site")).toHaveLength(1);
     // Each link that stays is the MCP server or a link under /docs/.
+    expect(text.split("\n").filter((line) => line === "## Prompts")).toHaveLength(1);
     const links = [
-      ...withoutGroupFiles(withoutSite(text)).matchAll(/^- \[[^\]]+\]\((\S+)\): /gm),
+      ...withoutGroupFiles(withoutSiteBlocks(text)).matchAll(/^- \[[^\]]+\]\((\S+)\): /gm),
     ].map((m) => m[1]);
     expect(links.length).toBeGreaterThan(100);
     const outside = links.filter(

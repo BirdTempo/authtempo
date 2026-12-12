@@ -14,7 +14,9 @@ import {
 import { buildAgentFiles, SITE_ORDER } from "../scripts/lib/agent-files.ts";
 import { walk } from "../scripts/lib/files.ts";
 import type { Page } from "../scripts/lib/markdown.ts";
+import { buildPromptFiles } from "../scripts/lib/prompt-files.ts";
 import { type SiteTwin, siteTwin } from "../scripts/lib/site-twins.ts";
+import { PROMPTS, promptUrl } from "../src/data/prompts.ts";
 
 // The root pages of the fixture: one small built page for each path of SITE_ORDER.
 const ROOTS: readonly string[] = SITE_ORDER;
@@ -58,6 +60,8 @@ function fresh(
     groups: sidebarGroup,
   });
   buildAgentFiles(index, dist, site);
+  // The build writes the prompt files beside llms.txt (Task 2 of the agent quickstarts), and llms.txt lists each one.
+  buildPromptFiles(dist);
   // The site build writes the OpenAPI document beside the pages (plan 11g), and llms.txt lists it.
   mkdirSync(`${dist}docs/reference/`, { recursive: true });
   writeFileSync(`${dist}${OPENAPI_FILE}`, "{}\n");
@@ -80,8 +84,16 @@ describe("checkLlms", () => {
     const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual([]);
     // Five pages and eleven root pages, sixteen twins, the MCP server line, the OpenAPI document,
-    // and five group files (Task 1 of the agent quickstarts: links 18 -> 23).
-    expect(r.counts).toEqual({ pages: 5, site: 11, links: 23, twins: 16, groups: 5 });
+    // and five group files (Task 1 of the agent quickstarts: links 18 -> 23), and 29 prompts
+    // (Task 2: links 23 -> 52).
+    expect(r.counts).toEqual({
+      pages: 5,
+      site: 11,
+      links: 52,
+      twins: 16,
+      groups: 5,
+      prompts: 29,
+    });
     expect(r.exempt).toEqual([
       `${REMOTE_MCP_URL}: the remote MCP server is a planned address, not a file of the build`,
     ]);
@@ -107,9 +119,10 @@ describe("checkLlms", () => {
     ).toEqual({
       pages: 5,
       site: 11,
-      links: 23,
+      links: 52,
       twins: 16,
       groups: 5,
+      prompts: 29,
     });
 
     const guide: Page = {
@@ -122,8 +135,16 @@ describe("checkLlms", () => {
     const b = fresh(tree, sidebar);
     const r = checkLlms(b.files(), b.llms, b.full, tree, sidebar, groups, ROOTS);
     expect(r.failures).toEqual([]);
-    // One more page, one more link: links stay pages + site + 2 + the group files (19 -> 24).
-    expect(r.counts).toEqual({ pages: 6, site: 11, links: 24, twins: 17, groups: 5 });
+    // One more page, one more link: links stay pages + site + 2 + the group files (19 -> 24),
+    // and the 29 prompts (24 -> 53).
+    expect(r.counts).toEqual({
+      pages: 6,
+      site: 11,
+      links: 53,
+      twins: 17,
+      groups: 5,
+      prompts: 29,
+    });
     const item =
       "- [Set up an agent](https://authtempo.com/docs/guides/agents/index.md): Install the MCP server in your editor.";
     const tools = b.llms.slice(
@@ -148,6 +169,7 @@ describe("checkLlms", () => {
     const b = fresh();
     expect(b.llms.split("\n").filter((l) => l.startsWith("## "))).toEqual([
       "## Tools",
+      "## Prompts",
       "## Site",
       "## Overview",
       "## How-to guides",
@@ -178,7 +200,7 @@ describe("checkLlms", () => {
     [blocks[sample], blocks[codes]] = [blocks[codes] ?? "", blocks[sample] ?? ""];
     const full = blocks.join("\n");
     expect(checkLlms(b.files(), swapped, full, pages, order, groups, ROOTS).failures).toEqual([
-      "llms.txt: the H2 order is Tools, Site, Overview, Reference, How-to guides, Optional; the sidebar gives Tools, Site, Overview, How-to guides, Reference, Optional",
+      "llms.txt: the H2 order is Tools, Prompts, Site, Overview, Reference, How-to guides, Optional; the sidebar gives Tools, Prompts, Site, Overview, How-to guides, Reference, Optional",
     ]);
   });
 
@@ -409,6 +431,62 @@ describe("checkLlms", () => {
     const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, []);
     expect(r.counts.site).toBe(0);
     expect(r.failures).toContain("read 0 site");
+  });
+
+  // Case 12 of Task 2 of the agent quickstarts: ## Prompts right after ## Tools, one line for each row.
+  it("lists each prompt under Prompts, right after Tools, in the order of PROMPTS", () => {
+    const b = fresh();
+    const part = b.llms.slice(b.llms.indexOf("## Prompts\n"), b.llms.indexOf("\n## Site"));
+    const lines = part.split("\n").filter((l) => l.startsWith("- "));
+    expect(lines).toHaveLength(29);
+    expect(lines.map((l) => /\]\((\S+)\)/.exec(l)?.[1])).toEqual(
+      PROMPTS.map((r) => promptUrl(r.id)),
+    );
+    expect(lines[0]).toBe(
+      `- [${PROMPTS[0]?.title}](https://authtempo.com/prompts/get-started.txt): Add authtempo sign-in to this project, from the install to a proven sign-in.`,
+    );
+  });
+
+  it("fails on a lost prompt line, a line listed twice, a prompt line under another H2, and a line with no row", () => {
+    const b = fresh();
+    const lines = b.llms.split("\n");
+    const scim = lines.find((l) => l.includes("/prompts/scim.txt")) ?? "";
+    const lost = b.llms.replace(`${scim}\n`, "");
+    expect(checkLlms(b.files(), lost, b.full, pages, order, groups, ROOTS).failures).toEqual([
+      "prompts/scim.txt is not listed",
+    ]);
+    const twice = b.llms.replace(`${scim}\n`, `${scim}\n${scim}\n`);
+    expect(checkLlms(b.files(), twice, b.full, pages, order, groups, ROOTS).failures).toEqual([
+      "prompts/scim.txt is listed 2 times",
+    ]);
+    const moved = `${lost}${scim}\n`;
+    expect(checkLlms(b.files(), moved, b.full, pages, order, groups, ROOTS).failures).toEqual([
+      "https://authtempo.com/prompts/scim.txt is under ## Optional, not ## Prompts",
+    ]);
+    const fewer = PROMPTS.filter((r) => r.id !== "scim");
+    expect(
+      checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS, undefined, fewer).failures,
+    ).toEqual(["prompts/scim.txt is listed, but PROMPTS lacks it"]);
+  });
+
+  it("fails on a prompt line with another title, out of order, or with no file", () => {
+    const b = fresh();
+    const lines = b.llms.split("\n");
+    const teams = lines.find((l) => l.includes("/prompts/teams.txt")) ?? "";
+    const sso = lines.find((l) => l.includes("/prompts/sso.txt")) ?? "";
+    const title = b.llms.replace("- [Add teams]", "- [Add groups]");
+    expect(checkLlms(b.files(), title, b.full, pages, order, groups, ROOTS).failures).toEqual([
+      "prompts/teams.txt has the title Add groups; PROMPTS gives Add teams",
+    ]);
+    const swapped = b.llms.replace(`${teams}\n${sso}`, `${sso}\n${teams}`);
+    expect(swapped).not.toBe(b.llms);
+    expect(checkLlms(b.files(), swapped, b.full, pages, order, groups, ROOTS).failures).toEqual([
+      "llms.txt: the section Prompts does not keep the order of PROMPTS",
+    ]);
+    rmSync(`${b.dist}prompts/teams.txt`);
+    expect(checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS).failures).toEqual([
+      "a link names no file: https://authtempo.com/prompts/teams.txt",
+    ]);
   });
 
   it("fails at zero pages", () => {

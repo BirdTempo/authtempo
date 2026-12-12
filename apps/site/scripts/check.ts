@@ -88,6 +88,7 @@ import {
 import { checkPolicyPages, readPolicyPagesInput } from "./check-policy-pages.ts";
 import { checkPreRelease } from "./check-pre-release.ts";
 import { checkPromptPages } from "./check-prompt-pages.ts";
+import { checkPrompts } from "./check-prompts.ts";
 import { checkResources } from "./check-resources.ts";
 import { checkRoutes } from "./check-routes.ts";
 import { checkSchema } from "./check-schema.ts";
@@ -421,6 +422,25 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         docsPages().find((p) => pageUrl(p.path) === "/docs/reference/mcp/")?.source ?? "",
         mcpWire,
       ),
+  },
+  {
+    // Each name of each prompt for a coding agent against the code, and each
+    // file of dist/prompts/ against the builder (Task 2 of the agent quickstarts).
+    name: "check-prompts",
+    run: () =>
+      checkPrompts({
+        rows: PROMPTS,
+        texts: promptTexts(),
+        files: distFiles(),
+        read: (file) =>
+          existsSync(`${DIST}${file}`) ? readFileSync(`${DIST}${file}`, "utf8") : null,
+        helps: helpRuns(),
+        wire: mcpWire,
+        routes: ROUTES,
+        keys: configKeyPaths(),
+        errors: Object.keys(ERRORS),
+        packages: packageFolders(),
+      }),
   },
   {
     // One source for the version of core and the compat migrations, on the schema page and the Better Auth guide (plan 12c).

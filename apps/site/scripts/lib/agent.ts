@@ -79,7 +79,8 @@ function plainLine(line: string, where: string): string {
             `${where}: the element <${m[1]}> is not one that the agent markdown knows`,
           );
       out = out.replace(/<\/?[A-Za-z][^>]*>/g, "");
-      out = out.replace(/\]\(\/docs\//g, `](${SITE_ORIGIN}/docs/`);
+      // A prompt file is a file of the site too (Task 2 of the agent quickstarts).
+      out = out.replace(/\]\(\/(docs|prompts)\//g, `](${SITE_ORIGIN}/$1/`);
       return out;
     })
     .join("");

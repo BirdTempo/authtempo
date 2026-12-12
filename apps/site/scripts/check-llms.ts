@@ -1,10 +1,12 @@
 import { REMOTE_MCP_URL } from "@authtempo/cli";
+import { PROMPTS, type PromptRow } from "../src/data/prompts.ts";
 import { pageUrl } from "./check-frontmatter.ts";
 import { SITE_ORIGIN } from "./lib/agent.ts";
 import {
   AGENTS_GUIDE,
   groupFile,
   OPTIONAL_GROUPS,
+  PROMPTS_SECTION,
   SITE_ORDER,
   SITE_SECTION,
   TOP_LEVEL_SECTION,
@@ -13,6 +15,10 @@ import type { Page } from "./lib/markdown.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
 const ITEM = /^- \[([^\]]+)\]\((\S+)\): (\S.*)$/;
+/** The URL of a prompt file, such as https://authtempo.com/prompts/passkeys.txt, and its id. */
+const PROMPT_LINK = new RegExp(
+  `^${SITE_ORIGIN.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/prompts/([a-z0-9-]+)\\.txt$`,
+);
 // The twin of a docs page is under docs/; the twin of a root page is anywhere else, `/` is index.md.
 const TWIN = new RegExp(
   `^${SITE_ORIGIN.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/((?:[a-z0-9-]+/)*)index\\.md$`,
@@ -50,7 +56,8 @@ function headingOf(path: string, groups: Readonly<Record<string, string>>): stri
  * in the same order. `files` are the paths of dist. `order` and `groups` are
  * the sidebar order and the sidebar group of each URL path. `rootPaths` are
  * the URL paths of the root pages of the build: each is listed once under
- * Site by its twin, in SITE_ORDER (Task 4 of the site update).
+ * Site by its twin, in SITE_ORDER (Task 4 of the site update). `prompts` are
+ * the rows of the prompt files: each is listed once under Prompts, in their order.
  */
 export function checkLlms(
   files: ReadonlySet<string>,
@@ -61,6 +68,7 @@ export function checkLlms(
   groups: Readonly<Record<string, string>>,
   rootPaths: readonly string[],
   groupTexts?: ReadonlyMap<string, string>,
+  prompts: readonly Pick<PromptRow, "id" | "title">[] = PROMPTS,
 ): CheckReport {
   const r: CheckReport = {
     name: "check-llms",
@@ -74,6 +82,7 @@ export function checkLlms(
     if (/^# /.test(line)) r.failures.push(`llms.txt holds a second H1: ${line}`);
 
   const listed: string[] = [];
+  const promptLines: { id: string; title: string; section: string }[] = [];
   const sections = new Map<string, string[]>();
   let section = "";
   let mcp: string | null = null;
@@ -92,6 +101,16 @@ export function checkLlms(
     if (url === REMOTE_MCP_URL) {
       mcp = section;
       r.exempt?.push(`${url}: the remote MCP server is a planned address, not a file of the build`);
+      continue;
+    }
+    // A prompt file (Task 2 of the agent quickstarts) is under ## Prompts only.
+    const prompt = PROMPT_LINK.exec(url)?.[1];
+    if (prompt !== undefined) {
+      promptLines.push({ id: prompt, title: m[1] ?? "", section });
+      if (!files.has(url.slice(SITE_ORIGIN.length + 1)))
+        r.failures.push(`a link names no file: ${url}`);
+      if (section !== PROMPTS_SECTION)
+        r.failures.push(`${url} is under ## ${section}, not ## ${PROMPTS_SECTION}`);
       continue;
     }
     const path = pathOfTwin(url);
@@ -115,9 +134,11 @@ export function checkLlms(
   if (mcp === null) r.failures.push("llms.txt has no MCP server item");
   else if (mcp !== "Tools") r.failures.push(`the MCP server item is under ## ${mcp}, not ## Tools`);
 
-  // The H2s: Tools, Site, then each group in the sidebar order, then Optional.
+  // The H2s: Tools, Prompts, Site, then each group in the sidebar order, then Optional.
   const h2s = lines.filter((l) => l.startsWith("## ")).map((l) => l.slice(3));
-  const expected = rootPaths.length > 0 ? ["Tools", SITE_SECTION] : ["Tools"];
+  const expected = ["Tools"];
+  if (prompts.length > 0) expected.push(PROMPTS_SECTION);
+  if (rootPaths.length > 0) expected.push(SITE_SECTION);
   for (const path of order) {
     const h = headingOf(path, groups);
     if (h !== null && h !== "Tools" && h !== "Optional" && !expected.includes(h)) expected.push(h);
@@ -163,6 +184,28 @@ export function checkLlms(
         `llms.txt: the section ${name} does not keep ${site ? "SITE_ORDER" : "the sidebar order"}`,
       );
   }
+
+  // The prompt lines against PROMPTS, both ways: each row once with its title, in the order of PROMPTS.
+  r.counts.prompts = promptLines.length;
+  for (const row of prompts) {
+    const lines = promptLines.filter((l) => l.id === row.id);
+    if (lines.length === 0) r.failures.push(`prompts/${row.id}.txt is not listed`);
+    else if (lines.length > 1)
+      r.failures.push(`prompts/${row.id}.txt is listed ${lines.length} times`);
+    for (const l of lines.slice(0, 1))
+      if (l.title !== row.title)
+        r.failures.push(
+          `prompts/${row.id}.txt has the title ${l.title}; PROMPTS gives ${row.title}`,
+        );
+  }
+  const ids = prompts.map((row) => row.id);
+  for (const id of new Set(promptLines.map((l) => l.id)))
+    if (!ids.includes(id)) r.failures.push(`prompts/${id}.txt is listed, but PROMPTS lacks it`);
+  const inSection = [
+    ...new Set(promptLines.filter((l) => l.section === PROMPTS_SECTION).map((l) => l.id)),
+  ].filter((id) => ids.includes(id));
+  if (ids.filter((id) => inSection.includes(id)).join() !== inSection.join())
+    r.failures.push(`llms.txt: the section ${PROMPTS_SECTION} does not keep the order of PROMPTS`);
 
   const full = fullText.split("\n");
   if (full.slice(0, 3).join("\n") !== lines.slice(0, 3).join("\n"))

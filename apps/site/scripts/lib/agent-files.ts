@@ -9,6 +9,7 @@ import { REMOTE_MCP_URL } from "@authtempo/cli";
 import type { AgentIndex, AgentPage } from "@authtempo/mcp/index-format";
 import { twinHref } from "../../src/data/twins.ts";
 import { SITE_ORIGIN } from "./agent.ts";
+import { promptItems } from "./prompt-files.ts";
 import type { SiteTwin } from "./site-twins.ts";
 
 /**
@@ -52,6 +53,13 @@ export const SITE_ORDER: readonly string[] = [
  * a Diataxis type, and docs.search must answer from the docs.
  */
 export const SITE_SECTION = "Site";
+
+/**
+ * The H2 of the prompt files, between "## Tools" and "## Site" (Task 2 of the
+ * agent quickstarts, ruling Q7): an agent reads the top of the file first.
+ * The MCP server rebuilds llms.txt from the index, which holds no prompt.
+ */
+export const PROMPTS_SECTION = "Prompts";
 
 /**
  * The twins in SITE_ORDER. It throws on a twin whose path SITE_ORDER lacks,
@@ -147,6 +155,9 @@ export function llmsText(
     out.push(
       item(`${g.heading} in one file`, `${SITE_ORIGIN}/${g.file}`, `${g.pages} pages, ${g.kb} KB.`),
     );
+  // The prompts for a coding agent, right after Tools (Task 2 of the agent quickstarts, ruling Q7).
+  const prompts = promptItems();
+  if (prompts.length > 0) out.push("", `## ${PROMPTS_SECTION}`, "", ...prompts);
   if (site.length > 0) {
     out.push("", `## ${SITE_SECTION}`, "");
     for (const t of inSiteOrder(site)) out.push(item(t.title, twinUrl(t.path), t.description));

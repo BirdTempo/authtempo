@@ -19,6 +19,7 @@ import { buildAgentFiles } from "./lib/agent-files.ts";
 import { EXPORT_ENTRIES, SDK_PACKAGES } from "./lib/entries.ts";
 import { docsPages, rootPages } from "./lib/load.ts";
 import { DIST, DOCS, REPO } from "./lib/paths.ts";
+import { buildPromptFiles } from "./lib/prompt-files.ts";
 import { rootPathOf, siteTwin } from "./lib/site-twins.ts";
 
 /** The commit of the tree, or "unknown" when the tree has no git. */
@@ -55,6 +56,12 @@ if (site.length === 0) {
 mkdirSync(`${DIST}agent/`, { recursive: true });
 writeFileSync(`${DIST}agent/index.json`, text);
 const { twins } = buildAgentFiles(index, DIST, site);
+// The prompt files that llms.txt lists (Task 2 of the agent quickstarts).
+const { prompts } = buildPromptFiles(DIST);
+if (prompts === 0) {
+  console.error(`build-agent: FAIL pages=${pages} sections=${sections} prompts=0`);
+  process.exit(1);
+}
 console.log(
-  `build-agent: PASS pages=${pages} sections=${sections} site=${site.length} twins=${twins}`,
+  `build-agent: PASS pages=${pages} sections=${sections} site=${site.length} twins=${twins} prompts=${prompts}`,
 );

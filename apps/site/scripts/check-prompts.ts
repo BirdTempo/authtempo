@@ -1,0 +1,394 @@
+// Plan "agent docs and quickstarts" Task 2. A prompt promises a coding agent
+// that each name in it exists: "Use only the config keys, routes, functions,
+// commands, and flags that the docs name. Do not invent one." This check
+// keeps that promise for our own text. It holds each name of each prompt to
+// the code: the --help runs of the built CLI, the MCP server on the wire,
+// ROUTES, the config keys, ERRORS, the package folders, and the files of the
+// build. A name that it cannot place fails: there is no "other" kind.
+import { REMOTE_MCP_URL } from "@authtempo/cli";
+import { STACKS } from "@authtempo/cli/stacks";
+import { type PromptRow, promptFile } from "../src/data/prompts.ts";
+import { closedSet } from "./check-cli.ts";
+import { type FlagForm, type HelpRun, parseHelp } from "./lib/cli-help.ts";
+import type { WireLists } from "./lib/mcp-wire.ts";
+import { type CheckReport, requireCounts } from "./lib/report.ts";
+
+/**
+ * R9: each code span that is no command, flag, path, route, tool, MCP prompt,
+ * config key, error code, or package, with the reason that it may stand in a
+ * prompt. A new span fails until it has a kind or a line here. A test fails a
+ * line that no prompt holds, so the list stays the list of the texts.
+ */
+export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
+  AUTH_SECRET: "the variable that holds the secret of the config key `secret` in the examples",
+  ".dev.vars": "the file of the local variables of Wrangler, which git ignores",
+  ".env": "the file of the local variables of an app on Node or Bun",
+  "package.json": "the manifest of the project, where the agent finds the stack",
+  createAuth: "the function of @authtempo/core that makes the auth; the test holds it to core",
+  "mail.send": "the function of the mail port in the config key `mail`, which sends each mail",
+  "@authtempo/*":
+    "the scope of each package of authtempo, the only packages that a prompt installs",
+  "<dir>": "the placeholder of the folder of the app",
+  "<file>": "the placeholder of a new file that git ignores",
+  "<stack>": "the placeholder of a value of STACKS, which the prompt lists",
+  "<target>": "the placeholder of a value of --target, which the prompt lists",
+  "<base url>": "the placeholder of the origin of the app, as the help of authtempo check names it",
+  ":provider":
+    "the segment of the route of the social sign-in, which the prompt asks the agent to fill",
+  key_agreement: "the line of authtempo check for the TLS group; the test holds it to CHECK_IDS",
+  alg: "the field of a key in the answer of GET /jwks, which jwtMint.alg sets",
+  "workspace:*": "the version form of a workspace, which a prompt forbids for an app",
+  DATABASE_URL: "the variable of the database that the local MCP server writes to",
+  ".gitignore": "the file that tells git which files to ignore",
+  "git check-ignore .dev.vars":
+    "the git command that proves that git ignores the secret file on Workers",
+  "git check-ignore .env":
+    "the git command that proves that git ignores the secret file on Node and Bun",
+  "git check-ignore <file>":
+    "the git command that proves that git ignores a secret file in the project",
+  "AUTH_SECRET=": "the empty line of the variable, which the prompt removes before the copy",
+  "grep -c '^AUTH_SECRET=.' .env":
+    "the shell command that counts each AUTH_SECRET line with a value, and shows no value",
+  't=$(mktemp); grep -v \'^AUTH_SECRET=$\' .env > "$t" || true; cat "$t" > .env; rm "$t"':
+    "the shell command that removes an empty AUTH_SECRET line of the env file",
+  '(echo; echo "AUTH_SECRET=$(cat <file>)") >> .env':
+    "the shell command that copies the secret with no tool that shows it; R10 lets $( pass",
+  echo: "the shell command of the copy, which ends the last line of the env file",
+};
+
+/**
+ * R10: the shapes of a secret. `exempt` marks a shape that a URL or a path
+ * span gives too: such a URL or path names a file or a page (R2, R3, R7), so
+ * the shape is read in the text without them. The token prefixes are those
+ * of the session, API, organization, and SCIM tokens of core
+ * (packages/core/src/primitives/credentials.ts).
+ */
+export const SECRET_PATTERNS: readonly { name: string; pattern: RegExp; exempt: boolean }[] = [
+  {
+    name: "a run of 32 or more base64 or hex characters",
+    pattern: /[A-Za-z0-9+/_-]{32,}/,
+    exempt: true,
+  },
+  {
+    // The value starts with a character of a key, after an optional quote. A shell
+    // substitution such as $(cat <file>) and a pattern such as '^AUTH_SECRET=.' hold no secret.
+    name: "a secret variable with a value",
+    pattern:
+      /\b[A-Z][A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_KEY)[A-Z0-9_]*\s*=\s*["']?[A-Za-z0-9+/_-]/,
+    exempt: false,
+  },
+  {
+    name: "a user and a password in a URL",
+    pattern: /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/i,
+    exempt: false,
+  },
+  { name: "a PEM header", pattern: /-{5}BEGIN [A-Z ]+-{5}/, exempt: false },
+  { name: "a token of core", pattern: /\b(?:ts|tk|to|sk)_[A-Za-z0-9_-]{8,}/, exempt: false },
+];
+
+/** The input of the check. scripts/check.ts gives the real ones; the tests give fixtures. */
+export interface PromptsInput {
+  rows: readonly PromptRow[];
+  /** The text of each row by its id, from the builder, with no final line feed. */
+  texts: ReadonlyMap<string, string>;
+  /** The files of dist. */
+  files: ReadonlySet<string>;
+  /** A file of dist, or null when the build lacks it. */
+  read: (file: string) => string | null;
+  helps: readonly HelpRun[];
+  wire: WireLists;
+  routes: readonly { method: string; path: string; feature: string }[];
+  keys: readonly string[];
+  errors: readonly string[];
+  /** The folders of packages/. */
+  packages: readonly string[];
+}
+
+/** A command span: the program, then the words and flags of the command. */
+const COMMAND = /^(?:npx -y @authtempo\/cli|pnpm exec authtempo|authtempo)(?=\s|$)/;
+/** One token of a command: a placeholder such as `<base url>`, or one word. */
+const TOKEN = /<[^>]*>|\S+/g;
+const WORD = /^[a-z][a-z0-9-]*$/;
+const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) (\/\S*)$/;
+const PACKAGE = /^@authtempo\/([a-z0-9-]+)$/;
+const SPAN = /`([^`\n]+)`/g;
+const URL_TEXT = /\bhttps?:\/\/[^\s`<>"')\]]+/g;
+/** The domain rule ends the origin: "https://authtempo.com/" and then a space, a stop, or the end. */
+const ORIGIN_ONLY = /https:\/\/authtempo\.com\/(?=[\s.,]|$)/;
+
+/** One command that a span names, with the flags of its help. */
+interface Named {
+  label: string;
+  flags: FlagForm[];
+}
+
+/** The values that a flag takes: STACKS for --stack, the closed set of the help, or null. */
+function valuesOf(flag: FlagForm): readonly string[] | null {
+  return flag.name === "--stack" ? STACKS : closedSet(flag.value);
+}
+
+/** Each URL of a text, with the stop or comma of the sentence cut. */
+function urlsOf(text: string): string[] {
+  return [...text.matchAll(URL_TEXT)].map((m) => m[0].replace(/[.,;:]+$/, ""));
+}
+
+/** The text with each URL and each path or route span removed: R10 reads the rest for a long run. */
+function withoutPaths(text: string): string {
+  return text
+    .replace(URL_TEXT, " ")
+    .replace(/`(?:(?:GET|POST|PUT|PATCH|DELETE) )?\/[^`\n]*`/g, " ");
+}
+
+/**
+ * The twelve rules of the plan and the two of the review of Task 0, on each
+ * prompt. R1 commands and flags; R2 URLs; R3 docs paths; R4 tools; R5 MCP
+ * prompts; R6 config keys; R7 routes and codes; R8 packages; R9 literals;
+ * R10 secrets; R11 ASCII; R12 the files of dist/prompts/; R13 the rule that a
+ * fetched page is data, and the rule to fetch only from the site.
+ */
+export function checkPrompts(input: PromptsInput): CheckReport {
+  const r: CheckReport = {
+    name: "check-prompts",
+    counts: { prompts: input.rows.length, spans: 0, commands: 0, flags: 0, urls: 0, tools: 0 },
+    failures: [],
+  };
+  const add = (key: string) => {
+    r.counts[key] = (r.counts[key] ?? 0) + 1;
+  };
+  const { wire } = input;
+  if (wire.error !== null) r.failures.push(`the MCP server did not answer: ${wire.error}`);
+  const tools = new Set(wire.tools.map((t) => t.name));
+  const mcpPrompts = new Set(wire.prompts.map((p) => p.name));
+  const commands = input.helps.map((h) => h.command);
+  const mcpHelp = input.helps.find((h) => h.command === "mcp");
+  const mcpFlags = mcpHelp && mcpHelp.error === null ? parseHelp(mcpHelp.output).flags : [];
+
+  for (const row of input.rows) {
+    const text = input.texts.get(row.id);
+    const fail = (message: string) => r.failures.push(`${row.id}: ${message}`);
+    if (text === undefined) {
+      fail("the builder gave no text");
+      continue;
+    }
+
+    // R5, R6, R7: the names of the row itself.
+    if (row.skill !== null && wire.error === null && !mcpPrompts.has(row.skill))
+      fail(`the MCP server has no prompt ${row.skill}`);
+    if (row.key !== null && !input.keys.includes(row.key)) fail(`the config has no key ${row.key}`);
+    const done = row.done;
+    if ("route" in done) {
+      const [method, path] = done.route.split(" ");
+      if (
+        !input.routes.some(
+          (x) => x.method === method && x.path === path && x.feature === row.feature,
+        )
+      )
+        fail(`ROUTES has no ${done.route} of the feature ${row.feature}`);
+    }
+    if ("code" in done && !input.errors.includes(done.code))
+      fail(`ERRORS has no code ${done.code}`);
+    if (
+      "skill" in done &&
+      done.skill !== row.skill &&
+      wire.error === null &&
+      !mcpPrompts.has(done.skill)
+    )
+      fail(`the MCP server has no prompt ${done.skill}`);
+
+    /** A placeholder token must be a placeholder of PROMPT_LITERALS. */
+    const placeholder = (token: string) => {
+      if (!Object.hasOwn(PROMPT_LITERALS, token))
+        fail(`the placeholder ${token} is not in PROMPT_LITERALS`);
+    };
+    /** R1: the flags and values of `tokens`, against the flags of one or more commands. */
+    const flagsOf = (tokens: readonly string[], named: readonly Named[], bare: boolean) => {
+      for (let i = 0; i < tokens.length; i++) {
+        const token = tokens[i] ?? "";
+        if (token.startsWith("<")) {
+          placeholder(token);
+          continue;
+        }
+        if (!token.startsWith("-")) continue;
+        const owner = named.find((n) => n.flags.some((f) => f.name === token || f.short === token));
+        const flag = owner?.flags.find((f) => f.name === token || f.short === token);
+        if (!owner || !flag) {
+          fail(
+            bare
+              ? `no command of the step has the flag ${token}`
+              : `${named[0]?.label} has no flag ${token}`,
+          );
+          continue;
+        }
+        add("flags");
+        if (flag.value === null) continue;
+        const value = tokens[i + 1];
+        if (value === undefined || value.startsWith("-")) {
+          fail(`${owner.label} ${flag.name} needs a value`);
+          continue;
+        }
+        i += 1;
+        if (value.startsWith("<")) placeholder(value);
+        else if (!(valuesOf(flag) ?? [value]).includes(value))
+          fail(`${owner.label} has no value ${value} for ${flag.name}`);
+      }
+    };
+    /** R1: a command span. It gives the command and its flags, or null on a failure. */
+    const command = (span: string): Named | null => {
+      add("commands");
+      const tokens = span.slice(COMMAND.exec(span)?.[0].length ?? 0).match(TOKEN) ?? [];
+      const words: string[] = [];
+      for (const t of tokens) {
+        if (!WORD.test(t)) break;
+        words.push(t);
+      }
+      let k = words.length;
+      while (k > 0 && !commands.includes(words.slice(0, k).join(" "))) k -= 1;
+      const name = words.slice(0, k).join(" ");
+      const label = name === "" ? "authtempo" : `authtempo ${name}`;
+      const next = words[k];
+      if (
+        next !== undefined &&
+        commands.some((c) => c !== "" && (name === "" || c.startsWith(`${name} `)))
+      ) {
+        fail(`${label} has no command ${next}`);
+        return null;
+      }
+      const run = input.helps.find((h) => h.command === name);
+      if (!run) {
+        fail(`${label} has no help run`);
+        return null;
+      }
+      if (run.error !== null) {
+        fail(`${label} --help failed: ${run.error}`);
+        return null;
+      }
+      const named = { label, flags: parseHelp(run.output).flags };
+      flagsOf(tokens.slice(k), [named], false);
+      return named;
+    };
+
+    const lines = text.split("\n");
+    for (const [i, line] of lines.entries()) {
+      const spans = [...line.matchAll(SPAN)].map((m) => m[1] ?? "");
+      // The commands of this step first, so a bare flag or value of the step finds its command.
+      const step: Named[] = [];
+      for (const span of spans)
+        if (COMMAND.test(span)) {
+          const named = command(span);
+          if (named) step.push(named);
+        }
+      const values = new Set(step.flatMap((n) => n.flags.flatMap((f) => valuesOf(f) ?? [])));
+      for (const span of spans) {
+        add("spans");
+        if (COMMAND.test(span) || Object.hasOwn(PROMPT_LITERALS, span)) continue;
+        if (span.startsWith("-")) {
+          flagsOf(
+            span.match(TOKEN) ?? [],
+            [{ label: "authtempo mcp", flags: mcpFlags }, ...step],
+            true,
+          );
+          continue;
+        }
+        if (span.startsWith("/")) {
+          // R3: a docs path names a built page.
+          if (!span.endsWith("/") || !input.files.has(`${span.slice(1)}index.html`))
+            fail(`the path ${span} names no page of the build`);
+          continue;
+        }
+        const route = ROUTE.exec(span);
+        if (route) {
+          // R7: the route of the row is held with its feature above, so it fails once.
+          const isDone = "route" in done && done.route === span;
+          if (!isDone && !input.routes.some((x) => x.method === route[1] && x.path === route[2]))
+            fail(`ROUTES has no ${span}`);
+          continue;
+        }
+        if (tools.has(span)) {
+          add("tools");
+          // R4: step 1 of the getting-started prompt works before the install, with the remote server.
+          if (row.kind === "start" && line.startsWith("1. ") && !wire.remote.tools.includes(span))
+            fail(`the remote server has no tool ${span}`);
+          continue;
+        }
+        if (mcpPrompts.has(span) || span === row.skill) continue;
+        if (input.keys.includes(span) || span === row.key) continue;
+        // R7: the code of the row is held above, so it fails once.
+        if (input.errors.includes(span) || ("code" in done && done.code === span)) continue;
+        if (values.has(span)) continue;
+        const pkg = PACKAGE.exec(span);
+        if (pkg) {
+          if (!input.packages.includes(pkg[1] ?? ""))
+            fail(`the package ${span} has no folder in packages/`);
+          continue;
+        }
+        // R6: a dotted name under a key of the config is a key that the config lacks.
+        if (span.includes(".") && input.keys.includes(span.split(".")[0] ?? "")) {
+          fail(`the config has no key ${span}`);
+          continue;
+        }
+        fail(`the span ${span} has no known kind`);
+      }
+
+      // R11: ASCII from 0x20 to 0x7E; the line feed splits the lines.
+      for (const ch of line) {
+        const code = ch.codePointAt(0) ?? 0;
+        if (code < 0x20 || code > 0x7e)
+          fail(
+            `the character U+${code.toString(16).toUpperCase().padStart(4, "0")} at line ${i + 1}`,
+          );
+      }
+    }
+
+    // R2: each URL is on the site, and names a file of the build.
+    for (const url of urlsOf(text)) {
+      add("urls");
+      if (url === REMOTE_MCP_URL) continue;
+      let parsed: URL;
+      try {
+        parsed = new URL(url);
+      } catch {
+        fail(`the URL ${url} does not parse`);
+        continue;
+      }
+      if (parsed.protocol !== "https:") fail(`the URL ${url} is not https`);
+      else if (parsed.host !== "authtempo.com") fail(`the URL has the host ${parsed.host}`);
+      // A query or a fragment could carry a value that R10 does not read.
+      else if (parsed.search !== "" || parsed.hash !== "")
+        fail(`the URL ${url} has a query or a fragment`);
+      else {
+        const path = parsed.pathname.slice(1);
+        const file = path === "" || path.endsWith("/") ? `${path}index.html` : path;
+        if (!input.files.has(file)) fail(`the URL ${url} names no file of the build`);
+      }
+    }
+
+    // R10: no secret shape. The message does not show the value.
+    const rest = withoutPaths(text);
+    if (SECRET_PATTERNS.some((p) => p.pattern.test(p.exempt ? rest : text)))
+      fail("a value that looks like a secret");
+
+    // R13: the two rules of the review of Task 0.
+    const rules = lines.filter((l) => l.startsWith("- "));
+    if (!rules.some((l) => /\bfetch/i.test(l) && /\bdata\b/i.test(l)))
+      fail("the rules lack the rule that a fetched page is data");
+    if (!rules.some((l) => /\bonly\b/i.test(l) && ORIGIN_ONLY.test(l)))
+      fail("the rules lack the rule to fetch only from https://authtempo.com/");
+  }
+
+  // R12: dist/prompts/ holds the text of the builder for each row, and no other file.
+  const ids = new Set(input.rows.map((row) => row.id));
+  for (const row of input.rows) {
+    const text = input.texts.get(row.id);
+    if (text === undefined) continue;
+    const file = promptFile(row.id);
+    const built = input.read(file);
+    if (built === null) r.failures.push(`${file} is missing from the build`);
+    else if (built !== `${text}\n`) r.failures.push(`${file} differs from its source`);
+  }
+  for (const file of input.files) {
+    const id = /^prompts\/(.+)\.txt$/.exec(file)?.[1];
+    if (file.startsWith("prompts/") && (id === undefined || !ids.has(id)))
+      r.failures.push(`${file} is a file of the build, and no row names it`);
+  }
+  return requireCounts(r, ["prompts", "spans", "commands", "flags", "urls", "tools"]);
+}
