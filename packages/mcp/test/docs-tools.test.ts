@@ -7,6 +7,23 @@ import { REPO } from "./support/bin.js";
 import { connect } from "./support/client.js";
 import { assertFreshIndex, SITE_LLMS, siteIndex } from "./support/index.js";
 
+/**
+ * The site llms.txt without its `## Site` block: the lines from `## Site` up
+ * to the next H2, or to the end. The site lists its root pages there (Task 4
+ * of the site update, ruling S4), and the index holds docs pages only, so the
+ * server answer has no Site block. It throws unless the text has exactly one
+ * `## Site` line, so a renamed or a second block fails here and never passes in silence.
+ */
+function withoutSite(text: string): string {
+  const lines = text.split("\n");
+  const at = lines.flatMap((line, i) => (line === "## Site" ? [i] : []));
+  const start = at[0];
+  if (at.length !== 1 || start === undefined)
+    throw new Error(`llms.txt has ${at.length} "## Site" lines; the rule removes exactly one`);
+  const next = lines.findIndex((line, i) => i > start && line.startsWith("## "));
+  return [...lines.slice(0, start), ...(next < 0 ? [] : lines.slice(next))].join("\n");
+}
+
 type Session = Awaited<ReturnType<typeof connect>>;
 let local: Session;
 let remote: Session;
@@ -160,11 +177,42 @@ describe("docs.read", () => {
     expect(r.path).toBe("/docs/");
     expect(r.title).toBe("authtempo docs index");
     // The site build writes llms.txt from the same index. The server rebuilds
-    // the text, and this compare holds the two copies byte-equal.
-    expect(r.markdown).toBe(readFileSync(SITE_LLMS, "utf8"));
+    // the text, and this compare holds the two copies byte-equal, except the
+    // Site block of the root pages, which the index does not hold (ruling S4).
+    expect(r.markdown).toBe(withoutSite(readFileSync(SITE_LLMS, "utf8")));
     const links = r.links as string[];
     expect(links).toHaveLength(index.pages.length);
     expect([...links].sort()).toEqual(index.pages.map((p) => p.path).sort());
+  });
+
+  it("removes exactly the Site block of llms.txt, up to the next H2 or the end", () => {
+    const head = "# a\n\n## Tools\n\n- t\n\n";
+    expect(withoutSite(`${head}## Site\n\n- s\n- u\n\n## Overview\n\n- o\n`)).toBe(
+      `${head}## Overview\n\n- o\n`,
+    );
+    // At the end, the blank line before the block ends the text.
+    expect(withoutSite(`${head}## Site\n\n- s\n`)).toBe("# a\n\n## Tools\n\n- t\n");
+    // A line before the block or after it stays, so the compare above sees it.
+    expect(withoutSite(`${head}- stray\n## Site\n\n- s\n\n## Overview\n`)).toBe(
+      `${head}- stray\n## Overview\n`,
+    );
+    expect(() => withoutSite(head)).toThrow('llms.txt has 0 "## Site" lines');
+    expect(() => withoutSite(`${head}## Site\n\n- s\n\n## Site\n\n- u\n`)).toThrow(
+      'llms.txt has 2 "## Site" lines',
+    );
+  });
+
+  it("finds one Site block in the site llms.txt, and no root page after the strip", () => {
+    const text = readFileSync(SITE_LLMS, "utf8");
+    expect(text.split("\n").filter((line) => line === "## Site")).toHaveLength(1);
+    // Each link that stays is the MCP server or a link under /docs/.
+    const links = [...withoutSite(text).matchAll(/^- \[[^\]]+\]\((\S+)\): /gm)].map((m) => m[1]);
+    expect(links.length).toBeGreaterThan(100);
+    const outside = links.filter(
+      (url) =>
+        url !== "https://mcp.authtempo.com/mcp" && !url?.startsWith("https://authtempo.com/docs/"),
+    );
+    expect(outside).toEqual([]);
   });
 
   it("answers one section with a section anchor", async () => {

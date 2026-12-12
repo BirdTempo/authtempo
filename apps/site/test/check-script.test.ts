@@ -44,7 +44,7 @@ describe("checkScript", () => {
   it("passes a root page with the toggle and no other script", () => {
     const r = checkScript({ toggle, rootPages: pages(home) });
     expect(r.failures).toEqual([]);
-    expect(r.counts).toEqual({ pages: 1, scripts: 1, lines: 29 });
+    expect(r.counts).toEqual({ pages: 1, scripts: 1, data_scripts: 0, lines: 29 });
     expect(r.exempt).toEqual([
       `src/scripts/theme-toggle.js ${scriptHash(toggle)}: the theme toggle of brand spec 12`,
     ]);
@@ -106,6 +106,53 @@ describe("checkScript", () => {
     expect(r.failures).toContain(
       `theme-toggle.js matches ${pattern}; the toggle sends nothing and loads nothing`,
     );
+  });
+
+  describe("a JSON-LD data script (site update Task 5)", () => {
+    const blocks =
+      '[{"@context":"https://schema.org","@type":"SoftwareApplication"},{"@context":"https://schema.org","@type":"Organization"}]';
+    const data = `<script type="application/ld+json">${blocks}</script>`;
+    const withData = (extra = "") => pages(home.replace("</head>", `${data}${extra}</head>`));
+
+    it("passes the toggle and one JSON-LD script of two blocks", () => {
+      const r = checkScript({ toggle, rootPages: withData() });
+      expect(r.failures).toEqual([]);
+      expect(r.counts).toEqual({ pages: 1, scripts: 1, data_scripts: 1, lines: 29 });
+    });
+
+    it("fails a second code script beside the data script", () => {
+      const r = checkScript({ toggle, rootPages: withData("<script>window.x = 1;</script>") });
+      expect(r.failures).toEqual([
+        "index.html has 2 script elements; a root page has one, the theme toggle",
+        `index.html has an inline script ${scriptHash("window.x = 1;")}, which is not the theme toggle`,
+      ]);
+    });
+
+    it("fails a second JSON-LD script", () => {
+      const r = checkScript({ toggle, rootPages: withData(data) });
+      expect(r.failures).toEqual(["index.html has 2 JSON-LD scripts; a root page has at most one"]);
+    });
+
+    it.each([
+      ['<script type="application/ld+json" defer>{}</script>', 'type="application/ld+json" defer'],
+      ['<script type="application/json">{}</script>', 'type="application/json"'],
+      ["<script type='application/ld+json'>{}</script>", "type='application/ld+json'"],
+    ])("counts %s as code, not data", (tag, attrs) => {
+      const r = checkScript({ toggle, rootPages: pages(home.replace("</head>", `${tag}</head>`)) });
+      expect(r.failures).toEqual([
+        "index.html has 2 script elements; a root page has one, the theme toggle",
+        `index.html has a script with the attributes ${attrs}; the toggle tag has none`,
+      ]);
+    });
+
+    it("counts a JSON-LD script with a src as a script file", () => {
+      const tag = '<script type="application/ld+json" src="/x.json"></script>';
+      const r = checkScript({ toggle, rootPages: pages(home.replace("</head>", `${tag}</head>`)) });
+      expect(r.failures).toEqual([
+        "index.html has 2 script elements; a root page has one, the theme toggle",
+        "index.html loads the script file /x.json; a root page loads none",
+      ]);
+    });
   });
 
   it("fails on zero root pages", () => {

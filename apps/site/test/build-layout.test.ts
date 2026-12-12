@@ -124,11 +124,15 @@ describe("the build layout (plan 11a)", () => {
     expect(docsPages).toContain("docs/index.html");
     expect(html.filter((p) => !p.startsWith("docs/")).sort()).toEqual([
       "404.html",
+      "agents/index.html",
+      "compare/agents/index.html",
       "compare/clerk/index.html",
       "compare/index.html",
+      "compare/post-quantum/index.html",
       "demo/index.html",
       "features/index.html",
       "index.html",
+      "post-quantum/index.html",
       "pricing/index.html",
       "security/index.html",
     ]);
@@ -281,10 +285,17 @@ describe("the root layout (plan 11b)", () => {
     expect(footer).toMatch(/<a\b[^>]* href="\/features\/"[^>]*>Features<\/a>/);
   });
 
-  it("links the pricing and security pages in the footer, after Features", () => {
+  // Brand spec 10, amended 2026-12-11: Agents and Post-quantum come right after Features.
+  it("links the pricing and security pages in the footer, after Features, Agents, and Post-quantum", () => {
     const footer = page("index.html").split('class="site-footer')[1] ?? "";
     const labels = [...footer.matchAll(/<a\b[^>]*>([^<]*)<\/a>/g)].map((m) => m[1]);
-    expect(labels.slice(0, 3)).toEqual(["Features", "Pricing", "Security"]);
+    expect(labels.slice(0, 5)).toEqual([
+      "Features",
+      "Agents",
+      "Post-quantum",
+      "Pricing",
+      "Security",
+    ]);
     expect(footer).toMatch(/<a\b[^>]* href="\/pricing\/"[^>]*>Pricing<\/a>/);
     expect(footer).toMatch(/<a\b[^>]* href="\/security\/"[^>]*>Security<\/a>/);
   });
@@ -750,8 +761,9 @@ describe("the compare page (plan 11b Task 6)", () => {
   it("states the source rule and the age limit in the first paragraph after the hero", () => {
     const after = mainOf("compare/index.html").split('<div class="cmp prose">')[1] ?? "";
     const first = textOf(after.split("</p>")[0] ?? "");
+    // Ruling S8: the sentence states what the build does, not a promise about the live page.
     expect(first).toBe(
-      "Each row names its source and the day we read it. A row older than 180 days fails our build, so this page cannot show an old fact.",
+      "Each row names its source and the day we read it. A row older than 180 days fails our build. Each release builds this page again.",
     );
   });
 
@@ -760,6 +772,18 @@ describe("the compare page (plan 11b Task 6)", () => {
     expect(tags(main, "img")).toEqual([]);
     expect(tags(main, "svg")).toEqual([]);
     expect(tags(main, "picture")).toEqual([]);
+  });
+});
+
+// The three pages of the site update of 2026-12-11 (brand spec 10, amended 2026-12-11).
+describe("the agents, post-quantum, and matrix pages", () => {
+  it.each([
+    ["agents/index.html", "An agent gets a budget, not a key."],
+    ["post-quantum/index.html", "Know which connections are post-quantum."],
+    ["compare/agents/index.html", "Agent capabilities, compared"],
+    ["compare/post-quantum/index.html", "Post-quantum capabilities, compared"],
+  ])("opens %s with the hero of brand spec 10", (path, title) => {
+    expectHero(path, title);
   });
 });
 
@@ -796,7 +820,7 @@ describe("the Clerk compare page (/compare/clerk/)", () => {
   it("states the source rule and the age limit in the first paragraph after the hero", () => {
     const after = mainOf(PAGE).split('<div class="cmp prose">')[1] ?? "";
     expect(textOf(after.split("</p>")[0] ?? "")).toBe(
-      "Each row names its source and the day we read it. A row older than 180 days fails our build, so this page cannot show an old fact.",
+      "Each row names its source and the day we read it. A row older than 180 days fails our build. Each release builds this page again.",
     );
   });
 

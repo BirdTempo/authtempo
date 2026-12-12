@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import type { FontManifest } from "../check-fonts.ts";
 import { walk } from "./files.ts";
 import type { Page } from "./markdown.ts";
@@ -71,6 +71,16 @@ export function distSvgs(): Map<string, string> {
 /** Every file of dist, by its path relative to dist. */
 export function distFiles(): Set<string> {
   return new Set(walk(DIST, () => true).map((p) => p.slice(DIST.length)));
+}
+
+/**
+ * The size of a file of dist by its URL path, such as /_astro/x.css, or null
+ * when it does not exist. check-weight and check-matrix read the weight of a
+ * page through it.
+ */
+export function distBytes(path: string): number | null {
+  const abs = `${DIST}${decodeURIComponent(path).slice(1)}`;
+  return existsSync(abs) && statSync(abs).isFile() ? statSync(abs).size : null;
 }
 
 /** The built page of a URL path such as /docs/reference/errors/. Throws when it is missing. */

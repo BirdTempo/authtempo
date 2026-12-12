@@ -7,6 +7,7 @@ import { REPO } from "../scripts/lib/paths.ts";
 import { trackedFiles } from "../scripts/lib/tracked.ts";
 import { COMPARE_ROWS } from "../src/data/compare.ts";
 import { CLERK_ROWS } from "../src/data/compare-clerk.ts";
+import { matrixClaims } from "../src/data/compare-matrix.ts";
 
 /** The real code facts of this tree. */
 const code = {
@@ -358,5 +359,48 @@ describe("check-compare", () => {
 
   it("fails a list with no row, so it never reads nothing", () => {
     expect(checkCompare({ rows: [], ...code }).failures).toEqual(["read 0 rows"]);
+  });
+
+  // The matrices of /compare/post-quantum/ and /compare/agents/ (site update of 2026-12-11):
+  // each authtempo cell names where the code holds it, and the code must hold it.
+  it("holds each authtempo cell of the matrix to the code", () => {
+    expect(matrixClaims().map((c) => [c.id, c.holds])).toEqual([
+      ["mxa-pq-tokens", { key: "jwtMint.alg" }],
+      ["mxa-pq-passkeys", { key: "passkey.algorithms" }],
+      ["mxa-pq-plan", { file: "apps/site/src/content/docs/docs/concepts/post-quantum.md" }],
+      ["mxa-pq-tls", { command: "check" }],
+      ["mxa-ag-product", { feature: "agents" }],
+      ["mxa-ag-narrow", { feature: "agents" }],
+      ["mxa-ag-approval", { key: "agents.approval" }],
+      ["mxa-ag-mcp", { feature: "oauthRegistration" }],
+      ["mxa-ag-audit", { key: "agents.receipts" }],
+      ["mxn-budget", { key: "agents.budget" }],
+      ["mxn-canary", { key: "agents.canary" }],
+      ["mxn-receipts", { key: "agents.receipts" }],
+      ["mxn-presence", { key: "agents.approval.presence" }],
+      // Review M7: the text claims the flag --outbound, so the hold is its module, not the command.
+      ["mxn-outbound", { file: "packages/cli/src/outbound.ts" }],
+    ]);
+    const r = checkCompare({ rows: COMPARE_ROWS, ...code, claims: matrixClaims() });
+    expect(r.failures).toEqual([]);
+    expect(r.counts.claims).toBe(14);
+  });
+
+  it("fails an authtempo cell of the matrix that claims what the code lacks", () => {
+    const keys = code.keys.filter((k) => k !== "jwtMint.alg");
+    expect(
+      checkCompare({ rows: COMPARE_ROWS, ...code, keys, claims: matrixClaims() }).failures,
+    ).toEqual(["mxa-pq-tokens claims the config key jwtMint.alg, which the code lacks"]);
+    const commands = code.commands.filter((c) => c !== "check");
+    expect(
+      checkCompare({ rows: COMPARE_ROWS, ...code, commands, claims: matrixClaims() }).failures,
+    ).toEqual(["mxa-pq-tls claims the command check, which the code lacks"]);
+    const tracked = { files: new Set(["SECURITY.md", "packages/observe/src/otlp.ts"]) };
+    expect(
+      checkCompare({ rows: COMPARE_ROWS, ...code, tracked, claims: matrixClaims() }).failures,
+    ).toEqual([
+      "mxa-pq-plan claims the file apps/site/src/content/docs/docs/concepts/post-quantum.md, which the code lacks",
+      "mxn-outbound claims the file packages/cli/src/outbound.ts, which the code lacks",
+    ]);
   });
 });

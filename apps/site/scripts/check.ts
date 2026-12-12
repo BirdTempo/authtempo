@@ -2,10 +2,10 @@
 // `astro build`, so every check that reads dist reads a build that is newer
 // than the change. Each check prints one summary line. The run fails when one
 // check fails, and the last line counts the checks that passed.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ALL_CHECK_CODES } from "@authtempo/cli";
-import { COMMANDS, PROVIDERS } from "@authtempo/cli/program";
+import { COMMANDS } from "@authtempo/cli/program";
 import { COMPAT_MIGRATION_NAMES } from "@authtempo/compat-better-auth";
 import {
   ERRORS,
@@ -21,16 +21,12 @@ import { FIELD_KINDS } from "@authtempo/core/redact";
 import { ROUTES } from "@authtempo/core/routes";
 import { CONFLICT_REASONS, PROVIDER_FILES } from "@authtempo/import";
 import { readChangelogFiles } from "../src/data/changelogs.ts";
-import {
-  BETTER_AUTH_READ,
-  BETTER_AUTH_VERSION,
-  COMPARE_ROWS,
-  HOSTED_MODELS,
-  otherNames,
-} from "../src/data/compare.ts";
-import { CLERK_PAGE, CLERK_ROWS } from "../src/data/compare-clerk.ts";
+import { COMPARE_ROWS, otherNames } from "../src/data/compare.ts";
+import { CLERK_ROWS } from "../src/data/compare-clerk.ts";
+import { matrixClaims } from "../src/data/compare-matrix.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
+import { expectedJsonLd } from "../src/data/json-ld.ts";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
 import { REPO_ROOT } from "../src/data/repo.ts";
 import { SITE } from "../src/data/site.ts";
@@ -54,13 +50,14 @@ import { checkCsp } from "./check-csp.ts";
 import { checkDependenciesPage, type DependencyRow } from "./check-dependencies-page.ts";
 import { checkDeploy, wranglerDryRun } from "./check-deploy.ts";
 import { checkDeprecationsPage, type RegisterEntry } from "./check-deprecations-page.ts";
+import { checkDescriptions } from "./check-descriptions.ts";
 import { checkErrorLinks, errorLinks } from "./check-error-links.ts";
 import { checkErrors } from "./check-errors.ts";
 import { checkEvents } from "./check-events.ts";
 import { checkExports, readExports } from "./check-exports.ts";
 import { checkExternal } from "./check-external.ts";
-import { CLERK_PRODUCT, checkFacts } from "./check-facts.ts";
-import { checkFaq, FAQ_PAGE, migrationGuides } from "./check-faq.ts";
+import { CLERK_PRODUCT } from "./check-facts.ts";
+import { checkFaq, docsUrls, FAQ_PAGE, migrationGuides } from "./check-faq.ts";
 import { checkFeatures } from "./check-features.ts";
 import { checkFeed } from "./check-feed.ts";
 import { checkFences } from "./check-fences.ts";
@@ -68,6 +65,7 @@ import { checkFonts } from "./check-fonts.ts";
 import { checkFrontmatter, pageUrl } from "./check-frontmatter.ts";
 import { checkGuidePages } from "./check-guide-pages.ts";
 import { checkIcons } from "./check-icons.ts";
+import { checkJsonLd } from "./check-json-ld.ts";
 import { checkLimitConstants, coreConstants } from "./check-limit-constants.ts";
 import { checkLimits, DYNAMIC_LIMITS } from "./check-limits.ts";
 import { checkLinks } from "./check-links.ts";
@@ -103,9 +101,11 @@ import { sidebarGroups, sidebarOrder } from "./lib/agent.ts";
 import { helpRuns } from "./lib/cli-help.ts";
 import { configKeyPaths } from "./lib/config-keys.ts";
 import { EXPORT_ENTRIES } from "./lib/entries.ts";
+import { factChecks } from "./lib/fact-checks.ts";
 import { readChangelogs, readVersions } from "./lib/feed.ts";
 import { coreSources, limitWindows } from "./lib/limit-windows.ts";
 import {
+  distBytes,
   distFiles,
   distPageOrEmpty,
   distPages,
@@ -127,6 +127,7 @@ import { wireLists } from "./lib/mcp-wire.ts";
 import { DIST, DOCS, REPO } from "./lib/paths.ts";
 import { prosePages } from "./lib/prose.ts";
 import { type CheckReport, summaryLine } from "./lib/report.ts";
+import { rootPathOf } from "./lib/site-twins.ts";
 import { trackedFiles } from "./lib/tracked.ts";
 
 /** A file of dist, or "" when the build did not write it. The check then fails on what it lacks. */
@@ -149,12 +150,6 @@ function openApiFile(): unknown {
 /** dist/_headers as write-headers.ts wrote it, or null when the build lacks it (plan 11b Task 3). */
 function distHeaders(): string | null {
   return existsSync(`${DIST}_headers`) ? readFileSync(`${DIST}_headers`, "utf8") : null;
-}
-
-/** The size of a file of dist by its URL path, such as /_astro/x.css, or null when it does not exist. */
-function distBytes(path: string): number | null {
-  const abs = `${DIST}${decodeURIComponent(path).slice(1)}`;
-  return existsSync(abs) && statSync(abs).isFile() ? statSync(abs).size : null;
 }
 
 /** A JSON file of the repository, or null when it is missing or not JSON. */
@@ -251,9 +246,13 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         docsPages(),
         home === "" ? [] : sidebarOrder(home),
         home === "" ? {} : sidebarGroups(home),
+        // Task 4 of the site update: each root page has its twin and its line under ## Site.
+        [...rootPages().keys()].map(rootPathOf),
       );
     },
   },
+  // Brand spec 13: each root and docs page has one description under 160 characters (site update Task 4).
+  { name: "check-descriptions", run: () => checkDescriptions(distPages()) },
   {
     name: "check-agent-index",
     run: () =>
@@ -267,12 +266,14 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
   },
   // The FAQ answers the questions of the migration guides, and each guide has an
   // entry that links it, so a new guide fails here until the FAQ covers it (plan 11d2).
+  // Each answer about agents and post-quantum links a docs page that exists (site update Task 6).
   {
     name: "check-faq",
     run: () =>
       checkFaq(
         docsPages().find((p) => p.path === FAQ_PAGE)?.source ?? "",
         migrationGuides(docsPages()),
+        docsUrls(docsPages()),
       ),
   },
   {
@@ -458,7 +459,8 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
     run: () => checkIcons(readSiteFile("public/icons.svg") ?? "", ICON_NAMES),
   },
   {
-    // Brand spec 12: one hashed inline script on the root pages, and no other.
+    // Brand spec 12: one hashed inline script on the root pages, and no other
+    // code. Site update Task 5: at most one JSON-LD data script beside it.
     name: "check-script",
     run: () =>
       checkScript({
@@ -479,6 +481,22 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
   // The CSP that write-headers.ts wrote, held to the inline scripts of this build.
   { name: "check-csp", run: () => checkCsp(distPages(), distHeaders(), distFiles()) },
   { name: "check-weight", run: () => checkWeight(rootPages(), distBytes) },
+  // Site update Task 5: the JSON-LD of the home and of /docs/faq/ equals the
+  // site data, and holds no price. robots.txt allows each crawler, names each
+  // AI crawler with a dated source, and names a sitemap of each page.
+  {
+    name: "check-json-ld",
+    run: () => {
+      const faq = docsPages().find((p) => p.path === FAQ_PAGE)?.source ?? "";
+      return checkJsonLd({
+        pages: distPages(),
+        expected: expectedJsonLd(faq),
+        faq,
+        files: distFiles(),
+      });
+    },
+  },
+  // check-robots runs through factChecks below: its read days age like the facts (final review M4).
   // Plan 11b Task 4: each route feature and each package folder has its section on /features/.
   {
     name: "check-features",
@@ -506,37 +524,6 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         names: otherNames(),
       }),
   },
-  {
-    name: "check-facts",
-    run: () =>
-      checkFacts({
-        rows: COMPARE_ROWS,
-        models: HOSTED_MODELS,
-        providers: PROVIDERS,
-        built: distPageOrEmpty("/compare/"),
-        files: distFiles(),
-        // Outside a git checkout this is an error, and check-facts fails with it (re-review R1).
-        tracked: trackedFiles(REPO),
-        today: new Date(),
-        betterAuth: { version: BETTER_AUTH_VERSION, read: BETTER_AUTH_READ },
-      }),
-  },
-  // /compare/clerk/ by the same rules: its own rows, sides, and public sources, and no table of models.
-  {
-    name: "check-facts-clerk",
-    run: () => ({
-      ...checkFacts({
-        rows: CLERK_ROWS,
-        built: distPageOrEmpty("/compare/clerk/"),
-        files: distFiles(),
-        tracked: trackedFiles(REPO),
-        today: new Date(),
-        product: CLERK_PRODUCT,
-        states: [CLERK_PAGE.stated],
-      }),
-      name: "check-facts-clerk",
-    }),
-  },
   // Ruling 55 of plan 12e. An authtempo cell of /compare/ can deny a route, a
   // config key, a command, or a file. It fails while the code holds that fact.
   {
@@ -549,8 +536,14 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         keys: configKeyPaths(),
         commands: Object.keys(COMMANDS),
         tracked: trackedFiles(REPO),
+        // The authtempo cells of the matrix: each one names where the code holds it (site update of 2026-12-11).
+        claims: matrixClaims(),
       }),
   },
+  // check-facts, check-facts-clerk, check-matrix, and check-robots (lib/fact-checks.ts).
+  // `today` is the build time, so a fact grows old with no change of the tree. The
+  // weekly workflow facts-age.yml runs the same four with the day 30 days ahead.
+  ...factChecks(() => new Date()),
   // Plan 11b Task 7: the feed of dist is valid Atom, with one entry per version
   // heading and one row of RELEASE_DATES each. The root comes from repo.ts (ruling 24).
   {

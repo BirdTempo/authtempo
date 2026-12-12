@@ -2,13 +2,14 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { REPO_ROOT, readRepoText } from "../../src/data/repo.ts";
 import { cliHelpPages } from "./cli-help.ts";
-import { clerkProsePage, compareProsePage } from "./compare-prose.ts";
+import { clerkProsePage, compareProsePage, matrixProsePage } from "./compare-prose.ts";
 import { demoProsePage } from "./demo-prose.ts";
 import { featuresProsePage } from "./features-prose.ts";
 import { homeProsePage } from "./home-prose.ts";
 import { docsPages, sitePages } from "./load.ts";
 import type { Page } from "./markdown.ts";
 import { SITE_CONTENT } from "./paths.ts";
+import { robotsProsePage } from "./robots-prose.ts";
 import { policyProsePages, rootProsePage } from "./root-prose.ts";
 
 /**
@@ -32,7 +33,9 @@ export function prosePages(
     rootProsePage(),
     compareProsePage(),
     clerkProsePage(),
+    matrixProsePage(),
     demoProsePage(),
+    robotsProsePage(),
     ...policyProsePages(policy),
     ...recordProsePages(),
     ...guideProsePages(),

@@ -3,7 +3,10 @@
 // sidebar order of the built home page. It validates the index with the
 // format's own parser before the write, so the server never loads a file
 // that its parser refuses. From the index it writes the .md twin of each
-// page, llms.txt, and llms-full.txt. It runs before the checks, which read its output.
+// page, llms.txt, and llms-full.txt. It also writes the .md twin of each root
+// page from the main of the built page (Task 4 of the site update), and lists
+// it under Site. The root pages stay out of the index: its format is the one
+// of the released @authtempo/mcp, with docs pages only. It runs before the checks, which read its output.
 // It has no guard on its own path. Through a link, such a guard is false,
 // and the build stops with exit 0 (Task 4 review m-2). The tests import lib/agent-files.ts.
 import { execFileSync } from "node:child_process";
@@ -14,8 +17,9 @@ import { FORBIDDEN_TERMS } from "./check-terms.ts";
 import { bindingsOf, buildAgentIndex, sidebarGroups, sidebarOrder, termsOf } from "./lib/agent.ts";
 import { buildAgentFiles } from "./lib/agent-files.ts";
 import { EXPORT_ENTRIES, SDK_PACKAGES } from "./lib/entries.ts";
-import { docsPages } from "./lib/load.ts";
+import { docsPages, rootPages } from "./lib/load.ts";
 import { DIST, DOCS, REPO } from "./lib/paths.ts";
+import { rootPathOf, siteTwin } from "./lib/site-twins.ts";
 
 /** The commit of the tree, or "unknown" when the tree has no git. */
 function commitOf(): string {
@@ -42,7 +46,15 @@ if (pages === 0 || sections === 0) {
   console.error(`build-agent: FAIL pages=${pages} sections=${sections}`);
   process.exit(1);
 }
+// The twin of each root page. siteTwin throws on an element that it has no rule for.
+const site = [...rootPages()].map(([file, html]) => siteTwin(html, rootPathOf(file)));
+if (site.length === 0) {
+  console.error(`build-agent: FAIL pages=${pages} sections=${sections} site=0`);
+  process.exit(1);
+}
 mkdirSync(`${DIST}agent/`, { recursive: true });
 writeFileSync(`${DIST}agent/index.json`, text);
-const { twins } = buildAgentFiles(index, DIST);
-console.log(`build-agent: PASS pages=${pages} sections=${sections} twins=${twins}`);
+const { twins } = buildAgentFiles(index, DIST, site);
+console.log(
+  `build-agent: PASS pages=${pages} sections=${sections} site=${site.length} twins=${twins}`,
+);

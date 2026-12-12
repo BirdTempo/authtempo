@@ -1,3 +1,4 @@
+import { entryParts } from "../src/data/entry.ts";
 import { type Page, parseFrontmatter } from "./lib/markdown.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
@@ -8,9 +9,22 @@ import { type CheckReport, requireCounts } from "./lib/report.ts";
  * adds compare.md, and Task 12 adds demo.md. Each task that adds an entry
  * raises this number in the same commit, so a lost entry fails here. Task 13
  * holds it to the root pages that plan 11b lists. The change of 2026-11-30
- * adds compare-clerk.md, the entry of /compare/clerk/.
+ * adds compare-clerk.md, the entry of /compare/clerk/. The site update of
+ * 2026-12-11 adds agents.md, post-quantum.md, and the matrix entry, which
+ * ruling S7 of 2026-12-12 split into compare-agents.md and
+ * compare-post-quantum.md, so the count rose from 9 to 10.
  */
-export const MINIMUM_ENTRIES = 6;
+export const MINIMUM_ENTRIES = 10;
+
+/**
+ * The entries whose pages state claims of the code with a stronger voice
+ * (brand spec 2, amended 2026-12-11). Each claim links its guide, so each
+ * `##` section of these entries links one /docs/ page at least.
+ */
+export const CLAIM_ENTRIES: readonly string[] = ["agents", "post-quantum"];
+
+/** A markdown link to a page under /docs/. */
+const DOCS_LINK = /\]\(\/docs\/[^)\s]*\)/;
 
 /**
  * The root pages that need no entry, by built file, each with its reason.
@@ -60,6 +74,7 @@ function textOf(html: string): string {
  *    Each root page has one entry, except a page of ENTRY_EXEMPT.
  * 4. It reads at least one root page, and at least `minimum` entries. The
  *    CHECKS row passes MINIMUM_ENTRIES, so the row names the constant.
+ * 5. Each `##` section of an entry of CLAIM_ENTRIES links a /docs/ page.
  */
 export function checkSitePages(
   sources: readonly Page[],
@@ -88,7 +103,13 @@ export function checkSitePages(
   const fileOf = new Map([...built.keys()].map((file) => [urlOf(file), file]));
   const named = new Map<string, string>();
   for (const entry of sources) {
-    const fields = parseFrontmatter(entry.source)?.fields ?? {};
+    const parsed = parseFrontmatter(entry.source);
+    const name = entry.path.replace(/^site\//, "").replace(/\.md$/, "");
+    if (CLAIM_ENTRIES.includes(name))
+      for (const s of entryParts(parsed?.body ?? "").sections)
+        if (!DOCS_LINK.test(s.markdown))
+          r.failures.push(`${entry.path}: the section "${s.heading}" links no /docs/ page`);
+    const fields = parsed?.fields ?? {};
     const page = fields.page;
     const title = fields.title ?? "";
     if (page === undefined) {

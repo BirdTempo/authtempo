@@ -11,9 +11,20 @@ import {
   sidebarGroups,
   sidebarOrder,
 } from "../scripts/lib/agent.ts";
-import { buildAgentFiles } from "../scripts/lib/agent-files.ts";
+import { buildAgentFiles, SITE_ORDER } from "../scripts/lib/agent-files.ts";
 import { walk } from "../scripts/lib/files.ts";
 import type { Page } from "../scripts/lib/markdown.ts";
+import { type SiteTwin, siteTwin } from "../scripts/lib/site-twins.ts";
+
+// The root pages of the fixture: one small built page for each path of SITE_ORDER.
+const ROOTS: readonly string[] = SITE_ORDER;
+const titleOf = (path: string) => (path === "/" ? "Home" : `Page ${path.slice(1, -1)}`);
+const site: SiteTwin[] = ROOTS.map((path) =>
+  siteTwin(
+    `<html><head><meta name="description" content="About ${path}."></head><body><main><h1>${titleOf(path)}</h1><h2>Part</h2><p>Text of ${path}.</p></main></body></html>`,
+    path,
+  ),
+);
 
 // The fixture tree: five pages, one sample, and a built page with a sidebar.
 const ROOT = fileURLToPath(new URL("./fixtures/agent/", import.meta.url));
@@ -42,7 +53,7 @@ function fresh(tree: readonly Page[] = pages, sidebar: readonly string[] = order
     bindings: [],
     groups,
   });
-  buildAgentFiles(index, dist);
+  buildAgentFiles(index, dist, site);
   // The site build writes the OpenAPI document beside the pages (plan 11g), and llms.txt lists it.
   mkdirSync(`${dist}docs/reference/`, { recursive: true });
   writeFileSync(`${dist}${OPENAPI_FILE}`, "{}\n");
@@ -62,10 +73,10 @@ const OPENAPI_URL = `https://authtempo.com/${OPENAPI_FILE}`;
 describe("checkLlms", () => {
   it("passes on a fresh build", () => {
     const b = fresh();
-    const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups);
+    const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual([]);
-    // Five pages, five twins, the MCP server line, and the OpenAPI document.
-    expect(r.counts).toEqual({ pages: 5, links: 7, twins: 5 });
+    // Five pages and eleven root pages, sixteen twins, the MCP server line, and the OpenAPI document.
+    expect(r.counts).toEqual({ pages: 5, site: 11, links: 18, twins: 16 });
     expect(r.exempt).toEqual([
       `${REMOTE_MCP_URL}: the remote MCP server is a planned address, not a file of the build`,
     ]);
@@ -87,11 +98,12 @@ describe("checkLlms", () => {
     const without = fresh();
     expect(without.llms).not.toContain("guides/agents/");
     expect(
-      checkLlms(without.files(), without.llms, without.full, pages, order, groups).counts,
+      checkLlms(without.files(), without.llms, without.full, pages, order, groups, ROOTS).counts,
     ).toEqual({
       pages: 5,
-      links: 7,
-      twins: 5,
+      site: 11,
+      links: 18,
+      twins: 16,
     });
 
     const guide: Page = {
@@ -102,10 +114,10 @@ describe("checkLlms", () => {
     const tree = [...pages, guide];
     const sidebar = [...order, "/docs/guides/agents/"];
     const b = fresh(tree, sidebar);
-    const r = checkLlms(b.files(), b.llms, b.full, tree, sidebar, groups);
+    const r = checkLlms(b.files(), b.llms, b.full, tree, sidebar, groups, ROOTS);
     expect(r.failures).toEqual([]);
-    // One more page, one more link: links stay pages + 2.
-    expect(r.counts).toEqual({ pages: 6, links: 8, twins: 6 });
+    // One more page, one more link: links stay pages + site + 2.
+    expect(r.counts).toEqual({ pages: 6, site: 11, links: 19, twins: 17 });
     const item =
       "- [Set up an agent](https://authtempo.com/docs/guides/agents/index.md): Install the MCP server in your editor.";
     const tools = b.llms.slice(
@@ -116,6 +128,13 @@ describe("checkLlms", () => {
     expect(b.llms.split(item)).toHaveLength(2);
     // llms-full.txt keeps the order of llms.txt, so the guide is its first page.
     expect(b.full).toMatch(/^# authtempo\n\n> .*\n\n# Set up an agent\n\nSource: /);
+    // Case 6 of Task 4: the site twins follow the guide, in SITE_ORDER.
+    const sources = [...b.full.matchAll(/^Source: (\S+)$/gm)].map((m) => m[1]);
+    expect(sources.slice(0, 12)).toEqual(
+      ["/docs/guides/agents/", ...SITE_ORDER].map(
+        (p) => `https://authtempo.com/${p.slice(1)}index.md`,
+      ),
+    );
   });
 
   // Review L-1 of Task 4: the default optional groups hold the concept and version pages.
@@ -123,6 +142,7 @@ describe("checkLlms", () => {
     const b = fresh();
     expect(b.llms.split("\n").filter((l) => l.startsWith("## "))).toEqual([
       "## Tools",
+      "## Site",
       "## Overview",
       "## How-to guides",
       "## Reference",
@@ -151,8 +171,8 @@ describe("checkLlms", () => {
     const codes = blocks.findIndex((x) => x.startsWith("# Codes\n"));
     [blocks[sample], blocks[codes]] = [blocks[codes] ?? "", blocks[sample] ?? ""];
     const full = blocks.join("\n");
-    expect(checkLlms(b.files(), swapped, full, pages, order, groups).failures).toEqual([
-      "llms.txt: the H2 order is Tools, Overview, Reference, How-to guides, Optional; the sidebar gives Tools, Overview, How-to guides, Reference, Optional",
+    expect(checkLlms(b.files(), swapped, full, pages, order, groups, ROOTS).failures).toEqual([
+      "llms.txt: the H2 order is Tools, Site, Overview, Reference, How-to guides, Optional; the sidebar gives Tools, Site, Overview, How-to guides, Reference, Optional",
     ]);
   });
 
@@ -164,7 +184,7 @@ describe("checkLlms", () => {
     // Codes moves to the end of the group before its own: the order of the pages stays.
     const moved = b.llms.replace(`${codes}\n`, "").replace(sample, `${sample}\n${codes}`);
     expect(moved).not.toBe(b.llms);
-    expect(checkLlms(b.files(), moved, b.full, pages, order, groups).failures).toEqual([
+    expect(checkLlms(b.files(), moved, b.full, pages, order, groups, ROOTS).failures).toEqual([
       "/docs/reference/codes/ is under ## How-to guides, not ## Reference",
     ]);
   });
@@ -173,7 +193,7 @@ describe("checkLlms", () => {
     const b = fresh();
     const mcp = b.llms.split("\n").find((l) => l.startsWith("- [MCP server]")) ?? "";
     const moved = `${b.llms.replace(`${mcp}\n`, "")}${mcp}\n`;
-    expect(checkLlms(b.files(), moved, b.full, pages, order, groups).failures).toEqual([
+    expect(checkLlms(b.files(), moved, b.full, pages, order, groups, ROOTS).failures).toEqual([
       "the MCP server item is under ## Optional, not ## Tools",
     ]);
   });
@@ -182,7 +202,7 @@ describe("checkLlms", () => {
     const b = fresh();
     const llms = b.llms.replace(/^- \[Codes\].*\n/m, "");
     expect(llms).not.toBe(b.llms);
-    const r = checkLlms(b.files(), llms, b.full, pages, order, groups);
+    const r = checkLlms(b.files(), llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toContain("/docs/reference/codes/ is not listed");
   });
 
@@ -190,12 +210,12 @@ describe("checkLlms", () => {
     const b = fresh();
     // A page that left the tree after the build.
     const fewer = pages.filter((p) => p.path !== "docs/reference/codes.md");
-    expect(checkLlms(b.files(), b.llms, b.full, fewer, order, groups).failures).toEqual([
+    expect(checkLlms(b.files(), b.llms, b.full, fewer, order, groups, ROOTS).failures).toEqual([
       "/docs/reference/codes/ is listed, but the content tree lacks it",
     ]);
     const line = b.llms.split("\n").find((l) => l.startsWith("- [Codes]")) ?? "";
     const twice = b.llms.replace(`${line}\n`, `${line}\n${line}\n`);
-    expect(checkLlms(b.files(), twice, b.full, pages, order, groups).failures).toContain(
+    expect(checkLlms(b.files(), twice, b.full, pages, order, groups, ROOTS).failures).toContain(
       "/docs/reference/codes/ is listed 2 times",
     );
   });
@@ -208,7 +228,7 @@ describe("checkLlms", () => {
     // Codes moves into the first section, before Start: the sidebar has Start first.
     const moved = b.llms.replace(`${codes}\n`, "").replace(start, `${codes}\n${start}`);
     expect(moved).not.toBe(b.llms);
-    expect(checkLlms(b.files(), moved, b.full, pages, order, groups).failures).toContain(
+    expect(checkLlms(b.files(), moved, b.full, pages, order, groups, ROOTS).failures).toContain(
       "llms.txt: the section Overview does not keep the sidebar order",
     );
   });
@@ -229,7 +249,7 @@ describe("checkLlms", () => {
   it("fails when a file item names no file of the build", () => {
     const b = fresh();
     rmSync(`${b.dist}${OPENAPI_FILE}`);
-    const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups);
+    const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual([`a link names no file: ${OPENAPI_URL}`]);
   });
 
@@ -238,7 +258,7 @@ describe("checkLlms", () => {
     const line = b.llms.split("\n").find((l) => l.startsWith("- [OpenAPI document]")) ?? "";
     const moved = `${b.llms.replace(`${line}\n`, "")}${line}\n`;
     expect(moved).not.toBe(b.llms);
-    expect(checkLlms(b.files(), moved, b.full, pages, order, groups).failures).toEqual([
+    expect(checkLlms(b.files(), moved, b.full, pages, order, groups, ROOTS).failures).toEqual([
       `${OPENAPI_URL} is under ## Optional, not ## Tools`,
     ]);
   });
@@ -246,13 +266,13 @@ describe("checkLlms", () => {
   it("fails when a link names no file", () => {
     const b = fresh();
     rmSync(`${b.dist}docs/reference/codes/index.md`);
-    const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups);
+    const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual([`a link names no file: ${TWIN}`]);
   });
 
   it("fails on a second H1", () => {
     const b = fresh();
-    const r = checkLlms(b.files(), `${b.llms}\n# More\n`, b.full, pages, order, groups);
+    const r = checkLlms(b.files(), `${b.llms}\n# More\n`, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual(["llms.txt holds a second H1: # More"]);
   });
 
@@ -263,7 +283,7 @@ describe("checkLlms", () => {
       `(${TWIN})`,
     );
     expect(llms).not.toBe(b.llms);
-    const r = checkLlms(b.files(), llms, b.full, pages, order, groups);
+    const r = checkLlms(b.files(), llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toContain(
       `llms.txt: an item must have the form - [name](url): notes: - [Codes](${TWIN})`,
     );
@@ -273,7 +293,7 @@ describe("checkLlms", () => {
     const b = fresh();
     const llms = b.llms.replace(/^- \[MCP server\].*\n/m, "");
     expect(llms).not.toBe(b.llms);
-    const r = checkLlms(b.files(), llms, b.full, pages, order, groups);
+    const r = checkLlms(b.files(), llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual(["llms.txt has no MCP server item"]);
   });
 
@@ -284,15 +304,110 @@ describe("checkLlms", () => {
     const [head, first, ...rest] = blocks;
     const full = [head, ...rest, first].join("\n");
     expect(full).not.toBe(b.full);
-    const r = checkLlms(b.files(), b.llms, full, pages, order, groups);
+    const r = checkLlms(b.files(), b.llms, full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual([
-      "llms-full.txt holds the pages in another order than llms.txt: page 1 is /docs/start/ in llms.txt and /docs/guides/sample/ in llms-full.txt",
+      "llms-full.txt holds the pages in another order than llms.txt: page 1 is / in llms.txt and /features/ in llms-full.txt",
     ]);
+  });
+
+  // Task 4 of the site update: each root page has a line under ## Site and a twin.
+  it("lists each root page under Site, in SITE_ORDER, by its twin", () => {
+    const b = fresh();
+    const part = b.llms.slice(b.llms.indexOf("## Site\n"), b.llms.indexOf("\n## Overview"));
+    expect(part).toBe(
+      [
+        "## Site",
+        "",
+        "- [Home](https://authtempo.com/index.md): About /.",
+        "- [Page features](https://authtempo.com/features/index.md): About /features/.",
+        "- [Page agents](https://authtempo.com/agents/index.md): About /agents/.",
+        "- [Page post-quantum](https://authtempo.com/post-quantum/index.md): About /post-quantum/.",
+        "- [Page compare](https://authtempo.com/compare/index.md): About /compare/.",
+        "- [Page compare/clerk](https://authtempo.com/compare/clerk/index.md): About /compare/clerk/.",
+        "- [Page compare/agents](https://authtempo.com/compare/agents/index.md): About /compare/agents/.",
+        "- [Page compare/post-quantum](https://authtempo.com/compare/post-quantum/index.md): About /compare/post-quantum/.",
+        "- [Page pricing](https://authtempo.com/pricing/index.md): About /pricing/.",
+        "- [Page security](https://authtempo.com/security/index.md): About /security/.",
+        "- [Page demo](https://authtempo.com/demo/index.md): About /demo/.",
+        "",
+      ].join("\n"),
+    );
+    // Ruling S4: the head of llms.txt stays as the MCP server writes it, with no sentence about Site.
+    expect(b.llms).not.toContain("The pages under Site");
+    expect(readFileSync(`${b.dist}index.md`, "utf8")).toBe(
+      "# Home\n\nAbout /.\n\n## Part\n\nText of /.\n",
+    );
+    // Each twin is in llms-full.txt with its one title line and its Source line.
+    expect(b.full).toContain(
+      "\n# Page demo\n\nSource: https://authtempo.com/demo/index.md\n\nAbout /demo/.\n\n## Part\n\nText of /demo/.\n",
+    );
+  });
+
+  // Case 4 of Task 4.
+  it("fails when a root page is missing from Site", () => {
+    const b = fresh();
+    const llms = b.llms.replace(/^- \[Page demo\].*\n/m, "");
+    const full = b.full.replace(/\n# Page demo\n[\s\S]*?(?=\n# |$)/, "");
+    expect(llms).not.toBe(b.llms);
+    expect(full).not.toBe(b.full);
+    expect(checkLlms(b.files(), llms, full, pages, order, groups, ROOTS).failures).toEqual([
+      "/demo/ is not listed",
+    ]);
+  });
+
+  it("fails on a root page that SITE_ORDER lacks, and on a SITE_ORDER path that the build lacks", () => {
+    const b = fresh();
+    const more = [...ROOTS, "/careers/"];
+    expect(checkLlms(b.files(), b.llms, b.full, pages, order, groups, more).failures).toEqual([
+      "/careers/ is a root page, but SITE_ORDER lacks it",
+      "/careers/ is not listed",
+    ]);
+    const fewer = ROOTS.filter((p) => p !== "/pricing/");
+    expect(checkLlms(b.files(), b.llms, b.full, pages, order, groups, fewer).failures).toEqual([
+      "/pricing/ is listed, but the build has no such root page",
+      "SITE_ORDER names /pricing/, which the build lacks",
+    ]);
+  });
+
+  it("fails on a root page under another H2, listed twice, or out of SITE_ORDER", () => {
+    const b = fresh();
+    const lines = b.llms.split("\n");
+    const demo = lines.find((l) => l.startsWith("- [Page demo]")) ?? "";
+    const security = lines.find((l) => l.startsWith("- [Page security]")) ?? "";
+    // Demo moves to the end of llms.txt, under ## Optional; the order of the pages stays.
+    const moved = `${b.llms.replace(`${demo}\n`, "")}${demo}\n`;
+    expect(checkLlms(b.files(), moved, b.full, pages, order, groups, ROOTS).failures).toContain(
+      "/demo/ is under ## Optional, not ## Site",
+    );
+    const twice = b.llms.replace(`${demo}\n`, `${demo}\n${demo}\n`);
+    expect(checkLlms(b.files(), twice, b.full, pages, order, groups, ROOTS).failures).toContain(
+      "/demo/ is listed 2 times",
+    );
+    const swapped = b.llms.replace(`${security}\n${demo}`, `${demo}\n${security}`);
+    expect(swapped).not.toBe(b.llms);
+    expect(checkLlms(b.files(), swapped, b.full, pages, order, groups, ROOTS).failures).toContain(
+      "llms.txt: the section Site does not keep SITE_ORDER",
+    );
+  });
+
+  it("fails when a root page has no twin", () => {
+    const b = fresh();
+    rmSync(`${b.dist}agents/index.md`);
+    expect(checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS).failures).toEqual([
+      "a link names no file: https://authtempo.com/agents/index.md",
+    ]);
+  });
+
+  it("fails at zero root pages", () => {
+    const b = fresh();
+    const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, []);
+    expect(r.counts.site).toBe(0);
+    expect(r.failures).toContain("read 0 site");
   });
 
   it("fails at zero pages", () => {
     const b = fresh();
-    const r = checkLlms(b.files(), b.llms, b.full, [], order, groups);
+    const r = checkLlms(b.files(), b.llms, b.full, [], order, groups, ROOTS);
     expect(r.counts.pages).toBe(0);
     expect(r.failures).toContain("read 0 pages");
   });

@@ -35,9 +35,19 @@ export function scriptHash(text: string): string {
 }
 
 /**
+ * The attributes of the one data script that a root page may hold: JSON-LD
+ * (site update Task 5). A browser runs no script of this type. The match is
+ * exact, so a second attribute, a `src`, or another quote makes it code.
+ */
+export const DATA_SCRIPT_ATTRS = 'type="application/ld+json"';
+
+/**
  * Brand spec 12 and the owner's decision of 2026-10-15: each root page holds
- * exactly one script, the inline theme toggle, with the SHA-256 of
- * src/scripts/theme-toggle.js. Any other script, inline or a file, fails.
+ * exactly one code script, the inline theme toggle, with the SHA-256 of
+ * src/scripts/theme-toggle.js. Any other code script, inline or a file, fails.
+ * Site update Task 5: a root page may also hold at most one data script with
+ * exactly the attributes DATA_SCRIPT_ATTRS. A second data script fails.
+ * check-json-ld holds which pages have one and what it holds.
  * The exemption line prints the hash for the CSP of plan 11b.
  */
 export function checkScript(input: {
@@ -48,7 +58,7 @@ export function checkScript(input: {
   const allowed = scriptHash(input.toggle);
   const r: CheckReport = {
     name: "check-script",
-    counts: { pages: input.rootPages.size, scripts: 0, lines },
+    counts: { pages: input.rootPages.size, scripts: 0, data_scripts: 0, lines },
     failures: [],
     exempt: [`src/scripts/theme-toggle.js ${allowed}: the theme toggle of brand spec 12`],
   };
@@ -58,7 +68,12 @@ export function checkScript(input: {
     if (re.test(input.toggle))
       r.failures.push(`theme-toggle.js matches ${re}; the toggle sends nothing and loads nothing`);
   for (const [page, html] of input.rootPages) {
-    const scripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+    const all = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+    const data = all.filter((s) => (s[1] ?? "").trim() === DATA_SCRIPT_ATTRS);
+    r.counts.data_scripts = (r.counts.data_scripts ?? 0) + data.length;
+    if (data.length > 1)
+      r.failures.push(`${page} has ${data.length} JSON-LD scripts; a root page has at most one`);
+    const scripts = all.filter((s) => !data.includes(s));
     if (scripts.length !== 1)
       r.failures.push(
         `${page} has ${scripts.length} script elements; a root page has one, the theme toggle`,

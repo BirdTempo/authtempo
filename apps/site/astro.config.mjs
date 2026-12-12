@@ -133,6 +133,9 @@ export default defineConfig({
           },
         },
       },
+      // Site update Task 5: the route data gives /docs/faq/ its FAQPage JSON-LD,
+      // built from the FAQ entry at build time.
+      routeMiddleware: "./src/route-data.ts",
       // Brand spec 13 on every docs page. Starlight already links /favicon.svg.
       head: [
         { tag: "link", attrs: { rel: "apple-touch-icon", href: "/apple-touch-icon.png" } },

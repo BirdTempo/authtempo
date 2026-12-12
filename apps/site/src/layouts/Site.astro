@@ -10,6 +10,7 @@ import { parseTokens } from "../../scripts/lib/tokens.ts";
 import Icon from "../components/Icon.astro";
 import Lockup from "../components/Lockup.astro";
 import { HOME } from "../data/home.ts";
+import { jsonLdText } from "../data/json-ld.ts";
 import { FEED_PATH, FEED_TITLE } from "../data/releases.ts";
 import { rootLicense } from "../data/repo.ts";
 import { FOOTER_LINKS, NAV_LINKS, REPO_URL, SITE } from "../data/site.ts";
@@ -21,6 +22,8 @@ interface Props {
   title: string;
   description: string;
   path: string;
+  /** The JSON-LD blocks of the page (site update Task 5), in one data script. No prop, no script. */
+  jsonLd?: readonly object[];
 }
 const tokens = parseTokens(tokensCss);
 const canonical = new URL(Astro.props.path, SITE.origin).href;
@@ -56,6 +59,10 @@ const license: string = rootLicense() ?? HOME.noLicense;
     <meta property="og:type" content="website" />
     <meta property="og:url" content={canonical} />
     <meta name="twitter:card" content="summary_large_image" />
+    {/* Data, not code: a browser runs no application/ld+json script. check-script allows one with exactly this type attribute. */}
+    {Astro.props.jsonLd !== undefined && Astro.props.jsonLd.length > 0 && (
+      <script is:inline type="application/ld+json" set:html={jsonLdText(Astro.props.jsonLd)}></script>
+    )}
   </head>
   <body>
     <a class="skip" href="#main">{HOME.skip}</a>

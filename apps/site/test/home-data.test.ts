@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { ROUTES } from "@authtempo/core/routes";
 import { describe, expect, it } from "vitest";
 import { checkSentences } from "../scripts/check-sentences.ts";
@@ -7,7 +7,7 @@ import { walk } from "../scripts/lib/files.ts";
 import { HOME_PROSE_PATH, homeProsePage } from "../scripts/lib/home-prose.ts";
 import { docsPages } from "../scripts/lib/load.ts";
 import { parseFrontmatter } from "../scripts/lib/markdown.ts";
-import { REPO } from "../scripts/lib/paths.ts";
+import { DIST, REPO } from "../scripts/lib/paths.ts";
 import { FEATURES, featureOrder } from "../src/data/features.ts";
 import { HOME } from "../src/data/home.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
@@ -293,8 +293,9 @@ describe("the data of the home page (plan 11b1)", () => {
       .split("\n\n")
       .map((p) => p.trim())
       .filter((p) => p !== "");
+    // Each href of HOME.depth is a path, not prose; its label and its line are prose.
     const strings = [
-      ...leaves(HOME),
+      ...leaves({ ...HOME, depth: HOME.depth.map((d) => [d.label, d.line]) }),
       ...Object.values(FEATURES).flatMap((f) => [f.title, f.line]),
       ...NAV_LINKS.map((l) => l.label),
       ...FOOTER_LINKS.map((l) => l.label),
@@ -303,6 +304,47 @@ describe("the data of the home page (plan 11b1)", () => {
         .map((key) => SITE[key]),
     ];
     expect(paragraphs.sort()).toEqual(strings.sort());
+  });
+
+  // Brand spec 9 and 10, amended 2026-12-11: the section "In depth" and two footer links.
+  it("links the agents and post-quantum pages from the section In depth and the footer", () => {
+    expect(HOME.inDepth).toBe("In depth");
+    expect(HOME.depth.map((d) => d.href)).toEqual(["/agents/", "/post-quantum/"]);
+    for (const d of HOME.depth)
+      expect([d.label.length > 0, d.line.length > 0]).toEqual([true, true]);
+    expect(FOOTER_LINKS.map((l) => l.href).slice(0, 3)).toEqual([
+      "/features/",
+      "/agents/",
+      "/post-quantum/",
+    ]);
+    expect(FOOTER_LINKS.map((l) => l.label).slice(0, 3)).toEqual([
+      "Features",
+      "Agents",
+      "Post-quantum",
+    ]);
+  });
+
+  // Ruling S6 of the site update: the line has the limit of the /post-quantum/ lede.
+  it("limits the outbound hosts of the post-quantum line to the hosts that the check can name", () => {
+    const line = HOME.depth.find((d) => d.href === "/post-quantum/")?.line ?? "";
+    expect(line).toMatch(/ of each outbound host that the check can name\.$/);
+  });
+
+  // `pnpm test` runs `astro build` before vitest, so dist is newer than the change.
+  it("renders the section In depth right after Features on the built home", () => {
+    const html = existsSync(`${DIST}index.html`) ? readFileSync(`${DIST}index.html`, "utf8") : "";
+    const features = html.indexOf('id="features-title"');
+    const depth = html.indexOf('id="depth-title"');
+    const next = html.indexOf("<section", features);
+    expect(features).toBeGreaterThan(0);
+    expect(depth).toBeGreaterThan(next);
+    expect(html.indexOf("<section", next + 1)).toBeGreaterThan(depth);
+    const section = html.slice(next, html.indexOf("</section>", next));
+    expect(section).toContain(`>${HOME.inDepth}</h2>`);
+    for (const d of HOME.depth) {
+      expect(section).toContain(`href="${d.href}"`);
+      expect(section).toContain(d.line);
+    }
   });
 
   it("names the home prose in a term failure", () => {

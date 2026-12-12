@@ -2,7 +2,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { CLERK_PRODUCT, checkFacts, type FactRow } from "../scripts/check-facts.ts";
+import { CLERK_PRODUCT, checkFacts, dayOf, type FactRow } from "../scripts/check-facts.ts";
 import { checkSentences } from "../scripts/check-sentences.ts";
 import { checkTerms } from "../scripts/check-terms.ts";
 import {
@@ -129,6 +129,14 @@ function run(
 }
 
 describe("checkFacts (plan 11b Task 6)", () => {
+  // Task 0 of the site update exports dayOf for the matrix check of Task 3.
+  it("gives the day number of a real calendar day, and null for a false day", () => {
+    expect(dayOf("1970-01-02")).toBe(1);
+    expect(dayOf("2026-12-11")).toBe(Date.UTC(2026, 11, 11) / 86_400_000);
+    expect(dayOf("2026-02-30")).toBeNull();
+    expect(dayOf("2026-12-1")).toBeNull();
+  });
+
   it("passes rows read today", () => {
     const r = run();
     expect(r.failures).toEqual([]);

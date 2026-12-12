@@ -34,6 +34,25 @@ function linkedFiles(html: string): string[] {
 }
 
 /**
+ * The weight of one page: its own bytes plus the bytes of each same-origin
+ * CSS and script file it links, and each linked file that the build lacks.
+ * check-weight and check-matrix make the same sum through this one function.
+ */
+export function pageWeight(
+  html: string,
+  assetBytes: (path: string) => number | null,
+): { bytes: number; missing: string[] } {
+  let bytes = Buffer.byteLength(html, "utf8");
+  const missing: string[] = [];
+  for (const path of linkedFiles(html)) {
+    const size = assetBytes(path);
+    if (size === null) missing.push(path);
+    else bytes += size;
+  }
+  return { bytes, missing };
+}
+
+/**
  * The weight of each root page: its own bytes plus the bytes of each
  * same-origin CSS and script file it links. `assetBytes` gives the size of a
  * file of the build by its URL path, or null when the build lacks it.
@@ -48,12 +67,8 @@ export function checkWeight(
     failures: [],
   };
   for (const [page, html] of root) {
-    let bytes = Buffer.byteLength(html, "utf8");
-    for (const path of linkedFiles(html)) {
-      const size = assetBytes(path);
-      if (size === null) r.failures.push(`${page} links ${path}, which the build lacks`);
-      else bytes += size;
-    }
+    const { bytes, missing } = pageWeight(html, assetBytes);
+    for (const path of missing) r.failures.push(`${page} links ${path}, which the build lacks`);
     r.counts.largest_bytes = Math.max(r.counts.largest_bytes ?? 0, bytes);
     if (bytes > WEIGHT_MAX)
       r.failures.push(`${page} weighs ${bytes} bytes; the limit is ${WEIGHT_MAX}`);

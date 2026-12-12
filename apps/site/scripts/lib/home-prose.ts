@@ -34,6 +34,8 @@ export function homeProsePage(): Page {
     HOME.cta,
     HOME.start,
     HOME.featuresTitle,
+    HOME.inDepth,
+    ...HOME.depth.flatMap((d) => [d.label, d.line]),
     HOME.tryIt,
     HOME.tryItLink,
     ...Object.values(FEATURES).flatMap((f) => [f.title, f.line]),

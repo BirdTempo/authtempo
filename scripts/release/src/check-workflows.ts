@@ -16,6 +16,7 @@ import {
 import {
   CI_FILE,
   ENVIRONMENT,
+  FACTS_FILE,
   NODE_FLOOR,
   PACKAGE_NODES,
   TAG_PREFIX,
@@ -271,6 +272,12 @@ const SUMS_ENV = "${{ needs.check.outputs.sums }}";
 const CHECK_ENV = { TURBO_CONCURRENCY: "2" };
 
 /**
+ * The schedule of facts-age.yml: each Monday at 05:23 UTC. A week holds the
+ * warning well inside its 30 days of notice.
+ */
+export const FACTS_CRON = "23 5 * * 1";
+
+/**
  * The jobs of each file. A key that this table does not name fails. A step
  * that is gone, new, or moved fails too. So a change of a workflow changes
  * this table in the same commit. The comment above each step in the workflow
@@ -315,6 +322,22 @@ const JOBS: Record<string, Record<string, Job>> = {
           { ...NODE, node },
           { run: `node scripts/node-versions.mjs ${node}` },
         ]),
+      ],
+    },
+  },
+  // The fact checks of the compare pages, 30 days ahead (ruling S8 of the site
+  // update, 2026-12-12). A full build of the site, then the four checks. No
+  // full history: the checks read the files that git tracks, not the log.
+  [FACTS_FILE]: {
+    facts: {
+      keys: ["runs-on", "timeout-minutes", "steps"],
+      steps: [
+        checkout(false),
+        PNPM,
+        NODE,
+        { run: "pnpm install --frozen-lockfile" },
+        { run: "pnpm turbo run build --force --filter=@authtempo/site" },
+        { run: "node apps/site/scripts/check-facts-ahead.ts" },
       ],
     },
   },
@@ -664,11 +687,15 @@ function checkFile(
   if (file === CI_FILE) {
     if (!same(on, { pull_request: null, push: { branches: ["main"] } }))
       fail('on is not { pull_request, push: { branches: ["main"] } }');
+  } else if (file === FACTS_FILE) {
+    // A run on a pull request would fail the pull request 30 days early.
+    if (!same(on, { schedule: [{ cron: FACTS_CRON }], workflow_dispatch: null }))
+      fail(`on is not { schedule: [{ cron: "${FACTS_CRON}" }], workflow_dispatch }`);
   } else if (!same(on, { push: { tags: [`${TAG_PREFIX}*`] } }))
     fail(`on is not { push: { tags: ["${TAG_PREFIX}*"] } }`);
 
   const permissions = top.permissions;
-  if (file === CI_FILE) {
+  if (file === CI_FILE || file === FACTS_FILE) {
     if (!same(permissions, { contents: "read" }))
       fail("the top-level permissions are not { contents: read }");
   } else if (!same(permissions, {})) fail("the top-level permissions are not {}");
@@ -682,7 +709,8 @@ function checkFile(
 }
 
 /**
- * The rules of spec 33 item 5 over the two workflows. Each action is pinned to
+ * The rules of spec 33 item 5 over the three workflows: ci.yml, release.yml,
+ * and facts-age.yml (ruling S8 of the site update). Each action is pinned to
  * a commit SHA with its version. The triggers and the permissions are the
  * least, and only the job publish has id-token: write and the environment.
  * Each runner is GitHub-hosted, and each job has a time limit. No run line
@@ -696,12 +724,12 @@ export function checkWorkflows(input: {
   const failures: string[] = [];
   const counts = { files: 0, uses: 0, pinned: 0 };
   const names = input.files.map((f) => f.name);
-  for (const file of [CI_FILE, WORKFLOW_FILE])
+  for (const file of [CI_FILE, WORKFLOW_FILE, FACTS_FILE])
     if (!names.includes(file)) failures.push(`${file}: the file is missing`);
   for (const { name, text } of input.files) {
     counts.files++;
     const fail = (message: string) => failures.push(`${name}: ${message}`);
-    if (name !== CI_FILE && name !== WORKFLOW_FILE) {
+    if (name !== CI_FILE && name !== WORKFLOW_FILE && name !== FACTS_FILE) {
       fail(`another workflow; a workflow needs its rules in check-workflows`);
       continue;
     }

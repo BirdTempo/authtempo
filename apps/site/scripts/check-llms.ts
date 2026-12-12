@@ -1,14 +1,26 @@
 import { REMOTE_MCP_URL } from "@authtempo/cli";
 import { pageUrl } from "./check-frontmatter.ts";
 import { SITE_ORIGIN } from "./lib/agent.ts";
-import { AGENTS_GUIDE, OPTIONAL_GROUPS, TOP_LEVEL_SECTION } from "./lib/agent-files.ts";
+import {
+  AGENTS_GUIDE,
+  OPTIONAL_GROUPS,
+  SITE_ORDER,
+  SITE_SECTION,
+  TOP_LEVEL_SECTION,
+} from "./lib/agent-files.ts";
 import type { Page } from "./lib/markdown.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
 const ITEM = /^- \[([^\]]+)\]\((\S+)\): (\S.*)$/;
+// The twin of a docs page is under docs/; the twin of a root page is anywhere else, `/` is index.md.
 const TWIN = new RegExp(
-  `^${SITE_ORIGIN.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/((?:docs/)(?:[a-z0-9-]+/)*)index\\.md$`,
+  `^${SITE_ORIGIN.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}/((?:[a-z0-9-]+/)*)index\\.md$`,
 );
+
+/** A root page of the site, not a page of the docs tree. */
+function isRoot(path: string): boolean {
+  return !path.startsWith("/docs/");
+}
 
 /** The URL path of the page of a twin URL, or null when the URL is no twin. */
 function pathOfTwin(url: string): string | null {
@@ -35,7 +47,9 @@ function headingOf(path: string, groups: Readonly<Record<string, string>>): stri
  * tree once by its .md twin, which the build wrote. Each page is under its
  * H2, and the H2s keep the sidebar order. llms-full.txt holds the same pages
  * in the same order. `files` are the paths of dist. `order` and `groups` are
- * the sidebar order and the sidebar group of each URL path.
+ * the sidebar order and the sidebar group of each URL path. `rootPaths` are
+ * the URL paths of the root pages of the build: each is listed once under
+ * Site by its twin, in SITE_ORDER (Task 4 of the site update).
  */
 export function checkLlms(
   files: ReadonlySet<string>,
@@ -44,10 +58,11 @@ export function checkLlms(
   pages: readonly Page[],
   order: readonly string[],
   groups: Readonly<Record<string, string>>,
+  rootPaths: readonly string[],
 ): CheckReport {
   const r: CheckReport = {
     name: "check-llms",
-    counts: { pages: pages.length, links: 0, twins: 0 },
+    counts: { pages: pages.length, site: rootPaths.length, links: 0, twins: 0 },
     failures: [],
     exempt: [],
   };
@@ -85,7 +100,7 @@ export function checkLlms(
     }
     // The item lists its page even when the twin is missing, so one fault gives one failure.
     listed.push(path);
-    const want = headingOf(path, groups);
+    const want = isRoot(path) ? SITE_SECTION : headingOf(path, groups);
     if (want === null) r.failures.push(`${path} has no group in the sidebar`);
     else if (want !== section) r.failures.push(`${path} is under ## ${section}, not ## ${want}`);
     if (files.has(url.slice(SITE_ORIGIN.length + 1))) r.counts.twins = (r.counts.twins ?? 0) + 1;
@@ -95,9 +110,9 @@ export function checkLlms(
   if (mcp === null) r.failures.push("llms.txt has no MCP server item");
   else if (mcp !== "Tools") r.failures.push(`the MCP server item is under ## ${mcp}, not ## Tools`);
 
-  // The H2s: Tools, then each group in the sidebar order, then Optional.
+  // The H2s: Tools, Site, then each group in the sidebar order, then Optional.
   const h2s = lines.filter((l) => l.startsWith("## ")).map((l) => l.slice(3));
-  const expected = ["Tools"];
+  const expected = rootPaths.length > 0 ? ["Tools", SITE_SECTION] : ["Tools"];
   for (const path of order) {
     const h = headingOf(path, groups);
     if (h !== null && h !== "Tools" && h !== "Optional" && !expected.includes(h)) expected.push(h);
@@ -109,20 +124,37 @@ export function checkLlms(
     );
 
   // Both directions: each page of the tree once, and no twin of a page the tree lacks.
-  const tree = pages.map((p) => pageUrl(p.path));
-  for (const path of tree) {
+  const once = (path: string) => {
     const n = listed.filter((x) => x === path).length;
     if (n === 0) r.failures.push(`${path} is not listed`);
     else if (n > 1) r.failures.push(`${path} is listed ${n} times`);
-  }
-  for (const path of new Set(listed))
+  };
+  const tree = pages.map((p) => pageUrl(p.path));
+  for (const path of tree) once(path);
+  for (const path of new Set(listed.filter((p) => !isRoot(p))))
     if (!tree.includes(path)) r.failures.push(`${path} is listed, but the content tree lacks it`);
 
-  // Inside each section, the pages keep the sidebar order.
+  // The same for the root pages of the build, and SITE_ORDER holds each one and no other.
+  for (const path of new Set(listed.filter(isRoot)))
+    if (!rootPaths.includes(path))
+      r.failures.push(`${path} is listed, but the build has no such root page`);
+  for (const path of rootPaths) {
+    if (!SITE_ORDER.includes(path))
+      r.failures.push(`${path} is a root page, but SITE_ORDER lacks it`);
+    once(path);
+  }
+  for (const path of SITE_ORDER)
+    if (!rootPaths.includes(path))
+      r.failures.push(`SITE_ORDER names ${path}, which the build lacks`);
+
+  // Inside each section, the pages keep the sidebar order, and the root pages keep SITE_ORDER.
   for (const [name, paths] of sections) {
-    const want = order.filter((p) => paths.includes(p));
+    const site = name === SITE_SECTION;
+    const want = (site ? SITE_ORDER : order).filter((p) => paths.includes(p));
     if (want.join() !== paths.join())
-      r.failures.push(`llms.txt: the section ${name} does not keep the sidebar order`);
+      r.failures.push(
+        `llms.txt: the section ${name} does not keep ${site ? "SITE_ORDER" : "the sidebar order"}`,
+      );
   }
 
   const full = fullText.split("\n");
@@ -138,5 +170,5 @@ export function checkLlms(
     r.failures.push(
       `llms-full.txt holds the pages in another order than llms.txt: page ${first + 1} is ${listed[first] ?? "(none)"} in llms.txt and ${sources[first] ?? "(none)"} in llms-full.txt`,
     );
-  return requireCounts(r, ["pages", "links", "twins"]);
+  return requireCounts(r, ["pages", "site", "links", "twins"]);
 }
