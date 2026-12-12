@@ -147,6 +147,8 @@ The approval of one agent action and the owed signal of a trip add these events.
 
 On Node, `reportKeyAgreement` of `@authtempo/core/transport-report` sends the key agreement of each new outbound hop that the runtime shows to the thread. The events go to the sink. [The report of a running process](/docs/concepts/post-quantum/#the-report-of-a-running-process) tells what each answer and each code means.
 
+On the measured official builds, a hop can be `yes` only on Node 24.21.0 and 26.10.0. The first Node version that names the group is after 24.7.0 and at or before 24.21.0. No version between them was measured. Node 22, up to the newest measured version 22.24.0, never says `yes`. The report never says `yes` without the group name from the runtime. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) has the table of each measured version.
+
 1. Give `observe` a sink. With no `observe.sink`, `reportKeyAgreement` throws a `TypeError`.
 2. Make the storage client, but send no query yet. Make the `Auth` with it.
 3. Call `reportKeyAgreement` before the first outbound connection of the thread.
@@ -157,6 +159,8 @@ On Node, `reportKeyAgreement` of `@authtempo/core/transport-report` sends the ke
 <Code code={keyAgreement} lang="ts" title="The key agreement report" />
 
 The order of steps 2 to 4 is the main rule of the report. A connection that is open at the call is not reported while it stays open. Examples are a keep-alive socket and a database pool made at boot. The report cannot tell that such a connection exists, so no notice comes. Call the report in each thread that makes outbound calls.
+
+A report that runs holds its `Auth`, its config, and its sink, until you call its stop function. In a dev server that makes a new `Auth` at each reload, call the stop function of the old report in its dispose hook. The reports of one thread share one subscriber, so many reports add one set of listeners to a socket.
 
 Step 5 is the control of the report. The report reads two diagnostics channels of Node. If a Node release stops a channel, the report sends no event for that source. The event of your own request shows that the report sees `fetch` hops.
 

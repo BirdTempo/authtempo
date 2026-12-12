@@ -348,6 +348,8 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 
 Call `reportKeyAgreement` before the first outbound connection of the thread. A connection that is open at the call is not reported while it stays open. Examples are a keep-alive socket and a database pool made at boot. The report cannot tell, so no notice comes. A socket that a native addon or a child process opens gives no event and no notice.
 
+A report that runs holds its `Auth`, its config, and its sink, until you call its stop function. In a dev server that makes a new `Auth` at each reload, call the stop function of the old report in its dispose hook. The reports of one thread share one subscriber.
+
 What the report sees depends on the Node version and the kind of socket. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) has the table of each measured version. [The report of a running process](/docs/concepts/post-quantum/#the-report-of-a-running-process) tells what each answer and each code means.
 
 At its start the report checks, with a socket of its own and no network, whether this Node shows a socket that `tls.connect` makes. When it does not, the sink gets one `outbound.report_limited` event with `tls_sockets_unseen` at each start of a report. On a runtime that sends it, a direct TLS socket, an `https` request, and an HTTP/2 session give no event. A `fetch` hop is still reported through undici. A plain socket, also the plain socket of a database driver, is still reported as `unknown`. `module_refused` in the same event says that the report could not load a Node.js module and reports nothing.
@@ -360,6 +362,7 @@ At its start the report checks, with a socket of its own and no network, whether
 | `TLS_VERSIONS`, `TlsVersion` | The protocol names that an event keeps. |
 | `HOP_CODES`, `HopCode` | The code of a hop that is not a pass. |
 | `OFFER_CODES`, `OfferCode` | The code of `outbound.offer_classical`. |
+| `REPORT_LIMIT_CODES`, `ReportLimitCode` | The code of `outbound.report_limited`. |
 | `HOPS_MAX` | The most hop keys that one report holds: 1024. |
 
 ## Next

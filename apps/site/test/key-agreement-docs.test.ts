@@ -1,7 +1,11 @@
 import { readFileSync } from "node:fs";
 import { EVENTS } from "@authtempo/core/observe";
 import { describe, expect, it } from "vitest";
-import { MORE_HOPS, TRANSPORT_EXPECTED } from "../../../scripts/node-versions-plan.mjs";
+import {
+  compareVersions,
+  MORE_HOPS,
+  TRANSPORT_EXPECTED,
+} from "../../../scripts/node-versions-plan.mjs";
 import { DOCS, REPO, SITE_CONTENT } from "../scripts/lib/paths.ts";
 
 // The docs of the key agreement report (plan q2 Task 5). The CI job
@@ -100,7 +104,23 @@ const REFUSED = [
   // Final review M5 (1) and (3): no server offered the group on OpenSSL 3.0; no one measured Bun or Deno.
   /a server that offers `X25519MLKEM768`/i,
   /\bshow no TLS session\b/i,
+  // The last docs round: official builds replace the local measure, a Node 22
+  // with OpenSSL 3.5 is measured, and the reports of a thread share one subscriber.
+  /\blocal,? Homebrew builds?\b/i,
+  /\bno Node 22 with OpenSSL 3\.5\b/i,
+  /\bofficial (?:binary|build) was not tested\b/i,
+  /\beach report subscribes\b/i,
 ];
+
+/** The rows of the CI job: official builds that bundle their OpenSSL. The public tables show these only. */
+const JOB = TRANSPORT_EXPECTED.filter((r) => r.opensslLink === "bundled");
+/** The rows of a build that links a shared OpenSSL, such as Homebrew: kept out of the public tables. */
+const SHARED_ROWS = TRANSPORT_EXPECTED.filter((r) => r.opensslLink !== "bundled");
+const byVersion = (nodes: readonly string[]) => [...nodes].sort(compareVersions);
+/** The date of the hops of a row: "Hops measured on CI <date>", else the date of the row. */
+const hopDate = (reason: string) =>
+  /Hops measured on CI (\d{4}-\d{2}-\d{2})/.exec(reason)?.[1] ??
+  /\d{4}-\d{2}-\d{2}/.exec(reason)?.[0];
 
 /** The rules of the review of Task 3 and 4 (I1, M4, M6) and of ruling J30, as each page states them. */
 const BEFORE_FIRST =
@@ -119,19 +139,27 @@ const RUNTIMES_SECTION = sectionOf(RUNTIMES, "The key agreement report");
 const [BY_NODE, BY_KIND] = tablesOf(RUNTIMES_SECTION);
 
 describe("the docs of the key agreement report", () => {
-  it("has one row in each runtimes table for each Node that the job pins, in its order", () => {
-    const nodes = TRANSPORT_EXPECTED.map((r) => r.node);
+  it("has one row in each runtimes table for each official build that the job pins, in its order", () => {
+    const nodes = JOB.map((r) => r.node);
+    expect(nodes).toHaveLength(8);
     expect(BY_NODE?.rows.map((cells) => cells[0])).toEqual(nodes);
     expect(BY_KIND?.rows.map((cells) => cells[0])).toEqual(nodes);
   });
 
-  it.each(TRANSPORT_EXPECTED.map((r) => [r.node, r] as const))(
+  it("leaves the rows of a shared OpenSSL out of the tables, and says that such a build can differ", () => {
+    expect(SHARED_ROWS.length).toBeGreaterThan(0);
+    for (const r of SHARED_ROWS) expect(r.reason.includes("Measured on CI")).toBe(false);
+    expect(RUNTIMES_SECTION).toContain(
+      "A build that links another OpenSSL, such as a Homebrew build, can differ.",
+    );
+  });
+
+  it.each(JOB.map((r) => [r.node, r] as const))(
     "states the pinned values of Node %s",
     (node, r) => {
       const cells = BY_NODE?.rows.find((c) => c[0] === node) ?? [];
       const [, openssl, measured, hybrid, classical, source, direct, start] = cells;
-      expect(openssl).toMatch(/^\d+\.\d+\.\d+$/);
-      expect(openssl?.startsWith(r.openssl)).toBe(true);
+      expect(openssl).toBe(r.openssl);
       expect(measured).toBe(measuredCell(/\d{4}-\d{2}-\d{2}/.exec(r.reason)?.[0], r.reason));
       expect(codesOf(hybrid ?? "")).toEqual(r.hybrid.split(" "));
       expect(codesOf(classical ?? "")).toEqual(r.classical.split(" "));
@@ -149,14 +177,11 @@ describe("the docs of the key agreement report", () => {
     expect(BY_KIND?.head).toEqual(["Node", "Measured", ...MORE_HOPS.map((h) => HOP_HEADS[h])]);
   });
 
-  it.each(TRANSPORT_EXPECTED.map((r) => [r.node, r] as const))(
+  it.each(JOB.map((r) => [r.node, r] as const))(
     "states the pinned answer of each socket kind on Node %s",
     (node, r) => {
       const cells = BY_KIND?.rows.find((c) => c[0] === node) ?? [];
-      const date =
-        /(?:Hops measured on CI|node-versions-transport\.mjs on) (\d{4}-\d{2}-\d{2})/.exec(
-          r.reason,
-        )?.[1];
+      const date = hopDate(r.reason);
       expect(date).toBeDefined();
       expect(cells[1]).toBe(measuredCell(date, r.reason));
       MORE_HOPS.forEach((name, i) => {
@@ -181,7 +206,40 @@ describe("the docs of the key agreement report", () => {
     const part =
       README.split("### `@authtempo/core/transport-report`")[1]?.split("\n### ")[0] ?? "";
     const named = new Set(part.match(/\b2\d\.\d+\.\d+\b/g));
-    expect([...named].sort()).toEqual(TRANSPORT_EXPECTED.map((r) => r.node).sort());
+    expect(byVersion([...named])).toEqual(byVersion(JOB.map((r) => r.node)));
+  });
+
+  it("opens the report docs with where `yes` is possible, from the table", () => {
+    const yes = byVersion(JOB.filter((r) => r.hybrid === "yes").map((r) => r.node));
+    const unnamed = byVersion(
+      JOB.filter((r) => r.hybrid === "unknown group_not_named").map((r) => r.node),
+    );
+    const node22 = byVersion(JOB.filter((r) => r.node.startsWith("22.")).map((r) => r.node));
+    expect(yes).toEqual(["24.21.0", "26.10.0"]);
+    expect(JOB.filter((r) => r.node.startsWith("22.")).some((r) => r.hybrid === "yes")).toBe(false);
+    const last = (list: string[]) => list[list.length - 1];
+    const below = unnamed.filter((n) => compareVersions(n, yes[0] ?? "") < 0);
+    const paragraph = [
+      `On the measured official builds, a hop can be \`yes\` only on Node ${yes.join(" and ")}.`,
+      `The first Node version that names the group is after ${last(below)} and at or before ${yes[0]}.`,
+      "No version between them was measured.",
+      `Node 22, up to the newest measured version ${last(node22)}, never says \`yes\`.`,
+      "The report never says `yes` without the group name from the runtime.",
+    ];
+    for (const text of [REPORT_SECTION, sectionOf(OBSERVABILITY, "The key agreement report")])
+      for (const sentence of paragraph) expect(text).toContain(sentence);
+  });
+
+  it("names the export of the limit codes in the API reference", () => {
+    expect(sectionOf(API, "The transport report entry")).toContain(
+      "| `REPORT_LIMIT_CODES`, `ReportLimitCode` | The code of `outbound.report_limited`. |",
+    );
+  });
+
+  it("tells a dev server to stop the old report in its dispose hook", () => {
+    const rule =
+      "In a dev server that makes a new `Auth` at each reload, call the stop function of the old report in its dispose hook.";
+    for (const text of [OBSERVABILITY, API]) expect(text).toContain(rule);
   });
 
   it("names each answer and each code of the three events of the report", () => {
@@ -232,7 +290,13 @@ describe("the docs of the key agreement report", () => {
     );
     expect(CHANGESET).toContain("It sees no socket that `tls.connect` makes");
     expect(CHANGESET).toContain(
-      "From Node 24.7.0 it sees each kind of socket that it was measured on.",
+      "On Node 22.24.0 and 24.7.0 (OpenSSL 3.5) it sees each measured kind of socket, but it gets no group name, so a hybrid hop is `unknown`.",
+    );
+    expect(CHANGESET).toContain(
+      "On Node 24.21.0 and 26.10.0 (OpenSSL 3.5.8) a hybrid hop is `yes`.",
+    );
+    expect(CHANGESET).toContain(
+      "On each version, a plain socket and a driver that upgrades its socket to TLS are `unknown`.",
     );
   });
 
@@ -255,7 +319,10 @@ describe("the docs of the key agreement report", () => {
     expect(REPORT_SECTION).toContain(
       "If the host is a proxy, the event of the far end gives the TLS of the request.",
     );
-    expect(REPORT_SECTION).toContain("On Node 24.7.0 an `http:` `fetch` is `unknown`");
+    const late = byVersion(JOB.filter((r) => r.fetchSource === "socket").map((r) => r.node));
+    expect(REPORT_SECTION).toContain(
+      `On Node ${late.join(" and ")} an \`http:\` \`fetch\` is \`unknown\``,
+    );
     expect(REPORT_SECTION).toContain(
       "No one measured the report on these runtimes, so the call throws.",
     );

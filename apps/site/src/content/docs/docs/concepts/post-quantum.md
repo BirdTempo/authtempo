@@ -85,7 +85,7 @@ A connection has the group only when the two sides offer it. A browser of 2025 o
 
 The far side decides as often as the near side. A stock Postgres has the `ssl_groups` `X25519:prime256v1`, so it chooses `X25519` when the client offers the hybrid group. PostgreSQL 18 or newer can list `X25519MLKEM768` in `ssl_groups`, with OpenSSL 3.5 or newer.
 
-Node 26 offers `X25519MLKEM768` by default, because `tls.DEFAULT_ECDH_CURVE` is `'auto'`. A Homebrew build of Node 26.10.0 with OpenSSL 3.6.5 showed this on 2026-12-11. The official binary was not tested. An app that sets `ecdhCurve` can take the group away.
+Node 26 offers `X25519MLKEM768` by default, because `tls.DEFAULT_ECDH_CURVE` is `'auto'`. The official build of Node 26.10.0, with OpenSSL 3.5.8, showed this on the CI job `node-versions` on 2026-12-13. An app that sets `ecdhCurve` can take the group away.
 
 Cloudflare states that each zone offers the group with TLS 1.3 by default. A default of a supplier can change, so do not take the statement as proof. Run the check.
 
@@ -119,6 +119,8 @@ Run `authtempo check --outbound` after each deploy and on a schedule, such as ea
 
 A check probes a host from your machine. The key agreement report reads the connections of your Node process that the runtime shows, while it runs.
 
+On the measured official builds, a hop can be `yes` only on Node 24.21.0 and 26.10.0. The first Node version that names the group is after 24.7.0 and at or before 24.21.0. No version between them was measured. Node 22, up to the newest measured version 22.24.0, never says `yes`. The report never says `yes` without the group name from the runtime. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) has the table of each measured version.
+
 Import `reportKeyAgreement` from `@authtempo/core/transport-report`. Call `reportKeyAgreement(auth)` one time after `createAuth` and before the first outbound connection, in each thread that makes outbound calls. The `auth` needs `observe.sink`, else the call throws a `TypeError`. The call answers a function that stops the report. [The key agreement report](/docs/operations/observability/#the-key-agreement-report) gives the code and the steps.
 
 The report is for Node only. On Workers, Bun, and Deno the entry loads, but the call throws a `TypeError`. No one measured the report on these runtimes, so the call throws.
@@ -133,9 +135,9 @@ The report covers the sockets that the runtime shows to it, also the sockets of 
 | --- | --- | --- | --- |
 | `yes` | none | TLS 1.3 and `X25519MLKEM768`, read from the socket of the hop. | Nothing. |
 | `no` | `post_quantum_off` | TLS with a named classical group, or TLS below 1.3. | With `outbound.offer_classical` at the start, the cause is this process: its TLS library cannot offer the group. Else run `authtempo check --outbound` with `--outbound-host` for that host. A classical group there is the choice of the far host. |
-| `no` | `no_tls` | A `fetch` over `http:` to a host that is not this machine. On Node 24.7.0 an `http:` `fetch` is `unknown`, because the runtime names the socket too late. | If the host is a proxy, the event of the far end gives the TLS of the request. Else use `https:` for that host. |
+| `no` | `no_tls` | A `fetch` over `http:` to a host that is not this machine. On Node 22.24.0 and 24.7.0 an `http:` `fetch` is `unknown`, because the runtime names the socket too late. | If the host is a proxy, the event of the far end gives the TLS of the request. Else use `https:` for that host. |
 | `unknown` | `group_not_named` | TLS, but the runtime named no group or no version. | Use a Node version that names the group. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) lists each measured version. |
-| `no` or `unknown` | `loopback` | A hop with no TLS in sight that stays on this machine. An `http:` `fetch` is `no`, except on Node 24.7.0, and another socket is `unknown`. | Nothing, when the service on this machine is yours. |
+| `no` or `unknown` | `loopback` | A hop with no TLS in sight that stays on this machine. An `http:` `fetch` is `no`, except on Node 22.24.0 and 24.7.0, and another socket is `unknown`. | Nothing, when the service on this machine is yours. |
 | `unknown` | `socket_unseen` | A plain socket to another machine. This process cannot see whether TLS runs over it. A database driver makes such a socket. | Use `authtempo check --outbound` with `--target` as the evidence of that hop. |
 
 The report can also send two events, one time at each start of a report. [The fault events](/docs/reference/events/#the-fault-events) gives their fields.
