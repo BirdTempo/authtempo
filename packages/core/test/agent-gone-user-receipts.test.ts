@@ -856,9 +856,10 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     }, async () => {
       // One world for both runs. Live users with one page of receipts each: a page with no gone
       // user sends 2. 18 pages: the 17 pages that the run with no room reads, and one page more,
-      // so the calls end each run and not the end of the rows. The memory store checks each new
-      // row against each row of its table, so the seed costs the square of its rows: one world of
-      // 18 pages costs about 2 of 5 of two worlds of 20 pages (the CI of main ran out of time).
+      // so the calls end each run and not the end of the rows. Up to 0.10.0 the memory store checked
+      // each new row against each row of its table, so the seed cost the square of its rows: one
+      // world of 18 pages cost about 2 of 5 of two worlds of 20 pages (the CI of main ran out of
+      // time). The store now has a unique index, so a row costs the same at each size of table.
       const LIVE_PAGES = 18;
       const w = world();
       for (let i = 0; i < LIVE_PAGES; i++) {
