@@ -300,6 +300,12 @@ interface Watch {
    * may the remote address be the host (J17).
    */
   fromStart: boolean;
+  /**
+   * True from the ready event (`secureConnect` or `connect`) of this watch. A
+   * new publish of the socket before it is the same connect seen again; after
+   * it, a new connect of the socket (final review 2, M2).
+   */
+  ready: boolean;
 }
 
 /** What the report read of one socket, at its handshake or its connect. */
@@ -370,10 +376,14 @@ const running = new WeakMap<Auth, () => void>();
  * session give no event; a `fetch` hop is reported through undici, and a plain
  * socket is reported as `unknown`.
  *
- * Call it before the first outbound connection of the thread. A connection
- * that is open at the call is not reported while it stays open, also when a
- * pool such as the keep-alive pool of `fetch` or a database pool reuses it
- * (ruling J29). The report cannot see such a connection at its start: an
+ * Call it before the first outbound connection of the thread. A report gets
+ * the hop of a socket whose connect or handshake ends after its start, when
+ * the subscriber of the thread sees that socket. The subscriber sees it from
+ * its connect call when another report of the thread ran then, or from
+ * `fetch` when undici names it. Any other connection that is open at the call
+ * gives no event while it stays open, also when a pool reuses it (ruling J29,
+ * final review 2 M1). Such a pool is the keep-alive pool of `fetch` or a
+ * database pool. The report cannot see such a connection at its start: an
  * idle keep-alive socket of `fetch` or of an `https.Agent` is `unref`, so
  * `process.getActiveResourcesInfo()` does not list it, and the accepted
  * socket of a server has the same name there as a client socket (measure of
@@ -387,14 +397,33 @@ export function reportKeyAgreement(auth: Auth): () => void {
   if (!handle.sink) throw new TypeError(TEXT_SINK);
   const known = running.get(auth);
   if (known !== undefined) return known;
+  // The stop is in `running` before the start (final review 2, I1). The probe of
+  // the start publishes on `net.client.socket`, so an app subscriber of that
+  // channel can call this function again inside the start. That call answers
+  // this same stop and starts nothing, so no start nests in another.
+  let inner: (() => void) | null = null;
+  let stopped = false;
   const forget = () => {
     if (running.get(auth) === stop) running.delete(auth);
   };
-  const stop =
-    NODE !== null
-      ? startReport(NODE, handle, forget)
-      : startLater(NODE_LOADING ?? Promise.resolve(null), handle, forget);
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    inner?.();
+    forget();
+  };
   running.set(auth, stop);
+  try {
+    inner =
+      NODE !== null
+        ? startReport(NODE, handle, forget)
+        : startLater(NODE_LOADING ?? Promise.resolve(null), handle, forget);
+  } catch (error) {
+    forget();
+    throw error;
+  }
+  // A stop inside the start (from an app subscriber) ends the report now.
+  if (stopped) inner();
   return stop;
 }
 
@@ -466,8 +495,16 @@ function send(report: Report, event: EventInput): void {
  */
 interface Hub {
   reports: Set<Report>;
-  /** Each socket that the hub took, so one connect gives one event (J14). A WeakSet: it holds no socket. */
-  taken: WeakSet<object>;
+  /** The probe sockets of the starts (J26): never a hop. A WeakSet: it holds no socket. */
+  probes: WeakSet<object>;
+  /**
+   * While the probe of a start runs, the reports that wait for its answer;
+   * else null (final review 2, I1). A start inside the probe (an app
+   * subscriber of `net.client.socket` that starts a report for another
+   * `Auth`) joins this list and runs no probe of its own. Each report of the
+   * list gets the notice of that one probe.
+   */
+  probing: Report[] | null;
   /** Takes `report` out of the fan-out; the last one ends the hub. */
   leave(report: Report): void;
 }
@@ -482,8 +519,21 @@ function hubOf(node: NodeModules): Hub {
 function createHub(node: NodeModules): Hub {
   const { channels, tls, net } = node;
   const reports = new Set<Report>();
-  /** Each socket that the hub took. A socket leaves at its close, so a new connect of it is new (final review M1). */
+  /**
+   * Each socket whose hop the hub judged or watches, so `connected` gives no
+   * second event (J14). A socket leaves at its close (final review M1).
+   */
   const taken = new WeakSet<object>();
+  const probes = new WeakSet<object>();
+  /**
+   * Each socket with a `close` listener of the hub that has not fired. A
+   * socket that is destroyed at its connect and connects again in the same
+   * tick gets the `close` of the first connect after the publish of the second
+   * (Node 26.10.0 and 24.21.0, 2026-12-13). At that publish `destroyed` and
+   * `closed` are true also when that `close` already came, so this set is the
+   * one public way to know that a `close` is still due.
+   */
+  const closing = new WeakSet<object>();
   /** The watch of each socket that the hub has not judged yet. It holds no socket. */
   const open = new WeakMap<object, Watch>();
   /** True while this hub is the hub of the thread: a listener of an old hub does nothing. */
@@ -577,8 +627,13 @@ function createHub(node: NodeModules): Hub {
    * late `connected` adds nothing. The `lookup` and ready listeners go at the
    * ready event; one `close` listener stays until the close (J16, M1).
    */
-  function watch(socket: ClientSocket, params: FetchParams | null, fromStart: boolean): void {
-    const state: Watch = { params, lookupHost: null, fromStart };
+  function watch(
+    socket: ClientSocket,
+    params: FetchParams | null,
+    fromStart: boolean,
+    staleClose = false,
+  ): void {
+    const state: Watch = { params, lookupHost: null, fromStart, ready: false };
     const ready = tlsOf(socket) !== null ? "secureConnect" : "connect";
     const onLookup: Listener = (...args) => {
       try {
@@ -598,12 +653,14 @@ function createHub(node: NodeModules): Hub {
     };
     const onReady: Listener = () => {
       try {
+        state.ready = true;
         detach();
         if (!live()) return;
         const facts = factsOf(socket);
         queueMicrotask(() => {
           try {
-            open.delete(socket);
+            // A new connect of the socket may have a watch of its own by now.
+            if (open.get(socket) === state) open.delete(socket);
             if (live()) judge(facts, state);
           } catch {
             // A fault of the report gives no event (J16).
@@ -617,36 +674,62 @@ function createHub(node: NodeModules): Hub {
     socket.on("lookup", onLookup);
     // J15: the key data is read in onReady only, after secureConnect.
     socket.on(ready, onReady);
-    releaseAtClose(socket, detach);
+    releaseAtClose(socket, detach, state, staleClose);
   }
 
   /**
    * At the close of `socket`, the hub forgets it (final review M1). Node lets a
    * `net.Socket` connect again after its `close`, and that new connect then
    * gives its own event. The listener removes itself, so no listener of the
-   * report stays on a closed socket.
+   * report stays on a closed socket. A watch whose socket still owes the
+   * `close` of an earlier connect skips that one `close` (final review 2, M2).
+   * Each delete touches only the entry of its own watch.
    */
-  function releaseAtClose(socket: ClientSocket, detach: () => void = () => {}): void {
+  function releaseAtClose(
+    socket: ClientSocket,
+    detach: () => void = () => {},
+    state?: Watch,
+    staleClose = false,
+  ): void {
+    let skip = staleClose;
     const onClose: Listener = () => {
       try {
-        open.delete(socket);
-        taken.delete(socket);
+        if (skip) {
+          // The close of the connect before this one: this connect goes on.
+          skip = false;
+          closing.add(socket);
+          return;
+        }
+        closing.delete(socket);
+        if (state === undefined || open.get(socket) === state) open.delete(socket);
+        if (!open.has(socket)) taken.delete(socket);
         detach();
         socket.removeListener("close", onClose);
       } catch {
         // A socket that the hub cannot release stays taken: no second event, never a fault.
       }
     };
+    closing.add(socket);
     socket.on("close", onClose);
   }
 
+  /**
+   * Each client socket at its connect call. A probe socket of a start is never
+   * a hop (I1 of final review 2). A socket whose watch has not reached its
+   * ready event is the same connect seen again. Each other publish is a new
+   * connect, also of a socket that the hub watched before (M1, M2).
+   */
   const onSocket: OnMessage = (message) => {
     try {
       if (!live()) return;
       const socket = socketOf(message);
-      if (socket === null || taken.has(socket)) return;
+      if (socket === null || probes.has(socket)) return;
+      const current = open.get(socket);
+      if (current !== undefined && !current.ready) return;
+      const staleClose =
+        (socket as { destroyed?: unknown }).destroyed === true && closing.has(socket);
       taken.add(socket);
-      watch(socket, null, true);
+      watch(socket, null, true, staleClose);
     } catch {
       // A socket that the report cannot read gives no event (J16).
     }
@@ -678,7 +761,7 @@ function createHub(node: NodeModules): Hub {
       const done = secure !== null ? handshakeDone(secure) : socket.connecting === false;
       if (done) {
         releaseAtClose(socket);
-        judge(factsOf(socket), { params, lookupHost: null, fromStart: false });
+        judge(factsOf(socket), { params, lookupHost: null, fromStart: false, ready: true });
       } else watch(socket, params, false);
     } catch {
       // A socket that the report cannot read gives no event (J16).
@@ -691,7 +774,8 @@ function createHub(node: NodeModules): Hub {
   ];
   const hub: Hub = {
     reports,
-    taken,
+    probes,
+    probing: null,
     leave(report) {
       reports.delete(report);
       if (reports.size > 0 || HUB !== hub) return;
@@ -728,10 +812,12 @@ function createHub(node: NodeModules): Hub {
  * and no handle. An `error` listener on the probe socket keeps an error of
  * another runtime from the process. Another behaviour never ends the start:
  * a throw of the constructor or of a member answers by what the probe saw.
- * So `tls_sockets_unseen` comes only when no publish came. It runs at each
- * start of a report, while the hub is subscribed.
+ * So `tls_sockets_unseen` comes only when no publish came. It runs at a
+ * start of a report, while the hub is subscribed. The probe socket is in
+ * `probes` before it publishes, so no report and no start inside the publish
+ * treats it as a hop (final review 2, I1).
  */
-function socketChannelPublishes(node: NodeModules, taken: WeakSet<object>): boolean {
+function socketChannelPublishes(node: NodeModules, probes: WeakSet<object>): boolean {
   const { channels, net } = node;
   let probe: object | null = null;
   let seen = false;
@@ -746,7 +832,7 @@ function socketChannelPublishes(node: NodeModules, taken: WeakSet<object>): bool
     channels.subscribe(NET_SOCKET, onProbe);
     const socket = new (net.Socket as unknown as new () => ProbeSocket)();
     probe = socket;
-    taken.add(socket);
+    probes.add(socket);
     socket.on("error", () => {});
     try {
       socket.connect({});
@@ -775,11 +861,30 @@ function startReport(node: NodeModules, handle: ReportHandle, forget: () => void
   const hub = hubOf(node);
   const report: Report = { table: createHopTable(HOPS_MAX), handle };
   hub.reports.add(report);
-  try {
-    if (!socketChannelPublishes(node, hub.taken))
-      send(report, { name: "outbound.report_limited", code: "tls_sockets_unseen" });
-  } catch {
-    // The notice is a fact for the operator: its fault does not stop the report.
+  if (hub.probing !== null) {
+    // A start inside the probe of another start (an app subscriber of the
+    // channel): it joins that probe and gets its answer (final review 2, I1).
+    hub.probing.push(report);
+  } else {
+    const waiting: Report[] = [report];
+    hub.probing = waiting;
+    let publishes = true;
+    try {
+      publishes = socketChannelPublishes(node, hub.probes);
+    } catch {
+      // The probe answers by what it saw; it never throws, and this keeps a start whole.
+    } finally {
+      hub.probing = null;
+    }
+    // Each report of the probe gets its own notice one time, while it runs.
+    if (!publishes)
+      for (const each of waiting)
+        try {
+          if (hub.reports.has(each))
+            send(each, { name: "outbound.report_limited", code: "tls_sockets_unseen" });
+        } catch {
+          // The notice is a fact for the operator: its fault does not stop the report.
+        }
   }
   try {
     const offer = offerFault(node.tls);

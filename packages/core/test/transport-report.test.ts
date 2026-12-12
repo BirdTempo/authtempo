@@ -1086,6 +1086,162 @@ describe("the final review (M1, M2, M3)", () => {
   });
 });
 
+/** The subscribe and unsubscribe of `node:diagnostics_channel`, for an app subscriber of a test. */
+const appChannels = channels as unknown as {
+  subscribe(name: string, f: (m: unknown) => void): void;
+  unsubscribe(name: string, f: (m: unknown) => void): void;
+};
+
+describe("the final review, round 2 (I1, M2, M3)", () => {
+  it("I1: an app subscriber that calls stop ??= reportKeyAgreement(auth) on net.client.socket gives one report, no RangeError, and its stop ends it", async () => {
+    const { auth, events, until } = reported();
+    const server = await world(httpServer());
+    const thrown: unknown[] = [];
+    const caught = (error: unknown) => void thrown.push(error);
+    runner.on("uncaughtException", caught);
+    let stop: (() => void) | undefined;
+    let calls = 0;
+    const app = () => {
+      calls += 1;
+      stop ??= reportKeyAgreement(auth);
+    };
+    appChannels.subscribe("net.client.socket", app);
+    const hop = async () => {
+      const socket = net.connect(server.port, "127.0.0.1");
+      const ended = closed(socket);
+      await next(socket, "connect");
+      socket.end();
+      await ended;
+    };
+    try {
+      // The first hop starts the report inside its own publish: it was open at the call.
+      await hop();
+      await hop();
+      // The two hop sockets and the one probe socket of the one start.
+      expect(calls).toBe(3);
+      expect((await until(server.port, 1)).length).toBe(1);
+      stop?.();
+    } finally {
+      appChannels.unsubscribe("net.client.socket", app);
+      runner.off("uncaughtException", caught);
+    }
+    expect(thrown).toEqual([]);
+    expect(hasSubscribers()).toEqual(NONE);
+    // The stop ended the one report: a new hop gives nothing.
+    await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+    await drained(auth);
+    expect(events.filter((e) => e.name === "outbound.key_agreement").length).toBe(1);
+  });
+
+  it("I1: a start for another Auth inside the probe publish joins the start: its own report, its own offer notice one time, and no second probe", async () => {
+    const first = reported();
+    const second = reported();
+    const server = await world(httpServer());
+    // The publishes that come during the start call of the first report: the probe sockets.
+    let inStart = false;
+    let probes = 0;
+    let stopSecond: (() => void) | undefined;
+    const app = () => {
+      if (inStart) probes += 1;
+      stopSecond ??= reportKeyAgreement(second.auth);
+    };
+    const curve = tls.DEFAULT_ECDH_CURVE;
+    tls.DEFAULT_ECDH_CURVE = "P-256:X25519";
+    appChannels.subscribe("net.client.socket", app);
+    try {
+      inStart = true;
+      start(first.auth);
+      inStart = false;
+      if (stopSecond) stops.push(stopSecond);
+      await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+      expect((await first.until(server.port, 1)).length).toBe(1);
+      expect((await second.until(server.port, 1)).length).toBe(1);
+    } finally {
+      appChannels.unsubscribe("net.client.socket", app);
+      tls.DEFAULT_ECDH_CURVE = curve;
+    }
+    // One probe for the whole start, seen by the app one time.
+    expect(probes).toBe(1);
+    await drained(first.auth);
+    await drained(second.auth);
+    const offers = (events: AuthEvent[]) =>
+      events.filter((e) => e.name === "outbound.offer_classical").map((e) => e.code);
+    expect(offers(first.events)).toEqual(["curve_list"]);
+    expect(offers(second.events)).toEqual(["curve_list"]);
+  });
+
+  it("I1: a start that joins a probe that saw no publish gets its own tls_sockets_unseen one time", async () => {
+    const first = reported();
+    const second = reported();
+    // The probe publish reaches the app only (as on a runtime that publishes for net.connect() only).
+    const channel = channels.channel("net.client.socket") as unknown as Record<string, unknown>;
+    let stopSecond: (() => void) | undefined;
+    channel.publish = () => {
+      stopSecond ??= reportKeyAgreement(second.auth);
+    };
+    try {
+      start(first.auth);
+      if (stopSecond) stops.push(stopSecond);
+    } finally {
+      delete channel.publish;
+    }
+    await drained(first.auth);
+    await drained(second.auth);
+    expect(limits(first.events).map((e) => e.code)).toEqual(["tls_sockets_unseen"]);
+    expect(limits(second.events).map((e) => e.code)).toEqual(["tls_sockets_unseen"]);
+  });
+
+  it("I1: a publish that throws into connect (another runtime) does not break the start", async () => {
+    const { auth, events } = reported();
+    const channel = channels.channel("net.client.socket") as unknown as Record<string, unknown>;
+    channel.publish = () => {
+      throw new Error("a subscriber of another runtime threw");
+    };
+    try {
+      expect(() => start(auth)).not.toThrow();
+    } finally {
+      delete channel.publish;
+    }
+    await drained(auth);
+    expect(limits(events).map((e) => e.code)).toEqual(["tls_sockets_unseen"]);
+  });
+
+  it("M2: a socket destroyed at its connect and connected again in the same tick gives an event for each connect", async () => {
+    const { auth, until } = reported();
+    const first = await world(httpServer());
+    const second = await world(httpServer());
+    start(auth);
+    const socket = new net.Socket();
+    socket.connect(first.port, "127.0.0.1");
+    await next(socket, "connect");
+    socket.destroy();
+    socket.connect(second.port, "127.0.0.1");
+    await next(socket, "connect");
+    // After a destroy and a new connect, end() sends no FIN (Node 26.10.0 and 24.21.0): destroy it.
+    const ended = closed(socket);
+    socket.destroy();
+    await ended;
+    expect((await until(first.port, 1)).map((e) => e.port)).toEqual([first.port]);
+    expect((await until(second.port, 1)).map((e) => e.port)).toEqual([second.port]);
+  });
+
+  it("M3: each report has its own table: a report that starts later gets a key that an earlier report knows, and each report sends a key one time", async () => {
+    const first = reported();
+    const second = reported();
+    const server = await world(httpServer());
+    start(first.auth);
+    await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+    expect((await first.until(server.port, 1)).length).toBe(1);
+    start(second.auth);
+    // The same key again: the first report knows it, the second does not.
+    await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+    expect((await second.until(server.port, 1)).length).toBe(1);
+    await (await fetch(`http://127.0.0.1:${server.port}/`)).text();
+    expect((await first.settled(server.port)).length).toBe(1);
+    expect((await second.settled(server.port)).length).toBe(1);
+  });
+});
+
 describe("the entry (rows 8, 9, 15)", () => {
   it("J23: with no process.getBuiltinModule (Node 22.0 to 22.2), the call answers at once and the report starts when its import ends", async () => {
     const proc = runner as unknown as { getBuiltinModule?: unknown };
