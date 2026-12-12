@@ -19,13 +19,13 @@ import test from "../../../../../../../examples/worker-postgres/test/sign-in.tes
 
 **For:** a developer who wants sign-in in a Cloudflare Worker with a Postgres database.
 
-**What it does:** `authtempo init` writes a Worker that reaches Postgres through Hyperdrive and serves the authtempo routes under `/auth`. You start it on a local Postgres. A test signs a person in with a magic link.
+**What it does:** `authtempo init` writes a Worker that reaches Postgres through Hyperdrive and serves the authtempo routes under `/auth`. You start it on a local Postgres, and you sign in with a magic link on your machine.
 
 An agent can do these steps with the authtempo MCP server. See [Set up an agent](/docs/guides/agents/).
 
 ## Before you start
 
-- Node 22.18 or newer.
+- Node 22.18 or newer. `pnpm migrate` runs the `.ts` file of its script with the type stripping of Node.
 - pnpm 12.8.1 and git. The secret step needs git.
 - Docker, for the local Postgres.
 - A Postgres database for the deploy. [Postgres](/docs/reference/schema/#postgres) tells how to migrate it.
@@ -43,7 +43,7 @@ npx -y @authtempo/cli init my-app --stack workers-postgres
 
 `init` writes 17 files and prints the next steps. It runs no install and starts no container.
 
-2. Go into the folder, and make it a git repository.
+2. Make the new folder a git repository.
 
 ```sh
 cd my-app
@@ -57,6 +57,8 @@ The secret step writes only into a file that git ignores. When the folder is ins
 ```sh
 docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine
 ```
+
+If the container `my-app-postgres` exists from another tutorial, skip this step. If Docker does not answer, start Docker first. If another process holds the port of the step, stop that process.
 
 :::caution
 Warning: `init` prints these lines about the local Postgres.
@@ -89,7 +91,7 @@ The step waits at most 30 seconds, and prints nothing when the database answers.
 cp .dev.vars.example .dev.vars
 ```
 
-`wrangler dev` reads `.dev.vars`. `.dev.vars.example` gives `AUTH_SECRET` no value.
+`wrangler dev` reads `.dev.vars` over the `vars` of `wrangler.jsonc`. `.dev.vars.example` gives `AUTH_SECRET` no value, and sets `BASE_URL` to `http://localhost:8787`.
 
 7. Fill `AUTH_SECRET` with a new secret.
 
@@ -117,7 +119,7 @@ export DATABASE_URL='postgres://tempo:tempo@127.0.0.1:5439/tempo_auth'
 pnpm exec authtempo migrate --target postgres
 ```
 
-The command prints one `applied` line for each migration, and then the schema version before and after.
+The command prints one `applied` line for each migration, and then the schema version before and after. On a database with the tables, it prints `applying 0 migration(s)`.
 
 10. Start the Worker on your machine.
 
@@ -131,7 +133,7 @@ The migration reads `DATABASE_URL`. `wrangler dev` reads `localConnectionString`
 [wrangler:info] Ready on http://localhost:8787
 ```
 
-If another process holds port 8787, run `pnpm dev --port <port>`, and use that port in the check.
+When another process holds port 8787, `wrangler` stops with `Address already in use`. Then run `pnpm dev --port <port>`. Set `BASE_URL` of `.dev.vars` to that port, and use it in the check and the sign-in.
 
 11. In a second terminal, check the Worker.
 
@@ -141,6 +143,44 @@ curl -i http://localhost:8787/auth/health
 
 It answers `HTTP/1.1 200 OK` with the body `{"status":"ok"}`.
 
+## Sign in on this machine
+
+`init` prints the first request of this part after the check, and `README.md` of the app gives the other two. `BASE_URL` of `.dev.vars` is a local origin, so `mailFor` of `src/index.ts` writes each mail to the first terminal.
+
+:::caution
+Warning: the mail line is for this machine only. A sign-in link is a credential, so keep the output of the first terminal out of shared logs. A deploy needs a mail provider.
+:::
+
+1. In the second terminal, ask for a sign-in link for the test address.
+
+```sh
+curl -i -X POST http://localhost:8787/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"you@example.com"}'
+```
+
+It answers `HTTP/1.1 200 OK` with the body `{"sent":true}`.
+
+2. In the first terminal, find the line that starts with `my-app: local development mail, not for a deploy:`. Copy the text after `token=`.
+
+```text
+my-app: local development mail, not for a deploy: to you@example.com: Open this link to sign in. It is valid for 15 minutes. http://localhost:8787/auth/magic-link/verify?token=<token> If you did not ask for it, ignore this message.
+```
+
+3. Verify the token. Put the copied text in place of `<token>`.
+
+```sh
+curl -i -X POST http://localhost:8787/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'
+```
+
+It answers `HTTP/1.1 200 OK` with a `Set-Cookie` line for `__Host-tempo_session`. Copy the value of the cookie: the text from `ts_` up to the first `;`.
+
+4. Read the person of the session. Put the copied value in place of `<value>`.
+
+```sh
+curl -i http://localhost:8787/me -H 'cookie: __Host-tempo_session=<value>'
+```
+
+It answers `HTTP/1.1 200 OK` with the body `{"email":"you@example.com"}`. You are signed in.
+
 ## Read the code and run the test
 
 `init` does not print these steps. They are the steps of this page.
@@ -149,7 +189,7 @@ It answers `HTTP/1.1 200 OK` with the body `{"status":"ok"}`.
 
 <Code code={config} lang="jsonc" title="wrangler.jsonc" />
 
-2. Read `src/index.ts`. It opens one client for each request and ends it after the answer.
+2. Read `src/index.ts`. It opens one client for each request and ends it after the answer. It also holds `mailFor`.
 
 <Code code={worker} lang="ts" title="src/index.ts" />
 
@@ -175,26 +215,60 @@ Two test files run the code of the Worker on Node against the local Postgres. Th
 Warning: with one connection for each request, a before hook that queries the same client stops the request. The request never ends. Read [The one-connection rule](/docs/concepts/one-connection/) before you add a hook.
 :::
 
+## Before a deploy: the mail provider
+
+`wrangler deploy` does not read `.dev.vars`, so a deploy uses `BASE_URL` of `wrangler.jsonc`. On a `BASE_URL` that is not local, `mailFor` sends no mail. A sign-in request then answers `500` with the body `{"error":"internal"}`. The terminal of `wrangler` shows this line, and then an `error.internal` event with `errorName: 'NoMailTransportError'`:
+
+```text
+my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)
+```
+
+1. Replace the body of `send` in `mailFor` of `src/index.ts` with a call to the API of your mail provider.
+
+The request below is an example only. `mail.example.com`, its path, the token, and the body stand for the API of your provider.
+
+```http
+POST /v1/send HTTP/1.1
+Host: mail.example.com
+Authorization: Bearer <the API token of your provider>
+Content-Type: application/json
+
+{"to":"you@example.com","subject":"<message.subject>","text":"<message.text>"}
+```
+
+Send it with `fetch`, from the fields `to`, `subject`, and `text` of the message. Throw when the answer is not a 2xx status, so a lost mail makes the sign-in request fail. [Deploy](/docs/operations/deploy/) gives the other steps of a deploy.
+
 ## Deploy
 
-1. Make a Hyperdrive config for your database.
+The steps below read the URL of your database once, with no echo. A typed password stays in the history of the shell, and this form keeps only the variable name there. `read -rs` is a form of bash and zsh. In another shell, open bash or zsh for these steps.
+
+1. Read the URL of your database into `DATABASE_URL`. Paste the URL, and then press Enter.
 
 ```sh
-pnpm exec wrangler hyperdrive create my-app --connection-string="postgres://USER:PASSWORD@HOST:5432/DATABASE"
+read -rs DATABASE_URL && export DATABASE_URL
 ```
 
-2. Copy the `id` that the command prints into `wrangler.jsonc`.
-3. Apply the migrations to your database. Run this step on each deploy, before the new Worker serves a request.
+2. Make a Hyperdrive config for your database.
 
 ```sh
-DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE" pnpm exec authtempo migrate --target postgres
+pnpm exec wrangler hyperdrive create my-app --connection-string="$DATABASE_URL"
 ```
 
-4. Replace the body of `mail.send` in `src/index.ts` with a call to your mail provider.
+3. Copy the `id` that the command prints into `wrangler.jsonc`.
+4. Apply the migrations to your database. Run this step on each deploy, before the new Worker serves a request.
+
+```sh
+pnpm exec authtempo migrate --target postgres
+```
+
 5. Set `BASE_URL` in `wrangler.jsonc` to the origin of your Worker.
-6. Store a new secret with `pnpm exec wrangler secret put AUTH_SECRET`. Do not use the value of `.dev.vars`.
+6. Store a new secret for the deploy. The pipe gives the value to `wrangler`, and no line shows it.
 
-[Secrets](/docs/operations/secrets/) tells how to make the value.
+```sh
+pnpm exec authtempo secret | pnpm exec wrangler secret put AUTH_SECRET
+```
+
+This value differs from the value of `.dev.vars`. That is correct.
 
 7. Deploy the Worker with `pnpm exec wrangler deploy`.
 
@@ -204,11 +278,11 @@ DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE" pnpm exec authtempo m
 | --- | --- |
 | `package.json` | The name `my-app`, the scripts `dev`, `migrate`, `typecheck`, and `test`, and each `@authtempo` package at the exact version of the CLI. |
 | `pnpm-workspace.yaml` | The `allowBuilds` list, which lets pnpm run the install scripts of `esbuild` and `workerd`. |
-| `.dev.vars.example` | The secrets of `wrangler dev`, with an empty `AUTH_SECRET`. |
+| `.dev.vars.example` | The secrets of `wrangler dev`: an empty `AUTH_SECRET`, and the local `BASE_URL`. |
 | `.gitignore` | `node_modules`, `.wrangler/`, `.dev.vars*`, `.env*`, and `dist`. It keeps `.dev.vars.example` and `.env.example`. |
-| `README.md` | The next steps of `init`, the check, and the links. |
+| `README.md` | The next steps of `init`, the check, the sign-in on this machine, and the links. |
 | `wrangler.jsonc` | The config of the Worker, with the Hyperdrive binding and the address of the local Postgres. |
-| `src/index.ts` | The Worker: the auth instance, the routes, and the mail port. |
+| `src/index.ts` | The Worker: the auth instance, the routes, and `mailFor`, the mail transport. |
 | `scripts/migrate.ts` | The migration script that `pnpm migrate` runs. |
 | `tsconfig.base.json` | A copy of the base config of authtempo. |
 | `tsconfig.json` | The config of the type check of `src` and `test`, with the types of Workers. |

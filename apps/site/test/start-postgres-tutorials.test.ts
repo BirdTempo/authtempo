@@ -1,5 +1,11 @@
 import { readFileSync } from "node:fs";
-import { STACK_INFO, type Stack } from "@authtempo/cli/stacks";
+import {
+  LOCAL_MAIL_LINE,
+  SESSION_COOKIE,
+  SIGN_IN_EMAIL,
+  STACK_INFO,
+  type Stack,
+} from "@authtempo/cli/stacks";
 import { describe, expect, it } from "vitest";
 import { nextSteps, POSTGRES_WARNINGS } from "../../../packages/cli/dist/templates.js";
 import { checkInitPages, INIT_PAGES, INIT_PENDING } from "../scripts/check-init-pages.ts";
@@ -21,7 +27,8 @@ import {
 // The Postgres tutorials (plan 2026-12-12-tutorials-from-init, Task 2): each
 // one starts from `authtempo init`, and its section Steps holds the steps that
 // the built CLI prints, in their order. The steps that a page adds have their
-// own section after Steps.
+// own sections after Steps. Each result that a page claims is held here to
+// the code or the file that makes it, so a changed claim fails a row.
 
 /** The stacks of this task. */
 const MINE: readonly Stack[] = ["workers-postgres", "node", "bun"];
@@ -40,12 +47,18 @@ const SECRET: Readonly<Record<string, string>> = {
   bun: "pnpm exec authtempo secret --write-env .env",
 };
 
-/** The files that init writes, read from the tarball build of 2026-12-13. */
+/** The files that init writes, read from the build of 2026-12-13. */
 const FILES: Readonly<Record<string, number>> = { "workers-postgres": 17, node: 12, bun: 12 };
 
 const TEMPLATES = JSON.parse(
   readFileSync(`${REPO}packages/cli/dist/templates.json`, "utf8"),
-) as Record<Stack, { path: string }[]>;
+) as Record<Stack, { path: string; text: string }[]>;
+
+const repoFile = (path: string) => readFileSync(`${REPO}${path}`, "utf8");
+
+/** The text of a file that init writes for a stack. */
+const templateText = (stack: Stack, path: string) =>
+  TEMPLATES[stack].find((f) => f.path === path)?.text ?? "";
 
 const pageOf = (stack: Stack) => {
   const page = docsPages().find((p) => p.path === INIT_PAGES[stack]);
@@ -62,17 +75,14 @@ function section(source: string, heading: string): string {
   return lines.slice(at + 1, end < 0 ? lines.length : end).join("\n");
 }
 
-/**
- * Each line of each `sh` fence of a text, trimmed, in order: the commands. A
- * `text` fence shows an output, so its lines are no step.
- */
-function fenceLines(text: string): string[] {
+/** Each line of each fence of a language, trimmed, in order. */
+function fenceLines(text: string, lang = "sh"): string[] {
   const out: string[] = [];
   let open: string | null = null;
   for (const line of text.split("\n")) {
     const fence = /^\s*```(\S*)/.exec(line);
     if (fence) open = open === null ? (fence[1] ?? "") : null;
-    else if (open === "sh" && line.trim() !== "") out.push(line.trim());
+    else if (open === lang && line.trim() !== "") out.push(line.trim());
   }
   return out;
 }
@@ -81,17 +91,35 @@ function fenceLines(text: string): string[] {
 const firstLineWith = (lines: readonly string[], text: string) =>
   lines.findIndex((l) => l.includes(text));
 
+/** The line of a heading on a page, or -1. */
+const headingAt = (source: string, heading: string) =>
+  source.split("\n").findIndex((l) => l.trim() === heading);
+
+/** The commands of the part "Sign in on this machine" of the README that init writes. */
+function readmeSignIn(stack: Stack): string[] {
+  const part = section(templateText(stack, "README.md"), "## Sign in on this machine");
+  return [...part.matchAll(/^\d+\. Run `([^`]+)`/gm)].map((m) => m[1] ?? "");
+}
+
 describe("the Postgres tutorials", () => {
-  it("case 1: start with init, and pass each rule of check-init-pages", async () => {
-    const build = await loadCliBuild();
-    expect(build).not.toBeNull();
-    if (build === null) return;
-    // The real pending list, as the site run gives it.
-    for (const stack of MINE) expect(INIT_PENDING).not.toContain(stack);
-    const r = checkInitPages(realInitPagesInput(docsPages(), INIT_PENDING, build));
-    expect(r.failures).toEqual([]);
-    for (const stack of MINE)
+  // Review M10: each row reads the failures of its own page, so a failure names the right page.
+  it.each(MINE)(
+    "case 1: %s starts with init, and passes each rule of check-init-pages",
+    async (stack) => {
+      const build = await loadCliBuild();
+      expect(build).not.toBeNull();
+      if (build === null) return;
+      expect(INIT_PENDING).not.toContain(stack);
+      const r = checkInitPages(realInitPagesInput(docsPages(), INIT_PENDING, build));
+      const mine = r.failures.filter(
+        (f) => f.startsWith(`${INIT_PAGES[stack]}:`) || f.startsWith(`${stack}:`),
+      );
+      expect(mine).toEqual([]);
       expect(fenceLines(section(pageOf(stack).source, "## Steps"))[0]).toBe(initCommand(stack));
+    },
+  );
+
+  it("case 1: bun starts with its own init command", () => {
     expect(fenceLines(section(pageOf("bun").source, "## Steps"))[0]).toBe(
       "npx -y @authtempo/cli init my-app --stack bun",
     );
@@ -177,11 +205,142 @@ describe("the Postgres tutorials", () => {
     for (const s of allowed) expect(steps).toContain(s);
   });
 
-  it.each(MINE)("case 5: %s lists each file that init writes", (stack) => {
-    const rows = tableRows(pageOf(stack).source, "File") ?? [];
+  it.each(MINE)("case 5: %s lists each file that init writes, and gives their count", (stack) => {
+    const source = pageOf(stack).source;
+    const rows = tableRows(source, "File") ?? [];
     expect(rows).toHaveLength(FILES[stack] ?? 0);
     expect(rows.map((r) => (r[0] ?? "").replaceAll("`", "")).sort()).toEqual(
       TEMPLATES[stack].map((f) => f.path).sort(),
     );
+    expect(section(source, "## Steps")).toContain(
+      `\`init\` writes ${TEMPLATES[stack].length} files`,
+    );
+  });
+
+  // Review I1: each page ends its local part with one sign-in, from the data of the CLI.
+  it.each(MINE)("I1: %s signs a person in on this machine", (stack) => {
+    const info = STACK_INFO[stack];
+    const source = pageOf(stack).source;
+    const part = section(source, "## Sign in on this machine");
+    expect(headingAt(source, "## Sign in on this machine")).toBeGreaterThan(
+      headingAt(source, "## Steps"),
+    );
+    // The commands are those of the README that init writes, in its order.
+    const readme = readmeSignIn(stack);
+    expect(readme).toHaveLength(3);
+    expect(readme[0]).toBe(info.signIn);
+    expect(readme[1]).toBe(
+      `curl -i -X POST ${info.origin}/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'`,
+    );
+    expect(readme[2]).toBe(
+      `curl -i ${info.origin}${info.whoami} -H 'cookie: ${SESSION_COOKIE}=<value>'`,
+    );
+    expect(fenceLines(part)).toEqual(readme);
+    // The mail line: the start of the transport, the address, and the link to the origin.
+    const mail = fenceLines(part, "text");
+    expect(mail).toHaveLength(1);
+    expect(mail[0]).toBe(
+      `${LOCAL_MAIL_LINE} to ${SIGN_IN_EMAIL}: Open this link to sign in. It is valid for 15 minutes. ${info.origin}/auth/magic-link/verify?token=<token> If you did not ask for it, ignore this message.`,
+    );
+    expect(repoFile("packages/core/src/engine/magic-link.ts")).toContain(
+      "text: `Open this link to sign in. It is valid for ${config.magicLink.ttlMinutes} minutes.\\n\\n${link}\\n\\nIf you did not ask for it, ignore this message.`",
+    );
+    expect(repoFile(`examples/${info.example}/${info.mailFile}`)).toContain(LOCAL_MAIL_LINE);
+    // The answers: the request, the cookie of the verify, and the person of the session.
+    expect(part).toContain('It answers `HTTP/1.1 200 OK` with the body `{"sent":true}`.');
+    expect(templateText(stack, "README.md")).toContain('It answers 200 with `{"sent":true}`.');
+    expect(part).toMatch(
+      new RegExp(
+        `It answers \`HTTP/1\\.1 200 OK\` with a \`set-cookie\` line for \`${SESSION_COOKIE}\``,
+        "i",
+      ),
+    );
+    expect(part).toContain(
+      `It answers \`HTTP/1.1 200 OK\` with the body \`{"email":"${SIGN_IN_EMAIL}"}\`.`,
+    );
+    expect(repoFile(`examples/${info.example}/${info.mailFile}`)).toContain(
+      "Response.json({ email: s.user.email })",
+    );
+    // The warning starts with the warning.
+    expect(part).toContain("Warning: the mail line is for this machine only.");
+    expect(part).toContain("A deploy needs a mail provider.");
+  });
+
+  // Review I2: before the deploy, the page says what a BASE_URL that is not local does.
+  it.each(MINE)("I2: %s tells the 500 of a deploy with no mail provider", (stack) => {
+    const info = STACK_INFO[stack];
+    const source = pageOf(stack).source;
+    const heading = "## Before a deploy: the mail provider";
+    const part = section(source, heading);
+    expect(headingAt(source, heading)).toBeGreaterThan(-1);
+    expect(headingAt(source, heading)).toBeLessThan(headingAt(source, "## Deploy"));
+    const code = repoFile(`examples/${info.example}/${info.mailFile}`);
+    const fixed = /"(my-app: no mail transport: [^"]+)"/.exec(code)?.[1] ?? "?";
+    expect(fixed).toContain(info.mailFile);
+    expect(fenceLines(part, "text")[0]).toBe(fixed);
+    expect(code).toContain('this.name = "NoMailTransportError";');
+    expect(part).toContain('answers `500` with the body `{"error":"internal"}`');
+    if (stack === "workers-postgres") {
+      expect(part).toContain("`errorName: 'NoMailTransportError'`");
+    } else {
+      expect(fenceLines(part, "text")[1]).toBe(
+        "authtempo: unhandled error POST /magic-link/request NoMailTransportError",
+      );
+      expect(repoFile("packages/core/src/observe/events.ts")).toContain(
+        '"authtempo: unhandled error",',
+      );
+    }
+    // The provider call is an example with placeholders, and names no provider.
+    expect(part).toContain("The request below is an example only.");
+    expect(fenceLines(part, "http")).toContain("Host: mail.example.com");
+    expect(part).toContain("(/docs/operations/deploy/)");
+  });
+
+  it.each(MINE)("M9: %s holds each result of the local run to its source", (stack) => {
+    const info = STACK_INFO[stack];
+    const source = pageOf(stack).source;
+    const steps = section(source, "## Steps");
+    expect(steps).toContain('It answers `HTTP/1.1 200 OK` with the body `{"status":"ok"}`.');
+    expect(repoFile("packages/core/src/http/health.ts")).toContain('json({ status: "ok" })');
+    const copy = info.secrets.replace(/\.example$/, "");
+    expect(fenceLines(steps, "text")).toContain(
+      `wrote AUTH_SECRET into /path/to/my-app/${copy} with mode 0600`,
+    );
+    expect(repoFile("packages/cli/src/commands/secret.ts")).toContain(
+      "`wrote AUTH_SECRET into ${canon} with mode 0600`",
+    );
+    expect(templateText(stack, info.secrets)).toContain(`BASE_URL=${info.origin}`);
+    if (stack === "workers-postgres") {
+      expect(fenceLines(steps, "text")).toContain(`[wrangler:info] Ready on ${info.origin}`);
+      return;
+    }
+    expect(fenceLines(steps, "text")).toContain(`main: listening for ${info.origin}`);
+    expect(repoFile("examples/node/src/main.ts")).toContain(
+      "console.log(`main: listening for ${baseURL}`);",
+    );
+    // The e2e lines: the count of checks is the pin of the CLI test that runs the scaffold.
+    const pin = /checks=(\d+) failures=0/.exec(repoFile("packages/cli/test/init-scaffold.test.ts"));
+    const checks = pin?.[1] ?? "?";
+    const lines = fenceLines(section(source, "## Read the code and run the test"), "text");
+    expect(lines).toEqual([
+      `node-e2e: PASS version=26.10.0 checks=${checks} failures=0`,
+      `bun-e2e: PASS version=1.4.3 checks=${checks} failures=0`,
+    ]);
+  });
+
+  // Review I3: no command of a page holds the password of a database, but the local public one.
+  it.each(MINE)("I3: %s puts no database password into a command", (stack) => {
+    const text = pageOf(stack).source.replaceAll(LOCAL_POSTGRES_URL, "");
+    expect(text).not.toMatch(/postgres(?:ql)?:\/\/[^\s"'`/@:]+:[^\s"'`@]+@/);
+  });
+
+  it("I3: the Hyperdrive deploy reads the URL with no echo, and stores the secret by a pipe", () => {
+    const deploy = fenceLines(section(pageOf("workers-postgres").source, "## Deploy"));
+    expect(deploy).toEqual([
+      "read -rs DATABASE_URL && export DATABASE_URL",
+      'pnpm exec wrangler hyperdrive create my-app --connection-string="$DATABASE_URL"',
+      "pnpm exec authtempo migrate --target postgres",
+      "pnpm exec authtempo secret | pnpm exec wrangler secret put AUTH_SECRET",
+    ]);
   });
 });
