@@ -72,7 +72,7 @@ The document of a stop or a usage error holds `kind: "app"`, each other key empt
 
 `--write-env` is the secret step that [authtempo init](/docs/reference/cli/init/) prints. The name is not `--env-file`, because Node reads that flag itself and stops on a missing file.
 
-The command writes only when git proves that the file is safe. A git work tree must hold the folder, git must not track the file, and git must ignore the file and its temp file. Each work tree around that one must also not track the file and must ignore both, because an outer repository can take the files of a nested one. With no git or no work tree, use `--out` and copy the value by hand.
+The command writes only when git proves that the file is safe. A git work tree must hold the folder, git must not track the file, and git must ignore the file and its temp file. Each work tree around that one must also not track the file and must ignore both. An outer repository can take the files of a nested one. With no git or no work tree, use `--out` and copy the value by hand.
 
 Each git call runs with no `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, `GIT_CONFIG*`, or ceiling key of your env, and with `core.fsmonitor=false`. The ignore rules can come from `.gitignore`, `.git/info/exclude`, or the global excludes file of your git config.
 
