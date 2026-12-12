@@ -36,7 +36,8 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
   ":provider":
     "the segment of the route of the social sign-in, which the prompt asks the agent to fill",
   key_agreement: "the line of authtempo check for the TLS group; the test holds it to CHECK_IDS",
-  alg: "the field of a key in the answer of GET /jwks, which jwtMint.alg sets",  "workspace:*": "the version form of a workspace, which a prompt forbids for an app",
+  alg: "the field of a key in the answer of GET /jwks, which jwtMint.alg sets",
+  "workspace:*": "the version form of a workspace, which a prompt forbids for an app",
   DATABASE_URL: "the variable of the database that the local MCP server writes to",
   ".gitignore": "the file that tells git which files to ignore",
   "git check-ignore .dev.vars":
