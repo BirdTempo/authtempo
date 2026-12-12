@@ -96,6 +96,16 @@ export const UNPUBLISHED_PAGES: readonly string[] = [
 ];
 
 /**
+ * The scaffold of `init` holds the CLI as a dev dependency, so these pages
+ * give the `init` command and not `REGISTRY_INSTALL`. The packages are on npm
+ * since 0.1.0. `UNPUBLISHED_PAGES` stays the record of the first release.
+ */
+export const INIT_INSTALL_PAGES: readonly string[] = [
+  "docs/start/workers-d1.mdx",
+  "docs/start/mcp-server.mdx",
+];
+
+/**
  * The install text of a published release. At the first release, each page
  * of UNPUBLISHED_PAGES holds it in place of the note. The scaffold of a
  * published CLI runs each step with pnpm exec (spec 33 item 11).

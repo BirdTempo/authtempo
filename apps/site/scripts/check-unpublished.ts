@@ -19,13 +19,17 @@ export interface UnpublishedInput {
   /** UNPUBLISHED_PAGES. */
   listed: readonly string[];
   install: string;
+  /** INIT_INSTALL_PAGES, less the pages whose tutorial a later task still fixes. */
+  initPages: readonly string[];
+  /** INIT_COMMAND: an init page holds it in place of `install`. */
+  initText: string;
 }
 
 /** The forms of a failure line, each in quotes. */
 const quoted = (forms: readonly string[]) => forms.map((f) => `"${f}"`).join(", ");
 
 export function checkUnpublished(input: UnpublishedInput): CheckReport {
-  const { version, pages, listed, install } = input;
+  const { version, pages, listed, install, initPages, initText } = input;
   const r: CheckReport = {
     name: "check-unpublished",
     counts: { pages: pages.length, listed: listed.length, marked: 0 },
@@ -38,6 +42,9 @@ export function checkUnpublished(input: UnpublishedInput): CheckReport {
     seen.add(path);
     if (!byPath.has(path)) r.failures.push(`UNPUBLISHED_PAGES lists ${path}, which is not a page`);
   }
+  for (const path of initPages)
+    if (!seen.has(path))
+      r.failures.push(`INIT_INSTALL_PAGES lists ${path}, which UNPUBLISHED_PAGES lacks`);
   const unreleased = version === "0.0.0";
   for (const p of pages) {
     const forms = noteForms(p.source);
@@ -57,8 +64,15 @@ export function checkUnpublished(input: UnpublishedInput): CheckReport {
         r.failures.push(
           `${p.path}: core is at ${version}, and the page still holds ${quoted(forms)}`,
         );
-      if (seen.has(p.path) && !p.source.includes(install))
-        r.failures.push(`${p.path}: core is at ${version}, and the page lacks REGISTRY_INSTALL`);
+      if (seen.has(p.path)) {
+        if (initPages.includes(p.path)) {
+          if (!p.source.includes(initText))
+            r.failures.push(
+              `${p.path}: core is at ${version}, and the page lacks the init command`,
+            );
+        } else if (!p.source.includes(install))
+          r.failures.push(`${p.path}: core is at ${version}, and the page lacks REGISTRY_INSTALL`);
+      }
     }
   }
   return requireCounts(r, ["pages", "listed"]);

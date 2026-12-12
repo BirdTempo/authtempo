@@ -94,6 +94,11 @@ const EXEMPT: { file: string; line?: RegExp }[] = [
   { file: "scripts/test-ports.mjs" },
   { file: "apps/site/test/test-ports.test.ts" },
   { file: "examples/worker-postgres/wrangler.jsonc", line: /^\s*"localConnectionString": / },
+  // The shared names of the tutorials: the database that a reader starts by hand. It is the
+  // port that the scaffold of a Postgres stack names (the example's wrangler.jsonc), not a
+  // slot of the test servers, so no test reads it. The test file pins the values as typed.
+  { file: "apps/site/src/data/npm-only.ts" },
+  { file: "apps/site/test/check-npm-only.test.ts" },
 ];
 
 /** Every text file of the trees, as a path from the repo root. */
@@ -174,7 +179,14 @@ describe("the machine checks of the test servers", () => {
     const names = SERVICES.map((s) => s.envVar);
     const helpers: string[] = [];
     for (const file of SOURCES) {
-      if (file.startsWith("scripts/") || file === "apps/site/test/test-ports.test.ts") continue;
+      // The two files of the tutorial names hold TEST_URL_NAME as text for a reader, not a helper.
+      if (
+        file.startsWith("scripts/") ||
+        file === "apps/site/test/test-ports.test.ts" ||
+        file === "apps/site/src/data/npm-only.ts" ||
+        file === "apps/site/test/check-npm-only.test.ts"
+      )
+        continue;
       const text = readFileSync(`${REPO}${file}`, "utf8");
       if (!names.some((name) => text.includes(name))) continue;
       helpers.push(file);

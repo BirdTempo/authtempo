@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import { checkUnpublished, type UnpublishedInput } from "../scripts/check-unpublished.ts";
 import { docsPages, readRepoFile } from "../scripts/lib/load.ts";
 import { summaryLine } from "../scripts/lib/report.ts";
+import { INIT_COMMAND } from "../src/data/npm-only.ts";
 import {
+  INIT_INSTALL_PAGES,
   REGISTRY_INSTALL,
   UNPUBLISHED_FORMS,
   UNPUBLISHED_MARK,
@@ -18,6 +20,8 @@ const BASE: UnpublishedInput = {
   pages: [page("docs/a.md", NOTE), page("docs/b.mdx", NOTE), page("docs/c.md", "Other text.")],
   listed: ["docs/a.md", "docs/b.mdx"],
   install: REGISTRY_INSTALL,
+  initPages: [],
+  initText: INIT_COMMAND,
 };
 
 const failures = (input: UnpublishedInput) => checkUnpublished(input).failures;
@@ -110,6 +114,61 @@ describe("check-unpublished", () => {
 
   it("fails when it reads zero pages", () => {
     expect(failures({ ...BASE, pages: [], listed: [] })).toEqual(["read 0 pages", "read 0 listed"]);
+  });
+
+  describe("INIT_INSTALL_PAGES (case 11)", () => {
+    const initPage = "docs/start/workers-d1.mdx";
+    const withInit = (pages: ReturnType<typeof page>[]): UnpublishedInput => ({
+      ...BASE,
+      version: "0.10.0",
+      pages,
+      listed: [initPage, "docs/b.mdx"],
+      initPages: [initPage],
+    });
+
+    it("takes the init command in place of the registry install", () => {
+      const pages = [page(initPage, INIT_COMMAND), page("docs/b.mdx", REGISTRY_INSTALL)];
+      expect(failures(withInit(pages))).toEqual([]);
+    });
+
+    it("fails an init page without the init command", () => {
+      const pages = [page(initPage, REGISTRY_INSTALL), page("docs/b.mdx", REGISTRY_INSTALL)];
+      expect(failures(withInit(pages))).toEqual([
+        `${initPage}: core is at 0.10.0, and the page lacks the init command`,
+      ]);
+    });
+
+    it("asks no registry install of an init page", () => {
+      const pages = [page(initPage, `${INIT_COMMAND}node`), page("docs/b.mdx", REGISTRY_INSTALL)];
+      expect(failures(withInit(pages))).toEqual([]);
+    });
+
+    it("keeps the registry install for a listed page that is no init page", () => {
+      const pages = [page(initPage, INIT_COMMAND), page("docs/b.mdx", INIT_COMMAND)];
+      expect(failures(withInit(pages))).toEqual([
+        "docs/b.mdx: core is at 0.10.0, and the page lacks REGISTRY_INSTALL",
+      ]);
+    });
+
+    it("fails an init page that UNPUBLISHED_PAGES lacks", () => {
+      const pages = [page(initPage, INIT_COMMAND), page("docs/b.mdx", REGISTRY_INSTALL)];
+      expect(
+        failures({ ...withInit(pages), listed: ["docs/b.mdx"], initPages: [initPage] }),
+      ).toEqual([`INIT_INSTALL_PAGES lists ${initPage}, which UNPUBLISHED_PAGES lacks`]);
+    });
+
+    it("needs the init command at no version but one above 0.0.0", () => {
+      const pages = [page(initPage, NOTE), page("docs/b.mdx", NOTE)];
+      expect(failures({ ...withInit(pages), version: "0.0.0" })).toEqual([]);
+    });
+
+    it("lists the two start tutorials, both in UNPUBLISHED_PAGES", () => {
+      expect(INIT_INSTALL_PAGES).toEqual([
+        "docs/start/workers-d1.mdx",
+        "docs/start/mcp-server.mdx",
+      ]);
+      for (const p of INIT_INSTALL_PAGES) expect(UNPUBLISHED_PAGES).toContain(p);
+    });
   });
 
   it("holds the real docs tree to UNPUBLISHED_PAGES", () => {

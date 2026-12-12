@@ -1,0 +1,203 @@
+// check-init-pages (plan 2026-12-12-tutorials-from-init, Task 0). A tutorial
+// starts from `authtempo init` and shows the files that `init` writes. This
+// check holds each start page to dist/templates.json of the built CLI, the one
+// source of those files. A stack in INIT_PENDING has a page that a later task
+// fixes. Its rules may fail. A pending stack that passes each rule fails, so
+// the list only shrinks.
+import { dirname, join } from "node:path";
+import { STACK_INFO, STACKS, type Stack } from "@authtempo/cli/stacks";
+import { initCommand } from "../src/data/npm-only.ts";
+import { tableRows } from "./lib/cli-help.ts";
+import type { Page } from "./lib/markdown.ts";
+import { DOCS, REPO } from "./lib/paths.ts";
+import { type CheckReport, requireCounts } from "./lib/report.ts";
+
+/** The page of each stack, by its path under src/content/docs/. */
+export const INIT_PAGES: Readonly<Record<Stack, string>> = Object.fromEntries(
+  STACKS.map((s) => [s, `docs/start/${STACK_INFO[s].page}.mdx`]),
+) as Record<Stack, string>;
+
+/** The stacks whose page a later task fixes. Each task removes its stacks. */
+export const INIT_PENDING: readonly Stack[] = [...STACKS];
+
+export interface InitPagesInput {
+  pages: readonly Page[];
+  /** dist/templates.json of the built CLI. */
+  templates: Readonly<Record<Stack, readonly { path: string; text: string }[]>>;
+  info: typeof STACK_INFO;
+  /** `nextSteps(stack, true)` of the CLI. */
+  next: (stack: Stack) => string[];
+  read: (absPath: string) => string;
+  pending: readonly Stack[];
+  /**
+   * I7. The files of the example of a stack that are newer than the templates.
+   * A change of an example with no new build of the CLI shows here. Absent: no
+   * check of the age (the real run always gives it).
+   */
+  newer?: (stack: Stack) => readonly string[];
+}
+
+/** init rewrites these two kinds of file, so an include of one is not the text that init writes. */
+const rewritten = (rel: string) => rel === "package.json" || /^tsconfig[^/]*\.json$/.test(rel);
+
+const lineOf = (source: string, index: number) => source.slice(0, index).split("\n").length;
+
+/** The text of the first sh fence under `## Steps`, or null. */
+function firstStepsFence(source: string): string | null {
+  const lines = source.split("\n");
+  const at = lines.findIndex((l) => l.trim() === "## Steps");
+  if (at < 0) return null;
+  for (let i = at + 1; i < lines.length; i++) {
+    const line = lines[i] ?? "";
+    if (/^## /.test(line)) return null;
+    const open = /^\s*```(\S*)/.exec(line);
+    if (!open) continue;
+    const body: string[] = [];
+    let j = i + 1;
+    while (j < lines.length && !/^\s*```/.test(lines[j] ?? "")) body.push(lines[j++] ?? "");
+    if (open[1] === "sh") return body.join("\n").trim();
+    i = j;
+  }
+  return null;
+}
+
+/** Each place where the page shows `step`: a code span, or a whole line of a fence. */
+function stepPositions(source: string, step: string): number[] {
+  const out: number[] = [];
+  const span = `\`${step}\``;
+  for (let at = source.indexOf(span); at >= 0; at = source.indexOf(span, at + 1)) out.push(at);
+  let offset = 0;
+  let fence = false;
+  for (const line of source.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    else if (fence && line.trim() === step) out.push(offset);
+    offset += line.length + 1;
+  }
+  return out.sort((a, b) => a - b);
+}
+
+interface PageRead {
+  failures: string[];
+  includes: number;
+  files: number;
+  steps: number;
+}
+
+function readPage(stack: Stack, page: Page, input: InitPagesInput): PageRead {
+  const { templates, info, next, read } = input;
+  const out: PageRead = { failures: [], includes: 0, files: 0, steps: 0 };
+  const say = (text: string) => out.failures.push(`${page.path}: ${text}`);
+  const files = templates[stack];
+  const paths = new Set(files.map((f) => f.path));
+  const command = initCommand(stack);
+
+  // I1
+  const first = firstStepsFence(page.source);
+  if (first === null) say("has no sh fence under ## Steps");
+  else if (first !== command) say(`the first sh fence of Steps is not ${command}`);
+
+  // I2 and I3
+  const exampleDir = `${REPO}examples/${info[stack].example}/`;
+  const included = new Map<string, string>();
+  for (const m of page.source.matchAll(/^import\s+(\w+)\s+from\s+"([^"]+)\?raw";?$/gm)) {
+    out.includes += 1;
+    const abs = join(dirname(`${DOCS}${page.path}`), m[2] ?? "");
+    const rel = abs.slice(exampleDir.length);
+    const here = abs.startsWith(exampleDir);
+    if (here && rewritten(rel)) {
+      say(`init rewrites ${rel}; describe it in the file table`);
+      continue;
+    }
+    if (!here || !paths.has(rel)) {
+      say(`includes ${abs.slice(REPO.length)}, which init --stack ${stack} does not write`);
+      continue;
+    }
+    included.set(m[1] ?? "", rel);
+    if (read(abs) !== files.find((f) => f.path === rel)?.text)
+      say(`${rel} differs from the text that init writes`);
+  }
+
+  // I4
+  for (const m of page.source.matchAll(/<Code\b[\s\S]*?\/>/g)) {
+    const where = `${page.path}:${lineOf(page.source, m.index)}`;
+    const title = /title="([^"]*)"/.exec(m[0])?.[1];
+    if (title === undefined) {
+      out.failures.push(`${where}: the Code element has no title`);
+      continue;
+    }
+    const rel = included.get(/code=\{(\w+)\}/.exec(m[0])?.[1] ?? "");
+    if (rel !== undefined && title !== rel)
+      out.failures.push(
+        `${where}: the title "${title}" is not ${rel}, the path of its file in the scaffold`,
+      );
+    if (!paths.has(title))
+      out.failures.push(`${where}: the title "${title}" is not a file that init writes`);
+  }
+
+  // I5
+  const steps = next(stack);
+  out.steps = steps.length;
+  let at = -1;
+  steps.forEach((step, i) => {
+    const spots = stepPositions(page.source, step);
+    const after = spots.find((p) => p > at);
+    if (after !== undefined) at = after;
+    else if (spots.length === 0 || i === 0) say(`lacks the step ${step}`);
+    else say(`the step ${step} is not after ${steps[i - 1]}`);
+  });
+
+  // I6
+  const tables = page.source.match(/^\|\s*File\s*\|.*\n\|\s*---/gm)?.length ?? 0;
+  const rows = tableRows(page.source, "File");
+  if (rows === null) say("has no file table (a table whose first header is File)");
+  else if (tables > 1) say(`has ${tables} file tables; keep one`);
+  else {
+    const cells = rows.map((r) => (r[0] ?? "").replaceAll("`", ""));
+    const seen = new Set<string>();
+    for (const c of cells) {
+      if (seen.has(c)) say(`the file table lists ${c} twice`);
+      else if (!paths.has(c)) say(`the file table lists ${c}, which init does not write`);
+      seen.add(c);
+    }
+    for (const p of paths) if (!seen.has(p)) say(`the file table lacks ${p}`);
+    out.files = files.length;
+  }
+  return out;
+}
+
+export function checkInitPages(input: InitPagesInput): CheckReport {
+  const r: CheckReport = {
+    name: "check-init-pages",
+    counts: { pages: 0, includes: 0, files: 0, steps: 0, pending: input.pending.length },
+    failures: [],
+  };
+  const add = (key: string, n: number) => {
+    r.counts[key] = (r.counts[key] ?? 0) + n;
+  };
+  for (const stack of STACKS) {
+    const path = INIT_PAGES[stack];
+    const page = input.pages.find((p) => p.path === path);
+    if (!page) {
+      r.failures.push(`${path}: is not a page`);
+      continue;
+    }
+    add("pages", 1);
+    const read = readPage(stack, page, input);
+    if (input.pending.includes(stack)) {
+      if (read.failures.length === 0)
+        r.failures.push(`${path}: passes each rule; remove ${stack} from INIT_PENDING`);
+      continue;
+    }
+    r.failures.push(...read.failures);
+    add("includes", read.includes);
+    add("files", read.files);
+    add("steps", read.steps);
+  }
+  // I7
+  for (const stack of STACKS)
+    for (const file of input.newer?.(stack) ?? [])
+      r.failures.push(
+        `${stack}: dist/templates.json is older than examples/${input.info[stack].example}/${file}; build the CLI again`,
+      );
+  return requireCounts(r, ["pages"]);
+}
