@@ -10,9 +10,19 @@ import {
   sortsOf,
 } from "./sql.js";
 
-type Store = Map<ModelName, Map<string, Record<string, unknown>>>;
+type Row = Record<string, unknown>;
+type Store = Map<ModelName, Table>;
+
+/**
+ * A test hook: the count of `norm` calls. Each compare of a row value in
+ * this file reads the value through `norm`. So the count shows the cost
+ * of a write without a clock (test/storage-memory-index.test.ts). It is
+ * not exported from the package.
+ */
+export const normCalls = { count: 0 };
 
 function norm(v: unknown): string | number | boolean | null {
+  normCalls.count++;
   if (v === undefined || v === null) return null;
   if (v instanceof Date) return v.getTime();
   if (typeof v === "object") return JSON.stringify(v);
@@ -66,34 +76,129 @@ function clone<T>(v: T): T {
   return structuredClone(v);
 }
 
-/** True when two rows hold the same values for a unique key. Null in any field never conflicts, as in SQL. */
-export function sameUniqueKey(
-  key: readonly string[],
-  a: Record<string, unknown>,
-  b: Record<string, unknown>,
-): boolean {
-  return key.every((f) => {
-    const x = norm(a[f]);
-    return x !== null && x === norm(b[f]);
-  });
+/** The tag of each type that `norm` gives, so 1, "1", and 1n make three keys. */
+const TAG: Record<string, string> = { string: "s", number: "n", boolean: "b", bigint: "i" };
+
+/**
+ * The text of the values of `row` for one unique key, or null when the row
+ * cannot clash on that key. Two rows clash exactly when both texts are equal
+ * and not null. That is the compare of each value by `norm` and `===`:
+ * - A null or a missing value in any field never clashes, in a single or a
+ *   composite key. Postgres, MySQL, and SQLite do the same: a unique index
+ *   holds NULL values as distinct.
+ * - NaN never clashes, because NaN === NaN is false.
+ * - -0 and 0 clash, because String(-0) is "0" and -0 === 0.
+ * JSON.stringify of the list of parts keeps two parts apart.
+ */
+export function uniqueKeyOf(key: readonly string[], row: Row): string | null {
+  const parts: string[] = [];
+  for (const f of key) {
+    const v = norm(row[f]);
+    if (v === null || Number.isNaN(v)) return null;
+    parts.push((TAG[typeof v] ?? typeof v) + String(v));
+  }
+  return JSON.stringify(parts);
 }
 
-function checkUnique(
-  model: ModelName,
-  others: Iterable<Record<string, unknown>>,
-  row: Record<string, unknown>,
-): void {
-  // One array for every key: an iterator such as Map.values() is spent after
-  // the first key, and a model with two unique keys (plan 12e) then never
-  // checks its second key.
-  const rows = [...others];
-  for (const key of schema[model].unique as readonly (readonly string[])[]) {
-    for (const other of rows) {
-      if (sameUniqueKey(key, other, row)) {
-        throw new StorageError("unique_violation", model, key);
-      }
-    }
+/**
+ * The rows of one model by id, and an index of each unique key of the
+ * model: from the key text (`uniqueKeyOf`) to the ids of the rows that hold
+ * it. A write of a row goes only through `put` and `remove`, so the index
+ * stays in step with the rows. A key text can have two holders: the undo of
+ * a delete puts its row back with no check, and an outside caller can take
+ * the key while the transaction runs. The old full scan kept that state as
+ * well, and a third row with the key still fails.
+ */
+class Table {
+  readonly rows = new Map<string, Row>();
+  /** The unique keys of the model, in schema order: the order of each check. */
+  readonly unique: readonly (readonly string[])[];
+  private readonly index: Map<string, Set<string>>[];
+
+  constructor(model: ModelName) {
+    this.unique = schema[model].unique as readonly (readonly string[])[];
+    this.index = this.unique.map(() => new Map());
   }
+
+  /** The key text of `row` for each unique key, in schema order. */
+  keysOf(row: Row): (string | null)[] {
+    return this.unique.map((key) => uniqueKeyOf(key, row));
+  }
+
+  /** True when a row with an id that is not in `skip` holds `text` for unique key `i`. */
+  holds(i: number, text: string, skip?: ReadonlySet<string>): boolean {
+    const ids = this.index[i]?.get(text);
+    if (!ids) return false;
+    if (!skip) return true;
+    for (const id of ids) if (!skip.has(id)) return true;
+    return false;
+  }
+
+  /**
+   * Writes `row` at its id. A row that replaces another keeps its place in
+   * the order. `keys` are the key texts of `row`, when the caller has them.
+   */
+  put(row: Row, keys: (string | null)[] = this.keysOf(row)): void {
+    const id = row.id as string;
+    const prior = this.rows.get(id);
+    if (prior) this.drop(prior, id);
+    this.rows.set(id, row);
+    keys.forEach((text, i) => {
+      if (text === null) return;
+      const index = this.index[i] as Map<string, Set<string>>;
+      let ids = index.get(text);
+      if (!ids) {
+        ids = new Set();
+        index.set(text, ids);
+      }
+      ids.add(id);
+    });
+  }
+
+  remove(id: string): void {
+    const prior = this.rows.get(id);
+    if (!prior) return;
+    this.drop(prior, id);
+    this.rows.delete(id);
+  }
+
+  /** Takes the keys of `row` out of the index. An empty set goes, so `holds` reads no empty set. */
+  private drop(row: Row, id: string): void {
+    this.keysOf(row).forEach((text, i) => {
+      if (text === null) return;
+      const ids = this.index[i]?.get(text);
+      ids?.delete(id);
+      if (ids?.size === 0) this.index[i]?.delete(text);
+    });
+  }
+}
+
+/**
+ * The first unique key, in schema order, on which a row with key texts
+ * `keys` clashes: with a stored row whose id is not in `skip`, or with a row
+ * before it in the same call (`batch`, one set for each key). Null when
+ * none. The old full scan checked the keys in this order, so the error
+ * names the same key.
+ */
+function clashOf(
+  t: Table,
+  keys: (string | null)[],
+  batch: Set<string>[],
+  skip?: ReadonlySet<string>,
+): readonly string[] | null {
+  for (let i = 0; i < keys.length; i++) {
+    const text = keys[i];
+    if (text === null || text === undefined) continue;
+    if (batch[i]?.has(text) || t.holds(i, text, skip)) return t.unique[i] as readonly string[];
+  }
+  return null;
+}
+
+/** Adds the key texts of a row that passed to the batch of its call. */
+function addToBatch(batch: Set<string>[], keys: (string | null)[]): void {
+  keys.forEach((text, i) => {
+    if (text !== null) batch[i]?.add(text);
+  });
 }
 
 /**
@@ -155,7 +260,7 @@ function adapterOn(
     if (!Object.hasOwn(schema, model)) throw new StorageError("unknown_model", model);
     let t = store.get(model);
     if (!t) {
-      t = new Map();
+      t = new Table(model);
       store.set(model, t);
     }
     return t;
@@ -170,7 +275,7 @@ function adapterOn(
     );
     // Before the filter, so an empty table refuses a bad prefix as SQL does.
     assertPrefixes(model, where);
-    return [...t.values()].filter((r) => matches(r, where));
+    return [...t.rows.values()].filter((r) => matches(r, where));
   };
 
   // The statements of D1, so a call counts as a D1 call does (rulings 57 and 84 of plan 12d).
@@ -182,12 +287,12 @@ function adapterOn(
    * The undo step of a deleted row: it puts the row back. Under a
    * condition, only while a row matches it when the step runs.
    */
-  const putBack = (t: Map<string, Record<string, unknown>>, r: Record<string, unknown>): Undo => {
+  const putBack = (t: Table, r: Row): Undo => {
     const g = guard;
     return () => {
       if (g && select(g.model, g.where).length === 0) return;
       if (g?.also && select(g.also.model, g.also.where).length === 0) return;
-      t.set(r.id as string, r);
+      t.put(r);
     };
   };
 
@@ -198,11 +303,14 @@ function adapterOn(
       sent.statements++;
       const t = table(model);
       assertFields(model, Object.keys(data));
-      const row = clone(data as unknown as Record<string, unknown>);
-      if (t.has(row.id as string)) throw new StorageError("unique_violation", model, ["id"]);
-      checkUnique(model, t.values(), row);
-      t.set(row.id as string, row);
-      log?.push(() => t.delete(row.id as string));
+      const row = clone(data as unknown as Row);
+      if (t.rows.has(row.id as string)) throw new StorageError("unique_violation", model, ["id"]);
+      // A lookup for each unique key, so the cost does not grow with the table.
+      const keys = t.keysOf(row);
+      const clash = clashOf(t, keys, []);
+      if (clash) throw new StorageError("unique_violation", model, clash);
+      t.put(row, keys);
+      log?.push(() => t.remove(row.id as string));
       return clone(row) as unknown as Models[M];
     },
     async createMany<M extends ModelName>(
@@ -212,21 +320,32 @@ function adapterOn(
       const t = table(model);
       if (rows.length === 0) return [];
       // All or nothing: check each row against the table and the rows before it, then write.
-      const added: Record<string, unknown>[] = [];
+      const added: Row[] = [];
+      const addedKeys: (string | null)[][] = [];
+      const addedIds = new Set<unknown>();
+      const batch = t.unique.map(() => new Set<string>());
       for (const data of rows) {
         assertFields(model, Object.keys(data));
-        const row = clone(data as unknown as Record<string, unknown>);
-        if (t.has(row.id as string) || added.some((r) => r.id === row.id))
+        const row = clone(data as unknown as Row);
+        // Set.has finds a NaN id, and === does not. An id is a string, so
+        // the two agree; the NaN term keeps the === of the old check.
+        const twin = addedIds.has(row.id) && !Number.isNaN(row.id);
+        if (t.rows.has(row.id as string) || twin)
           throw new StorageError("unique_violation", model, ["id"]);
-        checkUnique(model, [...t.values(), ...added], row);
+        const keys = t.keysOf(row);
+        const clash = clashOf(t, keys, batch);
+        if (clash) throw new StorageError("unique_violation", model, clash);
+        addToBatch(batch, keys);
+        addedIds.add(row.id);
         added.push(row);
+        addedKeys.push(keys);
       }
       // The chunks of D1, so the call counts as a D1 call does (rulings 57 and 84 of plan 12d).
       sent.statements += insertChunks(d1, model, rows, D1_BOUND_PARAMS).length;
-      for (const row of added) {
-        t.set(row.id as string, row);
-        log?.push(() => t.delete(row.id as string));
-      }
+      added.forEach((row, i) => {
+        t.put(row, addedKeys[i]);
+        log?.push(() => t.remove(row.id as string));
+      });
       return added.map((r) => clone(r) as unknown as Models[M]);
     },
     rowsPerInsert(model: ModelName): number {
@@ -278,19 +397,23 @@ function adapterOn(
       const rows = select(model, where);
       // All or nothing: build every next row, check each against the table
       // with the batch applied, and only then write.
-      const patch = clone(data as unknown as Record<string, unknown>);
+      const patch = clone(data as unknown as Row);
+      // Each next row is checked against the rows that the call does not
+      // touch, and against the next rows before it.
       const touched = new Set(rows.map((r) => r.id as string));
-      const applied = [...t.values()].filter((r) => !touched.has(r.id as string));
-      const nexts: Record<string, unknown>[] = [];
+      const batch = t.unique.map(() => new Set<string>());
+      const nexts: { next: Row; keys: (string | null)[] }[] = [];
       for (const r of rows) {
         const next = { ...r, ...clone(patch) };
-        checkUnique(model, applied, next);
-        applied.push(next);
-        nexts.push(next);
+        const keys = t.keysOf(next);
+        const clash = clashOf(t, keys, batch, touched);
+        if (clash) throw new StorageError("unique_violation", model, clash);
+        addToBatch(batch, keys);
+        nexts.push({ next, keys });
       }
-      for (const next of nexts) t.set(next.id as string, next);
+      for (const { next, keys } of nexts) t.put(next, keys);
       // A write replaces the row object and never mutates it, so `r` is the prior row.
-      for (const r of rows) log?.push(() => t.set(r.id as string, r));
+      for (const r of rows) log?.push(() => t.put(r));
       return rows.length;
     },
     async delete<M extends ModelName>(model: M, where: Where<M>[]): Promise<number> {
@@ -299,7 +422,7 @@ function adapterOn(
       if (where.length === 0) throw new StorageError("invalid_argument", model, ["where"]);
       const rows = select(model, where);
       for (const r of rows) {
-        t.delete(r.id as string);
+        t.remove(r.id as string);
         log?.push(putBack(t, r));
       }
       return rows.length;
@@ -310,7 +433,7 @@ function adapterOn(
       if (where.length === 0) throw new StorageError("invalid_argument", model, ["where"]);
       const rows = select(model, where);
       for (const r of rows) {
-        t.delete(r.id as string);
+        t.remove(r.id as string);
         log?.push(putBack(t, r));
       }
       return rows.map((r) => clone(r) as unknown as Models[M]);
@@ -328,7 +451,7 @@ function adapterOn(
       const rows = select(model, where);
       if (select(whileModel, whileWhere).length === 0) return 0;
       for (const r of rows) {
-        t.delete(r.id as string);
+        t.remove(r.id as string);
         log?.push(putBack(t, r));
       }
       return rows.length;
