@@ -83,6 +83,15 @@ export const EXPORT_ENTRIES: readonly ExportEntry[] = [
     page: "/docs/reference/api/",
     headings: ["The social entries entry"],
   },
+  // The key agreement report of plan q2: the one entry of core that loads a Node.js module.
+  {
+    label: "core-transport-report",
+    pkg: "@authtempo/core",
+    entry: "./transport-report",
+    source: "packages/core/src/transport-report.ts",
+    page: "/docs/reference/api/",
+    headings: ["The transport report entry"],
+  },
   // The route contract and the OpenAPI generator (plan 11g), on the page of the document.
   // The column map of each dialect and the DDL of the schema (plan 12g), on the schema page.
   {

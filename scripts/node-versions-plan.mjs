@@ -26,20 +26,23 @@ export const ML_DSA_FLOOR = "24.7.0";
  * here in the same commit, and node-versions.test.ts names the new numbers.
  *
  * `checks` is `entries` plus the checks of the flows. Counted 2026-12-04.
+ * Plan q2 Task 3 (2026-12-12) adds the entry `@authtempo/core/transport-report`
+ * on each row: one more entry, and so one more check. Core promises `>=22`,
+ * and the entry loads on each Node: it loads its Node modules only on Node.
  *
  * A flow is one algorithm on one adapter: 6 checks.
  *
  * - 22.0.0: no node:sqlite and no CLI, because their floor is 22.13. So 3
- *   flows on the memory adapter and 1 ML-DSA refusal: 53 + 18 + 1.
+ *   flows on the memory adapter and 1 ML-DSA refusal: 54 + 18 + 1.
  * - 22.13.0: 3 flows and 1 refusal on each of 2 adapters, and 4 CLI checks:
- *   79 + 36 + 2 + 4.
+ *   80 + 36 + 2 + 4.
  * - 24.7.0: ML-DSA-44 is a fourth algorithm, and core refuses nothing:
- *   79 + 48 + 4.
+ *   80 + 48 + 4.
  */
 export const REQUIRED_CHECKS = [
-  { from: "22.0.0", packages: 22, entries: 53, checks: 72 },
-  { from: "22.13.0", packages: 27, entries: 79, checks: 121 },
-  { from: "24.7.0", packages: 27, entries: 79, checks: 131 },
+  { from: "22.0.0", packages: 22, entries: 54, checks: 73 },
+  { from: "22.13.0", packages: 27, entries: 80, checks: 122 },
+  { from: "24.7.0", packages: 27, entries: 80, checks: 132 },
 ];
 
 /** -1, 0, or 1 for two versions of the form x.y.z. */

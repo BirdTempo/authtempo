@@ -202,7 +202,8 @@ Each type is exported for an app that writes its own seam, page, or adapter.
 | `@authtempo/core/access` | The pure permission checks, for a browser bundle. The access part lists them. |
 | `@authtempo/core/operator-secret` | The form of the operator secret, for the CLI, not for an app. The operator secret part lists it. |
 | `@authtempo/core/secrets` | The rules of the app secret, for the CLI, not for an app. The secrets part lists it. |
-| `@authtempo/core/social-entries` | The TikTok and WeChat entries of `social.oauth2`. The last part of this page lists them. |
+| `@authtempo/core/social-entries` | The TikTok and WeChat entries of `social.oauth2`. The social entries part lists them. |
+| `@authtempo/core/transport-report` | The key agreement report of each outbound hop, on Node.js only. The last part of this page lists it. |
 
 ## The route entry
 
@@ -340,6 +341,20 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | --- | --- |
 | `tiktokEntry`, `TiktokEntryConfig` | The TikTok entry, from `clientKey`, `clientSecret`, and an optional `redirectURI`. The subject is `open_id`. [Sign in with TikTok](/docs/guides/providers/tiktok/) tells how. |
 | `wechatEntry`, `WechatEntryConfig` | The WeChat website app entry, from `appId`, `appSecret`, and an optional `redirectURI`. The subject is `unionid`, else `openid`. [Sign in with WeChat](/docs/guides/providers/wechat/) tells how. |
+
+## The transport report entry
+
+`@authtempo/core/transport-report` reports the TLS key agreement of each outbound connection of a Node.js process. It is the one entry of core that loads a Node.js module, so a Worker does not import it.
+
+| Export | What it is |
+| --- | --- |
+| `reportKeyAgreement` | Starts the report of an `Auth` and answers the stop function. Each new hop sends one `outbound.key_agreement` event to the sink. It throws a `TypeError` for an object that `createAuth` did not make, on a runtime that is not Node.js, and with no `observe.sink`. |
+| `POST_QUANTUM_ANSWERS`, `PostQuantumAnswer` | The answers of a hop: `yes`, `no`, and `unknown`. |
+| `HOP_SOURCES`, `HopSource` | The source of a hop: `fetch` or `socket`. |
+| `TLS_VERSIONS`, `TlsVersion` | The protocol names that an event keeps. |
+| `HOP_CODES`, `HopCode` | The code of a hop that is not a pass. |
+| `OFFER_CODES`, `OfferCode` | The code of `outbound.offer_classical`. |
+| `HOPS_MAX` | The most hop keys that one report holds: 1024. |
 
 ## Next
 

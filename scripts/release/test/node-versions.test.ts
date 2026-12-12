@@ -185,7 +185,7 @@ describe("scripts/node-versions.mjs", () => {
   it("keeps the exit code of a FAIL when an entry sets another one at the exit", () => {
     const r = runWith("process.on('exit', () => { process.exitCode = 0; });");
     expect(r.out).toContain(`node-versions: FAIL node=${process.versions.node} packages=1 `);
-    expect(r.out).toContain("the run loaded 1 entries, not 79");
+    expect(r.out).toContain("the run loaded 1 entries, not 80");
     expect(r.err).not.toContain("no verdict");
     expect(r.status).toBe(1);
   });

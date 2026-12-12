@@ -11,6 +11,4 @@ export const EVENTS_EXEMPT: readonly { name: EventName; reason: string }[] = [
     reason:
       "createAuth writes this line at construction through writeConstructionLine, with or without a sink, and no observer gets it (deviation 7 of plan 12h). default-lines.test.ts pins its text.",
   },
-  { name: "outbound.key_agreement", reason: "Task 3 of plan q2 sends it" },
-  { name: "outbound.offer_classical", reason: "Task 3 of plan q2 sends it" },
 ];

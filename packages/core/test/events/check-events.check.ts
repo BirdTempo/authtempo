@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { LIMIT_FAMILIES } from "../../src/limiter/limit.js";
-import { EVENTS, type EventName } from "../../src/observe/events.js";
+import { EVENTS, type EventName, specOf } from "../../src/observe/events.js";
 import type { AuthEvent } from "../../src/observe/port.js";
 import { EVENTS_EXEMPT } from "../events-exempt.js";
 import { MOUNTED_ROUTES } from "../unmounted-routes.js";
@@ -74,8 +74,16 @@ const WINDOW = 8;
  * A finder for many values at once. A value of `WINDOW` characters or more
  * matches as a substring of the JSON of a record. A shorter value matches a
  * string field that equals it, because a random trace id holds any short
- * run of digits.
+ * run of digits. A field of a closed list (kind `enum`) is skipped there: it
+ * holds only a value of its list, so a run value equal to it is a collision,
+ * not a leak. A test of the suite sends the address text `unknown`, and
+ * `postQuantum` of `outbound.key_agreement` has the value `unknown` (plan q2).
  */
+function closedList(name: string, key: string): boolean {
+  const spec = Object.hasOwn(EVENTS, name) ? specOf(name as EventName) : undefined;
+  return spec !== undefined && Object.hasOwn(spec.fields, key) && spec.fields[key]?.kind === "enum";
+}
+
 function finder(values: Iterable<string>) {
   const long = new Map<string, string[]>();
   const short = new Set<string>();
@@ -93,7 +101,9 @@ function finder(values: Iterable<string>) {
       const found = long.get(json.slice(i, i + WINDOW));
       if (found?.some((value) => json.startsWith(value, i))) return true;
     }
-    return Object.values(record).some((v) => typeof v === "string" && short.has(v));
+    return Object.entries(record).some(
+      ([key, v]) => typeof v === "string" && short.has(v) && !closedList(record.name, key),
+    );
   };
 }
 
@@ -113,7 +123,22 @@ const routed = new Set(records.filter((r) => r.event.name === "request").map((r)
 const routes = KEYS.filter((key) => routed.has(key));
 const hit = new Set(records.filter((r) => r.event.name === "limit.hit").map((r) => r.event.family));
 const families = LIMIT_FAMILIES.filter((family) => hit.has(family));
-const rejected = records.filter((r) => (r.event.rejected ?? []).length > 0);
+/**
+ * The names that a record of an event may hold in `rejected`, each with its
+ * reason. The rule finds a handler that emits outside the scope of its
+ * request, or a flow that passes a field its kind refuses. The key agreement
+ * report emits outside each request by design (contract 2.4 of plan q2: a new
+ * trace and the mark `unscoped`). Its host is the text that the caller gave:
+ * a host that fails the kind `host` is dropped and named (Task 3 row 14,
+ * ruling J17), and no guess takes its place. Any other name still fails.
+ */
+const MAY_REJECT: Partial<Record<EventName, readonly string[]>> = {
+  "outbound.key_agreement": ["unscoped", "host"],
+  "outbound.offer_classical": ["unscoped"],
+};
+const rejected = records.filter((r) =>
+  (r.event.rejected ?? []).some((name) => !(MAY_REJECT[r.event.name]?.includes(name) ?? false)),
+);
 
 /** The include of a config with no `observe`. Only under it may no record hold an IP or an agent. */
 const isDefault = (r: EventRecord) =>

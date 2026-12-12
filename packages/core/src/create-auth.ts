@@ -346,7 +346,7 @@ import { createPostGate, createRouter } from "./http/router.js";
 import { coreRoutes } from "./http/routes/index.js";
 import { spendLargeReads, ssoLargeReadAllowed, ssoManageAllowed } from "./http/routes/sso.js";
 import { createWellKnownHandler } from "./http/well-known.js";
-import { unscopedOf } from "./observe/observer.js";
+import { type Observer, unscopedOf } from "./observe/observer.js";
 import type { HandleOptions, ObserveStats } from "./observe/port.js";
 import type { PublicJwk } from "./primitives/jwk.js";
 import type { PasskeyHint } from "./primitives/passkey-hints.js";
@@ -1420,6 +1420,26 @@ export function crossSiteRefusal(auth: Auth, request: Request): Response | null 
 
 /** The resolved config of each Auth, for the compat seams. A WeakMap keeps it off the Auth type. */
 const configs = new WeakMap<Auth, ResolvedConfig>();
+
+/**
+ * What the key agreement report of `@authtempo/core/transport-report` needs
+ * of an Auth (plan q2 Task 3). `observe` marks each event `unscoped` and gives
+ * it a new trace: a hop has no request. `sink` is true when the config has
+ * `observe`, so a sink reads the events (ruling J6). `flush` sends the buffer
+ * to the sink. Undefined for an object that `createAuth` did not make. Not
+ * exported from index.ts.
+ */
+export function reportHandleOf(
+  auth: Auth,
+): { observe: Observer; sink: boolean; flush(): Promise<void> } | undefined {
+  const config = configs.get(auth);
+  if (!config) return undefined;
+  return {
+    observe: config.observe.unscoped(),
+    sink: config.observeConfig !== null,
+    flush: () => config.observe.flush(),
+  };
+}
 
 /**
  * Gives `config` the record of a domain proof of a compat package (plan 12d

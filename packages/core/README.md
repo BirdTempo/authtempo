@@ -242,6 +242,10 @@ Four entries hold the facts that an SDK reads, so each fact has one copy (plans 
 
 `@authtempo/core/testing` still exports `ROUTES` for an app's own route tests.
 
+### `@authtempo/core/transport-report`
+
+`reportKeyAgreement(auth)` reports the TLS key agreement of each outbound hop of a Node.js process to the sink of `auth`. It throws on Workers, Bun, and Deno, and with no `observe.sink`.
+
 ### `@authtempo/core/bindings`
 
 A third entry, of a different kind: the gate of the framework bindings (plan 11d2). Each server binding fits it to its framework, so the rule has one copy.
