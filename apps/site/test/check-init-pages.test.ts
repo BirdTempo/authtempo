@@ -8,7 +8,12 @@ import {
   INIT_PENDING,
   type InitPagesInput,
 } from "../scripts/check-init-pages.ts";
-import { realInitPagesInput } from "../scripts/lib/init-input.ts";
+import {
+  loadCliBuild,
+  realInitPagesInput,
+  runInitPages,
+  staleFiles,
+} from "../scripts/lib/init-input.ts";
 import { docsPages } from "../scripts/lib/load.ts";
 import type { Page } from "../scripts/lib/markdown.ts";
 import { REPO } from "../scripts/lib/paths.ts";
@@ -37,6 +42,10 @@ interface Shape {
   firstFence?: string;
   rows?: (paths: string[]) => string[];
   tail?: string;
+  /** Text of the section before Steps. */
+  before?: string;
+  /** Text at the end of the section Steps. */
+  stepsExtra?: string;
 }
 
 /** A page of a stack that passes each rule of the check. A change goes through `shape`. */
@@ -55,7 +64,7 @@ function goodPage(stack: Stack, templates: Templates, shape: Shape = {}): Page {
     "",
     "## Before you start",
     "",
-    "Text.",
+    shape.before ?? "Text.",
     "",
     "## Steps",
     "",
@@ -69,6 +78,7 @@ function goodPage(stack: Stack, templates: Templates, shape: Shape = {}): Page {
     ...(shape.steps ?? nextSteps(stack, true)),
     "```",
     "",
+    ...(shape.stepsExtra === undefined ? [] : [shape.stepsExtra, ""]),
     "## Files",
     "",
     "| File | What it holds |",
@@ -287,6 +297,19 @@ describe("checkInitPages", () => {
       expect(f).toHaveLength(1);
     });
 
+    it("refuses a fence with a title, a copy of a file in a fence", () => {
+      const tail = '```ts title="src/index.ts"\nexport {};\n```';
+      const f = failures(input({}, { node: { tail } }));
+      expect(f).toHaveLength(1);
+      expect(f[0]).toMatch(
+        /^docs\/start\/node\.mdx:\d+: a fence with a title; show a file of init with an include$/,
+      );
+    });
+
+    it("lets a fence with no title pass", () => {
+      expect(failures(input({}, { node: { tail: "```text\nplain\n```" } }))).toEqual([]);
+    });
+
     it("refuses a Code element with no title", () => {
       const page = goodPage("bun", REAL);
       const broken = { ...page, source: page.source.replace(/ title="[^"]*"/, "") };
@@ -313,12 +336,31 @@ describe("checkInitPages", () => {
       ]);
     });
 
-    it("takes a step as a code span", () => {
+    it("takes a step as a code span under Steps", () => {
+      const steps = nextSteps("node", true);
+      const spans = steps.map((s) => `Run \`${s}\`.`).join("\n\n");
+      const page = goodPage("node", REAL, { steps: [], stepsExtra: spans });
+      const pages = STACKS.map((s) => (s === "node" ? page : goodPage(s, REAL)));
+      expect(failures(input({ pages }))).toEqual([]);
+    });
+
+    it("takes no step from a code span outside Steps", () => {
       const steps = nextSteps("node", true);
       const spans = steps.map((s) => `Run \`${s}\`.`).join("\n\n");
       const page = goodPage("node", REAL, { steps: [], tail: spans });
       const pages = STACKS.map((s) => (s === "node" ? page : goodPage(s, REAL)));
-      expect(failures(input({ pages }))).toEqual([]);
+      expect(failures(input({ pages })).length).toBe(steps.length);
+    });
+
+    it("takes no step from a warning before Steps", () => {
+      const steps = nextSteps("node", true);
+      const last = steps.at(-1) ?? "";
+      const page = goodPage("node", REAL, {
+        steps: steps.slice(0, -1),
+        before: `Do not run \`${last}\` yet.`,
+      });
+      const pages = STACKS.map((s) => (s === "node" ? page : goodPage(s, REAL)));
+      expect(failures(input({ pages }))).toEqual([`docs/start/node.mdx: lacks the step ${last}`]);
     });
 
     it("takes no step from plain text", () => {
@@ -372,16 +414,56 @@ describe("checkInitPages", () => {
     });
   });
 
-  describe("I7: the templates are newer than the example", () => {
-    it("fails an example file newer than the templates", () => {
-      const f = failures(input({ newer: (s) => (s === "node" ? ["src/app.ts"] : []) }));
+  describe("I7: the templates equal a fresh render of the examples", () => {
+    it("fails a file that differs from the fresh render", () => {
+      const f = failures(input({ stale: (s) => (s === "node" ? ["src/app.ts"] : []) }));
       expect(f).toEqual([
-        "node: dist/templates.json is older than examples/node/src/app.ts; build the CLI again",
+        "node: dist/templates.json differs from a fresh render at src/app.ts; build the CLI again",
       ]);
     });
 
-    it("passes when no file is newer", () => {
-      expect(failures(input({ newer: () => [] }))).toEqual([]);
+    it("passes when no file differs (the equal case)", () => {
+      expect(failures(input({ stale: () => [] }))).toEqual([]);
+    });
+
+    it("compares content: equal lists give no path", () => {
+      expect(
+        staleFiles(
+          REAL.node,
+          REAL.node.map((f) => ({ ...f })),
+        ),
+      ).toEqual([]);
+    });
+
+    it("names a path whose text differs, one that is new, and one that is gone", () => {
+      const fresh = [
+        { path: "a.ts", text: "1" },
+        { path: "b.ts", text: "2" },
+      ];
+      const built = [
+        { path: "a.ts", text: "1x" },
+        { path: "c.ts", text: "3" },
+      ];
+      expect(staleFiles(built, fresh)).toEqual(["a.ts", "b.ts", "c.ts"]);
+    });
+
+    it("takes the fresh render from the built CLI, so a changed example shows", () => {
+      const changed: Templates = {
+        ...REAL,
+        node: REAL.node.map((f, i) => (i === 0 ? { ...f, text: `${f.text}x` } : f)),
+      };
+      const build = { nextSteps, renderAll: () => changed };
+      const real = realInitPagesInput(docsPages(), INIT_PENDING, build);
+      expect(real.stale?.("node")).toEqual([REAL.node[0]?.path]);
+      expect(real.stale?.("bun")).toEqual([]);
+    });
+
+    it("names one failure, not a crash, when the CLI is not built", () => {
+      const r = runInitPages(docsPages(), INIT_PENDING, null);
+      expect(r.failures).toEqual([
+        "packages/cli/dist is absent; build the CLI first: pnpm turbo run build --filter=@authtempo/cli",
+      ]);
+      expect(r.name).toBe("check-init-pages");
     });
   });
 
@@ -432,10 +514,14 @@ describe("checkInitPages", () => {
       );
     });
 
-    it("reads the same input as the runner, with no example newer than the build", () => {
-      const real = realInitPagesInput(docsPages(), INIT_PENDING);
+    it("reads the same input as the runner, and the build equals a fresh render", async () => {
+      const build = await loadCliBuild();
+      expect(build).not.toBeNull();
+      if (build === null) return;
+      const real = realInitPagesInput(docsPages(), INIT_PENDING, build);
       expect(checkInitPages(real).failures).toEqual([]);
-      for (const s of STACKS) expect(real.newer?.(s)).toEqual([]);
+      for (const s of STACKS) expect(real.stale?.(s)).toEqual([]);
+      expect(runInitPages(docsPages(), INIT_PENDING, build).failures).toEqual([]);
     });
   });
 });

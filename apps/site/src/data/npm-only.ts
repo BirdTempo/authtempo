@@ -36,13 +36,31 @@ export type NpmOnlyRuleId = "workspace" | "filter" | "turbo" | "examples" | "clo
  */
 export const NPM_ONLY_RULES: readonly { id: NpmOnlyRuleId; pattern: RegExp; says: string }[] = [
   { id: "workspace", pattern: /workspace:/i, says: "a reader installs a version from npm" },
-  { id: "filter", pattern: /pnpm (?:--filter|-F)\b/i, says: "a reader has no workspace" },
-  { id: "turbo", pattern: /\bturbo run\b/i, says: "a reader has no turbo task" },
+  // Any white space may part the words. `pnpm run --filter` and `pnpm exec --filter` count too.
+  {
+    id: "filter",
+    pattern: /\bpnpm\s+(?:(?:run|exec)\s+)?(?:--filter|-F)\b/i,
+    says: "a reader has no workspace",
+  },
+  // `turbo run`, and a turbo command that a package manager starts (`npx turbo test`).
+  {
+    id: "turbo",
+    pattern: /\bturbo\s+run\b|\b(?:npx|bunx|pnpm(?:\s+exec)?)\s+turbo\b/i,
+    says: "a reader has no turbo task",
+  },
   { id: "examples", pattern: /examples\//i, says: "a reader has no folder examples" },
-  { id: "clone", pattern: /\bclon(?:e|es|ed)\b/i, says: "a reader has no clone" },
+  // The DOM term "structured clone" is no clone of the repo. `structuredClone` has no word edge.
+  {
+    id: "clone",
+    pattern: /(?<!structured\s+)\bclon(?:e|es|ed)\b/i,
+    says: "a reader has no clone",
+  },
+  // Phrases read from the docs on 2026-12-12: "git repository" and "the repo root" of a
+  // reader's own project are honest, so no pattern holds the bare word "repository".
   {
     id: "repo",
-    pattern: /\b(?:this repo|the authtempo repo|of the repo|in the repo|pnpm workspace of)\b/i,
+    pattern:
+      /\b(?:(?:this|the\s+authtempo)\s+repo(?:sitory)?|(?:of|in)\s+the\s+repo(?:sitory)?|check(?:ing)?\s+out\s+the\s+(?:authtempo\s+)?repo(?:sitory)?|pnpm\s+workspace\s+of)\b/i,
     says: "a reader has no checkout of the repo",
   },
 ];
@@ -64,43 +82,103 @@ export const NPM_ONLY_ALLOW: readonly {
     text: "Never use a `workspace:*` version",
     reason: "the rule line of each prompt block tells an agent not to use it",
   },
+  // Each entry below names the exact text of a line, so a new stale line on the same page
+  // fails. The text of an entry holds a hit of its rule (check-npm-only holds it).
   {
     page: "docs/resources.md",
     rule: "examples",
-    text: null,
+    text: "https://github.com/BirdTempo/authtempo/tree/main/examples/",
     reason: "links to the example folders of the public repository; check-resources holds them",
   },
   {
     page: "docs/operations/performance.md",
     rule: "examples",
-    text: null,
+    text: "`examples/worker-d1/src/measure.ts`",
     reason: "the record of how the numbers were measured",
   },
   {
     page: "docs/operations/performance.md",
     rule: "filter",
-    text: null,
+    text: "`pnpm --filter @authtempo/site run measure:performance`",
     reason: "the record of how the numbers were measured",
   },
-  ...(["filter", "turbo", "examples", "clone", "repo"] as const).map((rule) => ({
-    page: "docs/reference/cli/index.md",
-    rule,
-    text: null,
-    reason:
-      'the section "Run it from this repo" is for a contributor, and a CLI test runs its form',
-  })),
-  ...(["filter", "turbo", "repo"] as const).map((rule) => ({
-    page: "docs/reference/cli/mcp.md",
-    rule,
-    text: null,
-    reason: "work on the server in the repo",
-  })),
   {
-    page: "docs/reference/cli/init.md",
-    rule: "examples",
-    text: null,
-    reason: "it names the example that each stack copies",
+    page: "docs/operations/performance.md",
+    rule: "filter",
+    text: "`AUTHTEMPO_OBSERVE_TIMING=1 pnpm --filter @authtempo/core exec vitest",
+    reason: "the record of how the numbers were measured",
   },
+  // The section "Run it from this repo" is for a contributor, and a CLI test runs its form.
+  // Line 24 once held a false sentence ("does not depend on `@authtempo/cli`"). Task 3 fixed
+  // it. No entry covers a line that says so, and a test holds the page to these entries.
+  {
+    page: "docs/reference/cli/index.md",
+    rule: "repo",
+    text: "## Run it from this repo",
+    reason: "the heading of the section for a contributor",
+  },
+  {
+    page: "docs/reference/cli/index.md",
+    rule: "repo",
+    text: "The root of the repo has no `authtempo` binary.",
+    reason: "the section for a contributor says where the binary is built",
+  },
+  {
+    page: "docs/reference/cli/index.md",
+    rule: "turbo",
+    text: "pnpm turbo run build --filter=@authtempo/cli",
+    reason: "the build command of the section for a contributor",
+  },
+  {
+    page: "docs/reference/cli/index.md",
+    rule: "clone",
+    text: "Write the path of your clone in place of `/path/to/authtempo`.",
+    reason: "the contributor works in a clone, and a CLI test runs the form of the section",
+  },
+  {
+    page: "docs/reference/cli/index.md",
+    rule: "filter",
+    text: "`pnpm --filter authtempo-example-worker exec authtempo` runs in",
+    reason: "the contributor is told why this form fails",
+  },
+  {
+    page: "docs/reference/cli/index.md",
+    rule: "examples",
+    text: "runs in `examples/worker`, not in your folder",
+    reason: "the contributor is told why this form fails",
+  },
+  // Work on the server in the repo.
+  {
+    page: "docs/reference/cli/mcp.md",
+    rule: "filter",
+    text: "`pnpm --filter @authtempo/mcp build`",
+    reason: "the build of the server for a contributor",
+  },
+  {
+    page: "docs/reference/cli/mcp.md",
+    rule: "turbo",
+    text: "`pnpm turbo run index --filter=@authtempo/mcp`",
+    reason: "the index of the server for a contributor",
+  },
+  {
+    page: "docs/reference/cli/mcp.md",
+    rule: "repo",
+    text: "To work on the server in this repo",
+    reason: "work on the server in the repo",
+  },
+  {
+    page: "docs/reference/cli/mcp.md",
+    rule: "repo",
+    text: "It is for the tests of this repo.",
+    reason: "AUTHTEMPO_MCP_BIN is for the tests of the repo",
+  },
+  // The table "The example that it copies" names the example folder of each stack.
+  ...["worker-d1", "worker-postgres", "node", "mcp-server"].map((example) => ({
+    page: "docs/reference/cli/init.md",
+    rule: "examples" as const,
+    text: `\`examples/${example}\``,
+    reason: "it names the example that each stack copies",
+  })),
   {
     page: "docs/reference/cli/upgrade.md",
     rule: "workspace",

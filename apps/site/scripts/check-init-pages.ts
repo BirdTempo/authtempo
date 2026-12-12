@@ -30,11 +30,11 @@ export interface InitPagesInput {
   read: (absPath: string) => string;
   pending: readonly Stack[];
   /**
-   * I7. The files of the example of a stack that are newer than the templates.
-   * A change of an example with no new build of the CLI shows here. Absent: no
-   * check of the age (the real run always gives it).
+   * I7. The paths of a stack whose text in `templates` differs from a fresh render of the
+   * examples (a path that only one side holds too). Content decides, not the age of a file.
+   * Absent: no check of the build (the real run always gives it).
    */
-  newer?: (stack: Stack) => readonly string[];
+  stale?: (stack: Stack) => readonly string[];
 }
 
 /** init rewrites these two kinds of file, so an include of one is not the text that init writes. */
@@ -61,7 +61,16 @@ function firstStepsFence(source: string): string | null {
   return null;
 }
 
-/** Each place where the page shows `step`: a code span, or a whole line of a fence. */
+/** The text of the section `## Steps`, up to the next `## ` heading. Empty with no such section. */
+function stepsSection(source: string): string {
+  const lines = source.split("\n");
+  const at = lines.findIndex((l) => l.trim() === "## Steps");
+  if (at < 0) return "";
+  const end = lines.findIndex((l, i) => i > at && /^## /.test(l));
+  return lines.slice(at + 1, end < 0 ? lines.length : end).join("\n");
+}
+
+/** Each place where the section shows `step`: a code span, or a whole line of a fence. */
 function stepPositions(source: string, step: string): number[] {
   const out: number[] = [];
   const span = `\`${step}\``;
@@ -134,12 +143,26 @@ function readPage(stack: Stack, page: Page, input: InitPagesInput): PageRead {
       out.failures.push(`${where}: the title "${title}" is not a file that init writes`);
   }
 
+  // I4, the fence form: a fence with a `title=` meta is a copy of a file. An include shows it.
+  let fenceOpen = false;
+  page.source.split("\n").forEach((line, i) => {
+    const fence = /^\s*(?:```|~~~)(.*)$/.exec(line);
+    if (!fence) return;
+    fenceOpen = !fenceOpen;
+    if (fenceOpen && /\btitle\s*=/.test(fence[1] ?? ""))
+      out.failures.push(
+        `${page.path}:${i + 1}: a fence with a title; show a file of init with an include`,
+      );
+  });
+
   // I5
   const steps = next(stack);
   out.steps = steps.length;
+  // Only the section Steps counts: a warning or a note elsewhere is no step.
+  const section = stepsSection(page.source);
   let at = -1;
   steps.forEach((step, i) => {
-    const spots = stepPositions(page.source, step);
+    const spots = stepPositions(section, step);
     const after = spots.find((p) => p > at);
     if (after !== undefined) at = after;
     else if (spots.length === 0 || i === 0) say(`lacks the step ${step}`);
@@ -195,9 +218,9 @@ export function checkInitPages(input: InitPagesInput): CheckReport {
   }
   // I7
   for (const stack of STACKS)
-    for (const file of input.newer?.(stack) ?? [])
+    for (const file of input.stale?.(stack) ?? [])
       r.failures.push(
-        `${stack}: dist/templates.json is older than examples/${input.info[stack].example}/${file}; build the CLI again`,
+        `${stack}: dist/templates.json differs from a fresh render at ${file}; build the CLI again`,
       );
   return requireCounts(r, ["pages"]);
 }

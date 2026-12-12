@@ -75,7 +75,7 @@ import { checkFonts } from "./check-fonts.ts";
 import { checkFrontmatter, pageUrl } from "./check-frontmatter.ts";
 import { checkGuidePages } from "./check-guide-pages.ts";
 import { checkIcons } from "./check-icons.ts";
-import { checkInitPages, INIT_PAGES, INIT_PENDING } from "./check-init-pages.ts";
+import { INIT_PAGES, INIT_PENDING } from "./check-init-pages.ts";
 import { checkJsonLd } from "./check-json-ld.ts";
 import { checkLimitConstants, coreConstants } from "./check-limit-constants.ts";
 import { checkLimits, DYNAMIC_LIMITS } from "./check-limits.ts";
@@ -118,7 +118,7 @@ import { configKeyPaths } from "./lib/config-keys.ts";
 import { EXPORT_ENTRIES } from "./lib/entries.ts";
 import { factChecks } from "./lib/fact-checks.ts";
 import { readChangelogs, readVersions } from "./lib/feed.ts";
-import { realInitPagesInput } from "./lib/init-input.ts";
+import { loadCliBuild, runInitPages } from "./lib/init-input.ts";
 import { coreSources, limitWindows } from "./lib/limit-windows.ts";
 import {
   distBytes,
@@ -211,6 +211,9 @@ function releaseFacts(): {
     examples,
   };
 }
+
+/** The built CLI, or null. check-init-pages then gives one named failure, and the run goes on. */
+const cliBuild = await loadCliBuild();
 
 /** The built MCP server. The site's Turbo test builds it first, through the dev dependency. */
 const MCP_BIN = `${REPO}packages/mcp/dist/bin/authtempo-mcp.js`;
@@ -687,7 +690,7 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
   // Each tutorial that is not pending shows the files and the steps of `init` (dist/templates.json of the built CLI).
   {
     name: "check-init-pages",
-    run: () => checkInitPages(realInitPagesInput(docsPages(), INIT_PENDING)),
+    run: () => runInitPages(docsPages(), INIT_PENDING, cliBuild),
   },
   // Review M2 and L7 of plan 12j Task 13b: each text that holds only before
   // the first release, against the version of core, both ways.

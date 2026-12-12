@@ -68,6 +68,23 @@ describe("NPM_ONLY_RULES", () => {
     ["repo", "The root of the repo."],
     ["repo", "Work in the repo."],
     ["repo", "Use the pnpm workspace of the app."],
+    // Fix round 1, finding 1: spaced and near forms.
+    ["filter", "Run pnpm  --filter my-app add x."],
+    ["filter", "Run pnpm\t-F my-app add x."],
+    ["filter", "Run pnpm run --filter my-app build."],
+    ["filter", "Run pnpm exec --filter my-app build."],
+    ["turbo", "Run pnpm   turbo   run   test."],
+    ["turbo", "Run turbo   run build."],
+    ["turbo", "Run npx turbo test."],
+    ["turbo", "Run pnpm turbo test."],
+    ["turbo", "Run pnpm exec turbo build."],
+    ["turbo", "Run bunx turbo build."],
+    ["repo", "Check out the repository, then open the folder."],
+    ["repo", "Check out the authtempo repo."],
+    ["repo", "Run it in  the   repo."],
+    ["repo", "This  repo holds it."],
+    ["repo", "Read it in the repository."],
+    ["clone", "Git clone the folder."],
   ];
   it.each(hits)("rule %s matches: %s", (id, text) => {
     expect(rule(id).pattern.test(text)).toBe(true);
@@ -80,6 +97,17 @@ describe("NPM_ONLY_RULES", () => {
     ["examples", "See the samples."],
     ["clone", "A cloner and a clonemaker."],
     ["repo", "A repository holds it."],
+    // Fix round 1: honest text must not fail.
+    ["repo", "The folder must be a git repository."],
+    ["repo", "Each folder up to the repo root."],
+    ["repo", "Check out the branch."],
+    ["workspace", "the workspace of your editor"],
+    ["turbo", "a turbo-charged build"],
+    ["turbo", "Turbo is a build tool."],
+    ["filter", "Run pnpm exec authtempo secret --version 1 --out secret.txt."],
+    ["clone", "A structured clone of a value."],
+    ["clone", "A structured  clone of a value."],
+    ["clone", "The call structuredClone(value) copies it."],
   ];
   it.each(misses)("rule %s does not match: %s", (id, text) => {
     expect(rule(id).pattern.test(text)).toBe(false);
@@ -126,7 +154,7 @@ describe("checkNpmOnly", () => {
     const r = run([{ path: "docs/a.md", source }]);
     expect(r.failures).toHaveLength(2);
     expect(r.failures[0]).toContain('docs/a.md:4: holds "examples/"');
-    expect(r.failures[1]).toContain('docs/a.md:6: holds "turbo run"');
+    expect(r.failures[1]).toContain('docs/a.md:6: holds "pnpm turbo"');
   });
 
   it("reads the description of the frontmatter", () => {
@@ -352,6 +380,64 @@ describe("checkNpmOnly", () => {
       // 152 at the base. Task 3 fixed 37 lines: 5 index, 5 add, 11 wrangler, 8 titles, 8 single lines.
       expect(r.counts.hits).toBe(115);
       expect(r.counts.pending).toBe(NPM_ONLY_PENDING.length);
+    });
+
+    /** The real tree with one added line on a page, and the real lists. */
+    const withLine = (path: string, line: string, pending = NPM_ONLY_PENDING) =>
+      checkNpmOnly({
+        pages: docsPages().map((p) =>
+          p.path === path ? { ...p, source: `${p.source}\n${line}\n` } : p,
+        ),
+        rules: NPM_ONLY_RULES,
+        allow: NPM_ONLY_ALLOW,
+        pending,
+      }).failures;
+
+    // Fix round 1, finding 2: a null allow entry hid each new line of its rule on the page.
+    it.each([
+      ["docs/reference/cli/index.md", "Run `pnpm --filter my-app add x` after a git clone."],
+      ["docs/reference/cli/index.md", "Copy examples/node of this repo."],
+      ["docs/reference/cli/index.md", "Make a git clone of it."],
+      ["docs/reference/cli/mcp.md", "Work in this repo."],
+      ["docs/operations/performance.md", "Run `pnpm --filter my-app test` after it."],
+      ["docs/reference/cli/mcp.md", "Run `pnpm turbo run test` in this repo."],
+      ["docs/reference/cli/init.md", "Copy `examples/other` of the repo."],
+      ["docs/operations/performance.md", "Run `pnpm --filter my-app test` with examples/node."],
+      ["docs/resources.md", "Run `pnpm --filter my-app add x` after a git clone."],
+      ["docs/resources.md", "Copy examples/node into your app."],
+    ])("fails a new stale line on %s: %s", (path, line) => {
+      // The page leaves the pending list, so its old stale lines fail in both runs. The new
+      // failures are the ones that the added line causes.
+      const rest = NPM_ONLY_PENDING.filter((p) => p.page !== path);
+      const before = withLine(path, "Clean line.", rest);
+      const added = withLine(path, line, rest).filter((x) => !before.includes(x));
+      expect(added.length).toBeGreaterThan(0);
+      expect(added.every((x) => x.startsWith(`${path}:`))).toBe(true);
+    });
+
+    it("passes cli/index.md as Task 3 wrote it, and fails the old false sentence", () => {
+      const run = (pages: ReturnType<typeof docsPages>) =>
+        checkNpmOnly({
+          pages,
+          rules: NPM_ONLY_RULES,
+          allow: NPM_ONLY_ALLOW,
+          pending: NPM_ONLY_PENDING,
+        }).failures;
+      expect(run(docsPages())).toEqual([]);
+      const now = "The root of the repo has no `authtempo` binary.";
+      const old =
+        "The root of the repo has no `authtempo` binary, and an app that `authtempo init` writes does not depend on `@authtempo/cli`.";
+      const pages = docsPages().map((p) =>
+        p.path === "docs/reference/cli/index.md" ? { ...p, source: p.source.replace(now, old) } : p,
+      );
+      expect(pages.some((p) => p.source.includes(old))).toBe(true);
+      const f = run(pages);
+      // The old line fails, and the entry for the new line has no text to match any more.
+      expect(f).toHaveLength(2);
+      expect(f[0]).toMatch(/^docs\/reference\/cli\/index\.md:\d+: holds "of the repo"/);
+      expect(f[1]).toBe(
+        `NPM_ONLY_ALLOW names docs/reference/cli/index.md, which lacks the text: ${now}`,
+      );
     });
 
     it("gives each start page to the task that owns it", () => {
