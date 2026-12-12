@@ -12,7 +12,7 @@ const NO_SMS: SmsPort = { send: async () => "unavailable" };
 /**
  * Sign-in by a code over SMS. Core makes, keys, and counts each code. The
  * port of your SMS supplier only sends text. Pass the limiter of your D1,
- * Postgres, or MySQL adapter: the daily cap counts per deployment. Only a
+ * Postgres, MySQL, or SQLite adapter: the daily cap counts per deployment. Only a
  * test passes "isolate-for-tests", and its cap then counts per isolate.
  */
 export function createPhoneAuth(

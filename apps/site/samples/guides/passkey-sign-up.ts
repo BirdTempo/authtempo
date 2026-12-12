@@ -2,8 +2,8 @@ import { createAuth, type LimiterPort, type MailPort, type StorageAdapter } from
 
 /**
  * Sign-up with a passkey and a name. The new user has no address. Pass the
- * limiter of your D1, Postgres, or MySQL adapter: the daily cap counts per
- * deployment. Only a test passes "isolate-for-tests", and its cap then
+ * limiter of your D1, Postgres, MySQL, or SQLite adapter: the daily cap
+ * counts per deployment. Only a test passes "isolate-for-tests", and its cap then
  * counts per isolate.
  */
 export function createPasskeySignUpAuth(deps: {

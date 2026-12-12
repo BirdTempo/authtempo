@@ -1,11 +1,13 @@
 ---
 title: Set up a shared limiter
-description: Replace the memory limiter with the owned limiter on D1 or Postgres, so that every isolate shares one count.
+description: Replace the memory limiter with the owned limiter on D1, Postgres, MySQL, or SQLite, so that every isolate shares one count.
 type: how-to
 sources:
   - packages/core/README.md "Limits in version 1"
   - packages/adapter-d1/README.md "Limiter"
   - packages/adapter-postgres/README.md "Limiter"
+  - packages/adapter-mysql/src/limiter.ts
+  - packages/adapter-sqlite/src/adapter.ts
 ---
 
 import { Code } from "@astrojs/starlight/components";
@@ -19,7 +21,7 @@ import d1Worker from "../../../../../../../examples/worker-d1/src/index.ts?raw";
 ## Before you start
 
 - A working setup from a [getting started tutorial](/docs/start/).
-- Schema version 3 or newer. The limiter's table came with migration `0003_schema_v3`. [The versions](/docs/reference/schema/#the-versions) table lists each one.
+- Schema version 3 or newer. On D1, Postgres, and SQLite, the limiter's table came with migration `0003_schema_v3`. The first MySQL migration, `0001_schema_v13`, holds it. [The versions](/docs/reference/schema/#the-versions) table lists each one.
 
 ## Steps
 
@@ -31,13 +33,17 @@ import d1Worker from "../../../../../../../examples/worker-d1/src/index.ts?raw";
 
 <Code code={postgresLimiter} lang="ts" title="The storage and the limiter on Postgres" />
 
-3. Off Workers, set `clientIp` to a function that reads the header of your trusted proxy.
-4. Run the [sweep](/docs/guides/sweep/), so that ended windows leave `ta_limit`.
+3. On MySQL, pass `limiter: createMysqlLimiter(pool)` on the same pool as the storage, as in [Run authtempo on MySQL](/docs/guides/mysql/).
+4. On SQLite, pass `limiter: createSqliteLimiter(driver)` on the same driver as the storage, as in [Run authtempo on SQLite](/docs/guides/sqlite/).
+5. Off Workers, set `clientIp` to a function that reads the header of your trusted proxy.
+6. Run the [sweep](/docs/guides/sweep/), so that ended windows leave `ta_limit`.
 
 ## How it behaves
 
 - The default limiter counts in memory. On Workers each isolate counts on its own, so the real limit is the limit times the isolate count.
-- Each call of the owned limiter runs one statement, so two calls at the same moment cannot both pass at the last slot.
+- The D1, Postgres, and SQLite limiters run one statement for each call. So two calls at the same moment cannot both pass at the last slot.
+- The MySQL limiter runs its upsert and the read of the count in one transaction. The upsert holds the row lock until the commit, so the read sees the count of its own call.
+- The SQLite limiter is the D1 limiter over the handle of the app. Each process that opens the same database file shares its count.
 - The stored key is the key, the seconds, and the maximum, joined by U+001F. A key with U+001F throws.
 - A request with no client IP counts against one shared bucket of its flow, `<flow>:ip:unknown`.
 - For an IPv4 address, `<ip>` is the address. An IPv4-mapped IPv6 address gives its IPv4 form. Any other IPv6 address gives its `/64` prefix, written `2001:db8:1:2::/64`. The users of one `/64` share each per-IP count.
