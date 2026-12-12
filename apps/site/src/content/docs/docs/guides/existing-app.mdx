@@ -16,7 +16,7 @@ sources:
 
 import { Code } from "@astrojs/starlight/components";
 import sample from "../../../../../samples/guides/existing-app.ts?raw";
-import test from "../../../../../samples/guides/existing-app.test.ts?raw";
+import tests from "../../../../../samples/guides/existing-app-tests.ts?raw";
 
 **For:** a developer who has an app that runs, and wants authtempo sign-in in it.
 
@@ -40,7 +40,7 @@ pnpm add @authtempo/core @authtempo/adapter-postgres postgres
 pnpm add -D @authtempo/cli
 ```
 
-Use the package manager of your app. Run each CLI command through it, such as `pnpm exec authtempo`.
+Use the package manager of your app. Run each CLI command through it, such as `pnpm exec authtempo`. The test of step 8 runs on `vitest`. If the app has no test runner, add it with `pnpm add -D vitest`.
 
 2. Write one module that calls `createAuth` with `baseURL`, `secret`, `trustedOrigins`, `storage`, `limiter`, and `mail`.
 
@@ -48,13 +48,28 @@ Use the package manager of your app. Run each CLI command through it, such as `p
 
 `baseURL` is the origin of the app, such as `http://localhost:3000` on this machine. `trustedOrigins` holds the origin of each browser page that posts to the auth routes. Off Workers, set `clientIp`, as step 8 of [Deploy](/docs/operations/deploy/) tells. [Top level](/docs/reference/config/#top-level) lists each key of the config.
 
+`authFromEnv` reads `AUTH_SECRET` and `DATABASE_URL`, and makes the Postgres client with `postgres(DATABASE_URL)`. Call it with `process.env`. Node reads `.env` only when you start it with `node --env-file=.env`. On Workers, `wrangler dev` reads `.dev.vars` into `env`.
+
 3. Serve each request under `/auth` with `auth.handle`. The page of your framework gives the call.
 
 [The framework pages](#the-framework-pages) links the page of each framework. Return the answer of core unchanged, so that each `Set-Cookie` line reaches the browser.
 
-4. Make the secret with `authtempo secret --version 1 --out <file>`. Give a new path that git ignores. Copy the value into `AUTH_SECRET` of `.env` on Node and Bun, or of `.dev.vars` on Workers. Then delete the file.
+4. Make the secret with `authtempo secret --version 1 --out <file>`, and copy it into `AUTH_SECRET` of `.env`. On Workers, use `.dev.vars` in place of `.env`.
 
-The key `secret` holds version 1 of the app secret. So skip the hint about `secrets` that the command prints. The command shows no value on the screen.
+Run the commands below in order. The first two check the env file before any write:
+
+- `git check-ignore .env` must print `.env`. If it prints nothing, git does not ignore the file. Add `.env` to `.gitignore` first.
+- `grep -c AUTH_SECRET= .env` must print 0, or find no file. If the file has an `AUTH_SECRET` line, stop. Do not replace it: read [Secrets](/docs/operations/secrets/) first.
+
+```sh
+git check-ignore .env
+grep -c AUTH_SECRET= .env
+pnpm exec authtempo secret --version 1 --out /tmp/authtempo-secret.txt
+(echo; echo "AUTH_SECRET=$(cat /tmp/authtempo-secret.txt)") >> .env
+rm /tmp/authtempo-secret.txt
+```
+
+The secret file is outside the project, so git never sees it. The first `echo` ends the last line of `.env`. No command shows the value on the screen. The key `secret` holds version 1 of the app secret, so skip the hint about `secrets` that the command prints.
 
 :::caution
 Warning: a new `AUTH_SECRET` makes each live email code fail, and locks each user out of the second factor. Change it only with the steps of [Secrets](/docs/operations/secrets/).
@@ -62,12 +77,18 @@ Warning: a new `AUTH_SECRET` makes each live email code fail, and locks each use
 
 5. Run `authtempo migrate --target <target> --dry-run`, and read the list of migrations. Then run the same command with no `--dry-run`.
 
+The command reads `DATABASE_URL` from the shell, not from `.env`. Load the file into the shell first, such as with `set -a; . ./.env; set +a`. The dry run connects to the same database, and applies nothing.
+
+:::caution
+Warning: the second command changes the database that `DATABASE_URL` names. Use a database on this machine first. Before a run on a remote database, make a backup, as [Backups](/docs/operations/backups/) tells.
+:::
+
 ```sh
 pnpm exec authtempo migrate --target postgres --url-env DATABASE_URL --dry-run
 pnpm exec authtempo migrate --target postgres --url-env DATABASE_URL
 ```
 
-The command reads the connection string from the variable `DATABASE_URL` of the shell, and prints no secret. Exit code 0 shows that the database is at the schema version of the CLI. [authtempo migrate](/docs/reference/cli/migrate/) gives the inputs of each target.
+On D1, the command changes the local database of `wrangler dev` by default. `--remote` changes the database on Cloudflare: use it only at the deploy, after a backup. The command prints no secret. Exit code 0 shows that the database is at the schema version of the CLI. [authtempo migrate](/docs/reference/cli/migrate/) gives the inputs of each target.
 
 6. Give `mail.send` a call to the mail code of your app, as `appMail` of the sample does.
 
@@ -75,13 +96,13 @@ With no mail code yet, keep a `mail.send` that throws, such as `noMailYet` of th
 
 7. Add one protected route that reads `auth.session`, and answers 401 to a request with no session.
 
-`me` of the sample is such a route. It also sends the cookie that `auth.sessionCookie` renews. The page of your framework gives its own session read, such as `getSession` of Express.
+`me` of the sample is such a route. It also sends the cookie that `auth.sessionCookie` renews. The page of your framework gives its own session read, such as `getSession` of Express. [The framework pages](#the-framework-pages) links each page.
 
 8. Write one test that signs a person in. Give it a mail port that keeps each mail, and read the link there.
 
-<Code code={test} lang="ts" title="The test of the auth module" />
+<Code code={tests} lang="ts" title="The tests of the auth module" />
 
-The test runs against a Postgres database of this machine. `freshPostgres` is a helper of this site: it makes a new schema and applies the migrations. Give your test a database of its own in the same way.
+Call `authModuleTests` from one test file of your app, such as `authModuleTests(process.env.TEST_DATABASE_URL)`. Give it a test database on this machine, never the database of production. It makes a new schema, applies the migrations, and deletes the schema at the end. The file needs only the packages of step 1 and the auth module.
 
 9. Start the app on this machine. Run `authtempo check <base url>` with the local URL of the app.
 
@@ -127,10 +148,11 @@ Each page gives the mount of the routes and the session read for one framework. 
 
 ## If it fails
 
-- `createAuth` throws a `ConfigError` that names the key. [Configuration](/docs/reference/config/) gives the rule of each key.
+- `createAuth` throws a `ConfigError` that names the key, such as "baseURL must be an origin or a list of 1 to 20 origins". [Configuration](/docs/reference/config/) gives the rule of each key.
+- `authFromEnv` throws "set AUTH_SECRET in the env file": Node did not read `.env`. Start it with `node --env-file=.env`.
 - `authtempo migrate` exits 2: the database gives no answer, or it is newer than the CLI. [authtempo migrate](/docs/reference/cli/migrate/) lists each cause.
-- Every route answers 500 with a storage error: a migration is missing. Do step 5 again.
-- A sign-in request answers 500: the mail port throws. Do step 6.
+- Every route answers 500 [`internal`](/docs/reference/errors/#internal), and the adapter throws [`schema_mismatch`](/docs/reference/errors/#schema_mismatch): a migration is missing. Do step 5 again.
+- A sign-in request answers 500 [`internal`](/docs/reference/errors/#internal): the mail port throws. Do step 6.
 - [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted): the origin of the page is not `baseURL`, and not in `trustedOrigins`.
 - [`mount_missing`](/docs/reference/cli/check/#mount_missing): `authtempo check` finds no routes under `/auth`. Mount `auth.handle` as the page of your framework tells.
 - [`rate_limited`](/docs/reference/errors/#rate_limited) for every caller: the server gives no client IP, so all callers share one budget. Set `clientIp`.

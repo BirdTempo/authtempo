@@ -1,6 +1,6 @@
 import { createPostgresAdapter, createPostgresLimiter } from "@authtempo/adapter-postgres";
 import { type Auth, createAuth, type MailPort } from "@authtempo/core";
-import type { Sql } from "postgres";
+import postgres, { type Sql } from "postgres";
 
 /**
  * The header that your server sets from the socket address. The server drops
@@ -16,7 +16,7 @@ export interface AuthSettings {
   secret: string;
   /** The origin of each browser page that posts to the auth routes. */
   trustedOrigins: string[];
-  /** The Postgres client of the app: postgres() on the connection string of DATABASE_URL. */
+  /** The Postgres client of the app. */
   sql: Sql;
   /** The mail port: appMail over the mail code of the app, or noMailYet. */
   mail: MailPort;
@@ -36,6 +36,21 @@ export function appAuth(settings: AuthSettings): Auth {
     // Workers a caller can send it, so read the header that your server sets.
     clientIp: (request) => request.headers.get(CLIENT_IP_HEADER),
   });
+}
+
+/**
+ * The auth of the app from its env file: AUTH_SECRET and DATABASE_URL. Call it
+ * with process.env. Node reads .env when you start it with `node --env-file=.env`.
+ */
+export function authFromEnv(
+  env: { AUTH_SECRET?: string | undefined; DATABASE_URL?: string | undefined },
+  options: { baseURL: string; trustedOrigins: string[]; mail: MailPort },
+): { auth: Auth; sql: Sql } {
+  const { AUTH_SECRET, DATABASE_URL } = env;
+  if (!AUTH_SECRET) throw new Error("set AUTH_SECRET in the env file");
+  if (!DATABASE_URL) throw new Error("set DATABASE_URL in the env file");
+  const sql = postgres(DATABASE_URL);
+  return { auth: appAuth({ ...options, secret: AUTH_SECRET, sql }), sql };
 }
 
 /** A mail port over the mail code of the app. Core calls send once for each mail. */
