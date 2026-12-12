@@ -16,6 +16,31 @@ sources:
 
 **What it does:** this page explains the kinds of cryptography in a deployment, the risk of each, and the key agreement check.
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/post-quantum.txt`](/prompts/post-quantum.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Add the post-quantum settings to this app. The app already runs authtempo.
+The guide is https://authtempo.com/docs/concepts/post-quantum/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+- Ask me before a deploy and before a change to a remote database.
+- If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+
+Steps:
+1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/concepts/post-quantum/`. With no server, fetch the URL above.
+2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
+3. Find the file that calls `createAuth`, and read the config of the app.
+4. Do each step of the guide in this app. The config key of this feature is `jwtMint.alg`. Ask me which value of `jwtMint.alg` the app needs. An app with `oauth` keeps a classical value.
+5. Run the tests and the typecheck of the app.
+6. Prove the result. Run `authtempo check <base url>`. Exit code 0 shows that no check failed.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds a run of `authtempo check` with the public URL after the deploy. Its line `key_agreement` shows the group of the TLS connection.
+```
+
 ## Before you start
 
 - Read [The threat model](/docs/concepts/threat-model/) for the attackers and the assets.

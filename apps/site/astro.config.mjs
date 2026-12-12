@@ -100,6 +100,12 @@ export default defineConfig({
         themes: ["starlight-dark"],
         useStarlightDarkModeSwitch: false,
         useStarlightUiThemeColors: false,
+        // A step of a prompt block is one long line (the text of a prompt has
+        // one line for each step). Wrap a `text` fence, so the reader sees the
+        // whole step with no side scroll. The copy button copies the unwrapped
+        // text. Read in Expressive Code 0.44.2 (`defaultProps.overridesByLang`),
+        // 2026-12-12.
+        defaultProps: { overridesByLang: { text: { wrap: true } } },
         styleOverrides: {
           codeBackground: "var(--at-code)",
           // Brand spec 4: the code text is the code ink token. The theme keeps the syntax colors.

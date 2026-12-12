@@ -15,6 +15,31 @@ import test from "../../../../../samples/guides/breach-check.test.ts?raw";
 
 **What it does:** core sends 5 characters of the password's SHA-1 to the range API, and refuses a password that the answer lists.
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/breach-check.txt`](/prompts/breach-check.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Add the breach check of passwords to this app. The app already runs authtempo.
+The guide is https://authtempo.com/docs/guides/breach-check/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+- Ask me before a deploy and before a change to a remote database.
+- If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+
+Steps:
+1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/breach-check/`. With no server, fetch the URL above.
+2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
+3. Find the file that calls `createAuth`, and read the config of the app.
+4. Do each step of the guide in this app. The config key of this feature is `password.breachCheck`. It needs a password sign-in. Ask me if 2 seconds is too short for the network of the app.
+5. Run the tests and the typecheck of the app.
+6. Prove the result. Follow the test of the guide. The refused request answers the code `password_breached`.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds a review of the time limit of the check before the deploy.
+```
+
 ## Before you start
 
 - A working password sign-in from [Sign in with a password](/docs/guides/password/).

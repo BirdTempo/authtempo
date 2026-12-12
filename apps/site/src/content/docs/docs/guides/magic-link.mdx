@@ -15,6 +15,31 @@ import test from "../../../../../samples/guides/magic-link.test.ts?raw";
 
 **What it does:** core mails a single-use link. The link opens a confirm page, and the button of that page opens a session.
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/magic-link.txt`](/prompts/magic-link.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Add the magic link sign-in to this app. The app already runs authtempo.
+The guide is https://authtempo.com/docs/guides/magic-link/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+- Ask me before a deploy and before a change to a remote database.
+- If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+
+Steps:
+1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/magic-link/`. With no server, fetch the URL above.
+2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
+3. Find the file that calls `createAuth`, and read the config of the app.
+4. Do each step of the guide in this app. The config key of this feature is `magicLink`. The link is on by default. Check that `mail.send` sends a mail, and ask me for the mail provider if it does not.
+5. Run the tests and the typecheck of the app.
+6. Prove the result. Start the app. Send `POST /magic-link/request` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds the mail provider with its DNS records, and a test of the link with a real mailbox.
+```
+
 ## Before you start
 
 - A working setup from a [getting started tutorial](/docs/start/).

@@ -27,6 +27,7 @@ import { matrixClaims } from "../src/data/compare-matrix.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
 import { expectedJsonLd } from "../src/data/json-ld.ts";
+import { PROMPTS } from "../src/data/prompts.ts";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
 import { REPO_ROOT } from "../src/data/repo.ts";
 import { SITE } from "../src/data/site.ts";
@@ -86,6 +87,7 @@ import {
 } from "./check-performance.ts";
 import { checkPolicyPages, readPolicyPagesInput } from "./check-policy-pages.ts";
 import { checkPreRelease } from "./check-pre-release.ts";
+import { checkPromptPages } from "./check-prompt-pages.ts";
 import { checkResources } from "./check-resources.ts";
 import { checkRoutes } from "./check-routes.ts";
 import { checkSchema } from "./check-schema.ts";
@@ -126,6 +128,7 @@ import {
 } from "./lib/load.ts";
 import { wireLists } from "./lib/mcp-wire.ts";
 import { DIST, DOCS, REPO } from "./lib/paths.ts";
+import { promptTexts } from "./lib/prompts.ts";
 import { prosePages } from "./lib/prose.ts";
 import { type CheckReport, summaryLine } from "./lib/report.ts";
 import { rootPathOf } from "./lib/site-twins.ts";
@@ -348,6 +351,12 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
           "/docs/reference/cli/audit-export/",
         ],
       }),
+  },
+  // Agent quickstarts Task 3: the prompt block of each host page and the index
+  // page equal the text of the one builder.
+  {
+    name: "check-prompt-pages",
+    run: () => checkPromptPages({ rows: PROMPTS, texts: promptTexts(), pages: docsPages() }),
   },
   {
     name: "check-limits",

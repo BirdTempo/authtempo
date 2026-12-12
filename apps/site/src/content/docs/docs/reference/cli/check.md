@@ -19,6 +19,26 @@ sidebar:
 
 **What it does:** this page lists each check of `authtempo check`, and each code that it reports, with its fix.
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/check-deployment.txt`](/prompts/check-deployment.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Check the authtempo deployment of this app.
+The guide is https://authtempo.com/docs/reference/cli/check/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+
+Steps:
+1. With the authtempo MCP server, use its prompt `check-deployment`. It gives the steps and the tools.
+2. With no server, fetch https://authtempo.com/docs/reference/cli/check/index.md, and do each step of the guide.
+3. Run `authtempo check <base url>`, and show me each line that is not a pass.
+4. Tell me the result. Then list the work that needs me. The list holds each fix that needs a deploy, and each check that needs the operator secret.
+```
+
 ## Before you start
 
 - A deployment that answers on its base URL. [Deploy](/docs/operations/deploy/) tells how. Without `--target` and `--outbound`, the command reads public documents only, and sends no credential. With `--target`, the two schema checks connect to the database with the credentials of its connection string.

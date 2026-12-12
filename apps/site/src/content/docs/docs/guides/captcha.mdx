@@ -15,6 +15,31 @@ import test from "../../../../../samples/guides/captcha.test.ts?raw";
 
 **What it does:** core asks for a captcha token on the flows that send mail or write rows, after their per-IP limit.
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/captcha.txt`](/prompts/captcha.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Add a captcha to this app. The app already runs authtempo.
+The guide is https://authtempo.com/docs/guides/captcha/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+- Ask me before a deploy and before a change to a remote database.
+- If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+
+Steps:
+1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/captcha/`. With no server, fetch the URL above.
+2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
+3. Find the file that calls `createAuth`, and read the config of the app.
+4. Do each step of the guide in this app. The config key of this feature is `captcha`. Ask me which flows need the captcha, for `captcha.flows`. Keep the secret key of the widget in a file that git ignores.
+5. Run the tests and the typecheck of the app.
+6. Prove the result. Follow the test of the guide. The refused request answers the code `captcha_required`.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds the captcha widget in the Cloudflare account, with its site key and its secret key.
+```
+
 ## Before you start
 
 - A working setup from a [getting started tutorial](/docs/start/).

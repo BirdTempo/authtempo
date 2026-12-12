@@ -18,6 +18,26 @@ import test from "../../../../../samples/migrate/clerk.test.ts?raw";
 
 **What it does:** you join two exports of Clerk, import them into core's tables, and change the app's Clerk calls to `@authtempo/client`.
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/migrate-clerk.txt`](/prompts/migrate-clerk.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Move this app to authtempo from the auth product that the guide names.
+The guide is https://authtempo.com/docs/migrate/clerk/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+
+Steps:
+1. With the authtempo MCP server, use its prompt `migrate-clerk`. It gives the steps and the tools.
+2. With no server, fetch https://authtempo.com/docs/migrate/clerk/index.md, and do each step of the guide.
+3. Show me the report or the list of changes before each write to a database. Call `migrate.plan` before each call of `migrate.run`.
+4. Tell me the result. Then list the work that needs me. The list holds each step of the cutover that the guide gives to a person.
+```
+
 ## Before you start
 
 - An API with authtempo and `password` set. Do a [getting started tutorial](/docs/start/) first.

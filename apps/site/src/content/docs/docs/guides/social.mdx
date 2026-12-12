@@ -14,6 +14,31 @@ import test from "../../../../../samples/guides/social.test.ts?raw";
 
 **What it does:** core runs the authorization code flow with PKCE, a state value, and a nonce, and checks the ID token of the provider.
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/social.txt`](/prompts/social.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Add the social sign-in to this app. The app already runs authtempo.
+The guide is https://authtempo.com/docs/guides/social/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+- Ask me before a deploy and before a change to a remote database.
+- If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+
+Steps:
+1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/social/`. With no server, fetch the URL above.
+2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
+3. Find the file that calls `createAuth`, and read the config of the app.
+4. Do each step of the guide in this app. The config key of this feature is `social`. Ask me which providers the app needs. Keep the client secret of each provider in a file that git ignores.
+5. Run the tests and the typecheck of the app.
+6. Prove the result. Start the app. Send `GET /social/:provider/start` under the base path of the auth routes. Put a name that the config holds in place of `:provider`. A status 404 shows that the feature is off. Another status shows that the route is on.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds the app at each provider with the callback URL of the guide, and the production client secrets.
+```
+
 ## Before you start
 
 - A working setup from a [getting started tutorial](/docs/start/).

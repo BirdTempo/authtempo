@@ -14,6 +14,31 @@ import test from "../../../../../samples/guides/second-factor.test.ts?raw";
 
 **What it does:** a sign-in or a reset of a user with the factor on answers a challenge. The session opens only with a method of the challenge.
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/second-factor.txt`](/prompts/second-factor.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Add a second factor to this app. The app already runs authtempo.
+The guide is https://authtempo.com/docs/guides/second-factor/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+- Ask me before a deploy and before a change to a remote database.
+- If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+
+Steps:
+1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/second-factor/`. With no server, fetch the URL above.
+2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
+3. Find the file that calls `createAuth`, and read the config of the app.
+4. Do each step of the guide in this app. The config key of this feature is `totp`. The factor is on when `password` is set. Ask me which methods the app needs: TOTP, a passkey, or an email code.
+5. Run the tests and the typecheck of the app.
+6. Prove the result. Start the app. Send `POST /totp/setup` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds a test of each method with a real authenticator app and a real mailbox.
+```
+
 ## Before you start
 
 - [Sign in with a password](/docs/guides/password/) works in your app. The enable of each method proves the password.

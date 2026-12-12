@@ -34,6 +34,31 @@ Core keeps numbered receipts of the tool calls that it decides: by default each 
 
 This page is about the grants of agents that act for your users. To let a coding agent add authtempo to a project, read [Set up an agent](/docs/guides/agents/).
 
+## Ask your agent
+
+Paste this prompt into your coding agent. The same text is at [`/prompts/agent-grants.txt`](/prompts/agent-grants.txt). [Prompts for a coding agent](/docs/reference/prompts/) lists each prompt.
+
+```text
+Add agent grants to this app. The app already runs authtempo.
+The guide is https://authtempo.com/docs/guides/agent-grants/index.md.
+
+Rules:
+- Read the guide before you change a file.
+- Use only the config keys, routes, and functions that the docs name. Do not invent one.
+- Never print, log, or commit a secret or a connection string.
+- Ask me before a deploy and before a change to a remote database.
+- If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+
+Steps:
+1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/agent-grants/`. With no server, fetch the URL above.
+2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
+3. Find the file that calls `createAuth`, and read the config of the app.
+4. Do each step of the guide in this app. The config key of this feature is `agents`. The grants are on when `oauth` is on. Ask me for the longest life of a grant, for `agents.maxLifeHours`.
+5. Run the tests and the typecheck of the app.
+6. Prove the result. Start the app. Send `POST /oauth/agents/use` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds the notice of an approval to a real person, and a test with a real agent.
+```
+
 ## Before you start
 
 - A provider of [Be the OAuth and OIDC provider for MCP clients](/docs/guides/oauth-provider/), with `oauth` set.
