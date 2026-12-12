@@ -5,7 +5,7 @@ import { RESOURCES_EMPTY } from "../../../apps/site/src/data/unpublished.ts";
 import { MAX_AGE_DAYS } from "../src/check-guides.ts";
 import { checkTag } from "../src/check-tag.ts";
 import { CI_BASE } from "../src/check-workflows.ts";
-import { COPY_DRY_RUN, shellLine } from "../src/lib/release-copy.ts";
+import { TAG_DRY_RUN_LINE } from "../src/lib/release-copy.ts";
 import {
   CI_FILE,
   ENVIRONMENT,
@@ -537,9 +537,7 @@ describe("docs/release/RUNBOOK.md", () => {
       `the \`release-dry-run\` line of the step \`${name}\` of the job \`check\` of \`${WORKFLOW_FILE}\``,
     );
     const workflow = readFileSync(new URL(`.github/workflows/${WORKFLOW_FILE}`, ROOT), "utf8");
-    expect(workflow).toContain(
-      `      - name: ${name}\n        run: ${shellLine(COPY_DRY_RUN)} out\n`,
-    );
+    expect(workflow).toContain(`      - name: ${name}\n        run: ${TAG_DRY_RUN_LINE}\n`);
     expect(step).toContain(`\`version=${FIRST_RELEASE}\` at \`${TAG_PREFIX}${FIRST_RELEASE}\``);
     // The dry run of release:check writes one minor changeset, so at a tag it names the next minor.
     expect(step).toContain(

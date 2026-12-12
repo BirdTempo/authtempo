@@ -23,23 +23,51 @@
 // - kits: the dry run installs the devDependencies, as an adapter, a limiter,
 //   or an SDK does for its test run. Each kit must load.
 //
-// In the apps phase, it runs the packed CLI three times: `authtempo --help`,
-// `authtempo init <tmp>/node --stack node --json`, and
-// `authtempo init <tmp>/workers-d1 --stack workers-d1 --json`. The node stack
-// has no authtempo step. The workers-d1 stack has one, so the rule for the
-// steps can fail (ruling 14a of the plan 12j lane).
+// In the apps phase, it runs `authtempo --help` of the packed CLI. Then it
+// does the tutorial path for each stack of STACKS of the packed CLI (Task 6
+// of the tutorials plan, 2026-12-12): `authtempo init <tmp>/<stack> --stack
+// <stack> --json`, the checks of the scaffold, and each step that init
+// prints, in order. After the install it runs `pnpm typecheck`. The start
+// step must answer GET /auth/health with 200 and a session read with 401.
+// A printed step with no rule in runStep fails the stack, so a new step of
+// init fails here until the smoke can run it. The line counts cli=<help and
+// each init>, scaffolds, typecheck, and started. Each of the last three must
+// be the count of STACKS.
+//
+// What the smoke does beyond the printed steps is what a reader must also do,
+// and the tutorials say it. Each item has its reason at its code:
+// - pnpm install gets --allow-build for the build scripts of the stack
+//   (ALLOW_BUILDS), and --offline because the smoke sends no request;
+// - after the copy of the secrets file, the secret of the tutorial
+//   (SECRET_STEP) goes into AUTH_SECRET;
+// - a Postgres stack gets a new database on the Postgres of the run
+//   (TEMPO_AUTH_PG_URL), and the .env of a server stack gets its address;
+// - each start gets a free port in place of the default port.
 //
 // In the apps phase, it also starts the packed MCP server as an editor starts
-// it: `authtempo-mcp --root <a new folder>` on stdio. It sends initialize and
-// one docs.search, and each must answer. The tarballs of 0.1.0 to 0.9.0 held
-// no docs index, and their binary stopped at its start (task 8 of the agent
-// docs plan, 2026-12-12). The run sets no timer. A binary that never answers
-// holds this step until the step limit of the dry run ends it.
+// it: `authtempo-mcp --root <a new folder>` on stdio. It sends initialize, one
+// docs.search, and one call of the tool scaffold, and each must answer. The
+// tarballs of 0.1.0 to 0.9.0 held no docs index, and their binary stopped at
+// its start (task 8 of the agent docs plan, 2026-12-12). The MCP part sets no
+// timer. A binary that never answers holds this step until the step limit of
+// the dry run ends it.
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  copyFileSync,
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createRequire } from "node:module";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -199,10 +227,370 @@ if (names.length === 0) failures.push("package.json names no @authtempo package"
 
 // The packed CLI, run as an app runs it, in the apps phase only.
 let cliRuns = 0;
-if (phase === "apps") runCli();
+/** The stacks whose scaffold passed checkInit, passed pnpm typecheck, and answered both requests. */
+let scaffolds = 0;
+let typechecked = 0;
+let started = 0;
+/** The files that init wrote for each stack. The MCP part compares the tool scaffold with them. */
+const initFiles = new Map();
 
-/** Runs the packed CLI three times and checks two scaffolds. */
-function runCli() {
+/**
+ * The build scripts that pnpm 12.8.1 refuses to run unless the install
+ * allows them. With none allowed, `pnpm install` of each scaffold exits 1
+ * with ERR_PNPM_IGNORED_BUILDS (read 2026-12-12 on the tarballs of 0.11.0).
+ * The names and the reason of each are the allowBuilds of the root
+ * pnpm-workspace.yaml: esbuild and workerd link their binary, bun links its
+ * binary. A reader gives the same --allow-build flags, as the tutorial says.
+ * A stack with no entry installs with no flag, and its install then fails
+ * with the names that it needs.
+ */
+const ALLOW_BUILDS = {
+  "workers-d1": ["esbuild", "workerd"],
+  "workers-postgres": ["esbuild", "workerd"],
+  node: ["bun"],
+  bun: ["bun"],
+  "mcp-server": ["esbuild", "workerd"],
+};
+
+/**
+ * The secret step of the tutorials (SECRET_COMMAND of the site). No step of
+ * init fills AUTH_SECRET, and core refuses an empty secret, so a reader runs
+ * this step after the copy of the secrets file. The value never reaches the
+ * output of the smoke.
+ */
+const SECRET_STEP = ["exec", "authtempo", "secret", "--version", "1", "--out", "secret.txt"];
+
+/**
+ * The limits of the children of the scaffold part, in ms. Each one ends the
+ * process group of its child. On 2026-12-12, on one host with 18 cores and a
+ * 1-minute load of 1 to 25, the offline install of a scaffold took at most
+ * 1 s, its typecheck 1 s, a D1 migration 7 s, and the first answer of wrangler
+ * dev 3 s. The limits leave room for a cold store and a 4-core runner. Only a
+ * test sets AUTHTEMPO_SMOKE_START_MS: the dry run gives no such key to the
+ * smoke (KEPT_ENV of dry-run.ts), so a release run keeps 90 s.
+ */
+const LIMITS = {
+  init: 60_000,
+  install: 300_000,
+  typecheck: 180_000,
+  step: 120_000,
+  start: Number(process.env.AUTHTEMPO_SMOKE_START_MS ?? 90_000),
+  stop: 10_000,
+};
+
+/** The Postgres of the run. The dry run gives it to this child only. */
+const PG_URL = process.env.TEMPO_AUTH_PG_URL;
+const PG_MISSING = "TEMPO_AUTH_PG_URL is not set, so no Postgres stack can start";
+
+/**
+ * The env of each child of the scaffold part: the env of the smoke with no
+ * TEMPO_AUTH_PG_URL. A stack gets the address of its own database only.
+ */
+const appEnv = { ...process.env, NO_COLOR: "1" };
+delete appEnv.TEMPO_AUTH_PG_URL;
+delete appEnv.AUTHTEMPO_SMOKE_START_MS;
+
+/** A measured time, such as 1.2. */
+const seconds = (ms) => (ms / 1000).toFixed(1);
+/** A limit, such as 90 s. */
+const limitText = (ms) => `${ms / 1000} s`;
+const nonEmpty = (text) =>
+  text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l !== "");
+/** The first four lines of stderr, or the last line of stdout: pnpm names the package on the lines after the code. */
+const errorText = (r) => {
+  const err = nonEmpty(r.stderr).slice(0, 4);
+  const text = err.length > 0 ? err.join(" | ") : (nonEmpty(r.stdout).at(-1) ?? "no output");
+  return text.length > 800 ? `${text.slice(0, 800)}...` : text;
+};
+
+/** Sends `signal` to each process of the group of `pid`. A group that is gone is no error. */
+function signalGroup(pid, signal) {
+  try {
+    process.kill(-pid, signal);
+  } catch {}
+}
+
+/** True while a process of the group of `pid` lives. */
+function groupAlive(pid) {
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Each process whose command names the folder `app`, as [pid, command], from
+ * ps of macOS and of Linux. The smoke process itself is never one.
+ */
+function processesOf(app) {
+  const r = spawnSync("ps", ["-axo", "pid=,command="], { encoding: "utf8", timeout: 10_000 });
+  return nonEmpty(r.stdout ?? "")
+    .map((line) => /^(\d+)\s+(.*)$/.exec(line))
+    .filter((m) => m !== null && Number(m[1]) !== process.pid && m[2].includes(`${app}/`))
+    .map((m) => [Number(m[1]), m[2]]);
+}
+
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
+
+/** Waits for `ok` to give true, at most `ms`. Answers the last value of `ok`. */
+async function until(ok, ms) {
+  const end = Date.now() + ms;
+  for (;;) {
+    if (await ok()) return true;
+    if (Date.now() >= end) return false;
+    await sleep(100);
+  }
+}
+
+/** True when a process accepts a connection on the port. */
+const listens = (port) =>
+  new Promise((done) => {
+    const socket = connect({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      done(true);
+    });
+    socket.once("error", () => done(false));
+  });
+
+/** A port where nothing listens now. */
+const freePort = () =>
+  new Promise((done, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      server.close(() => done(port));
+    });
+  });
+
+/**
+ * Runs one child in its own process group, and collects its output. At `ms`
+ * the group gets SIGKILL. After the child ends, each process left in its
+ * group gets SIGKILL too, so no step leaves a process behind.
+ */
+function runLimited(cmd, args, cwd, env, ms) {
+  return new Promise((done) => {
+    const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let timedOut = false;
+    child.stdout.setEncoding("utf8").on("data", (d) => {
+      stdout += d;
+    });
+    child.stderr.setEncoding("utf8").on("data", (d) => {
+      stderr += d;
+    });
+    const timer = setTimeout(() => {
+      timedOut = true;
+      signalGroup(child.pid, "SIGKILL");
+    }, ms);
+    child.once("error", (error) => {
+      clearTimeout(timer);
+      done({ status: null, stdout, stderr: `${stderr}${String(error)}`, timedOut });
+    });
+    child.once("close", (code, signal) => {
+      clearTimeout(timer);
+      signalGroup(child.pid, "SIGKILL");
+      done({ status: code ?? signal, stdout, stderr, timedOut });
+    });
+  });
+}
+
+/**
+ * Runs `pnpm <args>` in the app. A failure names the stack, the command, and
+ * the exit code or the limit. Answers the result, or null after a failure.
+ */
+async function pnpmStep(stack, app, args, env, ms) {
+  const r = await runLimited("pnpm", args, app, env, ms);
+  const label = `pnpm ${args.join(" ")}`;
+  if (r.timedOut) failures.push(`${stack}: ${label} did not end in ${limitText(ms)}`);
+  else if (r.status !== 0) failures.push(`${stack}: ${label} exited ${r.status}: ${errorText(r)}`);
+  else return r;
+  return null;
+}
+
+/** Sets `key=value` in the text of an env file: the line of the key, or a new line. */
+function setKey(text, key, value) {
+  const line = new RegExp(`^${key}=.*$`, "m");
+  return line.test(text)
+    ? text.replace(line, () => `${key}=${value}`)
+    : `${text}${text.endsWith("\n") ? "" : "\n"}${key}=${value}\n`;
+}
+
+/** The databases that the scaffold part made. Each one goes at the end of the part. */
+const databases = [];
+let pgReported = false;
+
+/**
+ * The postgres driver of the packed CLI, the one Postgres client of the
+ * install. pnpm links node_modules/@authtempo/cli to its store folder, and the
+ * driver is beside it there, so the lookup starts at the real path.
+ */
+async function pgDriver() {
+  const from = createRequire(realpathSync(join(here, "node_modules/@authtempo/cli/package.json")));
+  return (await import(pathToFileURL(from.resolve("postgres")).href)).default;
+}
+
+/**
+ * A new database on the Postgres of the run, for one stack, and its address.
+ * Answers null after a failure. Without TEMPO_AUTH_PG_URL, the run fails once:
+ * a skip of a stack would look like a pass.
+ */
+async function newDatabase(stack) {
+  if (PG_URL === undefined || PG_URL === "") {
+    if (!pgReported) failures.push(PG_MISSING);
+    pgReported = true;
+    return null;
+  }
+  const name = `smoke_${stack.replaceAll("-", "_")}_${process.pid}_${Date.now().toString(36)}`;
+  try {
+    const postgres = await pgDriver();
+    const sql = postgres(PG_URL, { max: 1 });
+    try {
+      await sql.unsafe(`CREATE DATABASE "${name}"`);
+    } finally {
+      await sql.end({ timeout: 5 });
+    }
+  } catch (error) {
+    failures.push(`${stack}: CREATE DATABASE failed: ${String(error).split("\n")[0]}`);
+    return null;
+  }
+  databases.push(name);
+  const url = new URL(PG_URL);
+  url.pathname = `/${name}`;
+  return url.toString();
+}
+
+/** Drops each database of the scaffold part, also when a connection to it is open. */
+async function dropDatabases() {
+  if (databases.length === 0) return;
+  try {
+    const postgres = await pgDriver();
+    const sql = postgres(PG_URL, { max: 1 });
+    try {
+      for (const name of databases.splice(0))
+        await sql.unsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    } finally {
+      await sql.end({ timeout: 5 });
+    }
+  } catch (error) {
+    failures.push(`DROP DATABASE failed: ${String(error).split("\n")[0]}`);
+  }
+}
+
+/** Answers the status of one GET, or null when no answer came in `ms`. */
+async function get(url, headers, ms) {
+  try {
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(ms) });
+    await res.arrayBuffer();
+    return res.status;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Starts the app with the start step, waits for GET /auth/health to answer,
+ * and sends the two requests. /auth/ready is off in each scaffold
+ * (observe.readiness is false by default, packages/core/src/observe/config.ts),
+ * so the second request is a session read with a bearer of the right form.
+ * Core reads the session table for it, so it answers 401 only after the
+ * migration, and 500 before it. Then the smoke ends the process group and
+ * waits for the port to close. Answers true when each part passed.
+ */
+async function startApp(stack, app, cmd, args, env, port) {
+  const label = [cmd, ...args].join(" ");
+  const child = spawn(cmd, args, {
+    cwd: app,
+    env,
+    detached: true,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  let output = "";
+  let exit = null;
+  const keep = (d) => {
+    if (output.length < 65_536) output += d;
+  };
+  child.stdout.setEncoding("utf8").on("data", keep);
+  child.stderr.setEncoding("utf8").on("data", keep);
+  child.once("exit", (code, signal) => {
+    exit = code ?? signal;
+  });
+  child.once("error", (error) => {
+    output += String(error);
+    exit = "with an error";
+  });
+  const base = `http://127.0.0.1:${port}`;
+  let passed = false;
+  try {
+    const end = Date.now() + LIMITS.start;
+    let health = null;
+    while (exit === null && Date.now() < end) {
+      health = await get(`${base}/auth/health`, {}, 2_000);
+      if (health !== null) break;
+      await sleep(250);
+    }
+    if (health === null) {
+      if (exit !== null)
+        failures.push(
+          `${stack}: ${label} exited ${exit} before it answered /auth/health: ${nonEmpty(output)[0] ?? "no output"}`,
+        );
+      else failures.push(`${stack}: no answer from /auth/health in ${limitText(LIMITS.start)}`);
+      return false;
+    }
+    if (health !== 200) {
+      failures.push(`${stack}: GET /auth/health answered ${health}, not 200`);
+      return false;
+    }
+    // A session token of the form of core, made at run time: ts_ and 43 characters.
+    const bearer = `Bearer ts_${randomBytes(32).toString("base64url")}`;
+    const session = await get(`${base}/auth/session`, { authorization: bearer }, 10_000);
+    if (session !== 401) {
+      failures.push(`${stack}: GET /auth/session answered ${session ?? "nothing"}, not 401`);
+      return false;
+    }
+    passed = true;
+    return true;
+  } finally {
+    signalGroup(child.pid, "SIGTERM");
+    if (!(await until(() => !groupAlive(child.pid), LIMITS.stop))) {
+      signalGroup(child.pid, "SIGKILL");
+      if (!(await until(() => !groupAlive(child.pid), LIMITS.stop))) {
+        failures.push(`${stack}: a process of the group of ${label} lives after SIGKILL`);
+        passed = false;
+      }
+    }
+    // A child can start its own process group: on 2026-12-12 a pnpm exec
+    // wrangler dev of another project ran workerd in a group of its own. Its
+    // command names the binary in the node_modules of the app, so this read
+    // finds such a process by the folder of the app.
+    const left = processesOf(app);
+    if (left.length > 0) {
+      for (const [pid] of left)
+        try {
+          process.kill(pid, "SIGKILL");
+        } catch {}
+      failures.push(
+        `${stack}: ${left.length} processes of the app folder lived after the stop, such as ${left[0]?.[1]}`,
+      );
+      passed = false;
+    }
+    if (!(await until(async () => !(await listens(port)), LIMITS.stop))) {
+      failures.push(`${stack}: the port ${port} still listens after the stop`);
+      passed = false;
+    }
+    if (passed) started++;
+  }
+}
+
+/** Runs the packed CLI, then the tutorial path of each stack of the packed CLI. */
+async function runCli() {
   const cli = join(here, "node_modules", ".bin", "authtempo");
   const cliVersion = existsSync(join(here, "node_modules/@authtempo/cli/package.json"))
     ? readJson(join(here, "node_modules/@authtempo/cli/package.json")).version
@@ -214,7 +602,9 @@ function runCli() {
     const r = spawnSync(cli, args, {
       cwd,
       encoding: "utf8",
-      env: { ...process.env, NO_COLOR: "1" },
+      env: appEnv,
+      timeout: LIMITS.init,
+      killSignal: "SIGKILL",
     });
     return {
       status: r.status,
@@ -228,29 +618,37 @@ function runCli() {
 
   /** A step that runs the CLI: the word authtempo, or a path that ends in authtempo.js. */
   const RUNS_CLI = /(^|[\s/])authtempo(\.js)?(\s|$)/;
+  let cliStepSeen = false;
 
   /**
    * Checks one scaffold against the published branch of plan 12j Task 11. No
    * step gives the run form of a clone, and each authtempo step runs through
    * pnpm exec. Each @authtempo range of the app is the exact version of the
-   * packed CLI. `steps` is true for a stack whose next steps must run the CLI.
+   * packed CLI. Answers the app folder and the init document, or null after a
+   * failure, so a wrong scaffold is never installed.
    */
-  function checkInit(tmp, stack, steps) {
+  function checkInit(tmp, stack) {
     const app = join(tmp, stack);
     const init = run(["init", app, "--stack", stack, "--json"], tmp);
     if (init.status !== 0) {
       failures.push(`authtempo init --stack ${stack} exited ${init.status}: ${init.stderr.trim()}`);
-      return;
+      return null;
     }
-    const out = JSON.parse(init.stdout);
+    let out;
+    try {
+      out = JSON.parse(init.stdout);
+    } catch {
+      failures.push(`authtempo init --stack ${stack} --json printed no JSON document`);
+      return null;
+    }
+    const before = failures.length;
     if (`${out.next.join("\n")}\n${init.stderr}`.includes("/path/to/authtempo"))
       failures.push(`${stack}: authtempo init gives the run form of a clone: /path/to/authtempo`);
     const cliSteps = out.next.filter((step) => RUNS_CLI.test(step));
+    if (cliSteps.length > 0) cliStepSeen = true;
     for (const step of cliSteps)
       if (!step.startsWith("pnpm exec authtempo "))
         failures.push(`${stack}: the step ${step} does not run pnpm exec authtempo`);
-    if (steps && cliSteps.length === 0)
-      failures.push(`${stack}: no next step runs authtempo, so the step rule proves nothing`);
     const scaffold = readJson(join(app, "package.json"));
     const ranges = { ...scaffold.dependencies, ...scaffold.devDependencies };
     if (scaffold.devDependencies?.["@authtempo/cli"] === undefined)
@@ -258,20 +656,174 @@ function runCli() {
     for (const [dep, range] of Object.entries(ranges))
       if (dep.startsWith("@authtempo/") && range !== cliVersion)
         failures.push(`${stack}: the scaffold names ${dep} as ${range}, not ${cliVersion}`);
+    return failures.length === before ? { app, out } : null;
   }
 
-  const tmp = mkdtempSync(join(tmpdir(), "authtempo-smoke-"));
+  /**
+   * Runs one printed step in the app, as the tutorial does. Answers false
+   * when the stack must stop. `state` holds the env of the later steps, the
+   * port of the start, and the times.
+   */
+  async function runStep(stack, app, step, state) {
+    const cd = /^cd (.+)$/.exec(step);
+    if (cd !== null) {
+      if (resolve(state.tmp, cd[1].replace(/^'(.*)'$/, "$1")) !== app) {
+        failures.push(`${stack}: the step ${step} does not name the folder of init`);
+        return false;
+      }
+      return true;
+    }
+    if (step === "pnpm install") {
+      // The overrides of the smoke install name the tarballs, because the
+      // exact versions are on no registry yet (the dry run writes the file).
+      const overrides = join(here, "pnpm-workspace.yaml");
+      if (existsSync(overrides)) copyFileSync(overrides, join(app, "pnpm-workspace.yaml"));
+      const flags = (ALLOW_BUILDS[stack] ?? []).map((name) => `--allow-build=${name}`);
+      let at = Date.now();
+      if (!(await pnpmStep(stack, app, ["install", "--offline", ...flags], appEnv, LIMITS.install)))
+        return false;
+      state.times.push(`install ${seconds(Date.now() - at)} s`);
+      // Not a printed step: the proof that the scaffold compiles with the packed types.
+      at = Date.now();
+      const tc = await runLimited("pnpm", ["typecheck"], app, appEnv, LIMITS.typecheck);
+      state.times.push(`typecheck ${seconds(Date.now() - at)} s`);
+      if (tc.timedOut)
+        failures.push(`${stack}: pnpm typecheck did not end in ${limitText(LIMITS.typecheck)}`);
+      else if (tc.status !== 0) {
+        const lines = nonEmpty(`${tc.stdout}\n${tc.stderr}`);
+        const first = lines.find((l) => /error/i.test(l)) ?? errorText(tc);
+        failures.push(`${stack}: pnpm typecheck exited ${tc.status}: ${first}`);
+      } else typechecked++;
+      return true;
+    }
+    const cp = /^cp (\S+) (\S+)$/.exec(step);
+    if (cp !== null) {
+      const [, from = "", to = ""] = cp;
+      copyFileSync(join(app, from), join(app, to));
+      if (to !== ".dev.vars" && to !== ".env") return true;
+      // The secret of the tutorial, never printed.
+      if (!(await pnpmStep(stack, app, SECRET_STEP, appEnv, LIMITS.step))) return false;
+      const secret = readFileSync(join(app, "secret.txt"), "utf8").trim();
+      rmSync(join(app, "secret.txt"));
+      let text = setKey(readFileSync(join(app, to), "utf8"), "AUTH_SECRET", secret);
+      // The .env of a server stack lists DATABASE_URL, BASE_URL, and the port of the server.
+      if (/^DATABASE_URL=/m.test(text)) {
+        const url = await newDatabase(stack);
+        if (url === null) return false;
+        state.port = await freePort();
+        text = setKey(text, "DATABASE_URL", url);
+        text = setKey(text, "BASE_URL", `http://127.0.0.1:${state.port}`);
+        text = setKey(text, "PORT", String(state.port));
+      }
+      writeFileSync(join(app, to), text);
+      // node --env-file and Bun keep a key of the env over the line of the file,
+      // so the start gets no key that the file sets.
+      state.fileKeys = [...text.matchAll(/^([A-Za-z_][A-Za-z0-9_]*)=/gm)].map((m) => m[1]);
+      return true;
+    }
+    if (/^export DATABASE_URL=/.test(step)) {
+      // The step holds a placeholder. The smoke gives the address of a new database.
+      const url = await newDatabase(stack);
+      if (url === null) return false;
+      state.env.DATABASE_URL = url;
+      return true;
+    }
+    if (/^pnpm exec authtempo migrate --target \S+$/.test(step)) {
+      const at = Date.now();
+      const ok = await pnpmStep(
+        stack,
+        app,
+        step.split(" ").slice(1),
+        { ...appEnv, ...state.env },
+        LIMITS.step,
+      );
+      state.times.push(`migrate ${seconds(Date.now() - at)} s`);
+      return ok !== null;
+    }
+    let start = null;
+    if (step === "pnpm dev") {
+      state.port = await freePort();
+      const env = { ...appEnv, ...state.env };
+      // wrangler 4.148.0 reads the local address of a Hyperdrive binding from
+      // CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_<binding> before the
+      // localConnectionString of wrangler.jsonc (read 2026-12-12 in
+      // wrangler-dist/cli.js, applyHyperdriveEnvVars). The scaffold names the
+      // port 5439 of the reader's Postgres; the Postgres of the run has another.
+      const config = existsSync(join(app, "wrangler.jsonc"))
+        ? readFileSync(join(app, "wrangler.jsonc"), "utf8")
+        : "";
+      const binding = /"hyperdrive"\s*:\s*\[[\s\S]*?"binding"\s*:\s*"(\w+)"/.exec(config)?.[1];
+      if (binding !== undefined && state.env.DATABASE_URL !== undefined)
+        env[`CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_${binding}`] = state.env.DATABASE_URL;
+      start = ["pnpm", ["dev", "--port", String(state.port), "--ip", "127.0.0.1"], env];
+    } else if (/^node \S/.test(step)) start = ["node", step.split(" ").slice(1), appEnv];
+    // A reader with Bun on the PATH runs bun; the smoke runs the bun of the scaffold.
+    else if (/^bun \S/.test(step)) start = ["pnpm", ["exec", ...step.split(" ")], appEnv];
+    if (start === null) {
+      failures.push(`${stack}: the smoke has no rule for the printed step ${step}`);
+      return false;
+    }
+    if (state.port === null) {
+      failures.push(`${stack}: the start step ${step} came before the .env gave a port`);
+      return false;
+    }
+    const env = { ...start[2] };
+    for (const key of state.fileKeys) delete env[key];
+    const at = Date.now();
+    await startApp(stack, app, start[0], start[1], env, state.port);
+    state.times.push(`start ${seconds(Date.now() - at)} s`);
+    return false;
+  }
+
+  let stacks;
   try {
-    checkInit(tmp, "node", false);
-    checkInit(tmp, "workers-d1", true);
+    ({ STACKS: stacks } = await import("@authtempo/cli/stacks"));
+  } catch (error) {
+    failures.push(`@authtempo/cli/stacks does not load: ${String(error).split("\n")[0]}`);
+    return;
+  }
+  if (!Array.isArray(stacks) || stacks.length === 0) {
+    failures.push("@authtempo/cli/stacks names no stack");
+    return;
+  }
+  // The real path: wrangler starts workerd by its real path, and macOS links
+  // /var to /private/var. processesOf then finds each process of an app.
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-smoke-")));
+  const at = Date.now();
+  try {
+    for (const stack of stacks) {
+      const init = checkInit(tmp, stack);
+      if (init === null) continue;
+      scaffolds++;
+      initFiles.set(stack, init.out.files);
+      const state = { tmp, env: {}, port: null, fileKeys: [], times: [] };
+      for (const step of init.out.next) if (!(await runStep(stack, init.app, step, state))) break;
+      console.error(`smoke: ${stack} ${state.times.join(", ")}`);
+    }
   } finally {
+    await dropDatabases();
     rmSync(tmp, { recursive: true, force: true });
   }
+  console.error(`smoke: the scaffold part took ${seconds(Date.now() - at)} s`);
+  if (!cliStepSeen)
+    failures.push("no next step of any stack runs authtempo, so the step rule proves nothing");
+  // A stack that stopped early has its own failure. This line also catches a
+  // part that did not run at all, which would otherwise look like a pass.
+  const n = stacks.length;
+  if (scaffolds !== n || typechecked !== n || started !== n)
+    failures.push(
+      `the smoke counts scaffolds=${scaffolds} typecheck=${typechecked} started=${started} for ${n} stacks of the packed CLI`,
+    );
 }
+
+// After each declaration of the scaffold part, which runCli reads.
+if (phase === "apps") await runCli();
 
 /** The package of the MCP server, and the words of its docs.search. */
 const MCP = "@authtempo/mcp";
 const MCP_QUERY = "magic link";
+/** The folder of the tool scaffold, inside the root of the server. */
+const MCP_DIR = "app";
 
 // The packed MCP server, run as an editor runs it, in the apps phase only.
 let mcpAnswers = 0;
@@ -279,8 +831,9 @@ if (phase === "apps" && names.includes(MCP)) await runMcp();
 
 /**
  * Starts the binary of the install with a new folder as its root. It sends
- * initialize, then one docs.search, one request at a time. Each answer counts
- * in mcp=<n>. A binary that stops, an error, or an empty search is a failure.
+ * initialize, one docs.search, and one call of the tool scaffold, one request
+ * at a time. Each answer counts in mcp=<n>. A binary that stops, an error, an
+ * empty search, or a scaffold that differs from init is a failure.
  */
 async function runMcp() {
   const bin = join(here, "node_modules", ".bin", "authtempo-mcp");
@@ -381,6 +934,35 @@ async function runMcp() {
         `docs.search "${MCP_QUERY}" answered a hit with no docs path: ${JSON.stringify(stray)}`,
       );
     mcpAnswers++;
+    // The tool scaffold writes a stack into a plain folder of the root, with
+    // the templates of the installed CLI (Task 6 of the tutorials plan).
+    const made = await request("tools/call", {
+      name: "scaffold",
+      arguments: { dir: MCP_DIR, stack: "node" },
+    });
+    if (made === null) return stopped("scaffold");
+    const tool = made.result ?? {};
+    if (made.result === undefined || tool.isError === true) {
+      const text = Array.isArray(tool.content)
+        ? tool.content.map((c) => c?.text ?? "").join(" ")
+        : JSON.stringify(made.error);
+      return failures.push(`authtempo-mcp: scaffold answered an error: ${text}`);
+    }
+    if (!existsSync(join(root, MCP_DIR, "package.json")))
+      return failures.push(
+        `authtempo-mcp: scaffold answered, and wrote no ${MCP_DIR}/package.json in its root`,
+      );
+    const listed = tool.structuredContent?.files;
+    const wrote = initFiles.get("node");
+    // The run has a failure of init when it has no list of init to compare.
+    if (
+      wrote !== undefined &&
+      (!Array.isArray(listed) || [...listed].sort().join("\n") !== [...wrote].sort().join("\n"))
+    )
+      return failures.push(
+        `authtempo-mcp: scaffold wrote ${Array.isArray(listed) ? listed.length : "no"} files for the node stack, and authtempo init wrote ${wrote.length}`,
+      );
+    mcpAnswers++;
   } finally {
     child.stdin.end();
     await closed;
@@ -390,7 +972,7 @@ async function runMcp() {
 
 const verdict = failures.length === 0 ? "PASS" : "FAIL";
 console.log(
-  `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} failures=${failures.length}`,
+  `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${typechecked} started=${started} failures=${failures.length}`,
 );
 for (const failure of failures) console.log(`  ${failure}`);
 if (failures.length > 0) process.exit(1);

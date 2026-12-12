@@ -4,6 +4,7 @@ import { loadavg, uptime } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OSV_BATCH_URL } from "./check-osv.ts";
+import { WITH_POSTGRES } from "./lib/release-copy.ts";
 import { releasedNames } from "./lib/released.ts";
 import type { Report } from "./lib/report.ts";
 import { type ProofTest, UNPUBLISHED_CODE } from "./lib/unpublished.ts";
@@ -688,7 +689,9 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
     return finish();
   }
   log("release-check: dry run");
-  const dry = await exec("node", ["scripts/release/src/dry-run.ts"], root, false);
+  // The smoke of the dry run starts the Postgres stacks on the Postgres of the run.
+  const [pgCmd = "", ...pgArgs] = WITH_POSTGRES;
+  const dry = await exec(pgCmd, [...pgArgs, "node", "scripts/release/src/dry-run.ts"], root, false);
   const lines = stripColours(dry.stdout).split(/\r?\n/);
   const summary = lines.find((l) => l.startsWith("release-dry-run: "));
   const shas = lines.filter((l) => /^\S+@\S+ [0-9a-f]{64} files=\d+$/.test(l));

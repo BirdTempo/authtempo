@@ -134,10 +134,14 @@ jobs:
       # The smoke, npm publish --dry-run, and pnpm publish -r --dry-run on the
       # tarballs that npm receives, with no versioning. The dry run of
       # release:check packs a copy at the next minor. Without this step, no
-      # smoke and no publish dry run reads these bytes.
+      # smoke and no publish dry run reads these bytes. The smoke scaffolds,
+      # installs, typechecks, and starts each stack of init. The three
+      # Postgres stacks start on the Postgres of the test servers, and the
+      # smoke fails without it. scripts/test-servers.mjs needs git to find its
+      # worktree, and the copy has no .git, so the step runs in the checkout.
+      # The dry run reads the copy from the path of its own file.
       - name: Dry run the tarballs
-        run: node scripts/release/src/dry-run.ts --tarballs out
-        working-directory: ${{ runner.temp }}/release-copy
+        run: node scripts/test-servers.mjs run --only postgres -- node "$RUNNER_TEMP/release-copy/scripts/release/src/dry-run.ts" --tarballs "$RUNNER_TEMP/release-copy/out"
       # The SHA-256 list as the output sums of this job. The job publish
       # compares each tarball with it, so a tarball that changes between the
       # two jobs never publishes, also when the artifact changes as a whole.

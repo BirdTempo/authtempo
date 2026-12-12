@@ -330,6 +330,20 @@ export function childEnv(parent: NodeJS.ProcessEnv, files: ChildFiles, paths: To
   };
 }
 
+/**
+ * The env key of the Postgres of the run. The smoke of the apps phase starts
+ * the Postgres stacks on it (Task 6 of the tutorials plan). It holds a local
+ * address with a test password, and no other child needs it, so only that
+ * child gets it. `node scripts/test-servers.mjs run --only postgres --` sets it.
+ */
+export const PG_URL_KEY = "TEMPO_AUTH_PG_URL";
+
+/** The env of the smoke of `phase`: the env of each child, and the Postgres of the run for the apps phase. */
+export function smokeEnv(env: ChildEnv, parent: NodeJS.ProcessEnv, phase: string): ChildEnv {
+  const url = parent[PG_URL_KEY];
+  return phase === "apps" && url !== undefined ? { ...env, [PG_URL_KEY]: url } : env;
+}
+
 /** The registry that an npm or pnpm line names, with no slash at the end. */
 const registryOf = (url: string) => url.replace(/\/+$/, "");
 
@@ -769,7 +783,15 @@ export async function dryRun(options: DryRunOptions): Promise<DryRunReport> {
         return settle();
       }
       log(`dry-run: node smoke.mjs ${phase}`);
-      const s = run("node", ["smoke.mjs", join(repo, ".changeset/config.json"), phase], smoke, env);
+      const s = run(
+        "node",
+        ["smoke.mjs", join(repo, ".changeset/config.json"), phase],
+        smoke,
+        smokeEnv(env, parent, phase),
+      );
+      // The smoke prints the time of each part of the scaffold part on stderr.
+      for (const line of nonEmpty(s.stderr))
+        if (line.startsWith("smoke: ")) log(`dry-run: ${line.trim()}`);
       const smoked = reportOf(s.stdout);
       if (s.status !== 0 || smoked === null || !smoked.summary.startsWith("smoke: PASS")) {
         failures.push(`node smoke.mjs exited ${s.status}: ${smoked?.summary ?? firstLine(s)}`);

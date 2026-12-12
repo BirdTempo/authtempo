@@ -4,7 +4,6 @@ import { fileURLToPath } from "node:url";
 import {
   COPY_BUILD,
   COPY_CHECK_PACK,
-  COPY_DRY_RUN,
   COPY_INSTALL,
   COPY_PREPARE,
   packCommand,
@@ -12,6 +11,7 @@ import {
   RELEASED_FILTERS_SHELL,
   RELEASED_NAMES_SHELL,
   shellLine,
+  TAG_DRY_RUN_LINE,
 } from "./lib/release-copy.ts";
 import {
   CI_FILE,
@@ -414,7 +414,9 @@ const JOBS: Record<string, Record<string, Job>> = {
         },
         { run: `${shellLine(COPY_CHECK_PACK)} --sums out/SHA256SUMS out/*.tgz`, copy: true },
         // The smoke and both publish dry runs read these tarballs (ruling 67 of plan 12j, Major 1).
-        { name: "Dry run the tarballs", run: `${shellLine(COPY_DRY_RUN)} out`, copy: true },
+        // The step runs in the checkout, so the test servers find their worktree, and the smoke
+        // gets the Postgres of the run (Task 6 of the tutorials plan).
+        { name: "Dry run the tarballs", run: TAG_DRY_RUN_LINE },
         {
           name: "Export the SHA-256 list",
           id: "sums",

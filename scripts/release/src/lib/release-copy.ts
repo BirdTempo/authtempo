@@ -98,3 +98,31 @@ export const COPY_DRY_RUN = ["node", "scripts/release/src/dry-run.ts", "--tarbal
 
 /** One command as a run line of a workflow. */
 export const shellLine = (command: readonly string[]): string => command.join(" ");
+
+/**
+ * The prefix that gives a command the Postgres of the test servers of the
+ * checkout, as TEMPO_AUTH_PG_URL (Task 6 of the tutorials plan). The smoke of
+ * each dry run starts the three Postgres stacks on it, and fails with no such
+ * key. The script finds its worktree with git, and a release copy has no
+ * .git, so the call runs in the checkout (read 2026-12-12:
+ * scripts/test-servers.mjs, contextOf).
+ */
+export const WITH_POSTGRES = [
+  "node",
+  "scripts/test-servers.mjs",
+  "run",
+  "--only",
+  "postgres",
+  "--",
+] as const;
+
+/** The release copy of the job check, as the shell of a run line names it. */
+export const COPY_SHELL = "$RUNNER_TEMP/release-copy";
+
+/**
+ * The run line of the step "Dry run the tarballs" of the job check: the dry
+ * run of the release copy on its tarballs, started in the checkout with the
+ * Postgres of the run. The dry run takes its root from the path of its own
+ * file, so it reads the copy.
+ */
+export const TAG_DRY_RUN_LINE = `${shellLine(WITH_POSTGRES)} node "${COPY_SHELL}/${COPY_DRY_RUN[1]}" ${COPY_DRY_RUN[2]} "${COPY_SHELL}/out"`;
