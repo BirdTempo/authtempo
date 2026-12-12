@@ -1,5 +1,12 @@
 # @authtempo/sveltekit
 
+## 0.10.0
+
+### Patch Changes
+
+- @authtempo/client@0.10.0
+  - @authtempo/core@0.10.0
+
 ## 0.9.0
 
 ### Patch Changes
