@@ -39,13 +39,14 @@ export const CSP_HOSTS: {
  * honour Global Privacy Control (owner ruling Q5 of 2026-12-12): no mode reads it.
  */
 export type StorageMode = "by-region" | "granted" | "denied";
-/** The one constant of the owner (ruling Q1 of 2026-12-12). Change only this line to change the mode. */
+/** The one constant of the owner (ruling Q1, 2026-12-12). Change only this line for a new mode. */
 export const ANALYTICS_STORAGE: StorageMode = "by-region";
 
 /**
  * The regions where `analytics_storage` is `denied` by default: the EEA, the
- * UK, and Switzerland. Each code is ISO 3166-1 alpha-2, the form that P5
- * names (so Greece is GR, not EL, and the UK is GB, not UK).
+ * UK, Switzerland, and the places with a data protection law of the same model
+ * (ruling G2: the default errs to no cookie). Each code is ISO 3166-1 alpha-2,
+ * the form that P5 names (so Greece is GR, not EL, and the UK is GB, not UK).
  * Sources, each read 2026-12-12 (U9):
  * - The 27 EU countries: european-union.europa.eu/principles-countries-history/
  *   eu-countries_en (two pages; dateModified 2025-07-14).
@@ -57,6 +58,14 @@ export const ANALYTICS_STORAGE: StorageMode = "by-region";
  *   and European Parliament fact sheet 100 (05-2026). Åland is part of Finland
  *   in the EU, outside the tax union only (Protocol 2): regeringen.ax/
  *   aland-omvarlden/aland-eu (modified 2026-01-16).
+ * - SJ, Svalbard and Jan Mayen: the GDPR and the Norwegian Personal Data Act
+ *   apply there (regulation 2018-06-15 no. 876, § 1, on lovdata.no; last changed 2022-01-01).
+ * - GI, Gibraltar: the Gibraltar GDPR and the Data Protection Act 2004 (gra.gi/data-protection).
+ * - JE, Jersey: the Data Protection (Jersey) Law 2018 (jerseylaw.je/laws/current/l_3_2018,
+ *   version in force from 2026-10-02).
+ * - GG, Guernsey: the Data Protection (Bailiwick of Guernsey) Law, 2017 (odpa.gg).
+ * - IM, the Isle of Man: the Data Protection Law 2018 of its Information
+ *   Commissioner (inforights.im).
  * - The code of each name: CLDR 48.0 of Node 26.10.0 (`Intl.DisplayNames`).
  * Not in the list, with the reason of each:
  * - The Azores, Madeira, and the Canary Islands have no ISO 3166-1 code of
@@ -65,7 +74,8 @@ export const ANALYTICS_STORAGE: StorageMode = "by-region";
  * - BL, Saint Barthélemy: an overseas country and territory since 2012, not in
  *   the EU (fact sheet 100; the OCT list of
  *   international-partnerships.ec.europa.eu, dateModified 2026-11-30).
- * - PM, Saint Pierre and Miquelon: an overseas country and territory, not in the EU (the same OCT list).
+ * - PM, Saint Pierre and Miquelon: an overseas country and territory, not in
+ *   the EU (the same OCT list).
  * - GL, Greenland: an overseas country and territory, not in the EU (the same OCT list).
  * - FO, the Faroe Islands: not in the EU or the EEA; the EU relation is three
  *   bilateral agreements (eeas.europa.eu/faroe-islands_en).
@@ -111,8 +121,15 @@ export const DENIED_REGIONS: readonly string[] = [
   "IS",
   "LI",
   "NO",
+  // Svalbard and Jan Mayen: Norwegian data protection law applies.
+  "SJ",
   // The United Kingdom.
   "GB",
+  // Gibraltar, Jersey, Guernsey, and the Isle of Man: a data protection law of their own.
+  "GI",
+  "JE",
+  "GG",
+  "IM",
   // Switzerland.
   "CH",
 ];

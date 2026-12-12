@@ -120,12 +120,14 @@ describe("site analytics", () => {
   });
 
   it("7. holds the regions", () => {
-    expect(DENIED_REGIONS).toHaveLength(39);
-    expect(new Set(DENIED_REGIONS).size).toBe(39);
+    expect(DENIED_REGIONS).toHaveLength(44);
+    expect(new Set(DENIED_REGIONS).size).toBe(44);
     for (const code of DENIED_REGIONS) expect(code).toMatch(/^[A-Z]{2}$/);
     // The EU places with their own ISO 3166-1 code (fix round 1), then GB and CH.
     for (const code of ["GF", "GP", "MQ", "YT", "RE", "MF", "AX", "GB", "CH"])
       expect(DENIED_REGIONS).toContain(code);
+    // Places with a data protection law of their own or of Norway (ruling G2).
+    for (const code of ["SJ", "GI", "JE", "GG", "IM"]) expect(DENIED_REGIONS).toContain(code);
     // Not in the EU or the EEA: three overseas countries and territories, and the Faroe Islands.
     for (const code of ["BL", "PM", "GL", "FO", "UK", "US"])
       expect(DENIED_REGIONS).not.toContain(code);
