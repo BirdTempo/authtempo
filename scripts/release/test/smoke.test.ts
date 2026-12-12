@@ -260,19 +260,32 @@ const CLI = "0.1.0";
 
 /**
  * The local Postgres of the fake packed CLI, the values of @authtempo/cli/stacks.
- * The scan of apps/site/test/test-ports.test.ts exempts these two lines: the
- * reader's database, not a slot of the test servers.
+ * The one copy of the reader's URL in this file: the fake stacks entry, the
+ * fixture .env.example, and the fixture wrangler.jsonc of workers-postgres
+ * each take it from here. The scan of apps/site/test/test-ports.test.ts
+ * exempts these two lines: the reader's database, not a slot of the test servers.
  */
-const LOCAL_URL = "postgres://tempo:tempo@localhost:5439/tempo_auth";
+const LOCAL_URL = "postgres://tempo:tempo@127.0.0.1:5439/tempo_auth";
 const LOCAL_RUN =
   "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine";
 const LOCAL_WAIT =
   "docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'";
-/** A docker run step that binds each interface and names a major tag only (mode "docker"). */
-const OPEN_RUN = LOCAL_RUN.replace("-p 127.0.0.1:", "-p ").replace(
-  "postgres:17.12-alpine",
-  "postgres:17-alpine",
-);
+/**
+ * The docker run steps that the smoke refuses (review 2, R2-M7), by mode: a
+ * bind on each interface with a major tag, a second -p, --network host, and
+ * no -d. Each opens the known password or blocks the terminal of the reader.
+ */
+/** The host and container ports of the bind of LOCAL_RUN, such as <port>:5432: taken from the one copy. */
+const PORTS = /-p 127\.0\.0\.1:(\S+) /.exec(LOCAL_RUN)?.[1] ?? "";
+const BAD_RUNS = {
+  docker: LOCAL_RUN.replace("-p 127.0.0.1:", "-p ").replace(
+    "postgres:17.12-alpine",
+    "postgres:17-alpine",
+  ),
+  "docker-port": LOCAL_RUN.replace(" postgres:", ` -p ${PORTS} postgres:`),
+  "docker-network": LOCAL_RUN.replace(" postgres:", " --network host postgres:"),
+  "docker-detach": LOCAL_RUN.replace(" -d ", " "),
+} as const;
 /** The check of the node stack of the fake packed CLI. */
 const NODE_CHECK = "curl -i http://127.0.0.1:3000/auth/health";
 
@@ -309,12 +322,7 @@ type Mode =
   | "export"
   | "local-other"
   | "wide"
-  | "docker";
-
-/** The Postgres port of a reader, built from parts: a port of the test servers is for scripts/test-ports.mjs only. */
-const READER_PORT = `${54}${39}`;
-/** The localConnectionString of the fixture wrangler.jsonc of workers-postgres. */
-const READER_URL = `postgres://tempo:tempo@localhost:${READER_PORT}/tempo_auth`;
+  | keyof typeof BAD_RUNS;
 /** The overrides of the smoke app, as the dry run writes them. */
 const OVERRIDES = 'overrides:\n  "@authtempo/core": "file:/x/authtempo-core-0.1.0.tgz"\n';
 
@@ -408,6 +416,8 @@ const withCli =
       }),
     );
     const stack = mode === "hyperdrive" || mode === "differ" ? "workers-postgres" : "node";
+    /** The docker run step of a mode of BAD_RUNS, or undefined. */
+    const badRun: string | undefined = (BAD_RUNS as Record<string, string>)[mode];
     // The facts of the stacks entry that the smoke reads: the check of each stack and the local Postgres.
     const WORKER_CHECK = "curl -i http://localhost:8787/auth/health";
     const checks = {
@@ -420,7 +430,7 @@ const withCli =
         `export const STACKS = [${JSON.stringify(stack)}];`,
         `export const STACK_INFO = { node: { check: ${JSON.stringify(checks.node)} }, "workers-postgres": { check: ${JSON.stringify(checks["workers-postgres"])} } };`,
         `export const LOCAL_POSTGRES_URL = ${JSON.stringify(LOCAL_URL)};`,
-        `export const LOCAL_POSTGRES_RUN = ${JSON.stringify(mode === "docker" ? OPEN_RUN : LOCAL_RUN)};`,
+        `export const LOCAL_POSTGRES_RUN = ${JSON.stringify(badRun ?? LOCAL_RUN)};`,
         `export const LOCAL_POSTGRES_WAIT = ${JSON.stringify(LOCAL_WAIT)};`,
         "",
       ].join("\n"),
@@ -514,12 +524,14 @@ if (existsSync("TYPE_ERROR")) {
       }),
     );
     file(join(worker, ".dev.vars.example"), "AUTH_SECRET=\n");
+    // The build list of a Worker scaffold since Task 5: with none, the smoke fails the install.
+    file(join(worker, "pnpm-workspace.yaml"), "allowBuilds:\n  esbuild: true\n  workerd: true\n");
     file(
       join(worker, "wrangler.jsonc"),
-      `{\n  "hyperdrive": [\n    {\n      "binding": "HYPERDRIVE",\n      "localConnectionString": "${READER_URL}"\n    }\n  ]\n}\n`,
+      `{\n  "hyperdrive": [\n    {\n      "binding": "HYPERDRIVE",\n      "localConnectionString": "${LOCAL_URL}"\n    }\n  ]\n}\n`,
     );
     file(join(worker, "dev.mjs"), DEV);
-    const exported = mode === "differ" ? READER_URL.replace("tempo_auth", "other") : "postgres://…";
+    const exported = mode === "differ" ? LOCAL_URL.replace("tempo_auth", "other") : "postgres://…";
     const exportStep = (url: string) => `export DATABASE_URL='${url}'`;
     // The steps up to the secret step: git init, the Postgres, the install, the wait, cp, the secret.
     const upToSecret = NODE_STEPS.slice(0, 6);
@@ -540,8 +552,8 @@ if (existsSync("TYPE_ERROR")) {
               ? [...upToSecret, exportStep("postgres://tempo:tempo@localhost:5432/other")]
               : mode === "local-other"
                 ? [...upToSecret, exportStep(LOCAL_URL), "pnpm dev"]
-                : mode === "docker"
-                  ? NODE_STEPS.map((s) => (s === LOCAL_RUN ? OPEN_RUN : s))
+                : badRun !== undefined
+                  ? NODE_STEPS.map((s) => (s === LOCAL_RUN ? badRun : s))
                   : NODE_STEPS;
     file(
       join(app, "node_modules/.bin/authtempo"),
@@ -801,14 +813,29 @@ describe("the scaffold part of the apps phase", () => {
   it("fails a docker run step that binds each interface or names a major tag only", () => {
     const run = scaffoldRun("docker");
     expect(nodeLines(run.failures)).toEqual([
-      "  node: the docker run step binds its port to more than 127.0.0.1",
-      "  node: the docker run step names no full version tag of the image",
-      "  node: the docker run step gives another user, password, database, or port than LOCAL_POSTGRES_URL",
+      `  node: the docker run step has ${PORTS} as word 13, not 127.0.0.1:<port>:5432`,
+      "  node: the docker run step has postgres:17-alpine as word 14, not postgres:<x.y>-alpine",
     ]);
     // The stack stops before its install, and no database is made.
     expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=0 started=0 /);
     expect(run.read("sql.log")).toEqual([]);
   });
+
+  // The allowed form of the docker run step: each other flag fails (review 2, R2-M7).
+  const FORM =
+    "docker run -d --name <name> -e POSTGRES_USER=<user> -e POSTGRES_PASSWORD=<password> -e POSTGRES_DB=<database> -p 127.0.0.1:<port>:5432 postgres:<x.y>-alpine";
+  for (const [mode, words] of [
+    ["docker-port", 16],
+    ["docker-network", 16],
+    ["docker-detach", 13],
+  ] as const)
+    it(`fails a docker run step with another form: ${mode}`, () => {
+      const run = scaffoldRun(mode);
+      expect(nodeLines(run.failures)).toEqual([
+        `  node: the docker run step has ${words} words, not the 14 of ${FORM}`,
+      ]);
+      expect(run.read("sql.log")).toEqual([]);
+    });
 
   it("ends a server that never answers at its limit, with each process of its group", () => {
     const run = scaffoldRun("sleep", undefined, { AUTHTEMPO_SMOKE_START_MS: "2000" });
@@ -849,11 +876,17 @@ describe("the scaffold part of the apps phase", () => {
     expect(readFileSync(join(run.record, "install-yaml"), "utf8")).toBe(
       `allowBuilds:\n  bun: true\n${OVERRIDES}`,
     );
-    // With no file of its own, the scaffold gets the overrides of the smoke only.
-    // Since Task 5 the scaffold of the ok row has the file too, so mode no-yaml stands for one without it.
-    expect(readFileSync(join(scaffoldRun("no-yaml").record, "install-yaml"), "utf8")).toBe(
-      OVERRIDES,
-    );
+  });
+
+  it("fails a scaffold with no allowBuilds, as the printed pnpm install of a reader fails", () => {
+    // Review 2, R2-M9: the smoke gives no --allow-build flag of its own. Since Task 5
+    // each scaffold of init has the file, so mode no-yaml stands for one without it.
+    const run = scaffoldRun("no-yaml");
+    expect(nodeLines(run.failures)).toEqual([
+      "  node: the scaffold has no allowBuilds, so the printed pnpm install fails",
+    ]);
+    expect(run.read("calls.log").filter((l) => l.startsWith("pnpm install"))).toEqual([]);
+    expect(run.lines[0]).toMatch(/ scaffolds=1 typecheck=0 started=0 /);
   });
 
   it("runs the migration and the app of workers-postgres on one database", () => {
@@ -875,9 +908,9 @@ describe("the scaffold part of the apps phase", () => {
 
   it("fails a printed DATABASE_URL that differs from the address of pnpm dev", () => {
     const run = scaffoldRun("differ");
-    const other = READER_URL.replace("tempo_auth", "other");
+    const other = LOCAL_URL.replace("tempo_auth", "other");
     expect(nodeLines(run.failures)).toEqual([
-      `  workers-postgres: the printed DATABASE_URL names ${other}, and pnpm dev connects to the localConnectionString ${READER_URL} of wrangler.jsonc: the app would run on another database than the migration`,
+      `  workers-postgres: the printed DATABASE_URL names ${other}, and pnpm dev connects to the localConnectionString ${LOCAL_URL} of wrangler.jsonc: the app would run on another database than the migration`,
     ]);
     expect(run.read("sql.log")).toEqual([]);
   });

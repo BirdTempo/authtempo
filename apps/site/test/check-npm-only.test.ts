@@ -48,8 +48,8 @@ describe("the shared names", () => {
   });
 
   it("makes the docker command from the URL", () => {
-    expect(LOCAL_POSTGRES_RUN).toContain("-p 5439:5432");
-    expect(LOCAL_POSTGRES_URL).toContain("localhost:5439");
+    expect(LOCAL_POSTGRES_RUN).toContain("-p 127.0.0.1:5439:5432");
+    expect(LOCAL_POSTGRES_URL).toContain("127.0.0.1:5439");
   });
 });
 

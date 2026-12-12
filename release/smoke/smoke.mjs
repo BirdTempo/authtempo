@@ -45,7 +45,8 @@
 //   the new database, after a check that it names it;
 // - pnpm install gets --offline, and the overrides that name the tarballs go
 //   at the end of the scaffold's own pnpm-workspace.yaml, whose allowBuilds
-//   stays as init wrote it (a scaffold with no such file gets ALLOW_BUILDS);
+//   stays as init wrote it (a scaffold with no allowBuilds fails, as the
+//   printed install of a reader fails);
 // - each start gets a free port in place of the default port.
 // The check request of the packed CLI (STACK_INFO[stack].check) is the first
 // request of the start. No reader step is missing from this list.
@@ -254,19 +255,26 @@ let started = 0;
 const initFiles = new Map();
 
 /**
- * The build scripts that pnpm 12.8.1 refuses to run unless the install
- * allows them (read 2026-12-12 on the tarballs of 0.11.0). Since Task 5 each
- * scaffold of init holds them in the allowBuilds of its own
- * pnpm-workspace.yaml, and the install then gets no flag. This list is only
- * for a scaffold with no such file: the flags of the tutorials before Task 5.
+ * The allowed form of the docker run step, one pattern and one text for each
+ * word (review 2 of Task 5, R2-M7). Each other flag, such as a second -p or
+ * --network host, changes the count of the words or a word of this list.
  */
-const ALLOW_BUILDS = {
-  "workers-d1": ["esbuild", "workerd"],
-  "workers-postgres": ["esbuild", "workerd"],
-  node: ["bun"],
-  bun: ["bun"],
-  "mcp-server": ["esbuild", "workerd"],
-};
+const DOCKER_FORM = [
+  [/^docker$/, "docker"],
+  [/^run$/, "run"],
+  [/^-d$/, "-d"],
+  [/^--name$/, "--name"],
+  [/^[A-Za-z0-9][\w.-]*$/, "<name>"],
+  [/^-e$/, "-e"],
+  [/^POSTGRES_USER=\S+$/, "POSTGRES_USER=<user>"],
+  [/^-e$/, "-e"],
+  [/^POSTGRES_PASSWORD=\S+$/, "POSTGRES_PASSWORD=<password>"],
+  [/^-e$/, "-e"],
+  [/^POSTGRES_DB=\S+$/, "POSTGRES_DB=<database>"],
+  [/^-p$/, "-p"],
+  [/^127\.0\.0\.1:\d+:5432$/, "127.0.0.1:<port>:5432"],
+  [/^postgres:\d+\.\d+(?:\.\d+)?-alpine$/, "postgres:<x.y>-alpine"],
+];
 
 /**
  * The origin of wrangler dev with no flag: port 8787 on localhost (wrangler
@@ -742,27 +750,39 @@ async function runCli() {
   /**
    * The faults of the printed docker run step, as text after "the docker run
    * step". The smoke does not run the command, so it checks what the reader
-   * gets: the port binds 127.0.0.1 only (the password is a known value), the
-   * image has a full version tag, the container is the one of the wait step,
-   * and the values are those of LOCAL_POSTGRES_URL.
+   * gets. The command must have exactly the words of DOCKER_FORM (review 2
+   * of Task 5, R2-M7): so the port binds 127.0.0.1 only (the password is a
+   * known value), no second -p or --network opens it, -d keeps the
+   * terminal free, and the image has a full version tag. Then the container
+   * is the one of the wait step, and the values are those of LOCAL_POSTGRES_URL.
    */
   function dockerRunFaults(step) {
+    const words = step.split(" ");
+    if (words.length !== DOCKER_FORM.length)
+      return [
+        `has ${words.length} words, not the ${DOCKER_FORM.length} of ${DOCKER_FORM.map(([, text]) => text).join(" ")}`,
+      ];
     const faults = [];
-    const bind = / -p 127\.0\.0\.1:(\d+):5432 /.exec(step);
-    if (bind === null) faults.push("binds its port to more than 127.0.0.1");
-    if (!/ postgres:\d+\.\d+(?:\.\d+)?-alpine$/.test(step))
-      faults.push("names no full version tag of the image");
-    const name = /--name (\S+) /.exec(step)?.[1];
+    for (const [i, [pattern, text]] of DOCKER_FORM.entries()) {
+      const word = words[i] ?? "";
+      if (pattern.test(word)) continue;
+      // A fault names no password.
+      const shown = word.startsWith("POSTGRES_PASSWORD=") ? "POSTGRES_PASSWORD=<hidden>" : word;
+      faults.push(`has ${shown} as word ${i + 1}, not ${text}`);
+    }
+    if (faults.length > 0) return faults;
+    const name = words[4];
     const waits = /^docker exec (\S+) /.exec(facts.wait)?.[1];
-    if (name === undefined || name !== waits)
-      faults.push(`names the container ${name ?? "none"}, and the wait step ${waits ?? "none"}`);
+    if (name !== waits)
+      faults.push(`names the container ${name}, and the wait step ${waits ?? "none"}`);
     const url = new URL(facts.url);
-    const env = (key) => new RegExp(` -e ${key}=(\\S+) `).exec(step)?.[1];
-    const given = [env("POSTGRES_USER"), env("POSTGRES_PASSWORD"), env("POSTGRES_DB"), bind?.[1]];
-    const named = [url.username, url.password, url.pathname.slice(1), url.port];
+    const value = (i) => (words[i] ?? "").slice((words[i] ?? "").indexOf("=") + 1);
+    const port = /^127\.0\.0\.1:(\d+):5432$/.exec(words[12] ?? "")?.[1];
+    const given = [value(6), value(8), value(10), port, "127.0.0.1"];
+    const named = [url.username, url.password, url.pathname.slice(1), url.port, url.hostname];
     // The failure names no value: one of them is a password.
     if (given.join(" ") !== named.join(" "))
-      faults.push("gives another user, password, database, or port than LOCAL_POSTGRES_URL");
+      faults.push("gives another user, password, database, port, or host than LOCAL_POSTGRES_URL");
     return faults;
   }
 
@@ -818,7 +838,11 @@ async function runCli() {
       return true;
     }
     if (step === "git init") {
-      // As printed: the secret step writes only in a git work tree.
+      // As printed: the secret step writes only in a git work tree. The temp
+      // folder of the smoke is in no work tree, so init prints git init, and
+      // the smoke runs the case outside a repository (ruling T6 of Task 5).
+      // Inside a work tree init prints no such step, and the other rules of
+      // this function run the rest the same way.
       const r = await runLimited("git", ["init"], app, appEnv, LIMITS.step);
       if (r.timedOut || r.status !== 0) {
         failures.push(`${stack}: git init exited ${r.status}: ${errorText(r)}`);
@@ -851,13 +875,21 @@ async function runCli() {
     if (step === "pnpm install") {
       // The overrides of the smoke install name the tarballs, because the
       // exact versions are on no registry yet (the dry run writes the file).
-      // A pnpm-workspace.yaml of the scaffold stays, and gets the overrides at
-      // its end. When it has allowBuilds, the install gets no --allow-build
-      // flag, so the smoke proves the file that a reader gets.
+      // The pnpm-workspace.yaml of the scaffold stays, and gets the overrides at
+      // its end. The install gets no --allow-build flag, so the smoke proves
+      // the file that a reader gets (review 2 of Task 5, R2-M9: a scaffold with
+      // no allowBuilds fails here, as the reader's printed pnpm install fails
+      // with ERR_PNPM_IGNORED_BUILDS on pnpm 12.8.1).
       const overrides = join(here, "pnpm-workspace.yaml");
       const ownFile = join(app, "pnpm-workspace.yaml");
       const own = existsSync(ownFile) ? readFileSync(ownFile, "utf8") : null;
-      if (own !== null && /^overrides:/m.test(own)) {
+      if (own === null || !/^allowBuilds:/m.test(own)) {
+        failures.push(
+          `${stack}: the scaffold has no allowBuilds, so the printed pnpm install fails`,
+        );
+        return false;
+      }
+      if (/^overrides:/m.test(own)) {
         failures.push(
           `${stack}: the pnpm-workspace.yaml of the scaffold has overrides, so the smoke cannot add the tarballs`,
         );
@@ -865,18 +897,11 @@ async function runCli() {
       }
       if (existsSync(overrides)) {
         const add = readFileSync(overrides, "utf8");
-        writeFileSync(
-          ownFile,
-          own === null ? add : `${own}${own.endsWith("\n") ? "" : "\n"}${add}`,
-        );
+        writeFileSync(ownFile, `${own}${own.endsWith("\n") ? "" : "\n"}${add}`);
       }
-      const flags =
-        own !== null && /^allowBuilds:/m.test(own)
-          ? []
-          : (ALLOW_BUILDS[stack] ?? []).map((name) => `--allow-build=${name}`);
       let at = Date.now();
       // --offline: the smoke sends no request to a registry.
-      if (!(await pnpmStep(stack, app, ["install", "--offline", ...flags], appEnv, LIMITS.install)))
+      if (!(await pnpmStep(stack, app, ["install", "--offline"], appEnv, LIMITS.install)))
         return false;
       state.times.push(`install ${seconds(Date.now() - at)} s`);
       // Each @authtempo package of the install is the packed version: the
