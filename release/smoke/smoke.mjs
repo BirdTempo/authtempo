@@ -508,8 +508,8 @@ async function newDatabase(stack) {
   return url.toString();
 }
 
-/** Drops each database of the scaffold part, also when a connection to it is open. */
-async function dropDatabases() {
+/** Drops each database of the scaffold part, also when a connection to it is open. A failure goes to `sink`. */
+async function dropDatabases(sink = failures) {
   if (databases.length === 0) return;
   try {
     const postgres = await pgDriver();
@@ -521,7 +521,7 @@ async function dropDatabases() {
       await sql.end({ timeout: 5 });
     }
   } catch (error) {
-    failures.push(`DROP DATABASE failed: ${String(error).split("\n")[0]}`);
+    sink.push(`DROP DATABASE failed: ${String(error).split("\n")[0]}`);
   }
 }
 
@@ -935,14 +935,14 @@ let scaffoldTmp = null;
 let mcpChild = null;
 let mcpRoot = null;
 
-/** The summary line, then each failure line. */
-function printReport() {
-  const verdict = failures.length === 0 ? "PASS" : "FAIL";
+/** The summary line, then each failure line of `list`. */
+function printReport(list = failures) {
+  const verdict = list.length === 0 ? "PASS" : "FAIL";
   const skipped = (count) => (NO_SCAFFOLDS && phase === "apps" ? "skipped" : count);
   console.log(
-    `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${skipped(typechecked)} started=${skipped(started)} failures=${failures.length}`,
+    `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${skipped(typechecked)} started=${skipped(started)} failures=${list.length}`,
   );
-  for (const failure of failures) console.log(`  ${failure}`);
+  for (const failure of list) console.log(`  ${failure}`);
 }
 
 /**
@@ -955,13 +955,17 @@ async function end(reason, code) {
   if (ending) return;
   ending = true;
   failures.push(reason);
+  // The failures up to the signal, and those of this cleanup. The main flow
+  // runs on while the cleanup waits, and its later lines, such as a count
+  // line, follow from the cleanup itself.
+  const said = [...failures];
   for (const pid of liveGroups) signalGroup(pid, "SIGKILL");
   mcpChild?.kill("SIGKILL");
   await until(() => [...liveGroups].every((pid) => !groupAlive(pid)), LIMITS.stop);
-  await dropDatabases();
+  await dropDatabases(said);
   for (const dir of [scaffoldTmp, mcpRoot])
     if (dir !== null) rmSync(dir, { recursive: true, force: true });
-  printReport();
+  printReport(said);
   process.exit(code);
 }
 
