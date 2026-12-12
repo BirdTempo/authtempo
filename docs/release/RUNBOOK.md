@@ -232,7 +232,7 @@ This branch is a stop: it needs a reviewed change before any publish. `check-wor
 
 ## What the checks do not prove
 
-- The job `node-versions` of `ci.yml` runs the built packages on Node 22.0.0, 22.13.0, 23.4.0, 24.0.0, and 24.7.0. All other jobs run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.
+- The job `node-versions` of `ci.yml` runs the built packages on Node 22.0.0, 22.13.0, 22.24.0, 23.4.0, 24.0.0, and 24.7.0. 22.24.0 is the newest Node 22, with OpenSSL 3.5. All other jobs run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.
 - That job loads each entry, signs in, mints and verifies JWTs, and runs `authtempo check`. A newer Node API in other code can still pass every check. An app on the floor then fails at run time.
 - It tests the `dist` folders of the workspace, not the packed tarballs. The smoke of the dry run loads the tarballs, on Node 26.10.0 only. It tests the dependency versions of the lockfile only. An app can install a newer version of a dependency, and that version can need a newer Node.
 - The range `>=22.13` also covers Node 23.0 to 23.3, and no job runs them. SQLite through `node:sqlite` fails there, because Node 23 has that module with no flag only from 23.4.0. The docs of SQLite name this gap, and `engines` keeps it (owner, 2026-12-06).

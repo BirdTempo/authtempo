@@ -15,6 +15,8 @@ export interface PlanManifest {
 }
 
 export declare const ML_DSA_FLOOR: string;
+/** The Node 22 with OpenSSL 3.5 that the job runs (final review M7). */
+export declare const NODE_22_OPENSSL_3_5: string;
 export declare const REQUIRED_CHECKS: readonly RequiredChecks[];
 export declare function compareVersions(a: string, b: string): number;
 export declare function floorOf(range: string | undefined): string;
@@ -39,7 +41,8 @@ export declare const MORE_HOPS: readonly string[];
 /** What the transport part must print on one Node, with the reason. */
 export interface TransportRow {
   node: string;
-  openssl: string;
+  /** One prefix on a job row; on a local row, one prefix for each named build. */
+  openssl: string | readonly { prefix: string; build: string }[];
   start: "now" | "later";
   runtimeHasGroup: boolean;
   offer: string | null;

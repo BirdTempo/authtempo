@@ -66,7 +66,9 @@ export const NODE_FLOOR = "24.7.0";
 
 /**
  * The Node versions of the job node-versions of ci.yml, in the order of its
- * steps. They are each floor of the engines of a released package, the first
+ * steps. They are each floor of the engines of a released package, the newest
+ * Node 22 with OpenSSL 3.5 (22.24.0, the Node 22 that most apps run; final
+ * review M7 of plan q2, nodejs.org/dist/index.json read 2026-12-13), the first
  * Node 23 with node:sqlite and no flag, the start of the Node 24 line, and the
  * first Node with ML-DSA-44. Node adds an API to an old line and to a new line
  * at different times, so a pass on 22.13.0 does not prove 24.0.0.
@@ -74,4 +76,11 @@ export const NODE_FLOOR = "24.7.0";
  * scripts/node-versions-plan.mjs says which versions the promise covers. Read
  * by check-workflows, which gives each step its exact version.
  */
-export const PACKAGE_NODES = ["22.0.0", "22.13.0", "23.4.0", "24.0.0", "24.7.0"] as const;
+export const PACKAGE_NODES = [
+  "22.0.0",
+  "22.13.0",
+  "22.24.0",
+  "23.4.0",
+  "24.0.0",
+  "24.7.0",
+] as const;

@@ -116,7 +116,8 @@ describe("check-workflows", () => {
   it("passes the real files", () => {
     const r = check(CI, RELEASE);
     expect(r.failures).toEqual([]);
-    expect(summaryLine(r)).toBe("check-workflows: PASS files=3 uses=23 pinned=23 failures=0");
+    // 24 uses: the setup-node of Node 22.24.0 is the 24th (final review M7, 2026-12-13).
+    expect(summaryLine(r)).toBe("check-workflows: PASS files=3 uses=24 pinned=24 failures=0");
   });
 
   // Ruling S8 of the site update (2026-12-12): the weekly run of the fact checks, 30 days ahead.
@@ -207,8 +208,8 @@ describe("check-workflows", () => {
       check(CI, swap(RELEASE, CHECKOUT + HISTORY, `actions/checkout@v5${HISTORY}`)).counts,
     ).toEqual({
       files: 3,
-      uses: 23,
-      pinned: 22,
+      uses: 24,
+      pinned: 23,
     });
   });
 
@@ -473,7 +474,8 @@ describe("check-workflows", () => {
       // The steps after it move up, so a setup can also fail at its new place.
       const wholeRun = k === 0 ? run(v) : `${run(v)}        if: ${GO_ON}\n`;
       expect(ciFailures(swapNodes(CI, wholeRun, ""))).toContain(
-        "ci.yml: jobs.node-versions: 14 steps, not the 15 steps of the rule",
+        // 5 steps of setup and build, then a setup and a run for each of 6 Nodes (final review M7).
+        "ci.yml: jobs.node-versions: 16 steps, not the 17 steps of the rule",
       );
       // A step that fails and does not fail the job proves nothing.
       expect(
@@ -952,7 +954,7 @@ describe("check-workflows", () => {
 
   it("reads the three files of the tree", () => {
     expect(entry(root)).toEqual({
-      lines: ["check-workflows: PASS files=3 uses=23 pinned=23 failures=0"],
+      lines: ["check-workflows: PASS files=3 uses=24 pinned=24 failures=0"],
       code: 0,
     });
   });

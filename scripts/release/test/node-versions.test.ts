@@ -10,6 +10,7 @@ import {
   floorOf,
   MEASURE,
   ML_DSA_FLOOR,
+  NODE_22_OPENSSL_3_5,
   planOf,
   REPORT_LIMIT_CODES,
   REQUIRE_ESM_FLOOR,
@@ -27,6 +28,11 @@ import { readWorkspace } from "../src/lib/workspace.ts";
 
 /** The first version of each later Node line that has node:sqlite with no flag. */
 const LINE_STARTS: readonly string[] = ["23.4.0", "24.0.0"];
+/**
+ * The versions of the job with the counts of the row before them: the line
+ * starts, and the Node 22 with OpenSSL 3.5 (final review M7, 2026-12-13).
+ */
+const NO_NEW_ROW: readonly string[] = [...LINE_STARTS, NODE_22_OPENSSL_3_5];
 
 // The test of the old Node versions (job node-versions of ci.yml). The counts
 // are numbers on purpose: a check that does not run must change a number. This
@@ -55,7 +61,11 @@ describe("scripts/node-versions.mjs", () => {
     const floors = new Set(MANIFESTS.map((m) => floorOf(m.engines?.node)));
     // LINE_STARTS are the later lines. A floor of 22.13 does not prove them:
     // node:sqlite got numbered values in 22.20.0, and only in 24.7.0 of the 24 line.
-    expect([...floors, ...LINE_STARTS, ML_DSA_FLOOR].sort()).toEqual([...PACKAGE_NODES]);
+    // The Node 22 with OpenSSL 3.5: the Node 22 that most apps run (final review M7).
+    expect([...floors, ...LINE_STARTS, NODE_22_OPENSSL_3_5, ML_DSA_FLOOR].sort()).toEqual([
+      ...PACKAGE_NODES,
+    ]);
+    expect(NODE_22_OPENSSL_3_5).toBe("22.24.0");
     // The contributor floor is the ML-DSA floor: the tests need ML-DSA-44.
     expect(NODE_FLOOR).toBe(ML_DSA_FLOOR);
   });
@@ -71,10 +81,11 @@ describe("scripts/node-versions.mjs", () => {
       });
     }
     // One row for each version of the job where the counts change, and no other
-    // row. LINE_STARTS have the counts of 22.13.0.
+    // row. The versions of NO_NEW_ROW have the counts of 22.13.0.
     expect(REQUIRED_CHECKS.map((r) => r.from)).toEqual(
-      PACKAGE_NODES.filter((v) => !LINE_STARTS.includes(v)),
+      PACKAGE_NODES.filter((v) => !NO_NEW_ROW.includes(v)),
     );
+    expect(planOf(NODE_22_OPENSSL_3_5, MANIFESTS).required?.from).toBe("22.13.0");
     // The numbers by hand. Plan q2 Task 4 adds the 3 checks of the transport part
     // on each row, and 1 check of require() where Node has require(esm) (J23).
     expect(REQUIRED_CHECKS).toEqual([
@@ -847,36 +858,46 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     );
   });
 
+  /**
+   * The one row that may hold MEASURE, in each value, for one CI run: the
+   * Node 22 with OpenSSL 3.5 (final review M7, 2026-12-13). The next round pins
+   * it from the CI log and removes this list.
+   */
+  const OPEN_UNTIL_NEXT_RUN = { date: "2026-12-13", node: "22.24.0" };
+  const PINNED_ROWS = TRANSPORT_EXPECTED.filter((r) => r.node !== OPEN_UNTIL_NEXT_RUN.node);
+  const PINNED_NODES = PACKAGE_NODES.filter((v) => v !== OPEN_UNTIL_NEXT_RUN.node);
+
   it("has a row with a reason for each Node of the job, and the group of core", () => {
     const rows = new Map(TRANSPORT_EXPECTED.map((r) => [r.node, r]));
     for (const version of PACKAGE_NODES) expect(rows.get(version)?.node, version).toBe(version);
     for (const row of TRANSPORT_EXPECTED) expect(row.reason.length, row.node).toBeGreaterThan(40);
     // The CI runs of 2026-12-12 pinned each value of the rows of the job, with its source.
-    for (const version of PACKAGE_NODES) {
+    for (const version of PINNED_NODES) {
       const reason = rows.get(version)?.reason;
       expect(reason, version).toContain("Measured on CI 2026-12-12, official build");
       // Round five: the hops of CI run 3.
       expect(reason, version).toContain("Hops measured on CI 2026-12-13, official build");
     }
+    expect(rows.get(OPEN_UNTIL_NEXT_RUN.node)?.reason).toContain("Not measured yet");
     // Each row with no event of a direct socket says why.
     // CI run 3: a plain socket shows there, so the text names TLS client sockets only.
     for (const row of TRANSPORT_EXPECTED.filter((r) => r.socketEvents === 0))
       expect(row.reason, row.node).toContain("This runtime does not publish TLS client sockets");
     // J26: socketEvents 0 if and only if the row has the notice tls_sockets_unseen, one time.
-    for (const row of TRANSPORT_EXPECTED)
+    for (const row of PINNED_ROWS)
       expect([row.node, row.socketEvents === 0 ? ["tls_sockets_unseen"] : []]).toEqual([
         row.node,
         row.limited,
       ]);
-    expect(TRANSPORT_EXPECTED.filter((r) => r.limited.length > 0).map((r) => r.node)).toEqual([
+    expect(PINNED_ROWS.filter((r) => r.limited.length > 0).map((r) => r.node)).toEqual([
       "22.0.0",
       "22.13.0",
       "23.4.0",
       "24.0.0",
     ]);
     // process.getBuiltinModule starts at Node 22.3.0: only the floor row starts later.
-    expect(TRANSPORT_EXPECTED.map((r) => [r.node, r.start])).toEqual(
-      TRANSPORT_EXPECTED.map((r) => [r.node, r.node === "22.0.0" ? "later" : "now"]),
+    expect(PINNED_ROWS.map((r) => [r.node, r.start])).toEqual(
+      PINNED_ROWS.map((r) => [r.node, r.node === "22.0.0" ? "later" : "now"]),
     );
     const names = readFileSync(`${ROOT}packages/core/src/transport/names.ts`, "utf8");
     expect(names).toContain(`export const POST_QUANTUM_GROUP = "${TRANSPORT_GROUP}";`);
@@ -898,9 +919,19 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
           : [],
     );
 
-  it("allows no MEASURE in any row: each value is pinned", () => {
-    // Round five (2026-12-13) pinned the last open values, the hops of CI run 3.
-    for (const row of TRANSPORT_EXPECTED) expect(measuredLater(row), row.node).toEqual([]);
+  it("allows MEASURE only in the one open row, and there in each value", () => {
+    expect(OPEN_UNTIL_NEXT_RUN.date).toBe("2026-12-13");
+    // Round five (2026-12-13) pinned the hops of CI run 3; each other row is pinned.
+    for (const row of PINNED_ROWS) expect(measuredLater(row), row.node).toEqual([]);
+    // The open row is open in each value, so no value of it is a guess.
+    const open = TRANSPORT_EXPECTED.find((r) => r.node === OPEN_UNTIL_NEXT_RUN.node) ?? {};
+    const { node: _node, reason: _reason, ...values } = open as TransportRow;
+    expect(measuredLater(values).sort()).toEqual(
+      [
+        ...Object.keys(values).filter((k) => k !== "hops"),
+        ...["net", "http", "https", "driver", "http2"].map((h) => `hops.${h}`),
+      ].sort(),
+    );
     // The test reads a nested MEASURE too.
     expect(measuredLater({ hybrid: MEASURE, hops: { net: MEASURE, http: {} } })).toEqual([
       "hybrid",
@@ -908,8 +939,76 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     ]);
   });
 
-  it("holds the OpenSSL of each row to a full major.minor. form", () => {
-    for (const row of TRANSPORT_EXPECTED) expect(row.openssl, row.node).toMatch(/^\d+\.\d+\./);
+  it("holds the OpenSSL of each row to a full major.minor. form, a list only on a local row", () => {
+    for (const row of PINNED_ROWS) {
+      const prefixes =
+        typeof row.openssl === "string" ? [row.openssl] : row.openssl.map((b) => b.prefix);
+      for (const prefix of prefixes) expect(prefix, row.node).toMatch(/^\d+\.\d+\./);
+      // A job row is one official build: one prefix. A local row names each build (final review M6).
+      if ((PACKAGE_NODES as readonly string[]).includes(row.node))
+        expect(typeof row.openssl, row.node).toBe("string");
+      else
+        for (const build of row.openssl as readonly { build: string }[])
+          expect(build.build.length, row.node).toBeGreaterThan(20);
+    }
+    for (const node of ["24.21.0", "26.10.0"]) {
+      const openssl = TRANSPORT_EXPECTED.find((r) => r.node === node)?.openssl;
+      expect(typeof openssl === "string" ? [] : openssl?.map((b) => b.prefix), node).toEqual([
+        "3.6.",
+        "3.5.",
+      ]);
+    }
+  });
+
+  it("passes the OpenSSL of each build that a local row names", () => {
+    // Final review M6: the official build of 26.10.0 links 3.5.8 (nodejs.org/dist/index.json).
+    expect(transportFailures({ ...line26(), openssl: "3.5.8" }, "26.10.0")).toEqual([]);
+    expect(transportFailures({ ...line26(), openssl: "3.6.5" }, "26.10.0")).toEqual([]);
+    fails(
+      line26(),
+      "26.10.0",
+      set("openssl", "3.4.0"),
+      'the row of 26.10.0: openssl is "3.4.0", not one of ["3.6.","3.5."] at the start',
+    );
+  });
+
+  it("holds the open row to the hard rules only", () => {
+    const node = OPEN_UNTIL_NEXT_RUN.node;
+    // A line of OpenSSL 3.5 with a hybrid group that it names, or not: each passes.
+    expect(transportFailures(line26(node), node)).toEqual([]);
+    expect(transportFailures(line247(node), node)).toEqual([]);
+    // The hard rules hold: a plain socket may give 0 or 1 events there, never 2.
+    expect(
+      transportFailures(
+        { ...line26(node), hops: { ...line26(node).hops, net: { ...unseen([]), raw: null } } },
+        node,
+      ),
+    ).toEqual([]);
+    fails(
+      line26(node),
+      node,
+      set("hops.net.events", 2),
+      "hops.net: the report named the socket 2 times, not 0 or 1",
+    );
+    fails(
+      line26(node),
+      node,
+      set("hops.https.raw", { keyInfo: {}, protocol: "TLSv1.3" }),
+      `hops.https: ${SAYS_YES}`,
+    );
+    fails(
+      line26(node),
+      node,
+      set("hops.http2", { ...unseen([]), raw: HYBRID_RAW }),
+      `hops.http2: 0 events, and the notice ${SILENT} is not there`,
+    );
+    fails(
+      line26(node),
+      node,
+      set("hybrid.socket", unseen([])),
+      "hybrid.socket: the report named the hop 0 times, not 1",
+      `hybrid.socket: ${NO_NOTICE}`,
+    );
   });
 
   it("holds each row of the job to the values of the CI runs", () => {
