@@ -1,0 +1,204 @@
+/**
+ * The one source of the site analytics (plan 2026-12-12-site-analytics, Task 0):
+ * the ids, the hosts, the consent mode, the count patterns, and the client
+ * classes. No other file holds a copy. The file imports nothing, so the Worker
+ * bundle and the browser setup text can both use it.
+ *
+ * The library sends no telemetry. This file is about the site only.
+ */
+
+/** The Google Tag Manager container of authtempo.com. The owner gave it on 2026-12-12. */
+export const TAG_CONTAINER_ID = "GTM-KW2ZCGC3";
+/** The Google Analytics 4 stream of the container and of the server count. */
+export const MEASUREMENT_ID = "G-K7J07TSRRQ";
+/** The one script host of the CSP. */
+export const TAG_HOST = "https://www.googletagmanager.com";
+/** The one external script of each page: the static form of P1. */
+export const TAG_SRC = `${TAG_HOST}/gtm.js?id=${TAG_CONTAINER_ID}`;
+
+/**
+ * The hosts of the CSP for Google Analytics 4 with no Ads feature (fact P3:
+ * developers.google.com/tag-platform/security/guides/csp, last updated
+ * 2026-12-08, read 2026-12-12). `connect` holds `*.analytics.google.com` in
+ * place of the wider `*.google.com` of the guide, because that host also
+ * serves user content (plan decision 3, Question 3).
+ */
+export const CSP_HOSTS: {
+  script: readonly string[];
+  img: readonly string[];
+  connect: readonly string[];
+} = {
+  script: [TAG_HOST],
+  img: [TAG_HOST, "https://*.google-analytics.com"],
+  connect: [TAG_HOST, "https://*.google-analytics.com", "https://*.analytics.google.com"],
+};
+
+/**
+ * `by-region`: no analytics cookie in DENIED_REGIONS, cookies in each other
+ * region. `granted` and `denied` apply in each region. Global Privacy Control
+ * gives `denied` in each mode.
+ */
+export type StorageMode = "by-region" | "granted" | "denied";
+/** The one constant of the owner (plan Question 1). Change only this line to change the mode. */
+export const ANALYTICS_STORAGE: StorageMode = "by-region";
+
+/**
+ * The regions where `analytics_storage` is `denied` by default: the EEA, the
+ * UK, and Switzerland. Each code is ISO 3166-1 alpha-2, the form that P5
+ * names (so Greece is GR, not EL, and the UK is GB, not UK).
+ * Sources, each read 2026-12-12 (U9):
+ * - The 27 EU countries: european-union.europa.eu/principles-countries-history/
+ *   eu-countries_en (two pages; dateModified 2025-07-14).
+ * - The EEA is the EU and Norway, Iceland, and Liechtenstein: European
+ *   Parliament fact sheet 169, "The European Economic Area (EEA), Switzerland
+ *   and the North" (05-2026).
+ * - The code of each name: CLDR 48.0 of Node 26.10.0 (`Intl.DisplayNames`).
+ */
+export const DENIED_REGIONS: readonly string[] = [
+  // The 27 member states of the EU.
+  "AT",
+  "BE",
+  "BG",
+  "HR",
+  "CY",
+  "CZ",
+  "DK",
+  "EE",
+  "FI",
+  "FR",
+  "DE",
+  "GR",
+  "HU",
+  "IE",
+  "IT",
+  "LV",
+  "LT",
+  "LU",
+  "MT",
+  "NL",
+  "PL",
+  "PT",
+  "RO",
+  "SK",
+  "SI",
+  "ES",
+  "SE",
+  // The three EFTA states of the EEA.
+  "IS",
+  "LI",
+  "NO",
+  // The United Kingdom.
+  "GB",
+  // Switzerland.
+  "CH",
+];
+
+/** The limit of lines of the setup text. check-script holds the page to it. */
+export const TAG_SETUP_MAX_LINES = 40;
+
+const AD_DENIED =
+  "'ad_storage': 'denied', 'ad_user_data': 'denied', 'ad_personalization': 'denied'";
+const GPC_STORAGE = "gpc ? 'denied' : 'granted'";
+
+/** One `consent default` call with all four types (P5). */
+function consentCall(storage: string, region?: readonly string[]): string {
+  const where =
+    region === undefined ? "" : `, 'region': [${region.map((c) => `'${c}'`).join(", ")}]`;
+  return `gtag('consent', 'default', {${AD_DENIED}, 'analytics_storage': ${storage}${where}});`;
+}
+
+/**
+ * The text of the inline setup script of each page. Its bytes are a pure
+ * function of `mode`: no date, no id, no URL, and no comment, so the CSP hash
+ * is the same in each build. It defines `dataLayer` and `gtag` as P1 gives them
+ * (developers.google.com/tag-platform/security/guides/csp, last updated
+ * 2026-12-08, read 2026-12-12). The consent defaults come before the `js`
+ * call, and the region call comes before the call with no region, as in the
+ * example of P5 (developers.google.com/tag-platform/security/guides/consent,
+ * last updated 2026-10-13, read 2026-12-12). The ad types are denied in each
+ * mode. `gpc` is true when the browser sends Global Privacy Control.
+ */
+export function tagSetupText(mode: StorageMode = ANALYTICS_STORAGE): string {
+  const head = [
+    "window.dataLayer = window.dataLayer || [];",
+    "function gtag(){dataLayer.push(arguments);}",
+  ];
+  const js = "gtag('js', new Date());";
+  if (mode === "denied") return [...head, consentCall("'denied'"), js].join("\n");
+  const calls =
+    mode === "by-region"
+      ? [`  if (!gpc) ${consentCall("'denied'", DENIED_REGIONS)}`, `  ${consentCall(GPC_STORAGE)}`]
+      : [`  ${consentCall(GPC_STORAGE)}`];
+  const consent = ["(function (gpc) {", ...calls, "})(navigator.globalPrivacyControl === true);"];
+  return [...head, ...consent, js].join("\n");
+}
+
+/**
+ * The paths where the Worker runs first (`run_worker_first`, fact P9:
+ * developers.cloudflare.com/workers/static-assets/binding/, read 2026-12-12).
+ * Each `*` matches at any depth. Each other request is a free asset request.
+ */
+export const COUNT_PATTERNS: readonly string[] = [
+  "/llms*.txt",
+  "/index.md",
+  "/*/index.md",
+  "/prompts/*",
+  "/robots.txt",
+  "/agent/index.json",
+];
+
+/** The event name of one read of an agent file. It keeps the count apart from the page data. */
+export const COUNT_EVENT = "agent_fetch";
+/** The kind of agent file that one count names. */
+export type FileKind =
+  | "llms"
+  | "llms_full"
+  | "llms_group"
+  | "markdown"
+  | "prompt"
+  | "robots"
+  | "agent_index";
+
+/**
+ * The `agent` names of AI_CRAWLERS of src/data/crawlers.ts, in that order. The
+ * file keeps no import, so the test holds this copy to that list.
+ */
+export const CRAWLER_CLASSES: readonly string[] = [
+  "GPTBot",
+  "OAI-SearchBot",
+  "ChatGPT-User",
+  "ClaudeBot",
+  "Claude-User",
+  "Claude-SearchBot",
+  "PerplexityBot",
+  "Perplexity-User",
+  "Google-Extended",
+  "Applebot",
+  "Applebot-Extended",
+  "CCBot",
+  "MistralAI-User",
+  "MistralAI-Index",
+  "MistralAI-Training",
+  "DuckAssistBot",
+];
+
+/**
+ * The client classes of the count. The list is append-only: the position of a
+ * name is its id, and a moved name joins the count of another client.
+ */
+export const CLIENT_CLASSES: readonly string[] = [...CRAWLER_CLASSES, "browser", "other"];
+
+/** The day of the list. It is part of each id, so a new list can start new ids. */
+const CLIENT_ID_DAY = "20261212";
+
+/**
+ * The fixed `client_id` of one class: the day, a dot, and the position from 1.
+ * A name outside the list gets the id of `other`, so no free text reaches the id.
+ */
+export function clientId(c: string): string {
+  const at = CLIENT_CLASSES.indexOf(c);
+  return `${CLIENT_ID_DAY}.${(at < 0 ? CLIENT_CLASSES.indexOf("other") : at) + 1}`;
+}
+
+/** The docs page that states what the site measures. */
+export const ANALYTICS_PAGE = "/docs/site-analytics/";
