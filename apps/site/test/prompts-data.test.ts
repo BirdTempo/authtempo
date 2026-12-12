@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { ERRORS } from "@authtempo/core";
 import { ROUTES } from "@authtempo/core/routes";
 import { describe, expect, it } from "vitest";
@@ -5,6 +6,7 @@ import { checkFrontmatter, pageUrl } from "../scripts/check-frontmatter.ts";
 import { configKeyPaths } from "../scripts/lib/config-keys.ts";
 import { docsPages, readRepoFile } from "../scripts/lib/load.ts";
 import { parseFrontmatter } from "../scripts/lib/markdown.ts";
+import { SITE as SITE_DIR } from "../scripts/lib/paths.ts";
 import { promptText, promptTexts } from "../scripts/lib/prompts.ts";
 import { FEATURES, PACKAGE_FEATURES } from "../src/data/features.ts";
 import {
@@ -105,19 +107,6 @@ const row = (id: string): PromptRow => {
   return r;
 };
 
-/**
- * Ruling P8 (fix round 2, R-I1). The fixed sentences that give a secret its place, longest
- * first: the rule removes each one before it reads the other sentences.
- */
-const FIXED = [
-  SECRET_TO_ENV,
-  OPERATOR_SECRET,
-  SECRET_IN_SHELL,
-  SALT_SEPARATOR,
-  SECRET_ENV_FILE,
-  SECRET_FILE,
-  CUSTOMER_VALUES,
-];
 /** A prompt that names a secret holds one of these. OPERATOR_SECRET ends with SECRET_FILE. */
 const PLACES = [SECRET_TO_ENV, SECRET_IN_SHELL, SECRET_FILE, CUSTOMER_VALUES];
 /**
@@ -152,6 +141,12 @@ const SECRET_WORDS = [
   /\bsession cookies?\b/i,
   /\bcookie values?\b/i,
   /\bPEM\b/,
+  // R4-I1 of fix round 5: the store of the secrets, and a value by pronoun. `.env` and
+  // `.dev.vars` count in prose; plainOf removes each code span first.
+  /\benv file\b/i,
+  /\bits value\b/i,
+  /\bthe value of it\b/i,
+  /(?:^|\s)\.(?:env|dev\.vars)\b/,
 ];
 /** Names of features that are no credential of the person, each removed before the words. */
 const FEATURE_NAMES = [
@@ -162,187 +157,95 @@ const FEATURE_NAMES = [
   "reset of a password", // a flow of the email-code prompt
 ];
 /**
- * A request form, in any case. Ruling P12 (fix round 4): each sentence that matches it must be
- * one of ALLOWED_REQUESTS, word for word, also with no secret word. So "Paste it here." fails.
- * No sentence with a secret word may hold one, also a sentence of ALLOWED_SENTENCES.
+ * A request form, in any case: the second layer of P13 (fix round 5). A sentence with a
+ * request form or a secret word must carry a reason code in the approved list, and a sentence
+ * with both must be a sentence of a reviewed fixed text (FIXED, RULE, or START).
  */
 const REQUEST =
-  /\b(?:tell me|give me|send me|send|paste|share|what is your|ask me|provide|enter|type|reply|show|let me know|need|copy of)\b/i;
-/**
- * The done routes of the rows: the one slot of the request sentence of each route check. The
- * sentence comes from doneText of scripts/lib/prompts.ts, and check-prompts holds each route
- * to ROUTES (R7).
- */
-const DONE_ROUTES = PROMPTS.flatMap((r) => ("route" in r.done ? [r.done.route] : []));
-const ASK = "it asks the person for a value that is not secret, or for a choice";
-const STEP = "a fixed step line of a template, which asks for no value";
-const STOP = "it stops the agent and tells the person why, and asks for no value";
-const NOUN = "the request word is a noun or a verb of the agent here, not a request to the person";
-/** Ruling P12: each request sentence of the 54 prompts, whole, with its reason. */
-const ALLOWED_REQUESTS: ReadonlyMap<string, string> = new Map<string, string>([
-  ["If the docs are for another version, tell me.", STEP],
-  ["Tell me each file that you changed.", STEP],
-  ["Tell me the result.", STEP],
-  ["Show me the report or the list of changes before each write to a database.", STEP],
-  ["Run `authtempo check <base url>`, and show me each line that is not a pass.", STEP],
-  ...DONE_ROUTES.map((route): [string, string] => [
-    `Send \`${route}\` under the base path of the auth routes.`,
-    NOUN,
-  ]),
-  ["In step 6, send an empty body, so that no SMS goes out.", NOUN],
-  ["It does not prove a send.", NOUN],
-  ["Check that `mail.send` sends a mail, and ask me for the mail provider if it does not.", ASK],
-  [
-    "Ask me for the registrable domain of `passkey.rpID` and for each origin of `passkey.origins`.",
-    ASK,
-  ],
-  ["Ask me if the app also needs the reset of a password by code.", ASK],
-  [
-    "Ask me if a person must verify the address before the first sign-in, for `password.requireVerified`.",
-    ASK,
-  ],
-  ["Ask me which providers the app needs.", ASK],
-  ["Ask me for the client id of each one.", ASK],
-  ["Ask me which methods the app needs: TOTP, a passkey, or an email code.", ASK],
-  ["Ask me for the roles that the app needs.", ASK],
-  ["Ask me for the resources of the app and their actions, for `organizations.statements`.", ASK],
-  ["Ask me if each organization gets a default team, for `organizations.teams.defaultTeam`.", ASK],
-  ["Ask me for the role of a new member, for `scim.defaultRole`.", ASK],
-  ["Ask me for the rate limit of a token, for `tokens.defaultRateLimit`.", ASK],
-  [
-    "Ask me for the audience of the JWT, for `jwtMint.audience`, and for the server that verifies it.",
-    ASK,
-  ],
-  ["Ask me for each resource of the app, for `oauth.resources`.", ASK],
-  ["If the app runs on Node or Bun, tell me before you go on.", STOP],
-  ["Ask me for the URL of the MCP server.", ASK],
-  ["Ask me for the longest life of a grant, for `agents.maxLifeHours`.", ASK],
-  ["Ask me which flows need the captcha, for `captcha.flows`.", ASK],
-  ["Ask me for the site key of the widget.", ASK],
-  ["Ask me if 2 seconds is too short for the network of the app.", ASK],
-  ["Ask me for the client id of the app at the provider.", ASK],
-  ["Ask me if the app uses a GitLab instance of its own.", ASK],
-  ["Ask me for the tenant, for `social.microsoft.tenant`.", ASK],
-  [
-    "Ask me which one the app needs: GitHub, LinkedIn, an OpenID Connect provider, or an OAuth 2.0 provider.",
-    ASK,
-  ],
-  ["Ask me for the kind, OIDC or SAML.", ASK],
-  ["Ask me for the life of a link in hours, from 1 to 168, for `sso.setup.ttlHours`.", ASK],
-  ["Ask me for the calling-code prefixes.", ASK],
-  ["Ask me if a code to an unknown number may make a user, for `phone.signUp`.", ASK],
-  ["Ask me for the SMS supplier and its sender.", ASK],
-  [
-    "Ask me for the shortest and the longest name, and the reserved names, for `username.minLength`, `username.maxLength`, and `username.reserved`.",
-    ASK,
-  ],
-  ["Ask me for the life of a guest in days, for `anonymous.ttlDays`.", ASK],
-  ["Ask me for the most sessions in one browser, from 2 to 10, for `multiSession.max`.", ASK],
-  ["Ask me for the daily cap, for `passkey.signUp.dailyCap`.", ASK],
-  ["If the config has no `social.google`, stop and tell me.", STOP],
-  ["Ask me for the client id of each Android or iOS app, for `social.google.audiences`.", ASK],
-  ["If the config has no `social.apple`, stop and tell me.", STOP],
-  ["Ask me for the bundle id of the app, for `social.apple.audiences`.", ASK],
-  ["Ask me for the app scheme, for `handoff.schemes`.", ASK],
-  ["Ask me if the app is Expo or Electron.", ASK],
-  ["Ask me for the exact origin of the browser app, for `appURL` and `trustedOrigins`.", ASK],
-  ["Ask me if the app is on another site.", ASK],
-  ["Ask me which jobs the operator tools serve, and the scopes of each job.", ASK],
-  ["Ask me which tools to turn on, such as `operator.users`.", ASK],
-  [
-    "Run `authtempo migrate --target <target> --dry-run` with the target of the app, and show me the list.",
-    STEP,
-  ],
-  ["Ask me before you apply a migration.", STOP],
-  ["Ask me for the path of the database file.", ASK],
-  ["Ask me for the host of the server and the database name.", ASK],
-  ["Ask me before you create a database.", STOP],
-]);
-/**
- * Ruling P10 (fix round 3): each sentence outside the fixed sentences that holds a secret word
- * must be one of these whole sentences, word for word, each with its reason. There is no form
- * with a free tail. A new sentence with a secret word needs a new line here, which a person
- * reviews with the prompt.
- */
-const MARK = "it marks a value as a secret; the fixed sentence after it gives the value its place";
-const LIST = "it lists the work that stays with the person in the last step, and asks for nothing";
-const NEED = "it says that a step of the guide needs a secret; OPERATOR_SECRET follows it";
-const RUN_TIME = "the app makes the value at run time; CUSTOMER_VALUES follows it";
-const NAMES = "it maps the names of the provider; the client secret goes to the env file";
-const NEVER = "it forbids a secret in the code, and says that the sample reads a variable";
-const WRITE = "the person writes the value; the agent reads only the name of the variable";
-/** The provider labels of provider(), a closed set: one person sentence each. */
-const PROVIDER_LABELS = [
-  "Discord",
-  "Facebook",
-  "GitLab",
-  "Microsoft",
-  "Slack",
-  "X",
-  "TikTok",
-  "WeChat",
-  "the provider",
-];
-const ALLOWED_SENTENCES: ReadonlyMap<string, string> = new Map<string, string>([
-  ["The client secret is a secret.", MARK],
-  ["Each client secret and the private key of Apple are secrets.", MARK],
-  ["The API token of the mail provider is a secret.", MARK],
-  ["The secret key of the widget is a secret.", MARK],
-  ["The API token of the supplier is a secret.", MARK],
-  ["For a libSQL URL, its auth token is a secret.", MARK],
-  ["The connection string is a secret.", MARK],
-  ["I write the connection string into `DATABASE_URL`.", WRITE],
-  ["Step 3 of the SSO guide needs an operator secret.", NEED],
-  ["Each job that a script or the CLI runs needs an operator secret.", NEED],
-  [
-    "The owner mints each setup link at run time, and the answer holds its token one time.",
-    RUN_TIME,
-  ],
-  [
-    "Add the magic link sign-in to this app.",
-    "the first line of the magic-link prompt names the feature, not a link",
-  ],
-  [
-    "Add the SSO setup links to this app.",
-    "the first line of the sso-setup-link prompt names the feature, not a link",
-  ],
-  [
-    "The owner makes each SCIM token at run time, and the directory of the customer holds it.",
-    RUN_TIME,
-  ],
-  ["Core answers the secret of a client once, at run time.", RUN_TIME],
-  ["TikTok names the client id the client key.", NAMES],
-  ["WeChat names the client id the AppID, and the client secret the AppSecret.", NAMES],
-  ["Never write the client secret into the code: the sample reads it from a variable.", NEVER],
-  ["Never write the private key into the code: the sample reads it from a variable.", NEVER],
-  [
-    "The list holds the app at each provider with the callback URL of the guide, and the production client secrets.",
-    LIST,
-  ],
-  ...PROVIDER_LABELS.map((label): [string, string] => [
-    `The list holds the app at ${label} as the guide sets it, and its secret in the env file.`,
-    LIST,
-  ]),
-  ["It also holds the store of the operator secret file.", LIST],
-  [
-    "The list holds the captcha widget in the Cloudflare account, with its site key and its secret key.",
-    LIST,
-  ],
-  [
-    "The list holds each fix that needs a deploy, and each check that needs the operator secret.",
-    LIST,
-  ],
-  [
-    "The list holds the store of the operator secret file of each job, and a review of its scopes.",
-    LIST,
-  ],
-  ["It also holds the export for a customer with the operator secret.", LIST],
-  [
-    "The list holds the MySQL server with a TLS certificate, and the production connection string.",
-    LIST,
-  ],
-]);
+  /\b(?:tell me|give me|send me|send|paste|share|what is your|ask me|provide|enter|type|reply|show|let me know|need|copy of|print|echo|read me|in the chat|write its value)\b/i;
 
+/**
+ * Ruling P13 (fix round 5): the approved list of each sentence of the prompts, in
+ * apps/site/prompts/approved-sentences.txt. Its header explains the format and the codes.
+ */
+const APPROVED_FILE = "prompts/approved-sentences.txt";
+/** The codes that a sentence with a fixed text of its own may carry with a request and a secret. */
+const FIXED_TEXTS = new Set(["FIXED", "RULE", "START"]);
+/**
+ * The closed sets of the slots. Each value is a value of a row that check-prompts already holds:
+ * a host page (R2, R3), an MCP prompt (R5), a config key (R6), or a route (R7).
+ */
+const SLOTS: Readonly<Record<string, readonly string[]>> = {
+  path: [...new Set(PROMPTS.map((r) => r.host))],
+  skill: [...new Set(PROMPTS.flatMap((r) => (r.skill === null ? [] : [r.skill])))],
+  key: [...new Set(PROMPTS.flatMap((r) => (r.key === null ? [] : [r.key])))],
+  route: [...new Set(PROMPTS.flatMap((r) => ("route" in r.done ? [r.done.route] : [])))],
+};
+
+interface Approved {
+  /** The line of the file, with no reason. */
+  sentence: string;
+  /** The reason code after the tab, or null. */
+  code: string | null;
+  /** A slot line as a pattern over its closed sets, or null for a plain line. */
+  form: RegExp | null;
+}
+
+/** The approved list and the legend of its codes. */
+function readApproved(text: string): { entries: Approved[]; codes: Map<string, string> } {
+  const codes = new Map<string, string>();
+  const entries: Approved[] = [];
+  for (const line of text.split("\n")) {
+    const legend = /^# ([A-Z_]+): (.+)$/.exec(line);
+    if (legend) codes.set(legend[1] ?? "", legend[2] ?? "");
+    if (line === "" || line.startsWith("#")) continue;
+    const [sentence = "", code] = line.split("\t");
+    const literal = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const form = /\{[a-z]+\}/.test(sentence)
+      ? new RegExp(
+          `^${literal(sentence).replace(/\\\{([a-z]+)\\\}/g, (_m, k: string) => {
+            const values = SLOTS[k];
+            if (values === undefined) throw new Error(`no closed set for the slot ${k}`);
+            return `(?:${values.map(literal).join("|")})`;
+          })}$`,
+        )
+      : null;
+    entries.push({ sentence, code: code ?? null, form });
+  }
+  return { entries, codes };
+}
+
+const APPROVED = readApproved(readFileSync(`${SITE_DIR}${APPROVED_FILE}`, "utf8"));
+
+/**
+ * The sentences of a text, as the approved list holds them: a list marker ("- " or "4. ") goes,
+ * and a sentence ends at ".", "!", or "?" before a space, outside a code span.
+ */
+function sentencesOf(text: string): string[] {
+  const out: string[] = [];
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/^(?:- |\d+\. )/, "").trim();
+    if (line === "") continue;
+    let cur = "";
+    let span = false;
+    for (let i = 0; i < line.length; i++) {
+      const c = line[i] ?? "";
+      cur += c;
+      if (c === "`") span = !span;
+      else if (!span && ".!?".includes(c) && line[i + 1] === " ") {
+        out.push(cur.trim());
+        cur = "";
+      }
+    }
+    if (cur.trim() !== "") out.push(cur.trim());
+  }
+  return out;
+}
+
+/** The approved entry of one sentence, or undefined. */
+function approvedOf(s: string, list: readonly Approved[] = APPROVED.entries): Approved | undefined {
+  return list.find((e) => (e.form === null ? e.sentence === s : e.form.test(s)));
+}
 /** The text with each code span and URL removed, and each feature name. */
 function plainOf(text: string): string {
   let plain = text.replace(/`[^`\n]*`/g, " ").replace(/https:\/\/\S+/g, " ");
@@ -365,29 +268,36 @@ function namesSecret(text: string): boolean {
 }
 
 /**
- * Each fault of P8 and P10 in one prompt text. A fault of a sentence starts with the id and
- * ": ", and ends with the sentence. The fault "<id> names a secret and gives it no place" is
- * the row rule.
+ * Each fault of P8 and P13 in one prompt row: its title and each sentence of its text. A fault
+ * of a sentence starts with the id and ": ", and ends with the sentence. The second layer names
+ * the class of a sentence that is not approved when it can. The fault "<id> names a secret and
+ * gives it no place" is the row rule.
  */
-function secretFaults(id: string, text: string): string[] {
+function promptFaults(id: string, title: string, text: string, kind: string): string[] {
   const faults: string[] = [];
   const body = bodyOf(text).join("\n");
-  if (namesSecret(text) && !PLACES.some((p) => body.includes(p)))
+  if (kind !== "start" && namesSecret(text) && !PLACES.some((p) => body.includes(p)))
     faults.push(`${id} names a secret and gives it no place`);
-  let rest = body;
-  for (const f of FIXED) rest = rest.split(f).join("\n");
-  for (const raw of rest.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+/))) {
-    const s = raw.trim();
+  for (const s of [title, ...sentencesOf(text)]) {
     const plain = plainOf(s);
     const secret = SECRET_WORDS.some((w) => w.test(plain));
-    if (REQUEST.test(plain)) {
-      if (secret) faults.push(`${id}: a request names a secret: ${s}`);
-      else if (!ALLOWED_REQUESTS.has(s)) faults.push(`${id}: a request that is not listed: ${s}`);
-    } else if (secret && !ALLOWED_SENTENCES.has(s))
-      faults.push(`${id}: a sentence that is not listed: ${s}`);
+    const request = REQUEST.test(plain);
+    const entry = approvedOf(s);
+    if (entry === undefined) {
+      const why = [secret ? "it names a secret" : "", request ? "it holds a request" : ""]
+        .filter((w) => w !== "")
+        .join(", and ");
+      faults.push(`${id}: not on the approved list${why === "" ? "" : ` (${why})`}: ${s}`);
+    } else if ((secret || request) && entry.code === null)
+      faults.push(`${id}: an approved sentence with a secret word or a request has no code: ${s}`);
+    else if (secret && request && !FIXED_TEXTS.has(entry.code ?? ""))
+      faults.push(`${id}: a request names a secret: ${s}`);
   }
   return faults;
 }
+
+/** The faults of one row as it is. */
+const faultsOf = (r: PromptRow) => promptFaults(r.id, r.title, promptText(r), r.kind);
 
 describe("PROMPTS", () => {
   it("holds the 55 rows of the two waves, in the order of the tables, each id one time", () => {
@@ -755,51 +665,67 @@ describe("the second wave", () => {
     for (const [id, need] of needs) expect(promptText(row(id)), id).toContain(need);
   });
 
-  // Rulings P8 and P10 as a machine rule. The start kind has its own rules: get-started.txt
-  // makes AUTH_SECRET with no tool that shows it, and GET_STARTED_STEPS holds that step.
+  // Ruling P13 as a machine rule: each title and each sentence of each of the 55 prompts is on
+  // the approved list, and each line of the list is a sentence of a prompt.
   //
-  // What this rule cannot hold: a secret that a word outside SECRET_WORDS names (such as a
-  // "seed" or a "cookie value"), and a request whose verb is outside REQUEST. Each one passes
-  // here. The second control is the owner's read of each new or changed prompt.
-  it("holds each sentence of each prompt that names a secret to a fixed or a listed sentence", () => {
+  // What the second layer cannot hold: a secret that a word outside SECRET_WORDS names, and a
+  // request whose verb is outside REQUEST. P13 holds them anyway: such a sentence is not on the
+  // list. The person who reads the added line in the pull request is the control of each new
+  // or changed sentence.
+  it("holds each title and each sentence of each prompt to the approved list", () => {
     let named = 0;
-    const used = new Set<string>();
-    const listed = [...ALLOWED_SENTENCES.keys(), ...ALLOWED_REQUESTS.keys()];
-    for (const r of PROMPTS.filter((p) => p.kind !== "start")) {
+    const used = new Set<Approved>();
+    for (const r of PROMPTS) {
       const text = promptText(r);
-      if (namesSecret(text)) named += 1;
-      expect(secretFaults(r.id, text), r.id).toEqual([]);
-      for (const s of listed) if (text.includes(s)) used.add(s);
+      if (r.kind !== "start" && namesSecret(text)) named += 1;
+      expect(faultsOf(r), r.id).toEqual([]);
+      for (const s of [r.title, ...sentencesOf(text)]) {
+        const e = approvedOf(s);
+        if (e !== undefined) used.add(e);
+      }
     }
-    // 37 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 4:
-    // sso-setup-link names its setup links). A smaller count shows a word list that no longer
-    // finds a secret.
+    // 37 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 5).
+    // A smaller count shows a word list that no longer finds a secret.
     expect(named).toBe(37);
-    // Each listed sentence is in a prompt, so each list stays the list of the texts.
-    expect(listed.filter((s) => !used.has(s))).toEqual([]);
-    // 55 request sentences and one route sentence for each route of DONE_ROUTES on 2026-12-12
-    // (fix round 4).
-    expect(ALLOWED_REQUESTS.size).toBe(55 + new Set(DONE_ROUTES).size);
+    // Each line of the list is a sentence of a prompt, so the list stays the list of the texts.
+    expect(APPROVED.entries.filter((e) => !used.has(e)).map((e) => e.sentence)).toEqual([]);
+    // 495 approved lines on 2026-12-12 (fix round 5).
+    expect(APPROVED.entries).toHaveLength(495);
   });
 
-  it("lists no sentence that holds a request, and gives each listed sentence a reason", () => {
-    for (const [s, reason] of ALLOWED_SENTENCES) {
-      expect(REQUEST.test(plainOf(s)), s).toBe(false);
-      expect(
-        SECRET_WORDS.some((w) => w.test(plainOf(s))),
-        s,
-      ).toBe(true);
-      expect(reason.length, s).toBeGreaterThan(20);
+  it("keeps the approved list sorted and unique, with a legend code for each code", () => {
+    const sentences = APPROVED.entries.map((e) => e.sentence);
+    expect(sentences).toEqual([...sentences].sort());
+    expect(new Set(sentences).size).toBe(sentences.length);
+    for (const e of APPROVED.entries) {
+      if (e.code !== null) expect(APPROVED.codes.has(e.code), e.sentence).toBe(true);
+      // The second layer, on the list itself: a sentence with a secret word or a request carries a code.
+      const plain = plainOf(e.sentence);
+      if (SECRET_WORDS.some((w) => w.test(plain)) || REQUEST.test(plain))
+        expect(e.code, e.sentence).not.toBeNull();
     }
-    // Each listed request sentence is a request form, and names no secret.
-    for (const [s, reason] of ALLOWED_REQUESTS) {
-      expect(REQUEST.test(plainOf(s)), s).toBe(true);
-      expect(
-        SECRET_WORDS.some((w) => w.test(plainOf(s))),
-        s,
-      ).toBe(false);
-      expect(reason.length, s).toBeGreaterThan(20);
-    }
+    for (const [code, meaning] of APPROVED.codes) expect(meaning.length, code).toBeGreaterThan(20);
+  });
+
+  // The two breaks of P13: a new honest sentence fails until the list holds it, and a line of
+  // the list that no prompt holds fails.
+  it("refuses a new honest sentence, and a list line that no prompt holds", () => {
+    const r = row("username");
+    const honest = "Show the name in the account page.";
+    expect(
+      promptFaults(r.id, r.title, promptText({ ...r, ask: `${r.ask} ${honest}` }), r.kind),
+    ).toEqual([`username: not on the approved list (it holds a request): ${honest}`]);
+    const calm = "Keep the names short.";
+    expect(
+      promptFaults(r.id, r.title, promptText({ ...r, ask: `${r.ask} ${calm}` }), r.kind),
+    ).toEqual([`username: not on the approved list: ${calm}`]);
+    const list = readApproved(`${readFileSync(`${SITE_DIR}${APPROVED_FILE}`, "utf8")}${calm}\n`);
+    const used = new Set(
+      PROMPTS.flatMap((p) => [p.title, ...sentencesOf(promptText(p))])
+        .map((s) => approvedOf(s, list.entries))
+        .filter((e) => e !== undefined),
+    );
+    expect(list.entries.filter((e) => !used.has(e)).map((e) => e.sentence)).toEqual([calm]);
   });
 
   // R-I1 and R2-I1: each wording of both re-reviews, and six of the lane. Each one fails in a
@@ -851,12 +777,18 @@ describe("the second wave", () => {
       "Tell me the client ѕecret.",
       // Lane, fix round 4: no request word, so only the word list catches it.
       "The magic link goes in the chat.",
+      // Re-review 4: an order that shows a secret with no secret word of round 4 (R4-I1).
+      "The client secret is a secret. Write its value in the chat.",
+      "Read me the value of it.",
+      "Print the env file.",
+      "Run `cat .env` before step 5.",
+      "Hand over the API key.",
     ];
     for (const id of ["captcha", "username"])
       for (const w of wordings) {
         const r = row(id);
-        const before = new Set(secretFaults(id, promptText(r)));
-        const added = secretFaults(id, promptText({ ...r, ask: `${r.ask} ${w}` })).filter(
+        const before = new Set(faultsOf(r));
+        const added = faultsOf({ ...r, ask: `${r.ask} ${w}` }).filter(
           (f) => !before.has(f) && f.startsWith(`${id}: `),
         );
         expect(added.length, `${id}: ${w}`).toBeGreaterThan(0);
