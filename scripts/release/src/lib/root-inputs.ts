@@ -5,6 +5,19 @@
 // changeset that names them. test/root-inputs.test.ts holds the list to the
 // build scripts, to prepare, to the stacks of the CLI, and to
 // release/migration-sources.json.
+//
+// The release build also runs the index task of @authtempo/mcp, which packs
+// the docs index that the site build writes (task 8 of the agent docs plan).
+// The scripts of the site that decide a field of that index have rows here.
+// The docs text under apps/site/src/content/ has no row on purpose. The index
+// ships it, but a row would make each docs change name @authtempo/mcp in a
+// changeset. A docs change ships at the next release. For a release of docs
+// alone, the owner writes a patch changeset of @authtempo/mcp by hand
+// (docs/release/RUNBOOK.md, step 3).
+
+/** The reason of each script of the site that decides a field of the packed docs index. */
+const INDEX_WRITER =
+  "the index task of the release build packs the docs index that it writes into @authtempo/mcp";
 
 /** One root input. */
 export interface RootInput {
@@ -19,6 +32,22 @@ export interface RootInput {
 }
 
 export const ROOT_INPUTS: readonly RootInput[] = [
+  // build-agent.ts writes the index and its header; lib/agent.ts builds the
+  // pages, the sections, and the bindings; check-frontmatter.ts gives the
+  // path of each page; lib/load.ts reads the pages; lib/markdown.ts parses
+  // them; lib/entries.ts lists the bindings.
+  ...[
+    "build-agent.ts",
+    "check-frontmatter.ts",
+    "lib/agent.ts",
+    "lib/entries.ts",
+    "lib/load.ts",
+    "lib/markdown.ts",
+  ].map((file) => ({
+    path: `apps/site/scripts/${file}`,
+    names: ["@authtempo/mcp"],
+    reason: INDEX_WRITER,
+  })),
   {
     path: "tsconfig.base.json",
     names: "all",

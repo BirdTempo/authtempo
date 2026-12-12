@@ -49,6 +49,17 @@ export const buildCommand = (names: readonly string[]): readonly string[] => [
 ];
 
 /**
+ * The tasks of COPY_BUILD: the words after `run` up to the first flag. Each
+ * one is a script of a package that writes the tarball, so check-changesets
+ * reads each of them (fix round 1 of task 8, I2).
+ */
+export const RELEASE_TASKS: readonly string[] = (() => {
+  const words = COPY_BUILD.slice(COPY_BUILD.indexOf("run") + 1);
+  const flag = words.findIndex((w) => w.startsWith("--"));
+  return flag < 0 ? words : words.slice(0, flag);
+})();
+
+/**
  * The jq path of the released names: fixed[0] of the Changesets config, which
  * releasedNames of src/lib/released.ts also reads. test/release-copy.test.ts
  * runs both on the real config.

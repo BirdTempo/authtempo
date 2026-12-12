@@ -1,9 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { dirname, join, posix, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { checkChangesets } from "../src/check-changesets.ts";
+import { buildOf, checkChangesets } from "../src/check-changesets.ts";
 import { REGISTER_FILE } from "../src/lib/deprecations.ts";
+import { RELEASE_TASKS } from "../src/lib/release-copy.ts";
 import { readChangesetConfig, releasedNames } from "../src/lib/released.ts";
 import { summaryLine } from "../src/lib/report.ts";
 import { ROOT_INPUTS, rootInputOf } from "../src/lib/root-inputs.ts";
@@ -18,6 +19,28 @@ const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 const RELEASED = releasedNames(ROOT);
 const PACKAGES = readWorkspace(ROOT).filter((p) => RELEASED.includes(p.name));
 const read = (path: string) => readFileSync(join(ROOT, path), "utf8");
+
+/**
+ * The scripts of the site, under apps/site/scripts, that decide a field of the
+ * packed docs index of @authtempo/mcp. Each one has a row in ROOT_INPUTS.
+ */
+const INDEX_WRITERS = [
+  "build-agent.ts",
+  "check-frontmatter.ts",
+  "lib/agent.ts",
+  "lib/entries.ts",
+  "lib/load.ts",
+  "lib/markdown.ts",
+];
+
+/** The imports of the index writer that decide no field of the index, each with its reason. */
+const INDEX_OUTSIDE: Record<string, string> = {
+  "check-terms.ts":
+    "the list of forbidden words is site text, as the docs are: header.terms ships it, as the index ships the docs",
+  "lib/agent-files.ts": "it writes the .md twins and the llms files, not the index",
+  "lib/paths.ts": "it names the folders of the site build only",
+  "lib/site-twins.ts": "it writes the twins of the root pages, which the index leaves out",
+};
 
 /** The fault of a file that changes the tarball of `name`, with no row that names it. */
 function fault(path: string, name: string, reader: string): string | null {
@@ -42,7 +65,8 @@ describe("ROOT_INPUTS", () => {
     const faults: string[] = [];
     let found = 0;
     for (const p of PACKAGES) {
-      const build = (p.manifest.scripts as Record<string, string> | undefined)?.build ?? "";
+      // Each task of the release build: build, and index for @authtempo/mcp (fix round 1 of task 8, I2).
+      const build = buildOf(p.manifest) ?? "";
       for (const m of build.matchAll(/\bnode\s+(\S+\.m?js)\b/g)) {
         const path = relative(ROOT, join(ROOT, p.dir, m[1] ?? ""));
         if (path.startsWith(`${p.dir}/`)) continue;
@@ -120,6 +144,60 @@ describe("ROOT_INPUTS", () => {
     // The release reads only fixed[0] of the file as the released list.
     expect(RELEASED).toEqual(readChangesetConfig(ROOT).fixed[0]);
     expect(rootInputOf(path)?.keys).toEqual(["fixed"]);
+  });
+
+  // Fix round 1 of task 8, I2: the release build also runs the index task of
+  // @authtempo/mcp, which writes dist/agent/index.json and skills.json into
+  // the tarball. A change of the code that writes them merged with no changeset.
+  it("needs a changeset of @authtempo/mcp for each writer of the packed docs index", () => {
+    const workspace = readWorkspace(ROOT);
+    const mcp = workspace.find((p) => p.name === "@authtempo/mcp");
+    const scripts = (mcp?.manifest.scripts ?? {}) as Record<string, string>;
+    // The release build runs each task of COPY_BUILD, so the check reads each of them.
+    expect(RELEASE_TASKS).toEqual(["build", "index"]);
+    expect(buildOf(mcp?.manifest ?? {})).toBe(`${scripts.build} && ${scripts.index}`);
+    const check = (path: string) =>
+      checkChangesets({
+        changed: [{ path }],
+        changesets: [],
+        released: RELEASED,
+        dirs: Object.fromEntries(workspace.map((p) => [p.name, p.dir])),
+        files: Object.fromEntries(workspace.map((p) => [p.name, p.manifest.files])),
+        builds: Object.fromEntries(workspace.map((p) => [p.name, buildOf(p.manifest)])),
+        commits: 1,
+        version: "0.1.0",
+      }).failures;
+    for (const path of [
+      "packages/mcp/scripts/copy-index.mjs",
+      ...INDEX_WRITERS.map((w) => `apps/site/scripts/${w}`),
+    ])
+      expect(check(path), path).toEqual([
+        `@authtempo/mcp changes and no changeset names it: ${path}`,
+      ]);
+    // The docs text ships in the index too, and still needs no changeset (docs/release/RUNBOOK.md, step 3).
+    expect(check("apps/site/src/content/docs/docs/guides/magic-link.mdx")).toEqual([]);
+    // A script of a package with a plain build still needs none.
+    expect(check("packages/adapter-d1/scripts/check-seam-dts.mjs")).toEqual([]);
+  });
+
+  it("holds each import of the index writer of the site to a row or a named reason", () => {
+    const relativeImports = (file: string) =>
+      [...read(`apps/site/scripts/${file}`).matchAll(/from "(\.{1,2}\/[^"]+\.ts)"/g)]
+        .map((m) => posix.join(posix.dirname(file), m[1] ?? ""))
+        .filter((p) => !p.startsWith(".."));
+    const seen = new Set([
+      ...relativeImports("build-agent.ts"),
+      ...relativeImports("lib/agent.ts"),
+      "build-agent.ts",
+    ]);
+    const faults: string[] = [];
+    for (const file of [...seen].sort()) {
+      if (file in INDEX_OUTSIDE) continue;
+      const f = fault(`apps/site/scripts/${file}`, "@authtempo/mcp", "the index of the site");
+      if (f !== null) faults.push(f);
+    }
+    expect(faults).toEqual([]);
+    expect([...seen].sort()).toEqual([...INDEX_WRITERS, ...Object.keys(INDEX_OUTSIDE)].sort());
   });
 
   it("holds each example that the CLI build renders, and each migration source", () => {
