@@ -330,12 +330,15 @@ type Mode =
   | "link-other"
   | "me-401"
   | "printed-other"
+  | "whoami-host"
+  // Finding F1 of T11: the own test of the scaffold after the copy and the secret step.
+  | "own-test-fails"
   | keyof typeof BAD_RUNS;
 /** The overrides of the smoke app, as the dry run writes them. */
 const OVERRIDES = 'overrides:\n  "@authtempo/core": "file:/x/authtempo-core-0.1.0.tgz"\n';
 
 /** The local mail line of the fake scaffolds: LOCAL_MAIL_LINE of the fake packed CLI. */
-const MAIL_LINE = "my-app: local development mail, not for a deploy:";
+const MAIL_LINE = "my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:";
 /** The printed sign-in request of an origin, as STACK_INFO of the CLI gives it (ruling T11). */
 const signInOf = (origin: string) =>
   `curl -i -X POST ${origin}/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"you@example.com"}'`;
@@ -503,7 +506,8 @@ const withCli =
         signIn: signInOf(
           mode === "printed-other" ? "http://127.0.0.1:4000" : originOf(checks.node),
         ),
-        whoami: "/me",
+        // Mode whoami-host: a path that would send the cookie to another host (R4-M4 of T11).
+        whoami: mode === "whoami-host" ? "@evil.example/me" : "/me",
       },
       "workers-postgres": {
         check: checks["workers-postgres"],
@@ -555,7 +559,7 @@ export default function postgres(url) {
       JSON.stringify({
         name: "my-app",
         type: "module",
-        scripts: { typecheck: "node typecheck.mjs" },
+        scripts: { typecheck: "node typecheck.mjs", test: "node own-test.mjs" },
         dependencies: { "@authtempo/core": mode === "workspace" ? "workspace:*" : CLI },
         devDependencies: { "@authtempo/cli": CLI },
       }),
@@ -609,7 +613,7 @@ if (existsSync("TYPE_ERROR")) {
       JSON.stringify({
         name: "my-app",
         type: "module",
-        scripts: { typecheck: "node -e 0", dev: "node dev.mjs" },
+        scripts: { typecheck: "node -e 0", dev: "node dev.mjs", test: "node own-test.mjs" },
         dependencies: { "@authtempo/core": CLI },
         devDependencies: { "@authtempo/cli": CLI },
       }),
@@ -620,11 +624,26 @@ if (existsSync("TYPE_ERROR")) {
       join(worker, ".dev.vars.example"),
       mode === "no-base" ? "AUTH_SECRET=\n" : "AUTH_SECRET=\nBASE_URL=http://localhost:8787\n",
     );
+    // The own test of each fixture scaffold (finding F1 of T11): it records the env file and
+    // the Postgres key that it sees, and fails with the lines of vitest in mode own-test-fails.
+    const ownTest = `import { appendFileSync, existsSync, readFileSync } from "node:fs";
+const file = existsSync(".dev.vars") ? ".dev.vars" : ".env";
+const text = existsSync(file) ? readFileSync(file, "utf8") : "";
+appendFileSync(process.env.SMOKE_TEST_RECORD + "/own-test.log", [file, /^AUTH_SECRET=\\S{43}$/m.test(text) ? "secret" : "no-secret", process.env.TEMPO_AUTH_PG_URL ? "pg" : "no-pg"].join(" ") + "\\n");
+if (existsSync("OWN_TEST_FAILS")) {
+  console.log(" FAIL  test/sign-in.test.ts > the mail transport of the scaffold");
+  console.log("      Tests  5 failed | 18 passed (23)");
+  process.exit(1);
+}
+`;
+    file(join(scaffold, "own-test.mjs"), ownTest);
+    file(join(worker, "own-test.mjs"), ownTest);
     for (const [m, marker] of [
       ["mail-500", "MAIL_500"],
       ["no-mail-line", "NO_MAIL_LINE"],
       ["link-other", "LINK_OTHER"],
       ["me-401", "ME_401"],
+      ["own-test-fails", "OWN_TEST_FAILS"],
     ] as const)
       if (mode === m) {
         file(join(scaffold, marker), "");
@@ -800,10 +819,11 @@ describe("the scaffold part of the apps phase", () => {
     const run = scaffoldRun("ok");
     expect(nodeLines(run.failures)).toEqual([]);
     expect(run.lines[0]).toMatch(
-      / cli=2 mcp=0 scaffolds=1 typecheck=1 started=1 signins=1 failures=\d+$/,
+      / cli=2 mcp=0 scaffolds=1 typecheck=1 started=1 signins=1 tested=1 failures=\d+$/,
     );
     // The printed steps as printed (ruling Q3): the install adds --offline only,
-    // and the secret step is the one that init printed.
+    // and the secret step is the one that init printed. After the secret step the
+    // own test of the scaffold runs (finding F1 of T11).
     const app = /^authtempo init (\S+) --stack node --json$/.exec(run.read("calls.log")[1] ?? "");
     expect(run.read("calls.log")).toEqual([
       "authtempo --help",
@@ -812,7 +832,10 @@ describe("the scaffold part of the apps phase", () => {
       "pnpm typecheck",
       "pnpm exec authtempo secret --write-env .env",
       "authtempo secret --write-env .env",
+      "pnpm test",
     ]);
+    // The own test saw the copy with the secret, and the database of the stack.
+    expect(run.read("own-test.log")).toEqual([".env secret pg"]);
     // The install read the build list of the scaffold, with the overrides after it.
     expect(run.read("workspace.yaml")).toEqual([
       "allowBuilds:",
@@ -1039,7 +1062,7 @@ describe("the scaffold part of the apps phase", () => {
   it("runs init and its checks only with --no-scaffolds, and names the skip", () => {
     const run = scaffoldRun("ok", "", undefined, ["--no-scaffolds"]);
     expect(run.lines[0]).toMatch(
-      / cli=2 mcp=0 scaffolds=1 typecheck=skipped started=skipped signins=skipped failures=\d+$/,
+      / cli=2 mcp=0 scaffolds=1 typecheck=skipped started=skipped signins=skipped tested=skipped failures=\d+$/,
     );
     expect(nodeLines(run.failures)).toEqual([]);
     expect(run.read("calls.log").filter((l) => l.startsWith("pnpm "))).toEqual([]);
@@ -1148,8 +1171,24 @@ describe("the scaffold part of the apps phase", () => {
       "  node: the smoke has no rule for the printed step deno run main.ts",
     ]);
     expect(run.failures).toContain(
-      "  the smoke counts scaffolds=1 typecheck=1 started=0 signins=0 for 1 stacks of the packed CLI",
+      "  the smoke counts scaffolds=1 typecheck=1 started=0 signins=0 tested=0 for 1 stacks of the packed CLI",
     );
+  });
+
+  it("fails a stack whose own test fails after the copy and the secret step (finding F1 of T11)", () => {
+    const run = scaffoldRun("own-test-fails");
+    expect(nodeLines(run.failures)).toEqual([
+      "  node: pnpm test of the scaffold exited 1 after the copy and the secret step: FAIL  test/sign-in.test.ts > the mail transport of the scaffold",
+    ]);
+    expect(run.lines[0]).toMatch(/ tested=0 /);
+    expect(run.failures.some((l) => l.startsWith("  the smoke counts "))).toBe(true);
+  });
+
+  it("runs the own test of a Worker scaffold with its .dev.vars, and no Postgres key for it", () => {
+    const run = scaffoldRun("hyperdrive");
+    expect(run.lines[0]).toMatch(/ tested=1 /);
+    // The Postgres stack gets the database of its docker run step; the fake has no such step.
+    expect(run.read("own-test.log")).toEqual([".dev.vars no-secret no-pg"]);
   });
 
   // Ruling T11: each started stack must pass the first sign-in of its README.
@@ -1157,7 +1196,11 @@ describe("the scaffold part of the apps phase", () => {
     ["mail-500", "  node: the sign-in request answered 500, not 200"],
     [
       "no-mail-line",
-      '  node: the app wrote no line with "my-app: local development mail, not for a deploy:" after the sign-in request',
+      '  node: the app wrote no line with "my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:" after the sign-in request',
+    ],
+    [
+      "whoami-host",
+      "  node: the path of the signed-in person is no path of the app: @evil.example/me",
     ],
     [
       "link-other",
@@ -1205,7 +1248,8 @@ describe("the scaffold part of the apps phase", () => {
       return env;
     });
     expect(mcpLines(lines)).toEqual([
-      "  authtempo-mcp: scaffold wrote 1 files for the node stack, and authtempo init wrote 5",
+      // Six fixture files since finding F1 of T11 added own-test.mjs.
+      "  authtempo-mcp: scaffold wrote 1 files for the node stack, and authtempo init wrote 6",
     ]);
   });
 });

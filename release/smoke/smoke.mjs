@@ -27,16 +27,18 @@
 // does the tutorial path for each stack of STACKS of the packed CLI (Task 6
 // of the tutorials plan, 2026-12-12): `authtempo init <tmp>/<stack> --stack
 // <stack> --json`, the checks of the scaffold, and each step that init
-// prints, in order. After the install it runs `pnpm typecheck`. The start
-// step must answer the path of the printed check (GET /auth/health) with 200
-// and a session read with 401. Then it does the first sign-in of the README of
-// the scaffold (ruling T11 of the tutorials plan): the printed request of a
+// prints, in order. After the install it runs `pnpm typecheck`. Before the
+// start step it runs `pnpm test` of the scaffold: the copy of the secrets file
+// and the secret step are done then, as for a reader (finding F1 of T11). The
+// start step must answer the path of the printed check (GET /auth/health) with
+// 200 and a session read with 401. Then it does the first sign-in of the README
+// of the scaffold (ruling T11 of the tutorials plan): the printed request of a
 // magic link, the link from the console line of the local mail transport, the
 // verify, and GET of the person with the session cookie.
 // A printed step with no rule in runStep fails the stack, so a new step of
 // init fails here until the smoke can run it. The line counts cli=<help and
-// each init>, scaffolds, typecheck, started, and signins. Each of the last
-// four must be the count of STACKS.
+// each init>, scaffolds, typecheck, started, signins, and tested. Each of the
+// last five must be the count of STACKS.
 //
 // The smoke runs each printed step as printed (ruling Q3 of the tutorials
 // plan, Task 5). It changes only what the release machine needs, and each
@@ -258,6 +260,8 @@ let typechecked = 0;
 let started = 0;
 /** The stacks whose started app passed the first sign-in of its README (ruling T11). */
 let signins = 0;
+/** The stacks whose own test passed before the start (finding F1 of T11). */
+let tested = 0;
 /** The files that init wrote for each stack. The MCP part compares the tool scaffold with them. */
 const initFiles = new Map();
 
@@ -308,6 +312,8 @@ const LIMITS = {
   typecheck: 180_000,
   step: 120_000,
   start: Number(process.env.AUTHTEMPO_SMOKE_START_MS ?? 90_000),
+  // The own test of a scaffold: the Workers pool with its migrations, or the e2e of Node and Bun.
+  test: 300_000,
   stop: 10_000,
   // Below STEP_TIMEOUT_MS of scripts/release/src/lib/run-sync.ts, 20 minutes.
   // A test sets AUTHTEMPO_SMOKE_TOTAL_MS, as for the start.
@@ -591,6 +597,13 @@ async function request(url, init = {}) {
  * credential. Answers true when each part passed.
  */
 async function signInOnce(stack, base, output, plan) {
+  // The cookie goes to `${base}${whoami}`: a value such as @evil.example/me names another host.
+  if (!/^\/[a-z/]+$/.test(plan.whoami ?? "")) {
+    failures.push(
+      `${stack}: the path of the signed-in person is no path of the app: ${plan.whoami}`,
+    );
+    return false;
+  }
   const printed =
     /^curl -i -X POST (\S+)(\/auth\/magic-link\/request) -H 'content-type: application\/json' -d '(\{[^']*\})'$/.exec(
       plan.signIn ?? "",
@@ -1173,9 +1186,33 @@ async function runCli() {
       failures.push(`${stack}: the smoke has no rule for the printed step ${step}`);
       return false;
     }
+    // Finding F1 of T11: the own test of the scaffold, after the copy of the secrets file
+    // and the secret step, as a reader runs it at that point. Not a printed step. A test
+    // that reads the reader's .dev.vars or .env in place of its own values fails here.
+    // A Postgres stack gives the test the database of its docker run step.
+    let at = Date.now();
+    const own = await runLimited(
+      "pnpm",
+      ["test"],
+      app,
+      { ...appEnv, ...(state.db === null ? {} : { TEMPO_AUTH_PG_URL: state.db }) },
+      LIMITS.test,
+    );
+    state.times.push(`test ${seconds(Date.now() - at)} s`);
+    if (own.timedOut || own.status !== 0) {
+      const first =
+        nonEmpty(`${own.stdout}\n${own.stderr}`).find((l) => /fail/i.test(l)) ?? errorText(own);
+      failures.push(
+        own.timedOut
+          ? `${stack}: pnpm test of the scaffold did not end in ${limitText(LIMITS.test)}`
+          : `${stack}: pnpm test of the scaffold exited ${own.status} after the copy and the secret step: ${first}`,
+      );
+      return false;
+    }
+    tested++;
     const env = { ...start[2] };
     for (const key of state.fileKeys) delete env[key];
-    const at = Date.now();
+    at = Date.now();
     state.started = true;
     await startApp(stack, app, start[0], start[1], env, state.port, state.path, {
       signIn: facts.info?.[stack]?.signIn,
@@ -1285,9 +1322,9 @@ async function runCli() {
   if (NO_SCAFFOLDS) {
     if (scaffolds !== n)
       failures.push(`the smoke counts scaffolds=${scaffolds} for ${n} stacks of the packed CLI`);
-  } else if (scaffolds !== n || typechecked !== n || started !== n || signins !== n)
+  } else if (scaffolds !== n || typechecked !== n || started !== n || signins !== n || tested !== n)
     failures.push(
-      `the smoke counts scaffolds=${scaffolds} typecheck=${typechecked} started=${started} signins=${signins} for ${n} stacks of the packed CLI`,
+      `the smoke counts scaffolds=${scaffolds} typecheck=${typechecked} started=${started} signins=${signins} tested=${tested} for ${n} stacks of the packed CLI`,
     );
 }
 
@@ -1306,7 +1343,7 @@ function printReport(list = failures) {
   const verdict = list.length === 0 ? "PASS" : "FAIL";
   const skipped = (count) => (NO_SCAFFOLDS && phase === "apps" ? "skipped" : count);
   console.log(
-    `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${skipped(typechecked)} started=${skipped(started)} signins=${skipped(signins)} failures=${list.length}`,
+    `smoke: ${verdict} phase=${phase} packages=${names.length} released=${released.length} entries=${entries} kits=${kitCount} exempt=${exempted} cli=${cliRuns} mcp=${mcpAnswers} scaffolds=${scaffolds} typecheck=${skipped(typechecked)} started=${skipped(started)} signins=${skipped(signins)} tested=${skipped(tested)} failures=${list.length}`,
   );
   for (const failure of list) console.log(`  ${failure}`);
 }
