@@ -1,9 +1,6 @@
 import { createAuth, type MailPort, type StorageAdapter } from "@authtempo/core";
 
-/**
- * The provider values. Read each one from your secret store, such as the env
- * file of the app. `env` has no default, so a call without it fails to compile.
- */
+/** The provider secrets. Read them from your secret store. The placeholders only build the config. */
 export interface SocialEnv {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
@@ -14,9 +11,18 @@ export interface SocialEnv {
   APPLE_PRIVATE_KEY: string;
 }
 
+const PLACEHOLDERS: SocialEnv = {
+  GOOGLE_CLIENT_ID: "google-client-id",
+  GOOGLE_CLIENT_SECRET: "google-client-secret",
+  APPLE_SERVICES_ID: "com.example.web",
+  APPLE_TEAM_ID: "TEAMID1234",
+  APPLE_KEY_ID: "KEYID12345",
+  APPLE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\n…\n-----END PRIVATE KEY-----",
+};
+
 export function createSocialAuth(
   deps: { storage: StorageAdapter; mail: MailPort; secret: string },
-  env: SocialEnv,
+  env: SocialEnv = PLACEHOLDERS,
 ) {
   return createAuth({
     baseURL: "https://api.example.com",

@@ -1,20 +1,22 @@
 import { createAuth, type MailPort, type StorageAdapter } from "@authtempo/core";
 
-/**
- * The Google values. Read each one from your secret store, such as the env
- * file of the app. `env` has no default, so a call without it fails to compile.
- */
+/** The Google values. Read them from your secret store. The placeholders only build the config. */
 export interface OneTapEnv {
   GOOGLE_CLIENT_ID: string;
   GOOGLE_CLIENT_SECRET: string;
 }
 
+const PLACEHOLDERS: OneTapEnv = {
+  GOOGLE_CLIENT_ID: "web-client.apps.googleusercontent.com",
+  GOOGLE_CLIENT_SECRET: "google-client-secret",
+};
+
 /** Google sign-in with One Tap, beside the redirect flow. */
 export function createOneTapAuth(
   deps: { storage: StorageAdapter; mail: MailPort; secret: string },
-  env: OneTapEnv,
   // Tests serve their own key set through this fetch. An app leaves it out.
   fetchFn?: typeof fetch,
+  env: OneTapEnv = PLACEHOLDERS,
 ) {
   return createAuth({
     baseURL: "https://api.example.com",

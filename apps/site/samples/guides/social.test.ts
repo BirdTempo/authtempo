@@ -1,20 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { call, harness } from "../support/harness.ts";
-import { createSocialAuth, type SocialEnv } from "./social.ts";
-
-/** Test values, not secrets: no test calls Google or Apple. */
-const ENV: SocialEnv = {
-  GOOGLE_CLIENT_ID: "google-client-id",
-  GOOGLE_CLIENT_SECRET: "test-only-google-client-secret",
-  APPLE_SERVICES_ID: "com.example.web",
-  APPLE_TEAM_ID: "TEAMID1234",
-  APPLE_KEY_ID: "KEYID12345",
-  APPLE_PRIVATE_KEY: "-----BEGIN PRIVATE KEY-----\n…\n-----END PRIVATE KEY-----",
-};
+import { createSocialAuth } from "./social.ts";
 
 describe("sign in with Google and Apple", () => {
   it("sends the browser to Google with state, nonce, PKCE, and a binding cookie", async () => {
-    const auth = createSocialAuth(harness(), ENV);
+    const auth = createSocialAuth(harness());
     const res = await call(auth, "GET", "/auth/social/google/start?next=/home");
     expect(res.status).toBe(302);
     const to = new URL(res.headers.get("location") ?? "");
@@ -32,7 +22,7 @@ describe("sign in with Google and Apple", () => {
   });
 
   it("asks Apple for a form post to its own callback", async () => {
-    const auth = createSocialAuth(harness(), ENV);
+    const auth = createSocialAuth(harness());
     const res = await call(auth, "GET", "/auth/social/apple/start");
     const to = new URL(res.headers.get("location") ?? "");
     expect(to.origin).toBe("https://appleid.apple.com");
@@ -43,7 +33,7 @@ describe("sign in with Google and Apple", () => {
   });
 
   it("gives One Tap the hash of the nonce, and keeps the raw nonce for the post", async () => {
-    const auth = createSocialAuth(harness(), ENV);
+    const auth = createSocialAuth(harness());
     const res = await call(auth, "POST", "/auth/social/google/id-token/nonce", {});
     expect(res.status).toBe(200);
     const { nonce, providerNonce } = (await res.json()) as {
