@@ -113,7 +113,7 @@ Warning: a value on the command line goes into the shell history and the process
 | --- | --- |
 | `STACKS` | The stack names of `authtempo init --stack`, in order. |
 | `Stack` | One member of `STACKS`. |
-| `STACK_INFO` | The facts of each stack: its example, its label, its tutorial page, its secrets file, its steps, its check request, and the packages whose install scripts pnpm may run. |
+| `STACK_INFO` | The facts of each stack: its example, label, tutorial page, secrets file, steps, check request, and the build list of pnpm. |
 | `StackInfo` | One row of `STACK_INFO`. |
 | `LOCAL_POSTGRES_URL` | The address of the local Postgres that a Postgres stack names. |
 | `LOCAL_POSTGRES_RUN` | The `docker run` command that starts that Postgres. `init` prints it as the first step of a Postgres stack. |

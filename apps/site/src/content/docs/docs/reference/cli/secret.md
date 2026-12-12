@@ -9,7 +9,7 @@ sidebar:
   order: 8
 ---
 
-**For:** an operator who adds a version of the app secret or makes an operator secret, and a developer who fills `AUTH_SECRET` of a new app.
+**For:** an operator who adds an app secret version or makes an operator secret, and a developer who fills `AUTH_SECRET` of a new app.
 
 **What it does:** this page lists the flags of `authtempo secret`, its JSON document, the rules of the generator, and the rules of `--env-file`.
 
