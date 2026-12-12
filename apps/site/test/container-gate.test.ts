@@ -1,6 +1,7 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { siteCheckConfig } from "../scripts/check-deploy.ts";
+import { SITE_CHECK_WORKER, siteCheckConfig, wranglerDryRun } from "../scripts/check-deploy.ts";
 import { parseJsonc } from "../scripts/check-worker-config.ts";
 import { PROBE_LIMIT_MS, probeContainer } from "../scripts/lib/container.ts";
 import { walk } from "../scripts/lib/files.ts";
@@ -14,6 +15,7 @@ import {
   guardHint,
   pageNamesTag,
   SITE_CHECK_ARG,
+  SITE_CHECK_HINT,
 } from "../scripts/lib/guard.ts";
 import { DIST, REPO, SITE } from "../scripts/lib/paths.ts";
 import { type CheckReport, summaryLine } from "../scripts/lib/report.ts";
@@ -170,7 +172,11 @@ describe("containerLoadable: the gate skips only when no container can load", ()
     for (const [name, headers] of [
       ["script-src names the host", headersWith("'self' https://www.googletagmanager.com")],
       ["script-src admits each https host", headersWith("'self' https:")],
+      ["script-src admits each http host", headersWith("'self' http:")],
       ["script-src admits each host", headersWith("*")],
+      // Third review M-2: a script that the policy trusts can load any host.
+      ["script-src holds 'strict-dynamic'", headersWith("'self' 'strict-dynamic' 'sha256-abc='")],
+      ["script-src holds a nonce", headersWith("'self' 'nonce-r4nd0m'")],
       [
         "script-src-elem names the host",
         `/*\n  Content-Security-Policy: script-src 'self'; script-src-elem 'self' https://www.googletagmanager.com\n`,
@@ -226,6 +232,31 @@ describe("containerGateDecision: the gate runs at each deploy and at each dry ru
       run: false,
       reason: `the dry run of the site check passes ${SITE_CHECK_ARG} through its own config (scripts/check-deploy.ts); a deploy with apps/site/wrangler.jsonc cannot pass it`,
     });
+  });
+
+  // Third review I-1: the argument is for the dry run of `wrangler deploy` only.
+  // Wrangler 4.148.0 gives the build command WRANGLER_COMMAND and no dry-run
+  // marker, so the guard holds the command; the config of the check holds the rest.
+  it("refuses the argument outside wrangler deploy", async () => {
+    for (const command of ["versions upload", "dev", undefined]) {
+      const decision = containerGateDecision({
+        loadable: true,
+        wranglerCommand: command,
+        siteCheck: true,
+      });
+      expect(decision).toEqual({
+        run: false,
+        reason: `${SITE_CHECK_ARG} is only for the dry run of the site check under wrangler deploy; WRANGLER_COMMAND is ${command}`,
+        refuse: true,
+      });
+      const gate = await containerGate(decision, passing().fn);
+      expect(gate.report.failures).toEqual([
+        `${SITE_CHECK_ARG} is only for the dry run of the site check under wrangler deploy; WRANGLER_COMMAND is ${command}`,
+      ]);
+      expect(guardHint({ reports: [...offline, gate.report], headers: "h", feed: "f" })).toBe(
+        SITE_CHECK_HINT,
+      );
+    }
   });
 });
 
@@ -297,12 +328,49 @@ describe("the argument of the site check", () => {
     expect((check.assets as Record<string, unknown>).directory).toBe(`${SITE}dist`);
     // Each other key is the key of the repository.
     const rest = (c: Record<string, unknown>) => {
-      const { build: _b, main: _m, $schema: _s, assets, ...other } = c;
+      const { build: _b, main: _m, $schema: _s, name: _n, routes: _r, assets, ...other } = c;
       const { directory: _d, ...a } = assets as Record<string, unknown>;
       return { ...other, assets: a };
     };
     expect(rest(check)).toEqual(rest(config));
     expect(config.build).toEqual({ command: "node scripts/guard-deploy.ts" });
+  });
+
+  // Third review I-1: a deploy with the config of the check cannot touch the site.
+  it("cannot deploy the site: another name, no route, no public address", () => {
+    const check = siteCheckConfig(config) as Record<string, unknown>;
+    expect(SITE_CHECK_WORKER).toBe("authtempo-site-check-not-a-deploy");
+    expect(check.name).toBe(SITE_CHECK_WORKER);
+    expect(check.name).not.toBe(config.name);
+    expect("routes" in check).toBe(false);
+    expect("route" in check).toBe(false);
+    expect(check.workers_dev).toBe(false);
+    expect(check.preview_urls).toBe(false);
+    // Also from a config with the two keys on: the check config turns them off.
+    const open = siteCheckConfig({ ...config, workers_dev: true, preview_urls: true, route: "x" });
+    expect([open.workers_dev, open.preview_urls, "route" in open]).toEqual([false, false, false]);
+  });
+
+  it("leaves no config on disk after the dry run: on a pass, a failure, and a throw", () => {
+    const runs: { path: string; existed: boolean; signals: number }[] = [];
+    const before = process.listenerCount("SIGINT");
+    const runner = (status: number | null, error?: Error) => (args: readonly string[]) => {
+      const path = args[args.indexOf("--config") + 1] ?? "";
+      runs.push({ path, existed: existsSync(path), signals: process.listenerCount("SIGINT") });
+      if (error !== undefined) throw error;
+      return { status, stdout: "", stderr: "" };
+    };
+    expect(wranglerDryRun(runner(0)).status).toBe(0);
+    expect(wranglerDryRun(runner(1)).status).toBe(1);
+    expect(() => wranglerDryRun(runner(null, new Error("spawn failed")))).toThrow("spawn failed");
+    expect(runs).toHaveLength(3);
+    for (const run of runs) {
+      expect(run.existed).toBe(true);
+      expect(run.signals).toBe(before + 1);
+      expect(existsSync(run.path)).toBe(false);
+      expect(existsSync(dirname(run.path))).toBe(false);
+    }
+    expect(process.listenerCount("SIGINT")).toBe(before);
   });
 
   it("is written in one source file", () => {

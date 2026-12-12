@@ -56,12 +56,17 @@ export const CONTAINER_HINT =
   "the page Analytics on this site states these settings; change them in Google Analytics, publish the container, then deploy again";
 /** The hint of a refusal when the guard cannot read the container. */
 export const CONTAINER_FETCH_HINT = `the guard cannot read the published container, so it cannot hold the settings that the page Analytics on this site states; deploy again when a GET of ${TAG_SRC} answers`;
+/** The hint of a refusal of SITE_CHECK_ARG outside the dry run of `wrangler deploy`. */
+export const SITE_CHECK_HINT = `only scripts/check-deploy.ts passes ${SITE_CHECK_ARG}, for its dry run; deploy with apps/site/wrangler.jsonc, which passes no argument`;
 
 /**
  * True when a page names the container id or the tag host in any form: a
  * script tag in each quote form, a query after the id, a URL with no scheme,
  * or the inline loader of Tag Manager. It is wider than check-tag on purpose:
  * a page that check-tag counts as tagged always names both.
+ * By design, the SKIP of "no container can load" cannot occur while the docs
+ * page "Analytics on this site" names the container in its text: the gate then
+ * runs and fails closed (third review M-1).
  */
 export function pageNamesTag(html: string): boolean {
   return html.includes(TAG_CONTAINER_ID) || html.includes(TAG_HOSTNAME);
@@ -71,6 +76,9 @@ export function pageNamesTag(html: string): boolean {
 function admitsTagHost(source: string): boolean {
   const s = source.toLowerCase();
   if (s === "*" || s === "https:" || s === "http:") return true;
+  // A script that the policy trusts by 'strict-dynamic' or by a nonce can load
+  // a script of any host, so each of the two counts as the tag host (third review M-2).
+  if (s === "'strict-dynamic'" || s.startsWith("'nonce-")) return true;
   const host = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[/:]/)[0] ?? "";
   if (host === TAG_HOSTNAME) return true;
   return host.startsWith("*.") && TAG_HOSTNAME.endsWith(host.slice(1));
@@ -112,8 +120,11 @@ export function containerLoadable(
   return cspAdmitsTagHost(headers);
 }
 
-/** Whether the container gate runs, and the reason when it does not. */
-export type GateDecision = { run: true } | { run: false; reason: string };
+/**
+ * Whether the container gate runs, the reason when it does not, and whether
+ * that reason refuses the deploy.
+ */
+export type GateDecision = { run: true } | { run: false; reason: string; refuse?: true };
 
 /** The decision of the gate. Each other case runs it: the gate fails closed. */
 export function containerGateDecision(input: {
@@ -121,6 +132,18 @@ export function containerGateDecision(input: {
   wranglerCommand: string | undefined;
   siteCheck: boolean;
 }): GateDecision {
+  // The argument is for the dry run of `wrangler deploy` only (third review
+  // I-1). Wrangler 4.148.0 gives the build command WRANGLER_COMMAND and no
+  // marker of --dry-run (runCustomBuild passes only `wranglerCommand`, read
+  // 2026-12-13). So the guard holds the command here, and the config of the
+  // site check holds the rest: another Worker name, no route, and a delete
+  // after the run (scripts/check-deploy.ts).
+  if (input.siteCheck && input.wranglerCommand !== "deploy")
+    return {
+      run: false,
+      reason: `${SITE_CHECK_ARG} is only for the dry run of the site check under wrangler deploy; WRANGLER_COMMAND is ${input.wranglerCommand}`,
+      refuse: true,
+    };
   if (!input.loadable)
     return {
       run: false,
@@ -146,7 +169,10 @@ export async function containerGate(
 ): Promise<{ report: CheckReport; lines: string[] }> {
   if (!decision.run)
     return {
-      report: { name: "check-container", counts: { run: 0 }, failures: [], skip: decision.reason },
+      report:
+        decision.refuse === true
+          ? { name: "check-container", counts: { run: 0 }, failures: [decision.reason] }
+          : { name: "check-container", counts: { run: 0 }, failures: [], skip: decision.reason },
       lines: [],
     };
   const probe = await probeContainer(fetcher);
@@ -244,7 +270,11 @@ export function guardHint(input: {
     return "fix apps/site/wrangler.jsonc as check-worker-config names; no build is needed";
   const container = input.reports.find((r) => r.name === "check-container");
   if (failed("check-feed").length === 0 && container !== undefined && container.failures.length > 0)
-    return container.counts.read === 1 ? CONTAINER_HINT : CONTAINER_FETCH_HINT;
+    return container.counts.run === 0
+      ? SITE_CHECK_HINT
+      : container.counts.read === 1
+        ? CONTAINER_HINT
+        : CONTAINER_FETCH_HINT;
   return "fix RELEASE_DATES or the changelog that check-feed names, then run the build again";
 }
 
