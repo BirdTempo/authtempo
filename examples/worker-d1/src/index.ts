@@ -15,25 +15,61 @@ export interface Env {
   AUTH_SECRET: string;
 }
 
+/** The hosts of a local run: the hostname of a URL, as the URL parser writes it. */
+const LOCAL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::1]"]);
+
+/** The line and the error text of a mail on a BASE_URL that is not local. It holds no user data. */
+export const NO_MAIL_LINE =
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)";
+
+/**
+ * The error of a mail with no transport. Core logs an unhandled error by its
+ * class name only, never by its message, because a message can hold a token
+ * (appErrorName of @authtempo/core). So the name says which port failed.
+ */
+export class NoMailTransportError extends Error {
+  constructor() {
+    super(NO_MAIL_LINE);
+    this.name = "NoMailTransportError";
+  }
+}
+
 /**
  * Your mail transport. Core calls `send` once per mail: a magic link, an
- * email code, a reset link. Replace the body with a call to your mail
- * provider. Until then a sign-in request answers 500, so a deploy with no
- * mail fails at once and not in silence.
+ * email code, a reset link. Replace the body of `send` with a call to your
+ * mail provider before a deploy.
+ *
+ * Until then, on a local BASE_URL, `send` writes each mail as one console line,
+ * so you can finish a sign-in with no mail provider. A sign-in link is a
+ * credential: it must never reach a log outside local development. So the
+ * test is the host of BASE_URL, the origin that you configure for the app. It
+ * is not NODE_ENV, and not the Host header of a request: any caller can send
+ * `Host: localhost`. On any other BASE_URL, `send` writes a fixed line with no
+ * user data and throws, so a deploy with no mail fails at once (the sign-in
+ * request answers 500) and not in silence.
  */
-export const mail: MailPort = {
-  async send() {
-    throw new Error("my-app: no mail transport; replace mail.send in src/index.ts");
-  },
-};
+export function mailFor(baseURL: string): MailPort {
+  return {
+    async send(message) {
+      if (LOCAL_HOSTS.has(new URL(baseURL).hostname)) {
+        const text = message.text.replace(/\s+/g, " ").trim();
+        console.log(`my-app: local development mail, not for a deploy: to ${message.to}: ${text}`);
+        return;
+      }
+      console.error(NO_MAIL_LINE);
+      throw new NoMailTransportError();
+    },
+  };
+}
 
 /**
  * The Worker. The test passes a mail port that keeps the mails, and hooks of its own.
- * `more` adds config keys for one env, after the keys below. The measure entry
- * (src/measure.ts) adds the password config and its own sink with it.
+ * `mailPort` is a port, or a port for the env: the default export gives mailFor of
+ * BASE_URL. `more` adds config keys for one env, after the keys below. The measure
+ * entry (src/measure.ts) adds the password config and its own sink with it.
  */
 export function createWorker(
-  mailPort: MailPort,
+  mailPort: MailPort | ((env: Env) => MailPort),
   hooks?: HooksConfig,
   more?: (env: Env) => Partial<AuthConfig>,
 ) {
@@ -48,7 +84,7 @@ export function createWorker(
       // The owned limiter counts in D1, so every isolate shares one count.
       // The default limiter counts per isolate, and is for tests only.
       limiter: createD1Limiter(env.DB),
-      mail: mailPort,
+      mail: typeof mailPort === "function" ? mailPort(env) : mailPort,
       ...(hooks ? { hooks } : {}),
       // Each event of core goes to Workers Logs as one JSON object. wrangler.jsonc
       // turns the logs on. With a sink, core writes no console line of its own.
@@ -94,4 +130,4 @@ export function createWorker(
   } satisfies ExportedHandler<Env>;
 }
 
-export default createWorker(mail);
+export default createWorker((env) => mailFor(env.BASE_URL));

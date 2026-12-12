@@ -2,7 +2,7 @@
 // PORT, then run it with Node (`node src/main.ts`) or Bun (`bun src/main.ts`).
 import { applyPostgresMigrations } from "@authtempo/adapter-postgres";
 import postgres from "postgres";
-import { createApp, mail, type Serve } from "./app.ts";
+import { createApp, mailFor, type Serve } from "./app.ts";
 
 /** The step that gives each value in a new app: README.md lists the steps. */
 const FILLED_BY: Readonly<Record<string, string>> = {
@@ -24,7 +24,7 @@ const baseURL = required("BASE_URL");
 const sql = postgres(required("DATABASE_URL"), { max: 10 });
 // Once per process start. The migrations are safe to run from two processes at once.
 await applyPostgresMigrations(sql);
-const app = createApp({ baseURL, secret: required("AUTH_SECRET"), sql, mail });
+const app = createApp({ baseURL, secret: required("AUTH_SECRET"), sql, mail: mailFor(baseURL) });
 const serve: Serve =
   "Bun" in globalThis
     ? (await import("./server-bun.ts")).serveBun

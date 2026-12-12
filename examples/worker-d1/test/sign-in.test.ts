@@ -1,7 +1,7 @@
 import { createExecutionContext, env } from "cloudflare:test";
 import type { MailMessage } from "@authtempo/core";
-import { expect, it } from "vitest";
-import worker, { createWorker } from "../src/index";
+import { describe, expect, it, vi } from "vitest";
+import worker, { createWorker, mailFor, NO_MAIL_LINE } from "../src/index";
 
 const BASE = "https://example.test";
 const json = (path: string, body: unknown) =>
@@ -45,11 +45,88 @@ it("signs a person in by magic link on D1 and reads /me with the session cookie"
   expect(await me.json()).toEqual({ email: "ada@example.com" });
 });
 
-it("answers 500 to a sign-in request until the app has a mail transport", async () => {
-  const res = await worker.fetch(
-    json("/auth/magic-link/request", { email: "ada@example.com" }),
-    env,
-    createExecutionContext(),
-  );
-  expect(res.status).toBe(500);
+/** The console lines of one call, by stream. Each argument of console.log or console.error, joined. */
+async function consoleOf<T>(run: () => Promise<T>) {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const result = await run();
+    const lines = (spy: typeof log) => spy.mock.calls.map((c) => c.map(String).join(" "));
+    return { result, logged: lines(log), errors: lines(error) };
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+  }
+}
+
+// Ruling T11 of the tutorials plan: mail.send of the scaffold. A sign-in link is a
+// credential, so it goes to the console on a local BASE_URL only.
+describe("the mail transport of the scaffold", () => {
+  const LOCAL = "http://localhost:8787";
+
+  it("writes the link to one console line on a local BASE_URL, so a sign-in works with no provider", async () => {
+    const app = createWorker((e) => mailFor(e.BASE_URL));
+    const local = { ...env, BASE_URL: LOCAL };
+    const { result, logged, errors } = await consoleOf(() =>
+      app.fetch(
+        new Request(`${LOCAL}/auth/magic-link/request`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email: "ada@example.com" }),
+        }),
+        local,
+        createExecutionContext(),
+      ),
+    );
+    expect(result.status).toBe(200);
+    expect(errors).toEqual([]);
+    const line = logged.find((l) => l.startsWith("my-app: local development mail"));
+    expect(line).toMatch(
+      /^my-app: local development mail, not for a deploy: to ada@example\.com: .*http:\/\/localhost:8787\/auth\/magic-link\/verify\?token=ml_\S+/,
+    );
+    expect(line).not.toContain("\n");
+  });
+
+  it("throws on any other BASE_URL with the docs URL, and logs a fixed line with no link", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      worker.fetch(
+        json("/auth/magic-link/request", { email: "ada@example.com" }),
+        env,
+        createExecutionContext(),
+      ),
+    );
+    expect(result.status).toBe(500);
+    expect([...logged, ...errors].join("\n")).not.toMatch(/magic-link\/verify|ada@example\.com/);
+    expect(errors).toContain(NO_MAIL_LINE);
+    expect(NO_MAIL_LINE).toContain("https://authtempo.com/docs/operations/deploy/");
+    const thrown = await mailFor(BASE)
+      .send({
+        to: "ada@example.com",
+        subject: "s",
+        text: `${BASE}/auth/magic-link/verify?token=ml_x`,
+      })
+      .catch((e: unknown) => e);
+    expect(thrown).toBeInstanceOf(Error);
+    // Core logs an unhandled error by its class name only: this name says which port failed.
+    expect((thrown as Error).name).toBe("NoMailTransportError");
+    expect((thrown as Error).message).toBe(NO_MAIL_LINE);
+  });
+
+  it("logs no link for a request whose Host is localhost when BASE_URL is not local", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      worker.fetch(
+        new Request(`${LOCAL}/auth/magic-link/request`, {
+          method: "POST",
+          headers: { "content-type": "application/json", host: "localhost:8787" },
+          body: JSON.stringify({ email: "ada@example.com" }),
+        }),
+        env,
+        createExecutionContext(),
+      ),
+    );
+    expect(env.BASE_URL).toBe(BASE);
+    expect(result.status).toBe(500);
+    expect([...logged, ...errors].join("\n")).not.toMatch(/magic-link\/verify|ada@example\.com/);
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
 });
