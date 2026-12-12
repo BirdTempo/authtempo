@@ -4,7 +4,7 @@
 import { applyPostgresMigrations } from "@authtempo/adapter-postgres";
 import { DEFAULT_COOKIE_NAME } from "@authtempo/core/credentials";
 import postgres from "postgres";
-import { createApp, mailFor, NO_MAIL_LINE, type Serve } from "../src/app.ts";
+import { createApp, listensLocally, mailFor, NO_MAIL_LINE, type Serve } from "../src/app.ts";
 
 const runtime = "Bun" in globalThis ? "bun" : "node";
 
@@ -186,15 +186,16 @@ try {
   const db = postgres(DB_URL, { max: 2, onnotice: () => {} });
   sql = db;
   await applyPostgresMigrations(db);
-  // The mail transport of the scaffold (ruling T11): the server origin is local,
-  // so mailFor writes each mail to one console line, and the link comes from there.
+  // The mail transport of the scaffold (ruling T11): the server origin is local and
+  // the server listens on 127.0.0.1 (ruling T12), so mailFor writes each mail to one
+  // console line, and the link comes from there.
   const live = await listen(
     (base) =>
       createApp({
         baseURL: base,
         secret: "0123456789abcdef0123456789abcdef",
         sql: db,
-        mail: mailFor(base),
+        mail: mailFor(base, listensLocally("127.0.0.1")),
       }).fetch,
   );
   server = live.server;
@@ -205,12 +206,10 @@ try {
   );
   const ask = asked.result;
   expectThat(ask.status === 200, `the link request answered ${ask.status}`);
-  const line = asked.lines.find((l) => l.startsWith("log: my-app: local development mail")) ?? "";
+  const line = asked.lines.find((l) => l.startsWith("log: my-app: LOCAL DEV MAIL")) ?? "";
   expectThat(
     asked.lines.length === 1 &&
-      line.startsWith(
-        "log: my-app: local development mail, not for a deploy: to ada@example.com: ",
-      ),
+      line.startsWith("log: my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to ada@example.com: "),
     `the local mail wrote ${JSON.stringify(asked.lines)}`,
   );
   const link = /https?:\/\/\S+/.exec(line)?.[0];
@@ -271,7 +270,7 @@ try {
   // the docs URL, and the console gets a fixed line with no link and no address.
   const DEPLOY = "https://example.com";
   const thrown = await quiet(() =>
-    mailFor(DEPLOY)
+    mailFor(DEPLOY, true)
       .send({
         to: "ada@example.com",
         subject: "s",
@@ -286,7 +285,7 @@ try {
   expectThat(error?.name === "NoMailTransportError", `the send threw ${String(error?.name)}`);
   expectThat(
     error?.message === NO_MAIL_LINE &&
-      NO_MAIL_LINE.includes("https://authtempo.com/docs/operations/deploy/"),
+      NO_MAIL_LINE.includes("https://authtempo.com/docs/guides/mail-transport/"),
     `the error text is ${String(error?.message)}`,
   );
   expectThat(
@@ -301,7 +300,7 @@ try {
         baseURL: DEPLOY,
         secret: "0123456789abcdef0123456789abcdef",
         sql: db,
-        mail: mailFor(DEPLOY),
+        mail: mailFor(DEPLOY, true),
       }).fetch,
   );
   try {
@@ -317,6 +316,35 @@ try {
   } finally {
     await deployed.server.close();
   }
+
+  // Ruling T12: a node or bun server has no request host that the platform sets, so the
+  // second condition is the listen address. Only a loopback bind is a local run.
+  expectThat(
+    ["127.0.0.1", "::1", "localhost"].every(listensLocally) &&
+      !["0.0.0.0", "::", "203.0.113.5", "192.168.1.2", ""].some(listensLocally),
+    "listensLocally takes an address that others can reach",
+  );
+  // A local BASE_URL on a server that listens on each interface: no link, the fixed line.
+  const open = await quiet(() =>
+    mailFor("http://localhost:3000", listensLocally("0.0.0.0"))
+      .send({
+        to: "open@example.com",
+        subject: "s",
+        text: "http://localhost:3000/auth/magic-link/verify?token=ml_x",
+      })
+      .then(
+        () => null,
+        (e: unknown) => e,
+      ),
+  );
+  expectThat(
+    (open.result as Error | null)?.name === "NoMailTransportError",
+    `a local BASE_URL on 0.0.0.0 threw ${String((open.result as Error | null)?.name)}`,
+  );
+  expectThat(
+    open.lines.join("\n") === `error: ${NO_MAIL_LINE}`,
+    `a local BASE_URL on 0.0.0.0 wrote ${JSON.stringify(open.lines)}`,
+  );
 } catch (e) {
   failures.push(failureLine(e));
 } finally {
@@ -325,7 +353,7 @@ try {
   await admin.unsafe(`DROP DATABASE IF EXISTS ${DB} WITH (FORCE)`).catch(() => {});
   await admin.end({ timeout: 5 });
 }
-const pass = failures.length === 0 && checks === 18;
+const pass = failures.length === 0 && checks === 21;
 console.log(
   `${runtime}-e2e: ${pass ? "PASS" : "FAIL"} version=${version} checks=${checks} failures=${failures.length}`,
 );

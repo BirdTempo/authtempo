@@ -7,11 +7,13 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { MCP_SCOPE } from "../src/auth.js";
 import * as entry from "../src/index.js";
-import worker, { createApp, mailFor } from "../src/index.js";
+import worker, { createApp, createWorker, mailFor } from "../src/index.js";
 
 /** The fixed line of mailFor on a BASE_URL that is not local: no user data, the action, and the docs URL. */
 const NO_MAIL_LINE =
-  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)";
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)";
+/** The start of the console line of a mail on a local run (LOCAL_MAIL_LINE of the CLI). */
+const LOCAL_MAIL = "my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:";
 
 it("exports a function or a handler object only, as workerd needs of the main module", () => {
   // workerd reads each named export of the main module as an entrypoint: a string
@@ -255,17 +257,24 @@ describe("the mail transport of the scaffold", () => {
       body: JSON.stringify({ email }),
     });
 
-  it("writes the link to one console line on a local BASE_URL, and the link signs the person in", async () => {
+  /** The host of a deployed Worker: Cloudflare puts it in the request URL. */
+  const DEPLOYED = "https://my-app.example.workers.dev";
+  /** A new Worker of the default form, so no app of another row is in its cache. */
+  const fresh = () => createWorker((e, servedLocally) => mailFor(e.BASE_URL, servedLocally));
+  const noLink = (lines: string[], email: string) =>
+    expect(lines.join("\n")).not.toMatch(new RegExp(`magic-link/verify|${email}`));
+
+  it("writes the link to one loud console line when BASE_URL and the request URL are local, and the link signs the person in", async () => {
     const local = { ...env, BASE_URL: LOCAL };
-    const app = createApp(local, { mail: mailFor(LOCAL) });
+    const app = createApp(local, { mail: mailFor(LOCAL, true) });
     const { result, logged, errors } = await consoleOf(() =>
-      app.fetch(ask(LOCAL, "local@example.com")),
+      fresh().fetch(ask(LOCAL, "local@example.com"), local),
     );
     expect(result.status).toBe(200);
     expect(errors).toEqual([]);
-    const line = logged.find((l) => l.startsWith("my-app: local development mail"));
+    const line = logged.find((l) => l.startsWith(LOCAL_MAIL));
     expect(line).toMatch(
-      /^my-app: local development mail, not for a deploy: to local@example\.com: .*http:\/\/localhost:8787\/auth\/magic-link\/verify\?token=ml_\S+/,
+      /^my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to local@example\.com: .*http:\/\/localhost:8787\/auth\/magic-link\/verify\?token=ml_\S+/,
     );
     const link = /http:\/\/\S+/.exec(line ?? "")?.[0] ?? "";
     const token = new URL(link).searchParams.get("token") ?? "";
@@ -292,8 +301,8 @@ describe("the mail transport of the scaffold", () => {
     expect(result.status).toBe(500);
     expect([...logged, ...errors].join("\n")).not.toMatch(/magic-link\/verify|deploy@example\.com/);
     expect(errors).toContain(NO_MAIL_LINE);
-    expect(NO_MAIL_LINE).toContain("https://authtempo.com/docs/operations/deploy/");
-    const thrown = await mailFor(BASE)
+    expect(NO_MAIL_LINE).toContain("https://authtempo.com/docs/guides/mail-transport/");
+    const thrown = await mailFor(BASE, true)
       .send({
         to: "ada@example.com",
         subject: "s",
@@ -311,6 +320,27 @@ describe("the mail transport of the scaffold", () => {
     expect(env.BASE_URL).toBe(BASE);
     expect(result.status).toBe(500);
     expect([...logged, ...errors].join("\n")).not.toMatch(/magic-link\/verify|host@example\.com/);
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
+
+  it("T12: logs no link and answers 500 when BASE_URL is local and the request URL is not", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      fresh().fetch(ask(DEPLOYED, "deployed@example.com"), { ...env, BASE_URL: LOCAL }),
+    );
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors], "deployed@example.com");
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
+
+  it("T12: a forged Host header of localhost on a request URL that is not local changes nothing", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      fresh().fetch(ask(DEPLOYED, "forged@example.com", { host: "localhost:8787" }), {
+        ...env,
+        BASE_URL: LOCAL,
+      }),
+    );
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors], "forged@example.com");
     expect(errors).toContain(NO_MAIL_LINE);
   });
 });

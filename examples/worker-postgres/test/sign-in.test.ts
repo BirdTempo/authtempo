@@ -8,7 +8,9 @@ import worker, { createWorker, type Env, mailFor } from "../src/index";
 
 /** The fixed line of mailFor on a BASE_URL that is not local: no user data, the action, and the docs URL. */
 const NO_MAIL_LINE =
-  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)";
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)";
+/** The start of the console line of a mail on a local run (LOCAL_MAIL_LINE of the CLI). */
+const LOCAL_MAIL = "my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:";
 
 it("exports a function or a handler object only, as workerd needs of the main module", () => {
   // workerd reads each named export of the main module as an entrypoint: a string
@@ -128,36 +130,65 @@ async function consoleOf<T>(run: () => Promise<T>) {
 }
 
 // Ruling T11 of the tutorials plan: mail.send of the scaffold. A sign-in link is a
-// credential, so it goes to the console on a local BASE_URL only.
+// credential, so it goes to the console only on a local run. Ruling T12: on Workers a
+// local run needs a local BASE_URL AND a request URL with a local host. Cloudflare
+// sets the request URL from the host that it routed, so a deployed Worker never has one.
 describe("the mail transport of the scaffold", () => {
   const LOCAL = "http://localhost:8787";
+  /** The host of a deployed Worker: Cloudflare puts it in the request URL. */
+  const DEPLOYED = "https://my-app.example.workers.dev";
+  // An address of each request: the Postgres limiter counts the requests of each address
+  // for the whole file, and the other rows of this file sign ada@example.com in.
+  let rows = 0;
   const request = (origin: string, headers: Record<string, string> = {}) =>
     new Request(`${origin}/auth/magic-link/request`, {
       method: "POST",
       headers: { "content-type": "application/json", ...headers },
-      body: JSON.stringify({ email: "ada@example.com" }),
+      body: JSON.stringify({ email: `row${++rows}@example.com` }),
     });
+  /** The default form of the Worker. */
+  const app = () => createWorker((e, servedLocally) => mailFor(e.BASE_URL, servedLocally));
+  /** No line holds a link of the verify route or an address of a request. */
+  const noLink = (lines: string[]) =>
+    expect(lines.join("\n")).not.toMatch(/magic-link\/verify|row\d+@example\.com/);
 
-  it("writes the link to one console line on a local BASE_URL, so a sign-in works with no provider", async () => {
-    const app = createWorker((e) => mailFor(e.BASE_URL));
+  it("writes the link to one loud console line when BASE_URL and the request URL are local", async () => {
     const { result, logged, errors } = await consoleOf(() =>
-      app.fetch(request(LOCAL), { ...env, BASE_URL: LOCAL }, ctx),
+      app().fetch(request(LOCAL), { ...env, BASE_URL: LOCAL }, ctx),
     );
     expect(result.status).toBe(200);
     expect(errors).toEqual([]);
-    const line = logged.find((l) => l.startsWith("my-app: local development mail"));
+    const line = logged.find((l) => l.startsWith(LOCAL_MAIL));
     expect(line).toMatch(
-      /^my-app: local development mail, not for a deploy: to ada@example\.com: .*http:\/\/localhost:8787\/auth\/magic-link\/verify\?token=ml_\S+/,
+      /^my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to row\d+@example\.com: .*http:\/\/localhost:8787\/auth\/magic-link\/verify\?token=ml_\S+/,
     );
+  });
+
+  it("T12: logs no link and answers 500 when BASE_URL is local and the request URL is not", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      app().fetch(request(DEPLOYED), { ...env, BASE_URL: LOCAL }, ctx),
+    );
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors]);
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
+
+  it("T12: a forged Host header of localhost on a request URL that is not local changes nothing", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      app().fetch(request(DEPLOYED, { host: "localhost:8787" }), { ...env, BASE_URL: LOCAL }, ctx),
+    );
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors]);
+    expect(errors).toContain(NO_MAIL_LINE);
   });
 
   it("throws on any other BASE_URL with the docs URL, and logs a fixed line with no link", async () => {
     const { result, logged, errors } = await consoleOf(() => worker.fetch(request(BASE), env, ctx));
     expect(result.status).toBe(500);
-    expect([...logged, ...errors].join("\n")).not.toMatch(/magic-link\/verify|ada@example\.com/);
+    noLink([...logged, ...errors]);
     expect(errors).toContain(NO_MAIL_LINE);
-    expect(NO_MAIL_LINE).toContain("https://authtempo.com/docs/operations/deploy/");
-    const thrown = await mailFor(BASE)
+    expect(NO_MAIL_LINE).toContain("https://authtempo.com/docs/guides/mail-transport/");
+    const thrown = await mailFor(BASE, true)
       .send({
         to: "ada@example.com",
         subject: "s",
@@ -174,7 +205,7 @@ describe("the mail transport of the scaffold", () => {
     );
     expect(env.BASE_URL).toBe(BASE);
     expect(result.status).toBe(500);
-    expect([...logged, ...errors].join("\n")).not.toMatch(/magic-link\/verify|ada@example\.com/);
+    noLink([...logged, ...errors]);
     expect(errors).toContain(NO_MAIL_LINE);
   });
 });

@@ -14,7 +14,7 @@ const LOCAL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::
  * main module as an entrypoint, and a string export stops its start.
  */
 const NO_MAIL_LINE =
-  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)";
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)";
 
 /**
  * The error of a mail with no transport. Core logs an unhandled error by its
@@ -33,21 +33,25 @@ class NoMailTransportError extends Error {
  * email code, a reset link. Replace the body of `send` with a call to your
  * mail provider before a deploy.
  *
- * Until then, on a local BASE_URL, `send` writes each mail as one console line,
- * so you can finish a sign-in with no mail provider. A sign-in link is a
- * credential: it must never reach a log outside local development. So the
- * test is the host of BASE_URL, the origin that you configure for the app. It
- * is not NODE_ENV, and not the Host header of a request: any caller can send
- * `Host: localhost`. On any other BASE_URL, `send` writes a fixed line with no
- * user data and throws, so a deploy with no mail fails at once (the sign-in
- * request answers 500) and not in silence.
+ * Until then, on a local run, `send` writes each mail as one console line, so
+ * you can finish a sign-in with no mail provider. A sign-in link is a
+ * credential: it must never reach a log outside local development. So a local
+ * run needs two things. The host of BASE_URL, the origin that you configure
+ * for the app, is local. And `servedLocally`: the host of the request URL is
+ * local (createWorker reads it). Cloudflare sets the request URL from the host
+ * that it routed, so a deployed Worker never has a local one, also when its
+ * BASE_URL is local by mistake (ruling T12 of the tutorials plan). Neither test
+ * reads NODE_ENV or a Host header: any caller can send `Host: localhost`. On
+ * any other run, `send` writes a fixed line with no user data and throws, so
+ * a deploy with no mail fails at once (the sign-in request answers 500) and
+ * not in silence.
  */
-export function mailFor(baseURL: string): MailPort {
+export function mailFor(baseURL: string, servedLocally: boolean): MailPort {
   return {
     async send(message) {
-      if (LOCAL_HOSTS.has(new URL(baseURL).hostname)) {
+      if (servedLocally && LOCAL_HOSTS.has(new URL(baseURL).hostname)) {
         const text = message.text.replace(/\s+/g, " ").trim();
-        console.log(`my-app: local development mail, not for a deploy: to ${message.to}: ${text}`);
+        console.log(`my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to ${message.to}: ${text}`);
         return;
       }
       console.error(NO_MAIL_LINE);
@@ -83,16 +87,31 @@ export function createApp(env: Env, deps: Deps) {
   };
 }
 
-// One app per isolate. The bindings stay the same for the life of the isolate.
-let app: ReturnType<typeof createApp> | null = null;
-const appOf = (env: Env) => (app ??= createApp(env, { mail: mailFor(env.BASE_URL) }));
+/**
+ * The Worker: one app per isolate and request host kind. The bindings stay the
+ * same for the life of the isolate. The mail port of an app cannot see the
+ * request, so a request with a local host and one with another host get two.
+ */
+export function createWorker(mailOf: (env: Env, servedLocally: boolean) => MailPort) {
+  const apps = new Map<boolean, ReturnType<typeof createApp>>();
+  const appOf = (env: Env, servedLocally: boolean) => {
+    const kept = apps.get(servedLocally);
+    if (kept) return kept;
+    const made = createApp(env, { mail: mailOf(env, servedLocally) });
+    apps.set(servedLocally, made);
+    return made;
+  };
+  return {
+    fetch(request: Request, env: Env): Promise<Response> {
+      // The platform sets the request URL, not the caller (ruling T12).
+      return appOf(env, LOCAL_HOSTS.has(new URL(request.url).hostname)).fetch(request);
+    },
+    // The cron trigger of wrangler.jsonc runs this. It deletes the rows that no flow can use.
+    // A cron run has no request and sends no mail: the app of a host that is not local.
+    async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
+      ctx.waitUntil(appOf(env, false).auth.api.sweepExpired());
+    },
+  } satisfies ExportedHandler<Env>;
+}
 
-export default {
-  fetch(request: Request, env: Env): Promise<Response> {
-    return appOf(env).fetch(request);
-  },
-  // The cron trigger of wrangler.jsonc runs this. It deletes the rows that no flow can use.
-  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext) {
-    ctx.waitUntil(appOf(env).auth.api.sweepExpired());
-  },
-} satisfies ExportedHandler<Env>;
+export default createWorker((env, servedLocally) => mailFor(env.BASE_URL, servedLocally));

@@ -19,7 +19,7 @@ const LOCAL_HOSTS: ReadonlySet<string> = new Set(["localhost", "127.0.0.1", "[::
  * main module as an entrypoint, and a string export stops its start.
  */
 const NO_MAIL_LINE =
-  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (step 5 of https://authtempo.com/docs/operations/deploy/)";
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)";
 
 /**
  * The error of a mail with no transport. Core logs an unhandled error by its
@@ -37,21 +37,25 @@ class NoMailTransportError extends Error {
  * Your mail transport. Core calls `send` once per mail. Replace the body of
  * `send` with a call to your mail provider before a deploy.
  *
- * Until then, on a local BASE_URL, `send` writes each mail as one console line,
- * so you can finish a sign-in with no mail provider. A sign-in link is a
- * credential: it must never reach a log outside local development. So the
- * test is the host of BASE_URL, the origin that you configure for the app. It
- * is not NODE_ENV, and not the Host header of a request: any caller can send
- * `Host: localhost`. On any other BASE_URL, `send` writes a fixed line with no
- * user data and throws, so a deploy with no mail fails at once (the sign-in
- * request answers 500) and not in silence.
+ * Until then, on a local run, `send` writes each mail as one console line, so
+ * you can finish a sign-in with no mail provider. A sign-in link is a
+ * credential: it must never reach a log outside local development. So a local
+ * run needs two things. The host of BASE_URL, the origin that you configure
+ * for the app, is local. And `servedLocally`: the host of the request URL is
+ * local (createWorker reads it). Cloudflare sets the request URL from the host
+ * that it routed, so a deployed Worker never has a local one, also when its
+ * BASE_URL is local by mistake (ruling T12 of the tutorials plan). Neither test
+ * reads NODE_ENV or a Host header: any caller can send `Host: localhost`. On
+ * any other run, `send` writes a fixed line with no user data and throws, so
+ * a deploy with no mail fails at once (the sign-in request answers 500) and
+ * not in silence.
  */
-export function mailFor(baseURL: string): MailPort {
+export function mailFor(baseURL: string, servedLocally: boolean): MailPort {
   return {
     async send(message) {
-      if (LOCAL_HOSTS.has(new URL(baseURL).hostname)) {
+      if (servedLocally && LOCAL_HOSTS.has(new URL(baseURL).hostname)) {
         const text = message.text.replace(/\s+/g, " ").trim();
-        console.log(`my-app: local development mail, not for a deploy: to ${message.to}: ${text}`);
+        console.log(`my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to ${message.to}: ${text}`);
         return;
       }
       console.error(NO_MAIL_LINE);
@@ -62,16 +66,17 @@ export function mailFor(baseURL: string): MailPort {
 
 /**
  * The Worker. The test passes a mail port that keeps the mails, and hooks of its own.
- * `mailPort` is a port, or a port for the env: the default export gives mailFor of
- * BASE_URL. `more` adds config keys for one env, after the keys below. The test adds
- * `phone` with it.
+ * `mailPort` is a port, or a port for the env and the request host: the default export
+ * gives mailFor. `more` adds config keys for one env, after the keys below. The test
+ * adds `phone` with it.
  */
 export function createWorker(
-  mailPort: MailPort | ((env: Env) => MailPort),
+  mailPort: MailPort | ((env: Env, servedLocally: boolean) => MailPort),
   hooks?: HooksConfig,
   more?: (env: Env) => Partial<AuthConfig>,
 ) {
-  const mailOf = (env: Env) => (typeof mailPort === "function" ? mailPort(env) : mailPort);
+  const mailOf = (env: Env, servedLocally: boolean) =>
+    typeof mailPort === "function" ? mailPort(env, servedLocally) : mailPort;
   return {
     async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
       // One client per request, as the adapter README asks on Workers: one
@@ -91,7 +96,8 @@ export function createWorker(
         storage: createPostgresAdapter(sql),
         // The owned limiter counts in Postgres, so every isolate shares one count.
         limiter: createPostgresLimiter(sql),
-        mail: mailOf(env),
+        // The platform sets the request URL, not the caller (ruling T12).
+        mail: mailOf(env, LOCAL_HOSTS.has(new URL(request.url).hostname)),
         ...(hooks ? { hooks } : {}),
         // Each event of core goes to Workers Logs as one JSON object. wrangler.jsonc
         // turns the logs on. With a sink, core writes no console line of its own.
@@ -151,7 +157,8 @@ export function createWorker(
         trustedOrigins: [env.BASE_URL],
         storage: createPostgresAdapter(sql),
         limiter: createPostgresLimiter(sql),
-        mail: mailOf(env),
+        // A cron run has no request and sends no mail.
+        mail: mailOf(env, false),
         // The sweep flushes its own events before it answers.
         observe: { sink: workersLogsSink({ secrets: [env.AUTH_SECRET] }) },
       });
@@ -160,4 +167,4 @@ export function createWorker(
   } satisfies ExportedHandler<Env>;
 }
 
-export default createWorker((env) => mailFor(env.BASE_URL));
+export default createWorker((env, servedLocally) => mailFor(env.BASE_URL, servedLocally));
