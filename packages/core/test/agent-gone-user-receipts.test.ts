@@ -854,17 +854,30 @@ describe("the sweep step of the receipts of deleted users (ruling C15)", () => {
     it("past the floor a page is taken only while one resend still fits", {
       timeout: 60_000,
     }, async () => {
+      // One world for both runs. Live users with one page of receipts each: a page with no gone
+      // user sends 2. 18 pages: the 17 pages that the run with no room reads, and one page more,
+      // so the calls end each run and not the end of the rows. The memory store checks each new
+      // row against each row of its table, so the seed costs the square of its rows: one world of
+      // 18 pages costs about 2 of 5 of two worlds of 20 pages (the CI of main ran out of time).
+      const LIVE_PAGES = 18;
+      const w = world();
+      for (let i = 0; i < LIVE_PAGES; i++) {
+        const id = `u_l${pad(i)}`;
+        await user(w, id);
+        await sweptReceipts(w, id, GONE_RECEIPT_PAGE);
+      }
       const runs: { pages: number; used: number }[] = [];
       for (const room of [0, 17]) {
-        const w = world();
-        // 20 live users with one page of receipts each: a page with no gone user sends 2.
-        for (let i = 0; i < 20; i++) {
-          const id = `u_l${pad(i)}`;
-          await user(w, id);
-          await sweptReceipts(w, id, GONE_RECEIPT_PAGE);
-        }
         const { pages, used } = await walk(w, 40, room);
         runs.push({ pages, used });
+        // No user is gone, so the run deleted no row. Its cursor row goes, so the next run
+        // starts as a first sweep does: with no cursor row and the same receipts.
+        expect(await receiptUsers(w)).toHaveLength(LIVE_PAGES * GONE_RECEIPT_PAGE);
+        expect(
+          await w.storage.delete("verification", [
+            { field: "id", op: "eq", value: GONE_RECEIPT_CURSOR },
+          ]),
+        ).toBe(1);
       }
       // No room: pages while 1 + 2k + 6 <= 40, so 17, and the cursor write: 36. Room 17: the 7
       // floor pages (15), then a page while 15 + 6 + 17 <= 40 and 17 + 6 + 17 <= 40: 9 pages,
