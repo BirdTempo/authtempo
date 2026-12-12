@@ -61,8 +61,23 @@ export interface StackInfo {
   before: readonly string[];
   /** The steps after `pnpm install`. Each one runs as printed (ruling Q3 of the tutorials plan). */
   next: readonly string[];
+  /**
+   * The origin of the local run: BASE_URL of the secrets file. The check and
+   * the sign-in name it. A local origin makes mailFor of the scaffold write each
+   * mail to the console (ruling T11 of the tutorials plan).
+   */
+  origin: string;
   /** The request after the start, in a second terminal. GET /auth/health answers 200 in each app. */
   check: string;
+  /** The request of the first local sign-in: a magic link for SIGN_IN_EMAIL. */
+  signIn: string;
+  /**
+   * The path that answers the signed-in person: GET /me of the app, or GET
+   * /auth/session of the auth app, for the MCP server, which has no /me.
+   */
+  whoami: string;
+  /** The file of mailFor, the mail transport of the scaffold. */
+  mailFile: string;
   /**
    * The packages whose install script pnpm may run: allowBuilds of the
    * scaffold's pnpm-workspace.yaml. pnpm 11 and later stop the install with
@@ -75,9 +90,34 @@ export interface StackInfo {
 const secretStep = (file: string) => `authtempo secret --write-env ${file}`;
 
 /** wrangler dev answers on port 8787 by default (wrangler 4.148.0, read 2026-12-12). */
-const WRANGLER_CHECK = "curl -i http://localhost:8787/auth/health";
+const WRANGLER_ORIGIN = "http://localhost:8787";
 /** The server of node and bun answers on BASE_URL of .env.example. */
-const SERVER_CHECK = "curl -i http://127.0.0.1:3000/auth/health";
+const SERVER_ORIGIN = "http://127.0.0.1:3000";
+
+/** The address of the first local sign-in: example.com is a domain for examples (RFC 2606). */
+export const SIGN_IN_EMAIL = "you@example.com";
+/**
+ * The start of the console line of the local mail transport (mailFor in the
+ * src of each example app). test/init.test.ts holds each scaffold to it, and
+ * the release smoke reads the link of the sign-in from that line.
+ */
+export const LOCAL_MAIL_LINE = "my-app: local development mail, not for a deploy:";
+
+/**
+ * The session cookie of core: DEFAULT_COOKIE_NAME of @authtempo/core/credentials.
+ * This file imports nothing, so it holds the name. test/init.test.ts holds it to
+ * core, and the release smoke to the cookie that the sign-in sets.
+ */
+export const SESSION_COOKIE = "__Host-tempo_session";
+
+/** The facts of a local run on `origin`: the check and the sign-in request. */
+const localRun = (origin: string) => ({
+  origin,
+  check: `curl -i ${origin}/auth/health`,
+  signIn: `curl -i -X POST ${origin}/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"${SIGN_IN_EMAIL}"}'`,
+});
+const WRANGLER_RUN = localRun(WRANGLER_ORIGIN);
+const SERVER_RUN = localRun(SERVER_ORIGIN);
 
 /** The steps of a Worker on D1: workers-d1 and mcp-server. */
 const D1_NEXT = [
@@ -100,7 +140,9 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
     secrets: ".dev.vars.example",
     before: D1_BEFORE,
     next: D1_NEXT,
-    check: WRANGLER_CHECK,
+    ...WRANGLER_RUN,
+    whoami: "/me",
+    mailFile: "src/index.ts",
     builds: WRANGLER_BUILDS,
   },
   "workers-postgres": {
@@ -119,7 +161,9 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
       "authtempo migrate --target postgres",
       "pnpm dev",
     ],
-    check: WRANGLER_CHECK,
+    ...WRANGLER_RUN,
+    whoami: "/me",
+    mailFile: "src/index.ts",
     builds: WRANGLER_BUILDS,
   },
   // The Node and Bun servers apply the migrations at their start (src/main.ts
@@ -136,7 +180,9 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
       secretStep(".env"),
       "node --env-file=.env src/main.ts",
     ],
-    check: SERVER_CHECK,
+    ...SERVER_RUN,
+    whoami: "/me",
+    mailFile: "src/app.ts",
     // The example holds bun as a dev dependency for its test: its install script links the binary.
     builds: ["bun"],
   },
@@ -154,7 +200,9 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
       secretStep(".env"),
       "pnpm exec bun --env-file=.env src/main.ts",
     ],
-    check: SERVER_CHECK,
+    ...SERVER_RUN,
+    whoami: "/me",
+    mailFile: "src/app.ts",
     builds: ["bun"],
   },
   // An app's own MCP server, guarded by requireMcpAuth (plan 11e). It is a
@@ -166,7 +214,11 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
     secrets: ".dev.vars.example",
     before: D1_BEFORE,
     next: D1_NEXT,
-    check: WRANGLER_CHECK,
+    ...WRANGLER_RUN,
+    // The server has no /me. A sign-in is the person's sign-in at its auth app,
+    // where an MCP client sends the person before the consent page.
+    whoami: "/auth/session",
+    mailFile: "src/index.ts",
     builds: WRANGLER_BUILDS,
   },
 };

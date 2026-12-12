@@ -7,7 +7,7 @@ import { noRepository, runGit } from "../git.js";
 import { INIT_HELP } from "../help/init.js";
 import type { InitJson } from "../json.js";
 import { type Ctx, printJson, sayer } from "../output.js";
-import { LOCAL_POSTGRES_RUN } from "../stacks.js";
+import { LOCAL_MAIL_LINE, LOCAL_POSTGRES_RUN } from "../stacks.js";
 import {
   nextSteps,
   POSTGRES_WARNINGS,
@@ -126,6 +126,13 @@ export const initCommand: Command = {
     // The start runs in the foreground, so the check runs in a second terminal.
     say("Check, in a second terminal:");
     say(`  ${STACK_INFO[stack].check}`);
+    // Ruling T11 of the tutorials plan: the first sign-in on the local origin. The
+    // mail transport of the scaffold writes the link to the first terminal.
+    say("Sign in, in the second terminal:");
+    say(`  ${STACK_INFO[stack].signIn}`);
+    say(
+      `The first terminal then prints a line that starts with "${LOCAL_MAIL_LINE}" and holds the link. README.md gives the next two steps.`,
+    );
     if (STACK_INFO[stack].before.includes(LOCAL_POSTGRES_RUN))
       for (const line of POSTGRES_WARNINGS) say(line);
     say(`Docs: https://authtempo.com/docs/start/${STACK_INFO[stack].page}/`);

@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { DEFAULT_COOKIE_NAME } from "@authtempo/core/credentials";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // The rules of check-npm-only of the site (one source). The file imports no
 // Node module. A change of it does not reach the turbo key of this test, and
@@ -19,7 +20,13 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // (apps/site/test/test-ports.test.ts) reads no helper here.
 import { NPM_ONLY_RULES, TEST_URL_NAME } from "../../../apps/site/src/data/npm-only.js";
 import { INIT_JSON_KEYS } from "../src/json.js";
-import { LOCAL_POSTGRES_RUN, LOCAL_POSTGRES_URL, LOCAL_POSTGRES_WAIT } from "../src/stacks.js";
+import {
+  LOCAL_MAIL_LINE,
+  LOCAL_POSTGRES_RUN,
+  LOCAL_POSTGRES_URL,
+  LOCAL_POSTGRES_WAIT,
+  SESSION_COOKIE,
+} from "../src/stacks.js";
 import {
   exampleFiles,
   extraFiles,
@@ -473,6 +480,28 @@ const WARNINGS = [
   "When you finish, remove the container and its data: docker rm -f -v my-app-postgres",
 ];
 
+/**
+ * The local sign-in of each stack (ruling T11): the origin of the run, the
+ * path that answers the signed-in person, and the file of mailFor. The MCP
+ * server has no /me: its sign-in is the person's sign-in at its auth app.
+ */
+const SIGN_IN: Readonly<Record<Stack, { origin: string; whoami: string; mail: string }>> = {
+  "workers-d1": { origin: "http://localhost:8787", whoami: "/me", mail: "src/index.ts" },
+  "workers-postgres": { origin: "http://localhost:8787", whoami: "/me", mail: "src/index.ts" },
+  node: { origin: "http://127.0.0.1:3000", whoami: "/me", mail: "src/app.ts" },
+  bun: { origin: "http://127.0.0.1:3000", whoami: "/me", mail: "src/app.ts" },
+  "mcp-server": { origin: "http://localhost:8787", whoami: "/auth/session", mail: "src/index.ts" },
+};
+/** The sign-in request of a stack, as init prints it and the README gives it. */
+const signInRequest = (stack: Stack) =>
+  `curl -i -X POST ${SIGN_IN[stack].origin}/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"you@example.com"}'`;
+/** The lines that init prints after the check. */
+const signInLines = (stack: Stack) => [
+  "Sign in, in the second terminal:",
+  `  ${signInRequest(stack)}`,
+  'The first terminal then prints a line that starts with "my-app: local development mail, not for a deploy:" and holds the link. README.md gives the next two steps.',
+];
+
 /** The text of one file of a stack at the version of this package. */
 const fileText = (stack: Stack, path: string) =>
   templates[stack].find((f) => f.path === path)?.text ?? "";
@@ -500,10 +529,14 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
       expect(r.stdout, stack).toContain(
         `\n  ${PRINTED[stack].at(-1)}\n${INSIDE_LINE}\nCheck, in a second terminal:\n  ${CHECKS[stack]}\n`,
       );
-      // The warning lines of the local Postgres, between the check and the Docs line (review 2).
+      // The sign-in lines (ruling T11), then the warning lines of the local Postgres,
+      // between the check and the Docs line (review 2).
       const lines = linesOf(r.stdout);
       const after = lines.slice(lines.indexOf(`  ${CHECKS[stack]}`) + 1, -1);
-      expect(after, stack).toEqual(PRINTED[stack].includes(LOCAL_POSTGRES_RUN) ? WARNINGS : []);
+      expect(after, stack).toEqual([
+        ...signInLines(stack),
+        ...(PRINTED[stack].includes(LOCAL_POSTGRES_RUN) ? WARNINGS : []),
+      ]);
       const readme = fileText(stack, "README.md");
       PRINTED[stack].forEach((step, i) => {
         expect(readme, `${stack} ${step}`).toContain(`\n${i + 1}. Run \`${step}\`.\n`);
@@ -605,6 +638,39 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
       expect(fileText(stack, ".env.example"), stack).toContain(
         `\nDATABASE_URL=${LOCAL_POSTGRES_URL}\n`,
       );
+  });
+
+  it("gives a first sign-in on the local origin: the secrets file, the mail line, and the README steps (ruling T11)", () => {
+    for (const stack of STACKS) {
+      const { origin, whoami, mail } = SIGN_IN[stack];
+      expect(STACK_INFO[stack].check, stack).toBe(`curl -i ${origin}/auth/health`);
+      expect(STACK_INFO[stack].signIn, stack).toBe(signInRequest(stack));
+      expect(STACK_INFO[stack].whoami, stack).toBe(whoami);
+      // The secrets file names the origin of the check, so the link of the mail opens there.
+      expect(fileText(stack, STACK_INFO[stack].secrets), stack).toContain(`\nBASE_URL=${origin}\n`);
+      // The mail transport of the scaffold writes the line that the README names.
+      const code = fileText(stack, mail);
+      expect(code, stack).toContain("export function mailFor(baseURL: string): MailPort {");
+      expect(code, stack).toContain(
+        `console.log(\`${LOCAL_MAIL_LINE} to \${message.to}: \${text}\`)`,
+      );
+      expect(code, stack).toContain('new Set(["localhost", "127.0.0.1", "[::1]"])');
+      const readme = fileText(stack, "README.md");
+      const at = readme.indexOf("\n## Sign in on this machine\n");
+      expect(at, stack).toBeGreaterThan(0);
+      const part = readme.slice(at, readme.indexOf("\n## ", at + 1));
+      for (const line of [
+        `1. Run \`${signInRequest(stack)}\`. It answers 200 with \`{"sent":true}\`.`,
+        `2. In the first terminal, find the line that starts with \`${LOCAL_MAIL_LINE}\`. Copy the token of its link: the text after \`token=\`.`,
+        `3. Run \`curl -i -X POST ${origin}/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'\`. It answers 200 with a \`set-cookie\` line.`,
+        `4. Run \`curl -i ${origin}${whoami} -H 'cookie: __Host-tempo_session=<value>'\`, with the \`ts_\` value of that line. It answers 200 with \`you@example.com\`.`,
+      ])
+        expect(part, `${stack}: ${line}`).toContain(`\n${line}\n`);
+      expect(part, stack).toContain(`\`mailFor\` of \`${mail}\``);
+    }
+    expect(LOCAL_MAIL_LINE).toBe("my-app: local development mail, not for a deploy:");
+    // The cookie that README step 4 names is the session cookie of core.
+    expect(SESSION_COOKIE).toBe(DEFAULT_COOKIE_NAME);
   });
 
   it("keeps AUTH_SECRET empty, and names the secret step in each secrets file", () => {

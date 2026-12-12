@@ -2,8 +2,11 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
+  LOCAL_MAIL_LINE,
   LOCAL_POSTGRES_RUN,
   LOCAL_POSTGRES_URL,
+  SESSION_COOKIE,
+  SIGN_IN_EMAIL,
   STACK_INFO,
   STACKS,
   type Stack,
@@ -213,6 +216,25 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
         "",
       ];
   const builds = info.builds.join(" and ");
+  // Ruling T11 of the tutorials plan: the first sign-in on this machine, with the
+  // local mail transport of the scaffold. The release smoke does these steps.
+  const signIn = [
+    "## Sign in on this machine",
+    "",
+    `\`BASE_URL\` of \`${copy}\` is \`${info.origin}\`, a local origin. On a local origin, \`mailFor\` of \`${info.mailFile}\` writes each mail to the first terminal, not to a mailbox. So you can sign in with no mail provider.`,
+    `On any other \`BASE_URL\`, it throws, and a sign-in request answers 500, until you replace the body of its \`send\` with a call to your mail provider. A sign-in link is a credential: keep the output of that terminal out of shared logs.`,
+    ...(info.whoami === "/me"
+      ? []
+      : [
+          `On this server, a sign-in is the sign-in of a person at its auth app. An MCP client sends the person there before the consent page. \`GET ${info.whoami}\` answers the signed-in person.`,
+        ]),
+    "",
+    `1. Run \`${info.signIn}\`. It answers 200 with \`{"sent":true}\`.`,
+    `2. In the first terminal, find the line that starts with \`${LOCAL_MAIL_LINE}\`. Copy the token of its link: the text after \`token=\`.`,
+    `3. Run \`curl -i -X POST ${info.origin}/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'\`. It answers 200 with a \`set-cookie\` line.`,
+    `4. Run \`curl -i ${info.origin}${info.whoami} -H 'cookie: ${SESSION_COOKIE}=<value>'\`, with the \`ts_\` value of that line. It answers 200 with \`${SIGN_IN_EMAIL}\`.`,
+    "",
+  ];
   const readme = [
     "# my-app",
     "",
@@ -226,8 +248,8 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
     "",
     ...(published ? [] : [UNPUBLISHED_NOTE, ""]),
     info.secrets === ".env.example"
-      ? "If another process holds port 3000, add `PORT=<port>` to `.env`, set `BASE_URL` to that port, and use it in the check."
-      : "If another process holds port 8787, run `pnpm dev --port <port>`, and use that port in the check.",
+      ? "If another process holds port 3000, add `PORT=<port>` to `.env`, set `BASE_URL` to that port, and use it in the check and the sign-in."
+      : "If another process holds port 8787, run `pnpm dev --port <port>`, set `BASE_URL` of `.dev.vars` to that port, and use it in the check and the sign-in.",
     "",
     ...postgres,
     `The secret step writes a new value into the empty \`AUTH_SECRET\` line of \`${copy}\`, and prints no value. It writes only when git proves that the file is safe: a git work tree holds it, and git ignores it and does not track it. So \`git init\` comes first. Inside a git repository of your own, \`init\` prints no \`git init\`: skip it.`,
@@ -237,6 +259,7 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
     `\`pnpm-workspace.yaml\` lets pnpm run the install scripts of ${builds}. pnpm 11 and later refuse an install script that the file does not allow. Other package managers do not read it.`,
     "If the app is inside your own pnpm workspace, move `allowBuilds` into the `pnpm-workspace.yaml` of its root, and delete this one.",
     "",
+    ...signIn,
     "## Links",
     "",
     `- The tutorial: https://authtempo.com/docs/start/${info.page}/`,
@@ -264,6 +287,10 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
           secretLine,
           "# On Cloudflare, store it with: pnpm exec wrangler secret put AUTH_SECRET",
           "AUTH_SECRET=",
+          "# BASE_URL: the origin of wrangler dev. wrangler dev reads this file over the vars of",
+          `# wrangler.jsonc, and wrangler deploy does not read it. A local origin makes mailFor of`,
+          `# ${info.mailFile} write each mail to the terminal (README.md, Sign in on this machine).`,
+          `BASE_URL=${info.origin}`,
           "",
         ]
       : [
@@ -273,8 +300,9 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
           "# DATABASE_URL: the connection string of your Postgres database. This value is the",
           "# local Postgres of the docker run step in README.md. Change it for a deploy.",
           `DATABASE_URL=${LOCAL_POSTGRES_URL}`,
-          "# BASE_URL: the origin where the server answers.",
-          "BASE_URL=http://127.0.0.1:3000",
+          "# BASE_URL: the origin where the server answers. A local origin makes mailFor of",
+          `# ${info.mailFile} write each mail to the terminal (README.md, Sign in on this machine).`,
+          `BASE_URL=${info.origin}`,
           "",
         ];
   const workspace = [
