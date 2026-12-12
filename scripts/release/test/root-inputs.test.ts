@@ -49,7 +49,14 @@ const SITE_RULE =
 const INDEX_OUTSIDE: Record<string, string> = {
   // The sidebar order and the groups of the index come from dist/docs/index.html.
   "astro.config.mjs": `it gives the sidebar of the built home page: ${SITE_RULE}`,
+  "scripts/check-count-manifest.ts":
+    "lib/count-manifest.ts imports its two file names; it checks the count manifest of the site Worker, not the index",
   "scripts/check-fonts.ts": "load.ts imports a type of it only, and the index has no font",
+  // build-agent.ts writes the count manifest after the index. On 2026-12-13 the
+  // build-agent.ts of the base and of the analytics branch wrote the same
+  // index.json bytes on one build, so these four decide no field of the index.
+  "scripts/lib/count-manifest.ts":
+    "it writes dist/count-manifest.json and dist/.assetsignore for the site Worker after the index is written, not the index",
   "scripts/check-terms.ts": `its forbidden words are header.terms: ${SITE_RULE}`,
   "scripts/lib/agent-files.ts": "it writes the .md twins and the llms files, not the index",
   "scripts/lib/css.ts": "check-fonts.ts reads CSS with it, and the index has no CSS",
@@ -63,9 +70,13 @@ const INDEX_OUTSIDE: Record<string, string> = {
   "src/data/prompts.ts": "it holds the prompt rows of the prompt files, not the docs index",
   "src/data/releases.ts": `it holds the release dates and the feed path: ${SITE_RULE}`,
   "src/data/repo.ts": `it names the root and the repository URL: ${SITE_RULE}`,
+  "src/data/site-analytics.ts":
+    "worker/count.ts imports the event name and the client classes of the count from it; the index holds none of them",
   "src/data/site.ts": `it names the site constants: ${SITE_RULE}`,
   "src/data/twins.ts": "it gives the links of the .md twins, not the index",
   "src/data/unpublished.ts": `it holds the empty text of a changelog: ${SITE_RULE}`,
+  "worker/count.ts":
+    "check-count-manifest.ts imports its path rule; it counts reads in the site Worker, and the index has no count",
 };
 
 /** The fault of a file that changes the tarball of `name`, with no row that names it. */
