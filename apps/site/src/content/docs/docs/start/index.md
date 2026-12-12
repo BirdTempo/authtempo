@@ -20,18 +20,18 @@ sidebar:
 ## Steps
 
 1. Find your runtime and your database in the table.
-2. Open the tutorial of that row, and do every step.
+2. Open the tutorial of that row, and do every step. Each tutorial starts with `npx -y @authtempo/cli init my-app --stack <stack>`, with the stack of the row.
 3. Then do [Your first sign-in from a web app](/docs/start/first-sign-in/). The MCP server tutorial ends with a sign-in through an MCP client, so it needs no web app.
 
 You can also give the work to a coding agent. [Start with your coding agent](/docs/start/agent/) gives one prompt that sets up the sign-in.
 
-| Stack | Storage adapter | Node.js compatibility | Example app | Tutorial |
+| Stack | Storage adapter | Node.js compatibility | The init command | Tutorial |
 | --- | --- | --- | --- | --- |
-| Workers on D1 | `@authtempo/adapter-d1` | Off: `no_nodejs_compat` | `examples/worker-d1` | [Workers on D1](/docs/start/workers-d1/) |
-| Workers on Postgres | `@authtempo/adapter-postgres` through Hyperdrive | On: `nodejs_compat` | `examples/worker-postgres` | [Workers on Postgres through Hyperdrive](/docs/start/workers-hyperdrive/) |
-| Node | `@authtempo/adapter-postgres` | Not a Workers setting | `examples/node` | [Node](/docs/start/node/) |
-| Bun | `@authtempo/adapter-postgres` | Not a Workers setting | `examples/node`, run by Bun | [Bun](/docs/start/bun/) |
-| An MCP server on Workers with D1 | `@authtempo/adapter-d1` | Off: `no_nodejs_compat` | `examples/mcp-server` | [An MCP server on Workers with D1](/docs/start/mcp-server/) |
+| Workers on D1 | `@authtempo/adapter-d1` | Off: `no_nodejs_compat` | `--stack workers-d1` | [Workers on D1](/docs/start/workers-d1/) |
+| Workers on Postgres | `@authtempo/adapter-postgres` through Hyperdrive | On: `nodejs_compat` | `--stack workers-postgres` | [Workers on Postgres through Hyperdrive](/docs/start/workers-hyperdrive/) |
+| Node | `@authtempo/adapter-postgres` | Not a Workers setting | `--stack node` | [Node](/docs/start/node/) |
+| Bun | `@authtempo/adapter-postgres` | Not a Workers setting | `--stack bun` | [Bun](/docs/start/bun/) |
+| An MCP server on Workers with D1 | `@authtempo/adapter-d1` | Off: `no_nodejs_compat` | `--stack mcp-server` | [An MCP server on Workers with D1](/docs/start/mcp-server/) |
 
 ## The packages today
 

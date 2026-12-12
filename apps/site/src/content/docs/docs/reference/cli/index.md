@@ -21,7 +21,7 @@ sidebar:
 
 ## Run it from this repo
 
-The root of the repo has no `authtempo` binary, and an app that `authtempo init` writes does not depend on `@authtempo/cli`. Build the CLI once in the repo. Then run each command with `node` and the absolute path of the repo, in the folder of your app.
+This section is for work on authtempo itself, in a copy of its source. The root of the repo has no `authtempo` binary. Build the CLI once in the repo. Then run each command with `node` and the absolute path of the repo, in the folder of your app.
 
 ```sh
 cd /path/to/authtempo

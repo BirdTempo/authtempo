@@ -24,19 +24,19 @@ sidebar:
 2. Read the bookmark of a time before the fault. The command prints it.
 
 ```sh
-pnpm --filter my-app exec wrangler d1 time-travel info my-app --timestamp="2026-10-14T09:00:00+00:00"
+pnpm exec wrangler d1 time-travel info my-app --timestamp="2026-10-14T09:00:00+00:00"
 ```
 
 3. Restore the database to that bookmark.
 
 ```sh
-pnpm --filter my-app exec wrangler d1 time-travel restore my-app --bookmark="$BOOKMARK"
+pnpm exec wrangler d1 time-travel restore my-app --bookmark="$BOOKMARK"
 ```
 
 4. For a copy outside Cloudflare, export the database to a SQL file.
 
 ```sh
-pnpm --filter my-app exec wrangler d1 export my-app --remote --output=./my-app.sql
+pnpm exec wrangler d1 export my-app --remote --output=./my-app.sql
 ```
 
 5. On Postgres, dump the database in the custom format, and restore it with `pg_restore`.
@@ -49,7 +49,7 @@ pg_restore -d "$RESTORE_URL" my-app.dump
 6. After a restore, delete every session row, because a restore brings back sessions that ended.
 
 ```sh
-pnpm --filter my-app exec wrangler d1 execute my-app --remote --command "DELETE FROM ta_session"
+pnpm exec wrangler d1 execute my-app --remote --command "DELETE FROM ta_session"
 psql "$DATABASE_URL" -c "DELETE FROM ta_session"
 ```
 

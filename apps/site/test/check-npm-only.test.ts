@@ -349,7 +349,8 @@ describe("checkNpmOnly", () => {
         pending: NPM_ONLY_PENDING,
       });
       expect(r.failures).toEqual([]);
-      expect(r.counts.hits).toBe(124 + 28);
+      // 152 at the base. Task 3 fixed 37 lines: 5 index, 5 add, 11 wrangler, 8 titles, 8 single lines.
+      expect(r.counts.hits).toBe(115);
       expect(r.counts.pending).toBe(NPM_ONLY_PENDING.length);
     });
 
@@ -358,9 +359,9 @@ describe("checkNpmOnly", () => {
       for (const p of ["workers-d1", "mcp-server"]) expect(owner(`docs/start/${p}.mdx`)).toBe(1);
       for (const p of ["workers-hyperdrive", "node", "bun"])
         expect(owner(`docs/start/${p}.mdx`)).toBe(2);
-      expect(owner("docs/start/index.md")).toBe(3);
-      for (const p of NPM_ONLY_PENDING.filter((x) => !x.page.startsWith("docs/start/")))
-        expect(p.task).toBe(3);
+      // Task 3 has no page left: it cleared start/index.md and each page outside start/.
+      expect(owner("docs/start/index.md")).toBeUndefined();
+      expect(NPM_ONLY_PENDING.filter((x) => !x.page.startsWith("docs/start/"))).toEqual([]);
     });
 
     it("lists a reason for each allow entry, and the prompt rule on page *", () => {

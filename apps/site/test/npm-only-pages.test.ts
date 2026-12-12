@@ -1,0 +1,72 @@
+import { describe, expect, it } from "vitest";
+import { checkNpmOnly } from "../scripts/check-npm-only.ts";
+import { docsPages } from "../scripts/lib/load.ts";
+import {
+  INIT_COMMAND,
+  NPM_ONLY_ALLOW,
+  NPM_ONLY_PENDING,
+  NPM_ONLY_RULES,
+} from "../src/data/npm-only.ts";
+
+const pages = docsPages();
+const source = (path: string): string => {
+  const page = pages.find((p) => p.path === path);
+  if (!page) throw new Error(`no page ${path}`);
+  return page.source;
+};
+const run = (allow: typeof NPM_ONLY_ALLOW) =>
+  checkNpmOnly({ pages, rules: NPM_ONLY_RULES, allow, pending: NPM_ONLY_PENDING });
+
+describe("the single-line fixes of Task 3", () => {
+  it("case 1: leaves no page of Task 3 in the pending list", () => {
+    expect(NPM_ONLY_PENDING.filter((p) => p.task === 3)).toEqual([]);
+    expect(run(NPM_ONLY_ALLOW).failures).toEqual([]);
+  });
+
+  it("case 2: keeps each allow entry live, because its page needs it", () => {
+    const groups = new Set(NPM_ONLY_ALLOW.map((a) => a.page));
+    expect(groups.size).toBe(8);
+    for (const entry of NPM_ONLY_ALLOW) {
+      const without = NPM_ONLY_ALLOW.filter((a) => a !== entry);
+      const failures = run(without).failures;
+      // Without the entry, a hit that it allowed fails. A dead entry would pass.
+      expect(failures.length, `${entry.page} ${entry.rule} ${entry.text}`).toBeGreaterThan(0);
+    }
+  });
+
+  it("case 4: tells no false fact about init and the CLI", () => {
+    for (const page of pages) {
+      expect(page.source, page.path).not.toContain("does not depend on `@authtempo/cli`");
+    }
+    expect(source("docs/reference/cli/index.md")).toContain(
+      "This section is for work on authtempo itself, in a copy of its source.",
+    );
+  });
+
+  it("names the init command on the start index, with a stack for each row", () => {
+    const index = source("docs/start/index.md");
+    expect(index).toContain(`${INIT_COMMAND.trimEnd()} <stack>`);
+    expect(index).toContain("| The init command |");
+    for (const stack of ["workers-d1", "workers-postgres", "node", "bun", "mcp-server"]) {
+      expect(index).toContain(`| \`--stack ${stack}\` |`);
+    }
+    expect(index).not.toContain("Example app");
+  });
+
+  it("gives the npm form of each wrangler and add command", () => {
+    for (const path of [
+      "docs/operations/backups.md",
+      "docs/operations/deploy.md",
+      "docs/operations/secrets.md",
+      "docs/reference/schema.md",
+      "docs/guides/next.mdx",
+      "docs/guides/elysia.mdx",
+      "docs/guides/nestjs.mdx",
+      "docs/guides/react-session.mdx",
+      "docs/guides/verify-caller.mdx",
+    ]) {
+      expect(source(path), path).not.toContain("pnpm --filter");
+    }
+    expect(source("docs/guides/next.mdx")).toContain("`pnpm add @authtempo/core @authtempo/next`");
+  });
+});

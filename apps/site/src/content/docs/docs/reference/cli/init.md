@@ -52,7 +52,7 @@ The `node` stack and the `bun` stack need Node 22.18 or newer. Node runs their `
 ## The files
 
 - Each file of the example app of the stack. The tutorial of the stack shows them.
-- `tsconfig.base.json`, a copy of the base config of the repo. Each `tsconfig*.json` of the app extends it.
+- `tsconfig.base.json`, a copy of the base config of authtempo. Each `tsconfig*.json` of the app extends it.
 - `README.md`, with the next steps and the links.
 - `.gitignore`, which lists `node_modules`, `.wrangler/`, `.dev.vars`, `.env`, and `dist`.
 - `.dev.vars.example` on Workers, or `.env.example` on Node and Bun. It lists each secret with no value.
@@ -61,7 +61,7 @@ The `node` stack and the `bun` stack need Node 22.18 or newer. Node runs their `
 
 - The files are those of the example apps, with five changes only.
 - The name of the app is `my-app`, and each `@authtempo` package has its exact version.
-- Each `tsconfig*.json` extends the copied base config. The test script of `workers-d1` and `mcp-server` has no bundle proof of the repo.
+- Each `tsconfig*.json` extends the copied base config. The test script of `workers-d1` and `mcp-server` has no bundle proof of the example.
 - The start script of the Bun stack is `bun src/main.ts`.
 - `init` runs no install and needs no network. It prints `pnpm install` as a next step.
 - `init` writes no secret. A test scans each file for a key, a token, and a password.

@@ -49,11 +49,11 @@ An app can write its own sink. It gets the events after the answer, and it owns 
 
 1. Set the observability block in `wrangler.jsonc`: `enabled` is `true`, and `head_sampling_rate` is `1`. A lower rate drops whole requests, and with them their sign-in events. A site test fails when an example config loses either value.
 
-<Code code={wrangler} lang="jsonc" title="examples/worker-d1/wrangler.jsonc" />
+<Code code={wrangler} lang="jsonc" title="wrangler.jsonc" />
 
 2. Give `observe` a sink, and pass `{ waitUntil: (p) => ctx.waitUntil(p) }` to `handle`. Bind it: an unbound `ctx.waitUntil` throws. Make the `Auth`, and with it the sink, once for each isolate.
 
-<Code code={worker} lang="ts" title="examples/worker-d1/src/index.ts" />
+<Code code={worker} lang="ts" title="src/index.ts" />
 
 3. For counts, bind an Analytics Engine dataset, and give its binding to `analyticsEngineSink`.
 
@@ -89,7 +89,7 @@ The tests below run the samples. The test of the D1 example checks that its fetc
 
 <Code code={test} lang="ts" title="The test of this guide" />
 
-<Code code={flushTest} lang="ts" title="examples/worker-d1/test/observe-flush.test.ts" />
+<Code code={flushTest} lang="ts" title="test/observe-flush.test.ts" />
 
 ## The trace of a request
 
