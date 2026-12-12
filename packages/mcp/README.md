@@ -29,7 +29,7 @@ The server writes only MCP messages to stdout. It writes each log line to stderr
 | `docs.search` | local and remote | Searches the sections of the docs with BM25 and answers the best sections. |
 | `docs.read` | local and remote | Answers the agent markdown of one page or one section. With no path, it answers the index of every page. |
 | `version` | local and remote | Answers the versions of core, the CLI, and the server, and the facts of the docs index. The remote surface answers `cli: null`. |
-| `scaffold` | local | Writes a new app into `dir` through `authtempo init --json`. It overwrites no file and runs no install. |
+| `scaffold` | local | Writes a new app into `dir` through `authtempo init --json`. It overwrites no file and runs no install. Its text gives the lines of `init` after the steps, and its `git init` step asks git first. |
 | `migrate.plan` | local | Plans an import through `authtempo import --dry-run` and writes nothing. With `against: "database"`, it answers a `plan_id` for `migrate.run`. |
 | `migrate.run` | local | Writes the users of a held plan through `authtempo import --target postgres`. It needs the `plan_id` and `confirm: true`. |
 | `schema.migrate` | local | Applies the Postgres migrations through `authtempo migrate --target postgres`. `dry_run: true` answers a `plan_id`, and that `plan_id` with `confirm: true` runs the plan. |

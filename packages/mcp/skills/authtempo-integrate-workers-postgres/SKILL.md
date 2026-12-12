@@ -23,25 +23,29 @@ metadata:
 
 1. Call `docs.read` with the path `/docs/start/workers-hyperdrive/`. Read the page before you write a file.
 2. Call `scaffold` with the stack `workers-postgres`. Its dir is {dir}. It writes new files and overwrites no file.
-3. With no `scaffold` tool, run `npx -y @authtempo/cli init <dir> --stack workers-postgres` in the shell, with that dir as `<dir>`. It prints the same steps.
+3. With no `scaffold` tool, run `npx -y @authtempo/cli init <dir> --stack workers-postgres` in the shell, in the folder of the project. Use that dir as `<dir>`.
 4. Show the person the `files` and the `next` list of the answer. The `README.md` of the app gives the same steps, and the check after the start.
-5. The tool cannot ask git, so its `next` list always holds `git init`. Run `git rev-parse --show-toplevel` in the new folder. If it prints a path, skip `git init`.
-6. Run each other command of the `next` list in the shell, in order, in the new folder.
-7. The list starts a local Postgres in Docker, on 127.0.0.1 only. It is for development only, and its password is public. Put no real user data in it.
-8. The step `authtempo secret --write-env .dev.vars` writes the secret into `.dev.vars`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
-9. The list sets `DATABASE_URL` in the shell to the local Postgres. Run that step and the migration step in one shell command, so the migration reads the value.
-10. The last command starts the app and does not stop. Run it in the background. Then do the check of the `README.md`.
-11. Do the deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person.
-12. The person sets the `DATABASE_URL` of production in a terminal of their own. Never ask the person for it in the chat.
-13. Ask the person to sign in once with a mailed link.
-14. When the work ends, remove the local Postgres with the command of the `README.md`. Ask the person first.
+5. Follow the `next` steps and the lines after them. Skip `git init` inside a git repository of the person. Run it where that repository ignores the app folder. The git step of the tool asks git first.
+6. Run the steps in order, in one shell that starts in the folder of the project. The first step goes into the new folder.
+7. The steps start a local Postgres in Docker, on 127.0.0.1 only. It is for development only, and its password is public. Put no real user data in it.
+8. The step `pnpm exec authtempo secret --write-env .dev.vars` writes the secret into `.dev.vars`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
+9. A step sets `DATABASE_URL` in the shell to the local Postgres. Run it and the migration step in one shell command, so the migration reads the value.
+10. The last step starts the app and does not stop. Run it in the background. Then do the check that the lines after the steps give.
+11. The deploy needs the production database. Its URL holds a password. So the person runs the next commands in a terminal of their own, in the folder of the app.
+12. The first command, `read -rs DATABASE_URL && export DATABASE_URL`, reads the URL with no echo and keeps it out of the shell history.
+13. The second, `pnpm exec wrangler hyperdrive create my-app --connection-string="$DATABASE_URL"`, makes the Hyperdrive config. The third is `pnpm exec authtempo migrate --target postgres`.
+14. Ask the person only for the exit codes and the `id` that the second command prints. Never ask the person for the `DATABASE_URL` in the chat.
+15. Write that `id` into the Hyperdrive binding of `wrangler.jsonc`.
+16. Do the other deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person. Each step that takes a secret runs in a terminal of the person.
+17. Ask the person to sign in once with a mailed link.
+18. When the work ends, remove the local Postgres with the command of the `README.md`. Ask the person first.
 
 ## If it fails
 
 - The answer has `isError` and an `exists:` line: a file of the folder exists. Call `scaffold` with a new folder.
 - The answer has `isError` and the text "outside the server root": give a relative path inside the root.
-- A command of the list exits 2 and prints a `stopped:` line. [The exit codes](/docs/reference/cli/#the-exit-codes) give each code.
-- `authtempo migrate` stops before a write. [The version gate](/docs/reference/cli/migrate/#the-version-gate) tells why.
+- A step exits 2 and prints a `stopped:` line. [The exit codes](/docs/reference/cli/#the-exit-codes) give each code.
+- `pnpm exec authtempo migrate` stops before a write. [The version gate](/docs/reference/cli/migrate/#the-version-gate) tells why.
 - [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted): a page posts from an origin that is not `baseURL`. Add the origin to `trustedOrigins`.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): a limit of the flow is full. Wait for the window to end.
 

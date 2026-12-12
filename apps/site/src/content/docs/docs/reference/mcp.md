@@ -104,7 +104,7 @@ The tool takes no input.
 
 <h3 id="tool-scaffold"><code>scaffold</code></h3>
 
-Writes the files of a new app into dir, inside the server root, and overwrites no file. It runs authtempo init with the stack, and answers each file it wrote and the next steps. It runs no install.
+Writes the files of a new app into dir, inside the server root, and overwrites no file. It runs authtempo init with the stack, and answers each file it wrote and the next steps. It runs no install. The text after the JSON holds the lines that init prints after its steps, such as the check and when to skip git init. The git init step of next asks git first.
 
 | Fact | Value |
 | --- | --- |

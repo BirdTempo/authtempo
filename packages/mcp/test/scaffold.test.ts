@@ -10,9 +10,10 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { STACKS } from "@authtempo/cli/program";
+import { STACK_INFO, STACKS } from "@authtempo/cli/program";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { localTools } from "../src/local-tools.js";
+import { nextSteps, POSTGRES_WARNINGS } from "../../cli/dist/templates.js";
+import { GIT_INIT_STEP, localTools } from "../src/local-tools.js";
 import { createServer } from "../src/server.js";
 import { SCAFFOLD_STACKS, TOOLS } from "../src/tools.js";
 import { REPO } from "./support/bin.js";
@@ -103,6 +104,52 @@ describe("scaffold", () => {
     expect(fx.around()).toEqual({ base: ["outside", "root"], outside: [] });
   });
 
+  // Ruling T10 of the tutorials plan (review I1 of Task 4): the tool runs no
+  // child process, so init cannot ask git where the folder is. The answer
+  // then gives the lines of init after its steps, and its git step asks git
+  // in the shell of the agent.
+  it("gives the lines of init after the JSON, and no unconditional git init, in a git repository", async () => {
+    const s = await start();
+    const git = (cwd: string, args: string[]) =>
+      spawnSync("git", args, { cwd, encoding: "utf8", env: { PATH: process.env.PATH ?? "" } });
+    expect(git(fx.root, ["init", "-q"]).status).toBe(0);
+    const r = await s.call("scaffold", { dir: "app", stack: "workers-postgres" });
+    expect(r.isError, r.texts.join("\n")).toBe(false);
+    const next = (r.structured?.next ?? []) as string[];
+    // Each step that the CLI prints, with the git step in its conditional form.
+    expect(next).toEqual([
+      "cd app",
+      ...nextSteps("workers-postgres", true).map((x) => (x === "git init" ? GIT_INIT_STEP : x)),
+    ]);
+    expect(next).not.toContain("git init");
+    expect(next.filter((x) => x.includes("git init"))).toEqual([GIT_INIT_STEP]);
+    // The text: the JSON of the answer, then the lines of init from "Next:" to the end.
+    const [json = "", ...after] = (r.texts[0] ?? "").split("\n");
+    expect(JSON.parse(json)).toEqual(r.structured);
+    expect(after[0]).toBe("Next:");
+    expect(after).toContain(
+      "Skip git init when the folder is inside a git repository of your own: git could not answer here.",
+    );
+    expect(after).toContain(`  ${STACK_INFO["workers-postgres"].check}`);
+    for (const line of POSTGRES_WARNINGS) expect(after).toContain(line);
+    expect(after.at(-1)).toBe("Docs: https://authtempo.com/docs/start/workers-hyperdrive/");
+
+    // The git step runs git init where init would print it, and nowhere else.
+    const run = (cwd: string) =>
+      spawnSync("sh", ["-c", GIT_INIT_STEP], { cwd, env: { PATH: process.env.PATH ?? "" } });
+    expect(run(join(fx.root, "app")).status).toBe(0);
+    expect(readdirSync(join(fx.root, "app"))).not.toContain(".git");
+    // A repository that ignores the app folder does not keep it, so git init runs.
+    writeFileSync(join(fx.root, ".gitignore"), "app/\n");
+    expect(run(join(fx.root, "app")).status).toBe(0);
+    expect(readdirSync(join(fx.root, "app"))).toContain(".git");
+    // A folder that no work tree holds gets git init too.
+    const other = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-mcp-git-")));
+    made.push(other);
+    expect(run(other).status).toBe(0);
+    expect(readdirSync(other)).toContain(".git");
+  });
+
   it("refuses a folder that holds a file of the stack", async () => {
     const s = await start();
     mkdirSync(join(fx.root, "app"));
@@ -158,6 +205,10 @@ describe("scaffold", () => {
     });
     expect(tool?.description?.split(". ")[0]).toBe(
       "Writes the files of a new app into dir, inside the server root, and overwrites no file",
+    );
+    // Ruling T10: the description names the lines after the JSON and the git step.
+    expect(tool?.description).toContain(
+      "The text after the JSON holds the lines that init prints after its steps, such as the check and when to skip git init. The git init step of next asks git first.",
     );
   });
 });

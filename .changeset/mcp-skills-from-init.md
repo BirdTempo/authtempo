@@ -4,6 +4,8 @@
 
 The stack prompts take a folder inside the server root, and give the `init` command for a session with no local tool. The default folder is no longer under `examples/`, and no skill names a clone or a folder of the authtempo repo.
 
-Each stack skill runs the next steps that `scaffold` or `authtempo init` gives. It skips `git init` when a git repository holds the new folder. The secret step is `authtempo secret --write-env`: it prints no value, and the skill stops when it refuses. No skill asks the person to paste a secret into the chat. The Worker on Postgres skill no longer asks for `DATABASE_URL`: the steps set it to the local Postgres.
+The `scaffold` tool gives a fuller answer. After the JSON, its text holds the lines that `init` prints after its steps. They are the check, the warnings of the local Postgres, the line on `git init`, and the docs link. The `git init` step of `next` asks git first. It skips `git init` inside a git repository that keeps the app, as `init` does. The keys of the answer do not change.
 
-The existing-app skill runs the CLI as `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`, and never as `npm exec authtempo`, which drops flags.
+Each stack skill runs the steps that `scaffold` or `authtempo init` gives, in the form that `init` prints. The secret step is `pnpm exec authtempo secret --write-env`: it prints no value, and the skill stops when it refuses. No skill asks the person for a secret in the chat. The Worker on Postgres skill no longer asks for `DATABASE_URL`. The person runs the production database steps in a terminal of their own, and gives only the exit codes and the Hyperdrive id. The MCP server skill keeps the deploy for a new server.
+
+The existing-app, deployment check, and migration skills run the CLI as `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`, and never as `npm exec authtempo`, which drops flags.

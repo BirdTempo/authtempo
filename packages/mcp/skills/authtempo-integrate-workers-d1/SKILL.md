@@ -23,21 +23,21 @@ metadata:
 
 1. Call `docs.read` with the path `/docs/start/workers-d1/`. Read the page before you write a file.
 2. Call `scaffold` with the stack `workers-d1`. Its dir is {dir}. It writes new files and overwrites no file.
-3. With no `scaffold` tool, run `npx -y @authtempo/cli init <dir> --stack workers-d1` in the shell, with that dir as `<dir>`. It prints the same steps.
+3. With no `scaffold` tool, run `npx -y @authtempo/cli init <dir> --stack workers-d1` in the shell, in the folder of the project. Use that dir as `<dir>`.
 4. Show the person the `files` and the `next` list of the answer. The `README.md` of the app gives the same steps, and the check after the start.
-5. The tool cannot ask git, so its `next` list always holds `git init`. Run `git rev-parse --show-toplevel` in the new folder. If it prints a path, skip `git init`.
-6. Run each other command of the `next` list in the shell, in order, in the new folder.
-7. The step `authtempo secret --write-env .dev.vars` writes the secret into `.dev.vars`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
-8. The last command starts the app and does not stop. Run it in the background. Then do the check of the `README.md`.
-9. Do the deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person.
+5. Follow the `next` steps and the lines after them. Skip `git init` inside a git repository of the person. Run it where that repository ignores the app folder. The git step of the tool asks git first.
+6. Run the steps in order, in one shell that starts in the folder of the project. The first step goes into the new folder.
+7. The step `pnpm exec authtempo secret --write-env .dev.vars` writes the secret into `.dev.vars`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
+8. The last step starts the app and does not stop. Run it in the background. Then do the check that the lines after the steps give.
+9. Do the deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person. Each step that takes a secret runs in a terminal of the person.
 10. Ask the person to sign in once with a mailed link.
 
 ## If it fails
 
 - The answer has `isError` and an `exists:` line: a file of the folder exists. Call `scaffold` with a new folder.
 - The answer has `isError` and the text "outside the server root": give a relative path inside the root.
-- A command of the list exits 2 and prints a `stopped:` line. [The exit codes](/docs/reference/cli/#the-exit-codes) give each code.
-- `authtempo migrate` stops before a write. [The version gate](/docs/reference/cli/migrate/#the-version-gate) tells why.
+- A step exits 2 and prints a `stopped:` line. [The exit codes](/docs/reference/cli/#the-exit-codes) give each code.
+- `pnpm exec authtempo migrate` stops before a write. [The version gate](/docs/reference/cli/migrate/#the-version-gate) tells why.
 - [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted): a page posts from an origin that is not `baseURL`. Add the origin to `trustedOrigins`.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): a limit of the flow is full. Wait for the window to end.
 
