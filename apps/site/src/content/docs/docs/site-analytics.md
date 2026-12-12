@@ -18,20 +18,27 @@ sources:
 
 ## What the site measures in a browser
 
-Each HTML page of the site loads one Google Tag Manager container, `GTM-KW2ZCGC3`. The container runs one Google Analytics 4 tag for the stream `G-K7J07TSRRQ`. The tag sends three events of Google Analytics 4: page view (`page_view`), outbound click (`click`), and file download (`file_download`). Each event holds the page address, the page title, and the referrer. It also holds the language, the screen size, the browser, the device, and the place that Google finds from the IP address.
+Each HTML page of the site loads one Google Tag Manager container, `GTM-KW2ZCGC3`. The container runs one Google Analytics 4 tag for the stream `G-K7J07TSRRQ`. The tag sends three events of enhanced measurement: page view (`page_view`), outbound click (`click`), and file download (`file_download`). Each event holds the page address, the page title, and the referrer. It also holds the language, the screen size, the browser, and the device. Google also finds the place of the visitor from the IP address.
 
-The browser of each visitor connects to the servers of Google to load the container and to send the page data. In each region, Google sees the IP address and the user-agent of the browser, and the address of the page. This holds also where analytics storage is denied.
+Google Analytics 4 also collects these events on its own, with no setting of the site:
 
-The owner decided on 2026-12-13 which events stay on. The other settings of enhanced measurement are off:
+- `first_visit`: the first time a visitor uses the site
+- `session_start`: the start of a visit
+- `user_engagement`: the page is in focus for at least one second
+
+The list comes from the Google help page [Automatically collected events](https://support.google.com/analytics/answer/9234069). That page does not document how these events behave where analytics storage is denied.
+
+The browser of each visitor connects to the servers of Google to load the container and to send the page data. In each region, Google sees the IP address and the user-agent of the browser, and the address of the page. This holds also where analytics storage is denied. Google states how it uses this data on the page [How Google uses information from sites or apps that use our services](https://policies.google.com/technologies/partner-sites).
+
+The owner decided on 2026-12-13 that the settings of enhanced measurement below are off:
 
 - Scrolls (`scroll`)
 - Site search (`view_search_results`)
 - Form interactions (`form_start`, `form_submit`)
 - Video engagement (`video_start`, `video_progress`, `video_complete`)
 
-User-provided data collection is also off. These are settings in the Google account, and this repository cannot enforce them. The script `probe-container` reads the published container. It fails when an event outside this list is on, or when the container collects user-provided data.
-
-The owner sets in Google Analytics how long Google keeps the data. The site does not hold that value.
+The owner also decided that user-provided data collection is off. These are settings in the Google account, and this repository cannot set them. The script `probe-container` reads the published container. It fails when an event outside this list is on, or when the container collects user-provided data. Each deploy of this site runs this check and stops when it fails.
+The owner sets in Google Analytics how long Google keeps the data. This page states no value, because Google holds that setting.
 
 The CSP of each page names three hosts for the tag:
 
@@ -50,6 +57,8 @@ The site does not honour the Global Privacy Control signal. A visitor with the s
 - The ad signals `ad_storage`, `ad_user_data`, and `ad_personalization` are denied for each visitor.
 - For a visitor from one of 44 places, `analytics_storage` is denied. The tag sets no analytics cookie. The tag still sends cookieless pings to Google. A ping holds the page address and the browser data, and Google sees the IP address.
 - For each other visitor, `analytics_storage` is granted. The tag sets the cookies `_ga` and `_ga_K7J07TSRRQ` at once, with no banner and no question.
+
+The rule of the list: the European Economic Area, the United Kingdom, Switzerland, and the places with a data protection law of the same model. A doubtful place goes on the list, so it gets no cookie.
 
 The 44 places are these:
 
@@ -94,11 +103,13 @@ The site does not honour the Global Privacy Control signal. These ways out exist
 
 None of these stops the server count. That count holds the path, the kind of file, the client class, and the status. It holds no IP address, no full user-agent, no query, and no id of a person.
 
-The site keeps your theme choice in the local storage of the browser. It sends none of it.
+The site keeps your theme choice in the local storage of the browser. The docs pages keep the open groups of the sidebar in the session storage. The site sends none of it.
+
+For a question about this page or the data, use the contact of the [security policy](/docs/reference/security-policy/).
 
 ## Who controls the tag
 
-The content security policy (CSP) of each page refuses inline scripts and `eval`. It lets scripts load only from the site and from `https://www.googletagmanager.com`. Read the header of any page as the proof:
+The content security policy (CSP) of each page refuses each inline script that has no listed hash, and it refuses `eval`. It lets scripts load only from the site and from `https://www.googletagmanager.com`. Read the header of any page as the proof:
 
 ```sh
 curl -sI https://authtempo.com/ | grep -i content-security-policy

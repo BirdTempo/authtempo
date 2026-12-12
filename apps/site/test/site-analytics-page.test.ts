@@ -11,6 +11,7 @@ import { FOOTER_LINKS } from "../src/data/site.ts";
 import {
   ANALYTICS_PAGE,
   ANALYTICS_STORAGE,
+  AUTOMATIC_EVENTS,
   CLIENT_CLASSES,
   COUNT_EVENT,
   CSP_HOSTS,
@@ -253,7 +254,7 @@ describe("the page Analytics on this site", () => {
     const at = text.indexOf("## Who controls the tag");
     expect(at).toBeGreaterThan(0);
     const part = text.slice(at, text.indexOf("## Next"));
-    expect(part).toContain("refuses inline scripts and `eval`");
+    expect(part).toContain("refuses each inline script that has no listed hash, and it refuses `eval`");
     expect(part).toContain(
       "lets scripts load only from the site and from `https://www.googletagmanager.com`",
     );
@@ -361,7 +362,20 @@ describe("the page Analytics on this site", () => {
     }
     // The other way: each event name in a code span of the part (a name with an underscore, or
     // `click` and `scroll`) is an event of the export.
-    const known = new Set(ENHANCED_MEASUREMENT.flatMap((s) => s.events));
+    // The automatic events (final review I1): the page lists the export both ways.
+    for (const a of AUTOMATIC_EVENTS) {
+      expect(part).toContain(`\`${a.name}\`: ${a.means}`);
+    }
+    expect(part).toContain(
+      "[Automatically collected events](https://support.google.com/analytics/answer/9234069)",
+    );
+    expect(part).toContain(
+      "does not document how these events behave where analytics storage is denied",
+    );
+    const known = new Set([
+      ...ENHANCED_MEASUREMENT.flatMap((s) => s.events),
+      ...AUTOMATIC_EVENTS.map((a) => a.name),
+    ]);
     const named = [...part.matchAll(/`([a-z_]+)`/g)]
       .map((m) => m[1] ?? "")
       .filter((n) => !["agent_fetch", "client_id"].includes(n) && !n.startsWith("ad_"))
@@ -369,20 +383,67 @@ describe("the page Analytics on this site", () => {
     for (const n of named) expect(known.has(n), n).toBe(true);
     expect(new Set(named)).toEqual(known);
     expect(part).toContain(
-      `The owner decided on ${ENHANCED_MEASUREMENT_DECIDED} which events stay on.`,
+      `The owner decided on ${ENHANCED_MEASUREMENT_DECIDED} that the settings of enhanced measurement below are off:`,
     );
-    expect(part).toContain("User-provided data collection is also off.");
+    expect(part).toContain("The owner also decided that user-provided data collection is off.");
     expect(part).toContain(
-      "These are settings in the Google account, and this repository cannot enforce them.",
+      "These are settings in the Google account, and this repository cannot set them.",
     );
     // The probe, and what it fails on.
     expect(part).toContain("The script `probe-container` reads the published container.");
     expect(part).toContain(
       "It fails when an event outside this list is on, or when the container collects user-provided data.",
     );
+    // Final review C1: the page states the decision and the rule with its check, never a live state.
+    // The page ships in an npm package and cannot change, so no sentence says "is off now".
+    expect(part).toContain("Each deploy of this site runs this check and stops when it fails.");
+    expect(text).not.toMatch(/\b(?:is|are) (?:now )?off today\b|\bat this time\b/);
     // A check fails on the full tag URL and on the setup call in a page text.
     expect(text).not.toContain("gtm.js");
     expect(text).not.toContain("gtag(");
+  });
+
+  // Final review I2, I3, and the minor findings that name the page or the README.
+  it("links the Google pages, and names the rule, the contact, and the storage of the site", () => {
+    const text = source().replace(/\s+/g, " ");
+    // Each URL answered 200 with its title on 2026-12-13 (one read-only request each).
+    expect(text).toContain(
+      "[How Google uses information from sites or apps that use our services](https://policies.google.com/technologies/partner-sites)",
+    );
+    expect(text).toContain("](https://support.google.com/analytics/answer/181881)");
+    // The rule of the region list.
+    expect(text).toContain(
+      "The rule of the list: the European Economic Area, the United Kingdom, Switzerland, and the places with a data protection law of the same model.",
+    );
+    // M1: Google finds the place; the event does not hold it.
+    expect(text).toContain("Google also finds the place of the visitor from the IP address.");
+    // M2: the CSP refuses an inline script with no listed hash, not each inline script.
+    expect(text).toContain("refuses each inline script that has no listed hash");
+    // M3: the session storage of the docs sidebar.
+    expect(text).toContain("keep the open groups of the sidebar in the session storage");
+    // M5: a contact, as a link to the page that holds it. No new address on this page.
+    expect(text).toContain(
+      "use the contact of the [security policy](/docs/reference/security-policy/)",
+    );
+    expect(text).not.toMatch(/@authtempo\.com/);
+    // No legal claim.
+    expect(text).not.toMatch(/\b(?:compliant|compliance|GDPR|lawful|anonymous)\b/i);
+  });
+
+  it("keeps one list of owner steps: the README links the runbook and holds no list", () => {
+    const readme = readFileSync(`${REPO}apps/site/README.md`, "utf8");
+    expect(readme).toContain("](../../docs/release/RUNBOOK.md)");
+    expect(readme).not.toMatch(/^\s*(?:\d+\.|[-*])\s/m);
+    // The order that the runbook must hold, as the README states it.
+    const order = [
+      "the Google settings",
+      "the probe passes",
+      "the deploy",
+      "the secret",
+      "the reads",
+    ].map((s) => readme.indexOf(s));
+    expect(order.every((i) => i >= 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
   });
 
   // Case 7.

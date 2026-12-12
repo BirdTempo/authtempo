@@ -158,7 +158,9 @@ function consentCall(storage: "granted" | "denied", region?: readonly string[]):
  * last updated 2026-10-13, read 2026-12-12). The ad types are denied in each
  * mode. The calls go into `dataLayer` before `gtm.js` loads; Task 6 reads the
  * cookies of the live container as the evidence. The text reads no
- * Global Privacy Control (ruling Q5).
+ * Global Privacy Control (ruling Q5). The text sets no `url_passthrough` (it
+ * would add Google ids to the internal links) and no `ads_data_redaction` (it
+ * acts on Ads tags only, and the property has no Ads link).
  */
 export function tagSetupText(mode: StorageMode = ANALYTICS_STORAGE): string {
   const head = [
@@ -241,6 +243,21 @@ export function clientId(c: string): string {
 
 /** The day of the owner decision on the enhanced measurement events. */
 export const ENHANCED_MEASUREMENT_DECIDED = "2026-12-13";
+
+/**
+ * The events that Google Analytics 4 collects on its own on a web stream, with
+ * no setting of enhanced measurement. Source: "Automatically collected
+ * events", https://support.google.com/analytics/answer/9234069, read
+ * 2026-12-13. Of the table, only the events marked "(app, web)" or "(web)"
+ * that the page does not list under enhanced measurement apply to a web page
+ * tag with no ads and no app: these three. The other events of the table are
+ * app events or events of enhanced measurement.
+ */
+export const AUTOMATIC_EVENTS: readonly { name: string; means: string }[] = [
+  { name: "first_visit", means: "the first time a visitor uses the site" },
+  { name: "session_start", means: "the start of a visit" },
+  { name: "user_engagement", means: "the page is in focus for at least one second" },
+];
 
 /** One setting of the enhanced measurement of Google Analytics 4. */
 export interface MeasurementSetting {
