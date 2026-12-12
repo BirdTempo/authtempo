@@ -72,9 +72,11 @@ The document of a stop or a usage error holds `kind: "app"`, each other key empt
 
 `--write-env` is the secret step that [authtempo init](/docs/reference/cli/init/) prints. The name is not `--env-file`, because Node reads that flag itself and stops on a missing file.
 
-The command writes only when git proves that the file is safe. A git work tree must hold the folder, git must not track the file, and git must ignore the file and its temp file. An outer repository can take the files of a nested one. So each work tree around that one must also not track the file, and `git add --dry-run` there must add neither file. With no git or no work tree, use `--out` and copy the value by hand.
+The command writes only when git proves that the file is safe. A git work tree must hold the folder, git must not track the file, and git must ignore the file and its temp file. An outer repository can take the files of a nested one. So each work tree around that one must also not track the file, and `git status` there must list neither file. With no git or no work tree, use `--out` and copy the value by hand.
 
-The command asks git with one path: the real path of the folder, with each name as the disk holds it. The temp file is on the disk while git answers. A bare repository above the folder, or a `.git` file with a missing `gitdir`, does not stop the check of the repositories above it.
+The command asks git with one path: the real path of the folder, with each name as the disk holds it. The temp file is on the disk while git answers. A bare repository above the folder, a mount point, or a `.git` file with a missing `gitdir` does not stop the check of the repositories above it. The command takes no index lock, so it runs while another git command runs.
+
+A tracked path that a disk which ignores case or Unicode form reads as the file stops the command, also when only a folder name differs. After the write, the command runs `git status` in each repository again, and a new change puts the file back as it was and stops the command.
 
 Each git call runs with no `GIT_DIR`, `GIT_WORK_TREE`, `GIT_INDEX_FILE`, or ceiling key of your env, and with `core.fsmonitor=false`. It also runs with no `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*`, `GIT_CONFIG_VALUE_*`, `GIT_CONFIG_PARAMETERS`, or `GIT_CONFIG_NOSYSTEM`. It keeps `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM`, because they name the config files that your own `git add` reads. The ignore rules can come from `.gitignore`, `.git/info/exclude`, or the global excludes file of your git config.
 
@@ -98,7 +100,10 @@ Each check runs before the draw. A refusal draws no value, changes no byte of th
 | A work tree around it tracks the file, or would add it or its temp file | `git of <outer> tracks <file>`, or `git of <outer> would add <file>` |
 | A work tree around it ignores a new file and its temp file in two ways | `git of <outer> ignores <file> and its temp file <file>.authtempo-tmp in two ways` |
 | The name has another case or Unicode form than on the disk | `<file> is <name on the disk> on the disk` |
-| git tracks a name that equals the name under case folding or Unicode form | `git tracks <path>, and a disk that ignores case or Unicode form reads it as <name>` |
+| git tracks a path that equals the path under case folding or Unicode form | `git tracks <path>, and a disk that ignores case or Unicode form reads it as <file>: run git rm --cached <path>, then run the command again` |
+| The folder is in a submodule that is not checked out | `<dir> is in the submodule <name> of <top>, which is not checked out` |
+| git status cannot run before the write | `git status could not run in <top>: <the first line of git>. Nothing was written` |
+| git status sees a new change after the write; the file is back as it was | `git sees a change after the write: <entry>. The command put <file> back as it was` |
 | A link, a missing folder, or a name that ends in `.example` | `is a link`, `the folder <dir> does not exist`, or a usage error |
 | A file that starts with a byte order mark | `<file> starts with a byte order mark, and Node does not read its first line` |
 | A line with a value, also `AUTH_SECRET: <value>` or `AUTH_SECRET : <value>` | `<file> gives AUTH_SECRET a value: the command replaces no secret` |
