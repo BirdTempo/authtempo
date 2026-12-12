@@ -246,6 +246,8 @@ Four entries hold the facts that an SDK reads, so each fact has one copy (plans 
 
 `reportKeyAgreement(auth)` reports the TLS key agreement of each outbound hop of the Node.js thread that calls it to the sink of `auth`. A diagnostics channel belongs to its thread: each `worker_threads` Worker that makes outbound calls must call it with an `Auth` of its own. It throws on Cloudflare Workers, Bun, and Deno, and with no `observe.sink`.
 
+What it sees depends on the Node version (measured on 2026-12-12). On Node 22.0.0, 22.13.0, 23.4.0, and 24.0.0 it reports each `fetch` hop, and a direct `tls.connect` gives no event. On 24.7.0 it reports each client socket, but a `fetch` hop has `source` `socket`, and a post-quantum hop is `unknown`. On 24.21.0 and 26.10.0 it reports each client socket with its source and its group. Other versions are not measured. The [API reference](https://authtempo.com/docs/reference/api/#the-transport-report-entry) has the table.
+
 ### `@authtempo/core/bindings`
 
 A third entry, of a different kind: the gate of the framework bindings (plan 11d2). Each server binding fits it to its framework, so the rule has one copy.

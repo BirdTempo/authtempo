@@ -1047,6 +1047,13 @@ describe("children of the build: J15, J22 proxies, J23 require, J24 threads, M1"
     });
   }, 60_000);
 
+  it("R-M2: a normal flush at the end of a script waits for the background write of the report", async () => {
+    const { code, signal, line } = await child("./fixtures/transport-report-exit-child.mjs");
+    expect({ code, signal }).toEqual({ code: 0, signal: null });
+    // A flush that does not wait lets the process end with the write cut: settled 0.
+    expect(JSON.parse(line ?? "null")).toEqual({ started: 1, settled: 1 });
+  }, 60_000);
+
   it("J22: a fetch through the SOCKS5 proxy of the environment: one plain hop to the proxy, one fetch hop with the target's own verdict", async () => {
     const target = await world(httpsServer({ ecdhCurve: "X25519" }));
     const proxy = await socksProxy();
