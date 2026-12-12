@@ -675,6 +675,93 @@ describe("check-pack", () => {
     }
   });
 
+  // Task 8 of the agent docs plan: the tarballs of 0.1.0 to 0.9.0 held no
+  // docs index, so the local MCP server from npm stopped at its start.
+  it("holds the packed MCP server to its docs index and its skill pack", () => {
+    const out = mkdtempSync(join(tmpdir(), "authtempo-check-pack-"));
+    const tree = copyRoot((dir) => addReleased(dir, "@authtempo/mcp", "0.1.0"));
+    try {
+      const fixturePath = pack(fixture("root/packages/fixture"), out);
+      const index = {
+        header: {
+          format: 1,
+          commit: "abc",
+          builtFrom: "apps/site",
+          pages: 1,
+          sections: 0,
+          versions: ["0.1"],
+          terms: {},
+          bindings: [],
+        },
+        pages: [
+          {
+            path: "/docs/",
+            title: "Docs",
+            description: "The docs.",
+            type: "reference",
+            group: "",
+            sources: [],
+            markdown: "# Docs",
+            links: [],
+          },
+        ],
+        sections: [],
+      };
+      const mcp = (file: string, entries: TarEntry[]) => {
+        const path = join(out, file);
+        writeTar(path, [manifestEntry("@authtempo/mcp"), ...entries]);
+        return path;
+      };
+      const skill = { name: "package/skills/check/SKILL.md", body: "# Check" };
+      const skills = {
+        name: "package/dist/agent/skills.json",
+        body: JSON.stringify([{ name: "check", markdown: "# Check" }]),
+      };
+      const at = "@authtempo/mcp@0.1.0";
+      const docsFailures = (path: string) =>
+        checkFixture(tree, [fixturePath, path]).failures.filter(
+          (f) =>
+            f.startsWith(`${at}: dist/agent/`) ||
+            f.startsWith(`${at}: the tarball lacks dist/agent/`),
+        );
+      expect(docsFailures(mcp("none.tgz", [skill]))).toEqual([
+        `${at}: the tarball lacks dist/agent/index.json, so the local MCP server from npm cannot start`,
+        `${at}: the tarball lacks dist/agent/skills.json, the skill pack of the docs index`,
+      ]);
+      // An index with no page: the parser of the format refuses it.
+      const empty = { ...index, header: { ...index.header, pages: 0 }, pages: [] };
+      const emptyFailures = docsFailures(
+        mcp("empty.tgz", [
+          skill,
+          skills,
+          { name: "package/dist/agent/index.json", body: JSON.stringify(empty) },
+        ]),
+      );
+      expect(emptyFailures).toHaveLength(1);
+      expect(emptyFailures[0]).toMatch(
+        /^@authtempo\/mcp@0\.1\.0: dist\/agent\/index\.json: the agent index is not valid: pages: /,
+      );
+      expect(
+        docsFailures(
+          mcp("good.tgz", [
+            skill,
+            skills,
+            { name: "package/dist/agent/index.json", body: JSON.stringify(index) },
+          ]),
+        ),
+      ).toEqual([]);
+      // The needs of the real tree name both files too.
+      const needs = JSON.parse(
+        readFileSync(join(root, "release/pack-needs.json"), "utf8"),
+      ) as Record<string, string[]>;
+      expect(needs["@authtempo/mcp"]).toEqual(
+        expect.arrayContaining(["dist/agent/index.json", "dist/agent/skills.json"]),
+      );
+    } finally {
+      for (const dir of [out, tree]) rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("fails a released package with no needs entry, and a group of two versions", () => {
     const out = mkdtempSync(join(tmpdir(), "authtempo-check-pack-"));
     const roots: string[] = [];

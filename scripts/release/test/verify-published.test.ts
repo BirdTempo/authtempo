@@ -1,4 +1,7 @@
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -15,6 +18,7 @@ import {
   purlOf,
   type RegistryGet,
   readVerifyInput,
+  tarballUrl,
   type VerifyInput,
   verifyPublished,
   versionUrl,
@@ -93,15 +97,27 @@ const attested = (name: string, version: string) => ({
 /** The document of a name with no provenance: dist has no attestations (postgres 3.4.9). */
 const bare = (name: string, version: string) => ({ name, version, dist: { fileCount: 3 } });
 
+/** One answer of the fake registry: a JSON body, or the bytes of a tarball. */
+type Answer = { status: number; body?: unknown; bytes?: Buffer };
+
 /** A fake registry: each URL gets the answer of `answer`, and each call is recorded. */
-function fake(answer: (url: string) => { status: number; body?: unknown } | Error) {
+function fake(answer: (url: string) => Answer | Error) {
   const urls: string[] = [];
   const get: RegistryGet = async (url, init) => {
     urls.push(url);
-    expect(init.headers).toEqual({ accept: "application/json" });
+    // A tarball is bytes, and each other read is a JSON document.
+    expect(init.headers).toEqual({
+      accept: url.endsWith(".tgz") ? "application/octet-stream" : "application/json",
+    });
     const a = answer(url);
     if (a instanceof Error) throw a;
-    return { status: a.status, json: async () => a.body };
+    const bytes = a.bytes ?? Buffer.alloc(0);
+    return {
+      status: a.status,
+      json: async () => a.body,
+      arrayBuffer: async () =>
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+    };
   };
   return { urls, get };
 }
@@ -109,23 +125,102 @@ function fake(answer: (url: string) => { status: number; body?: unknown } | Erro
 /** The prefix of an attestations URL of the public registry. */
 const ATTESTATIONS = `${PUBLIC_REGISTRY}-/npm/v1/attestations/`;
 
-/** The name and version of a version URL or an attestations URL of the public registry, and its kind. */
+/** The name and version of a version, attestations, or tarball URL of the public registry, and its kind. */
 const specOf = (url: string) => {
   if (url.startsWith(ATTESTATIONS)) {
     const spec = url.slice(ATTESTATIONS.length).replace("%2f", "/");
     const at = spec.lastIndexOf("@");
     return { kind: "attestations", name: spec.slice(0, at), version: spec.slice(at + 1) };
   }
+  const tarball = /^(@[^/]+\/[^/]+)\/-\/[^/]+-(\d+\.\d+\.\d+)\.tgz$/.exec(
+    url.slice(PUBLIC_REGISTRY.length),
+  );
+  if (tarball !== null)
+    return { kind: "tarball", name: tarball[1] ?? "", version: tarball[2] ?? "" };
   const [scoped = "", version = ""] = url.slice(PUBLIC_REGISTRY.length).split("/");
   return { kind: "version", name: scoped.replace("%2f", "/"), version };
 };
 
-const allAttested = () =>
+/** The text of an agent index with one page, in the form of the format of @authtempo/mcp. */
+const INDEX = JSON.stringify({
+  header: {
+    format: 1,
+    commit: "abc",
+    builtFrom: "apps/site",
+    pages: 1,
+    sections: 0,
+    versions: ["0.1"],
+    terms: {},
+    bindings: [],
+  },
+  pages: [
+    {
+      path: "/docs/",
+      title: "Docs",
+      description: "The docs.",
+      type: "reference",
+      group: "",
+      sources: [],
+      markdown: "# Docs",
+      links: [],
+    },
+  ],
+  sections: [],
+});
+
+/** The bytes of a gzip tarball with `files` under package/, made by the system tar. */
+function tarball(files: Record<string, string>): Buffer {
+  const dir = mkdtempSync(join(tmpdir(), "authtempo-verify-tarball-"));
+  try {
+    for (const [path, text] of Object.entries(files)) {
+      mkdirSync(join(dir, "package", path, ".."), { recursive: true });
+      writeFileSync(join(dir, "package", path), text);
+    }
+    execFileSync("tar", ["-czf", join(dir, "t.tgz"), "-C", dir, "package"]);
+    return readFileSync(join(dir, "t.tgz"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/** The packed files of an MCP server with its docs index and its skill pack. */
+const MCP_FILES: Record<string, string> = {
+  "package.json": JSON.stringify({ name: "@authtempo/mcp", version: "0.1.0" }),
+  "dist/agent/index.json": INDEX,
+  "dist/agent/skills.json": JSON.stringify([{ name: "check", markdown: "# Check" }]),
+  "skills/check/SKILL.md": "# Check",
+};
+const MCP_TARBALL = tarball(MCP_FILES);
+/** The integrity field of npm: sha512, base64. */
+const integrityOf = (bytes: Buffer) =>
+  `sha512-${createHash("sha512").update(bytes).digest("base64")}`;
+
+/** The version document with the tarball fields of the registry (read 2026-12-12, @authtempo/mcp 0.9.0). */
+const withTarball = (name: string, version: string, bytes: Buffer = MCP_TARBALL) => {
+  const doc = attested(name, version);
+  return {
+    ...doc,
+    dist: {
+      ...doc.dist,
+      tarball: tarballUrl(PUBLIC_REGISTRY, name, version),
+      integrity: integrityOf(bytes),
+    },
+  };
+};
+
+/** A registry where each name is attested, and the MCP server has the tarball `bytes`. */
+const allAttested = (bytes: Buffer = MCP_TARBALL) =>
   fake((url) => {
     const { kind, name, version } = specOf(url);
+    if (kind === "tarball") return { status: 200, bytes };
     return {
       status: 200,
-      body: kind === "version" ? attested(name, version) : bundle(name, version),
+      body:
+        kind === "attestations"
+          ? bundle(name, version)
+          : name === "@authtempo/mcp"
+            ? withTarball(name, version, bytes)
+            : attested(name, version),
     };
   });
 
@@ -144,7 +239,7 @@ describe("verify-published", () => {
     const r = await verify({ names: NAMES, version: "0.1.0", fallback: [], get });
     expect(r.failures).toEqual([]);
     expect(summaryLine(r)).toBe(
-      "verify-published: PASS packages=2 attested=2 fallback=0 failures=0",
+      "verify-published: PASS packages=2 attested=2 fallback=0 indexed=0 failures=0",
     );
     expect(urls).toEqual([
       "https://registry.npmjs.org/@authtempo%2fcli/0.1.0",
@@ -267,7 +362,7 @@ describe("verify-published", () => {
       "@authtempo/core@0.1.0: the provenance predicate is https://slsa.dev/provenance/v0.2, not https://slsa.dev/provenance/v1",
     ]);
     expect(summaryLine(r)).toBe(
-      "verify-published: FAIL packages=2 attested=0 fallback=0 failures=2",
+      "verify-published: FAIL packages=2 attested=0 fallback=0 indexed=0 failures=2",
     );
   });
 
@@ -322,7 +417,7 @@ describe("verify-published", () => {
       get,
     });
     expect(summaryLine(listed)).toBe(
-      "verify-published: PASS packages=2 attested=0 fallback=2 failures=0",
+      "verify-published: PASS packages=2 attested=0 fallback=2 indexed=0 failures=0",
     );
     expect(listed.notes).toEqual(
       NAMES.map(
@@ -425,6 +520,92 @@ describe("verify-published", () => {
     expect(none.failures).toEqual(["read 0 packages"]);
   });
 
+  // Task 8 of the agent docs plan: the published tarballs of 0.1.0 to 0.9.0
+  // held no docs index, so the local MCP server from npm stopped at its start.
+  it("reads the docs index in the published tarball of the MCP server", async () => {
+    const MCP = ["@authtempo/mcp"];
+    const at = "@authtempo/mcp@0.1.0";
+    const good = allAttested();
+    const r = await verify({ names: MCP, version: "0.1.0", fallback: [], get: good.get });
+    expect(reportLines(r)).toEqual([
+      "verify-published: PASS packages=1 attested=1 fallback=0 indexed=1 failures=0",
+    ]);
+    // The form of the registry, read 2026-12-12: the version document of @authtempo/mcp 0.9.0.
+    expect(tarballUrl(PUBLIC_REGISTRY, "@authtempo/mcp", "0.9.0")).toBe(
+      "https://registry.npmjs.org/@authtempo/mcp/-/mcp-0.9.0.tgz",
+    );
+    expect(good.urls).toEqual([
+      versionUrl(PUBLIC_REGISTRY, MCP[0] ?? "", "0.1.0"),
+      tarballUrl(PUBLIC_REGISTRY, MCP[0] ?? "", "0.1.0"),
+      attestationsUrl(PUBLIC_REGISTRY, MCP[0] ?? "", "0.1.0"),
+    ]);
+
+    // The tarball of 0.9.0: no dist/agent folder.
+    const { "dist/agent/index.json": _i, "dist/agent/skills.json": _s, ...bare } = MCP_FILES;
+    const missing = await verify({
+      names: MCP,
+      version: "0.1.0",
+      fallback: [],
+      get: allAttested(tarball(bare)).get,
+    });
+    expect(reportLines(missing)).toEqual([
+      "verify-published: FAIL packages=1 attested=1 fallback=0 indexed=0 failures=2",
+      `  ${at}: the tarball lacks dist/agent/index.json, so the local MCP server from npm cannot start`,
+      `  ${at}: the tarball lacks dist/agent/skills.json, the skill pack of the docs index`,
+    ]);
+    const empty = JSON.parse(INDEX) as { header: { pages: number }; pages: unknown[] };
+    empty.header.pages = 0;
+    empty.pages = [];
+    const noPage = await verify({
+      names: MCP,
+      version: "0.1.0",
+      fallback: [],
+      get: allAttested(tarball({ ...MCP_FILES, "dist/agent/index.json": JSON.stringify(empty) }))
+        .get,
+    });
+    expect(noPage.failures).toHaveLength(1);
+    expect(noPage.failures[0]).toMatch(
+      /^@authtempo\/mcp@0\.1\.0: dist\/agent\/index\.json: the agent index is not valid: pages: /,
+    );
+
+    // The bytes must be the ones that the document names, and come from the registry.
+    const swapped = fake((url) => {
+      const { kind, name, version } = specOf(url);
+      if (kind === "tarball") return { status: 200, bytes: tarball(bare) };
+      return {
+        status: 200,
+        body: kind === "version" ? withTarball(name, version) : bundle(name, version),
+      };
+    });
+    expect(
+      (await verify({ names: MCP, version: "0.1.0", fallback: [], get: swapped.get })).failures,
+    ).toEqual([`${at}: the tarball bytes differ from the integrity of the version document`]);
+    const moved = fake((url) => {
+      const { kind, name, version } = specOf(url);
+      if (kind !== "version") return { status: 200, body: bundle(name, version) };
+      const doc = withTarball(name, version);
+      doc.dist.tarball = "https://tarballs.example/mcp-0.1.0.tgz";
+      return { status: 200, body: doc };
+    });
+    expect(
+      (await verify({ names: MCP, version: "0.1.0", fallback: [], get: moved.get })).failures,
+    ).toEqual([
+      `${at}: the tarball url is https://tarballs.example/mcp-0.1.0.tgz, not https://registry.npmjs.org/@authtempo/mcp/-/mcp-0.1.0.tgz`,
+    ]);
+    expect(moved.urls).not.toContain("https://tarballs.example/mcp-0.1.0.tgz");
+    const gone = fake((url) => {
+      const { kind, name, version } = specOf(url);
+      if (kind === "tarball") return { status: 404 };
+      return {
+        status: 200,
+        body: kind === "version" ? withTarball(name, version) : bundle(name, version),
+      };
+    });
+    expect(
+      (await verify({ names: MCP, version: "0.1.0", fallback: [], get: gone.get })).failures,
+    ).toEqual([`${at}: the registry answered status 404 for the tarball`]);
+  });
+
   it("notes a registry other than the public one", async () => {
     const { get } = fake((url) => {
       const [scoped = "", version = ""] = url.slice("http://127.0.0.1:9/".length).split("/");
@@ -470,12 +651,14 @@ describe("the entry of verify-published", () => {
     // names and the urls, so it must not depend on the live file. The notes have their own tests.
     const report = await verifyPublished({ ...readVerifyInput(ROOT, "0.1.0"), fallback: [], get });
     expect(reportLines(report)).toEqual([
-      "verify-published: PASS packages=27 attested=27 fallback=0 failures=0",
+      "verify-published: PASS packages=27 attested=27 fallback=0 indexed=1 failures=0",
     ]);
     expect(report.failures).toEqual([]);
+    // The MCP server is the one released name whose tarball the check reads.
     expect(urls).toEqual(
       releasedNames(ROOT).flatMap((name) => [
         versionUrl(PUBLIC_REGISTRY, name, "0.1.0"),
+        ...(name === "@authtempo/mcp" ? [tarballUrl(PUBLIC_REGISTRY, name, "0.1.0")] : []),
         attestationsUrl(PUBLIC_REGISTRY, name, "0.1.0"),
       ]),
     );
@@ -488,7 +671,7 @@ describe("the entry of verify-published", () => {
       const { urls, get } = allAttested();
       const { lines, code } = await entry(dir, undefined, get);
       expect(lines).toEqual([
-        "verify-published: FAIL packages=2 attested=0 fallback=0 failures=1",
+        "verify-published: FAIL packages=2 attested=0 fallback=0 indexed=0 failures=1",
         "  the group version is 0.0.0, so no release exists to verify",
       ]);
       expect(code).toBe(1);

@@ -10,8 +10,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type SupportRow, supportTable } from "../../../apps/site/scripts/check-security-policy.ts";
-import { entryKey } from "../../../apps/site/scripts/lib/feed.ts";
 import { PRE_RELEASE_SENTENCES } from "../../../apps/site/src/data/unpublished.ts";
+import { DATES_FILE, releaseKeys, withReleaseDates } from "./lib/release-dates.ts";
 import { releasedNames } from "./lib/released.ts";
 import type { Report } from "./lib/report.ts";
 import { UNPUBLISHED_VERSION } from "./lib/unpublished.ts";
@@ -35,8 +35,8 @@ import { removeParagraph } from "./rewrite-unpublished.ts";
 /** The planned values of the next release, by the path from the root. */
 export const PLAN_FILE = "release/rehearsal.json";
 
-/** The file of RELEASE_DATES, by the path from the root. */
-export const DATES_FILE = "apps/site/src/data/releases.ts";
+// The rows of RELEASE_DATES, which the dry run writes too. The tests import them from here.
+export { DATES_FILE, withReleaseDates };
 
 /** The steps of the rehearsal, in order. It stops at the first step that fails. */
 export const REHEARSAL_STEPS = [
@@ -202,29 +202,6 @@ export function readPlan(root: string): { plan: RehearsalPlan | null; failures: 
   }
   const failures = planFailures(value);
   return { plan: failures.length === 0 ? (value as RehearsalPlan) : null, failures };
-}
-
-/** The literal of RELEASE_DATES in its file: the head, the rows, and the end. */
-const DATES = /(export const RELEASE_DATES: Readonly<Record<string, string>> = \{)([^}]*)(\};)/;
-
-/** The source of releases.ts with one row of `time` for each key, after the rows it holds. */
-export function withReleaseDates(source: string, keys: readonly string[], time: string): string {
-  const m = DATES.exec(source);
-  if (m === null)
-    throw new Error(
-      `${DATES_FILE} has no RELEASE_DATES literal of the form that the rehearsal reads`,
-    );
-  const rows = (m[2] ?? "")
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l !== "");
-  for (const key of keys) {
-    if (rows.some((l) => l.startsWith(`${JSON.stringify(key)}:`)))
-      throw new Error(`RELEASE_DATES already holds ${key}`);
-    rows.push(`${JSON.stringify(key)}: ${JSON.stringify(time)},`);
-  }
-  const body = `${m[1]}\n${rows.map((l) => `  ${l}`).join("\n")}\n${m[3]}`;
-  return source.replace(DATES, () => body);
 }
 
 /**
@@ -491,7 +468,7 @@ export async function rehearse(options: RehearsalOptions): Promise<RehearsalRepo
     };
     try {
       // One row of RELEASE_DATES for each released package (step 4 of the runbook).
-      const keys = names.map((name) => entryKey(name, version));
+      const keys = releaseKeys(names, version);
       write(DATES_FILE, withReleaseDates(read(DATES_FILE), keys, plan.publish));
       counts.dates = keys.length;
       const hand = PRE_RELEASE_SENTENCES.filter((e) => e.published === null);

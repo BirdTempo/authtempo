@@ -110,9 +110,12 @@ jobs:
         run: node scripts/release/src/prepare.ts
         working-directory: ${{ runner.temp }}/release-copy
       # The build of the released packages, with no cache read and no remote
-      # cache. Without it, no dist file exists to pack. The site build fails on
-      # a changelog version with no date, and the site ships in no tarball.
-      - run: pnpm turbo run build --cache=local:w $(jq -r '"--filter=" + .fixed[0][]' .changeset/config.json)
+      # cache. Without it, no dist file exists to pack. The index task of
+      # @authtempo/mcp builds the site and copies its docs index into dist/agent
+      # of the package. Without it, the local MCP server from npm stops at its
+      # start, as each release from 0.1.0 to 0.9.0 did. The tagged commit holds
+      # the rows of RELEASE_DATES, so the site build passes here.
+      - run: pnpm turbo run build index --cache=local:w $(jq -r '"--filter=" + .fixed[0][]' .changeset/config.json)
         working-directory: ${{ runner.temp }}/release-copy
       # One tarball for each package of the fixed group, the one released list.
       - name: Pack each released package

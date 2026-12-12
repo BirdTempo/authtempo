@@ -12,9 +12,22 @@
 // runbook) has no attestation. Only a package version that
 // release/fallback-published.json lists by `<name>@<version>`, with its date
 // and reason, may lack one (ruling 67 of plan 12j, Low 2).
+// For @authtempo/mcp it also reads the published tarball, at the url and with
+// the integrity of the version document. The tarball must hold the docs index
+// and the skill pack of src/lib/docs-index.ts. The tarballs of 0.1.0 to 0.9.0
+// held no index, so the local MCP server from npm stopped at its start (task 8
+// of the agent docs plan, 2026-12-12).
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { packedTexts, readTarballBytes } from "./check-pack.ts";
+import {
+  DOCS_INDEX_FILE,
+  DOCS_INDEX_PACKAGE,
+  docsIndexFailures,
+  SKILLS_FILE,
+} from "./lib/docs-index.ts";
 import { PUBLIC_REGISTRY, TAG_PREFIX, WORKFLOW_FILE } from "./lib/release-facts.ts";
 import { releasedNames } from "./lib/released.ts";
 import { type Report, reportLines, requireCounts, unreadReport } from "./lib/report.ts";
@@ -41,13 +54,13 @@ const VERSION = /^\d+\.\d+\.\d+$/;
 /** `<name>@<major>.<minor>.<patch>`, the key of a fallback entry. */
 const PACKAGE_VERSION = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@\d+\.\d+\.\d+$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const COUNTS = ["packages", "attested", "fallback"] as const;
+const COUNTS = ["packages", "attested", "fallback", "indexed"] as const;
 
 /** The fetch seam: the entry passes globalThis.fetch, and a test passes a fake. */
 export type RegistryGet = (
   url: string,
   init: { headers: Record<string, string>; signal: AbortSignal },
-) => Promise<{ status: number; json(): Promise<unknown> }>;
+) => Promise<{ status: number; json(): Promise<unknown>; arrayBuffer(): Promise<ArrayBuffer> }>;
 
 /** One entry of release/fallback-published.json. Only the owner writes one. */
 export interface FallbackEntry {
@@ -85,6 +98,13 @@ export const versionUrl = (registry: string, name: string, version: string): str
 /** The attestations of a version (registry.npmjs.org, read 2026-10-30 04:33 UTC, zod 4.6.6 and @sveltejs/kit 3.0.1). */
 export const attestationsUrl = (registry: string, name: string, version: string): string =>
   `${registry}-/npm/v1/attestations/${name.replace("/", "%2f")}@${version}`;
+
+/**
+ * The tarball of a version: dist.tarball of its version document, such as
+ * https://registry.npmjs.org/@authtempo/mcp/-/mcp-0.9.0.tgz (read 2026-12-12).
+ */
+export const tarballUrl = (registry: string, name: string, version: string): string =>
+  `${registry}${name}/-/${name.slice(name.indexOf("/") + 1)}-${version}.tgz`;
 
 /** The package URL of a name in the subject of a statement, such as pkg:npm/%40sveltejs/kit@3.0.1. */
 export const purlOf = (name: string, version: string): string =>
@@ -168,11 +188,24 @@ export function fallbackFaults(entries: readonly FallbackEntry[]): string[] {
   return faults;
 }
 
-/** One registry read through the seam, with a time limit. It throws a reason when no answer comes. */
-async function readDocument(
+/** One registry read of a JSON document through the seam, with a time limit. */
+const readDocument = (input: VerifyInput, url: string) =>
+  readUrl(input, url, "application/json", (r) => r.json());
+
+/** One registry read of the bytes of a tarball through the seam, with a time limit. */
+const readBytes = (input: VerifyInput, url: string) =>
+  readUrl(input, url, "application/octet-stream", async (r) => Buffer.from(await r.arrayBuffer()));
+
+/**
+ * One registry read through the seam, with a time limit. The body is read
+ * only for status 200. It throws a reason when no answer comes.
+ */
+async function readUrl<T>(
   input: VerifyInput,
   url: string,
-): Promise<{ status: number; body: unknown }> {
+  accept: string,
+  read: (response: Awaited<ReturnType<RegistryGet>>) => Promise<T>,
+): Promise<{ status: number; body: T | null }> {
   const timeoutMs = input.timeoutMs ?? TIMEOUT_MS;
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -186,18 +219,62 @@ async function readDocument(
     return await Promise.race([
       (async () => {
         const response = await input.get(url, {
-          headers: { accept: "application/json" },
+          headers: { accept },
           signal: controller.signal,
         });
         return {
           status: response.status,
-          body: response.status === 200 ? await response.json() : null,
+          body: response.status === 200 ? await read(response) : null,
         };
       })(),
       late,
     ]);
   } finally {
     clearTimeout(timer);
+  }
+}
+
+/**
+ * The failures of the published tarball of DOCS_INDEX_PACKAGE: its url and
+ * its integrity in the version document, its bytes, and the docs index and
+ * the skill pack in it. No answer from the registry is a failure.
+ */
+async function publishedIndexFailures(
+  input: VerifyInput,
+  registry: string,
+  name: string,
+  version: string,
+  dist: { tarball?: unknown; integrity?: unknown } | undefined,
+): Promise<string[]> {
+  const url = tarballUrl(registry, name, version);
+  if (dist?.tarball !== url) return [`the tarball url is ${String(dist?.tarball)}, not ${url}`];
+  const integrity = dist.integrity;
+  if (typeof integrity !== "string" || !integrity.startsWith("sha512-"))
+    return [`the version document has the integrity ${String(integrity)}, not a sha512 value`];
+  let answer: { status: number; body: Buffer | null };
+  try {
+    answer = await readBytes(input, url);
+  } catch (error) {
+    return [
+      `no answer from the registry for the tarball is not a pass: ${error instanceof Error ? error.message : String(error)}`,
+    ];
+  }
+  if (answer.status !== 200 || answer.body === null)
+    return [`the registry answered status ${answer.status} for the tarball`];
+  const bytes = answer.body;
+  if (`sha512-${createHash("sha512").update(bytes).digest("base64")}` !== integrity)
+    return ["the tarball bytes differ from the integrity of the version document"];
+  try {
+    const t = readTarballBytes(bytes, url);
+    const wanted = [DOCS_INDEX_FILE, SKILLS_FILE].filter((f) => t.files.includes(f));
+    const texts = packedTexts(t.bytes, wanted);
+    return docsIndexFailures({
+      files: t.files,
+      index: texts.get(DOCS_INDEX_FILE) ?? null,
+      skills: texts.get(SKILLS_FILE) ?? null,
+    }).failures;
+  } catch (error) {
+    return [error instanceof Error ? error.message : String(error)];
   }
 }
 
@@ -209,7 +286,7 @@ async function readDocument(
 export async function verifyPublished(input: VerifyInput): Promise<Report> {
   const failures: string[] = [];
   const notes: string[] = [];
-  const counts = { packages: input.names.length, attested: 0, fallback: 0 };
+  const counts = { packages: input.names.length, attested: 0, fallback: 0, indexed: 0 };
   const registry = input.registry ?? PUBLIC_REGISTRY;
   if (registry !== PUBLIC_REGISTRY)
     notes.push(`the registry is ${registry}, not ${PUBLIC_REGISTRY}: this run did not read npm`);
@@ -254,13 +331,23 @@ export async function verifyPublished(input: VerifyInput): Promise<Report> {
     const doc = (answer.body ?? {}) as {
       name?: unknown;
       version?: unknown;
-      dist?: { attestations?: { url?: unknown; provenance?: { predicateType?: unknown } } };
+      dist?: {
+        tarball?: unknown;
+        integrity?: unknown;
+        attestations?: { url?: unknown; provenance?: { predicateType?: unknown } };
+      };
     };
     if (doc.name !== name || doc.version !== version) {
       failures.push(
         `${at}: the registry answered the document of ${String(doc.name)}@${String(doc.version)}`,
       );
       continue;
+    }
+    // The tarball of a fallback version is read too: the index is a promise of each publish.
+    if (name === DOCS_INDEX_PACKAGE) {
+      const indexFaults = await publishedIndexFailures(input, registry, name, version, doc.dist);
+      for (const f of indexFaults) failures.push(`${at}: ${f}`);
+      if (indexFaults.length === 0) counts.indexed += 1;
     }
     const attestations = doc.dist?.attestations;
     const predicate = attestations?.provenance?.predicateType;

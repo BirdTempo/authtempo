@@ -81,7 +81,7 @@ The test script runs `wrangler deploy --dry-run` only. No task publishes the Wor
 
 ## Build and test
 
-The server reads the agent index that the site build writes. Turbo runs the steps in this order: the build of this package, the build of the site, and the copy of the index.
+The server reads the agent index that the site build writes. Turbo runs the steps in this order: the build of this package, the build of the site, and the copy of the index. The release build runs the same `index` task before the pack, so the npm package holds `dist/agent/index.json` and `dist/agent/skills.json`.
 
 ```sh
 pnpm turbo run index --filter=@authtempo/mcp

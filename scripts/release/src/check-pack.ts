@@ -7,6 +7,12 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { type Deprecation, readDeprecations } from "./lib/deprecations.ts";
 import {
+  DOCS_INDEX_FILE,
+  DOCS_INDEX_PACKAGE,
+  docsIndexFailures,
+  SKILLS_FILE,
+} from "./lib/docs-index.ts";
+import {
   ALWAYS_SHIPPED,
   BINARY_EXTENSIONS,
   CHANGELOG_FILE,
@@ -370,7 +376,14 @@ export function withTarballFile<T>(bytes: Buffer, use: (file: string, dir: strin
  * read (ruling 8 of plan 12m).
  */
 export function readTarball(path: string): Tarball {
-  const bytes = readFileSync(path);
+  return readTarballBytes(readFileSync(path), path);
+}
+
+/**
+ * readTarball of bytes that the caller read, such as a tarball from the
+ * registry. `path` names the tarball in each error, as a file path or a URL.
+ */
+export function readTarballBytes(bytes: Buffer, path: string): Tarball {
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   return withTarballFile(bytes, (file) => {
     /** Runs one tar call, and puts the path of the tarball before its error. */
@@ -588,6 +601,14 @@ export function checkTarballs(
     files += t.files.length;
     for (const f of r.failures) failures.push(`${name}@${t.manifest.version}: ${f}`);
     packed.push(...t.files.map((f) => `${dir}/${f}`));
+    // The local MCP server from npm stops at its start without its docs index (task 8 of the agent docs plan).
+    if (name === DOCS_INDEX_PACKAGE)
+      for (const f of docsIndexFailures({
+        files: t.files,
+        index: texts.get(DOCS_INDEX_FILE) ?? null,
+        skills: texts.get(SKILLS_FILE) ?? null,
+      }).failures)
+        failures.push(`${name}@${t.manifest.version}: ${f}`);
     for (const [f, text] of texts) {
       const forms = noteForms(text);
       if (forms.length > 0) marked.set(`${dir}/${f}`, forms);

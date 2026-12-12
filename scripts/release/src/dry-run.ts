@@ -20,6 +20,7 @@ import {
   packCommand,
   RELEASE_COPY_MARKER,
 } from "./lib/release-copy.ts";
+import { DATES_FILE, releaseKeys, withReleaseDates } from "./lib/release-dates.ts";
 import { SCOPE } from "./lib/release-facts.ts";
 import { releasedNames } from "./lib/released.ts";
 import type { Report } from "./lib/report.ts";
@@ -594,6 +595,20 @@ export async function dryRun(options: DryRunOptions): Promise<DryRunReport> {
       return 1;
     }
     version = versions[0] ?? null;
+    // The rows of RELEASE_DATES of the next minor, as step 4 of the runbook
+    // writes them on the version branch. The build of the copy runs the index
+    // task of @authtempo/mcp, which builds the site, and the site build fails
+    // on a changelog version with no row. The time is the time of this run; the
+    // site ships in no tarball. A tag holds its rows, so --at writes none.
+    if (options.at === undefined) {
+      log("dry-run: release dates");
+      const file = join(repo, DATES_FILE);
+      const time = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+      writeFileSync(
+        file,
+        withReleaseDates(readFileSync(file, "utf8"), releaseKeys(names, version ?? ""), time),
+      );
+    }
     // A source at 0.0.0 holds the notes, and the version branch of the first
     // release rewrites them. A source above 0.0.0 holds none, so no rewrite runs.
     // A tag at 0.0.0 has no version branch, so --at runs no rewrite, and check-pack fails it.
