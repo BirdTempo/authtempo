@@ -1,0 +1,77 @@
+[
+  {
+    "package": "@authtempo/mcp@0.1.0",
+    "date": "2026-11-16",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.1.1",
+    "date": "2026-11-18",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.1.4",
+    "date": "2026-12-05",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.2.0",
+    "date": "2026-11-26",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.2.3",
+    "date": "2026-12-05",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.3.0",
+    "date": "2026-12-03",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.3.1",
+    "date": "2026-12-05",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.4.0",
+    "date": "2026-12-03",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.4.1",
+    "date": "2026-12-05",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.4.2",
+    "date": "2026-12-06",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.5.0",
+    "date": "2026-12-06",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.6.0",
+    "date": "2026-12-09",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.7.0",
+    "date": "2026-12-10",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.8.0",
+    "date": "2026-12-11",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  },
+  {
+    "package": "@authtempo/mcp@0.9.0",
+    "date": "2026-12-11",
+    "reason": "Published before the release build ran the index task, so the tarball has no docs index and its local MCP server stops at its start."
+  }
+]

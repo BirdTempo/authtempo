@@ -54,7 +54,33 @@ const VERSION = /^\d+\.\d+\.\d+$/;
 /** `<name>@<major>.<minor>.<patch>`, the key of a fallback entry. */
 const PACKAGE_VERSION = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*@\d+\.\d+\.\d+$/;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const COUNTS = ["packages", "attested", "fallback", "indexed"] as const;
+const COUNTS = ["packages", "attested", "fallback", "indexed", "unindexed"] as const;
+
+/**
+ * The record of the published @authtempo/mcp versions with no docs index, in
+ * the form of FALLBACK_FILE. It holds 0.1.0 to 0.9.0 (npm, read 2026-12-12).
+ * A listed version with no index passes with a note. A listed version with
+ * an index fails, because its row is wrong. An unlisted version keeps the rule.
+ */
+export const UNINDEXED_FILE = "release/unindexed-published.json";
+
+/**
+ * The lowest version that a release with the index can carry: the next patch
+ * after 0.9.0. Each release that main cuts after the fix holds the index, and
+ * its job check fails a tarball with none. A row at or above this version
+ * fails, so the record cannot grow to hide a new fault. A patch of an older
+ * line below it can get a row (docs/release/RUNBOOK.md, step 11).
+ */
+export const INDEXED_FROM = "0.9.1";
+
+/** -1, 0, or 1 as `a` is below, equal to, or above `b`, two <major>.<minor>.<patch> versions. */
+function compareVersions(a: string, b: string): number {
+  const x = a.split(".").map(Number);
+  const y = b.split(".").map(Number);
+  for (let i = 0; i < 3; i++)
+    if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) < (y[i] ?? 0) ? -1 : 1;
+  return 0;
+}
 
 /** The fetch seam: the entry passes globalThis.fetch, and a test passes a fake. */
 export type RegistryGet = (
@@ -86,6 +112,8 @@ export interface VerifyInput {
   /** WORKFLOW_PATH: the workflow of each provenance statement. */
   workflow: string;
   fallback: readonly FallbackEntry[];
+  /** The rows of UNINDEXED_FILE. None when absent. */
+  unindexed?: readonly FallbackEntry[];
   get: RegistryGet;
   registry?: string;
   timeoutMs?: number;
@@ -173,14 +201,46 @@ function isDay(text: unknown): boolean {
 
 /** The faults of the fallback file: each entry has a package version, a real day, and a reason, once. */
 export function fallbackFaults(entries: readonly FallbackEntry[]): string[] {
+  return entryFaults(FALLBACK_FILE, entries);
+}
+
+/**
+ * The faults of UNINDEXED_FILE: the faults of the fallback form, and each row
+ * of another package or of a version at or above INDEXED_FROM.
+ */
+export function unindexedFaults(entries: readonly FallbackEntry[]): string[] {
+  return entryFaults(UNINDEXED_FILE, entries, (spec) => {
+    const at = spec.lastIndexOf("@");
+    const name = spec.slice(0, at);
+    const version = spec.slice(at + 1);
+    if (name !== DOCS_INDEX_PACKAGE) return `the package ${spec} is not ${DOCS_INDEX_PACKAGE}`;
+    if (compareVersions(version, INDEXED_FROM) >= 0)
+      return `the version ${version} is at or above ${INDEXED_FROM}, the first release that can hold the index`;
+    return null;
+  });
+}
+
+/**
+ * The faults of the rows of `file`: each has a package version, a real day,
+ * and a reason, once. `rule` adds a fault for a package version of the right form.
+ */
+function entryFaults(
+  file: string,
+  entries: readonly FallbackEntry[],
+  rule: (spec: string) => string | null = () => null,
+): string[] {
   const faults: string[] = [];
   const seen = new Set<string>();
   entries.forEach((e, i) => {
-    const at = `${FALLBACK_FILE} entry ${i + 1}`;
+    const at = `${file} entry ${i + 1}`;
     if (typeof e.package !== "string" || !PACKAGE_VERSION.test(e.package))
       faults.push(`${at}: the package ${String(e.package)} is not <name>@<major>.<minor>.<patch>`);
     else if (seen.has(e.package)) faults.push(`${at}: the package ${e.package} is listed twice`);
-    else seen.add(e.package);
+    else {
+      seen.add(e.package);
+      const fault = rule(e.package);
+      if (fault !== null) faults.push(`${at}: ${fault}`);
+    }
     if (!isDay(e.date)) faults.push(`${at}: the date ${String(e.date)} is not a real YYYY-MM-DD`);
     if (typeof e.reason !== "string" || e.reason.trim() === "")
       faults.push(`${at}: it has no reason`);
@@ -245,36 +305,38 @@ async function publishedIndexFailures(
   name: string,
   version: string,
   dist: { tarball?: unknown; integrity?: unknown } | undefined,
-): Promise<string[]> {
+): Promise<{ faults: string[]; missing: boolean }> {
+  const fail = (fault: string) => ({ faults: [fault], missing: false });
   const url = tarballUrl(registry, name, version);
-  if (dist?.tarball !== url) return [`the tarball url is ${String(dist?.tarball)}, not ${url}`];
+  if (dist?.tarball !== url) return fail(`the tarball url is ${String(dist?.tarball)}, not ${url}`);
   const integrity = dist.integrity;
   if (typeof integrity !== "string" || !integrity.startsWith("sha512-"))
-    return [`the version document has the integrity ${String(integrity)}, not a sha512 value`];
+    return fail(`the version document has the integrity ${String(integrity)}, not a sha512 value`);
   let answer: { status: number; body: Buffer | null };
   try {
     answer = await readBytes(input, url);
   } catch (error) {
-    return [
+    return fail(
       `no answer from the registry for the tarball is not a pass: ${error instanceof Error ? error.message : String(error)}`,
-    ];
+    );
   }
   if (answer.status !== 200 || answer.body === null)
-    return [`the registry answered status ${answer.status} for the tarball`];
+    return fail(`the registry answered status ${answer.status} for the tarball`);
   const bytes = answer.body;
   if (`sha512-${createHash("sha512").update(bytes).digest("base64")}` !== integrity)
-    return ["the tarball bytes differ from the integrity of the version document"];
+    return fail("the tarball bytes differ from the integrity of the version document");
   try {
     const t = readTarballBytes(bytes, url);
     const wanted = [DOCS_INDEX_FILE, SKILLS_FILE].filter((f) => t.files.includes(f));
     const texts = packedTexts(t.bytes, wanted);
-    return docsIndexFailures({
+    const faults = docsIndexFailures({
       files: t.files,
       index: texts.get(DOCS_INDEX_FILE) ?? null,
       skills: texts.get(SKILLS_FILE) ?? null,
     }).failures;
+    return { faults, missing: !t.files.includes(DOCS_INDEX_FILE) };
   } catch (error) {
-    return [error instanceof Error ? error.message : String(error)];
+    return fail(error instanceof Error ? error.message : String(error));
   }
 }
 
@@ -286,7 +348,13 @@ async function publishedIndexFailures(
 export async function verifyPublished(input: VerifyInput): Promise<Report> {
   const failures: string[] = [];
   const notes: string[] = [];
-  const counts = { packages: input.names.length, attested: 0, fallback: 0, indexed: 0 };
+  const counts = {
+    packages: input.names.length,
+    attested: 0,
+    fallback: 0,
+    indexed: 0,
+    unindexed: 0,
+  };
   const registry = input.registry ?? PUBLIC_REGISTRY;
   if (registry !== PUBLIC_REGISTRY)
     notes.push(`the registry is ${registry}, not ${PUBLIC_REGISTRY}: this run did not read npm`);
@@ -297,10 +365,12 @@ export async function verifyPublished(input: VerifyInput): Promise<Report> {
   else if (version === "0.0.0")
     failures.push("the group version is 0.0.0, so no release exists to verify");
   failures.push(...fallbackFaults(input.fallback));
+  failures.push(...unindexedFaults(input.unindexed ?? []));
   if (failures.length > 0)
     return requireCounts({ name: "verify-published", counts, failures, notes }, ["packages"]);
 
   const listed = new Map(input.fallback.map((e) => [e.package, e]));
+  const noIndex = new Map((input.unindexed ?? []).map((e) => [e.package, e]));
   // The ref of the provenance: the release workflow runs on the push of the tag (ruling 67 of plan 12j, Low 3).
   const tagRef = `refs/tags/${TAG_PREFIX}${version}`;
 
@@ -345,9 +415,22 @@ export async function verifyPublished(input: VerifyInput): Promise<Report> {
     }
     // The tarball of a fallback version is read too: the index is a promise of each publish.
     if (name === DOCS_INDEX_PACKAGE) {
-      const indexFaults = await publishedIndexFailures(input, registry, name, version, doc.dist);
-      for (const f of indexFaults) failures.push(`${at}: ${f}`);
-      if (indexFaults.length === 0) counts.indexed += 1;
+      const index = await publishedIndexFailures(input, registry, name, version, doc.dist);
+      const known = noIndex.get(at);
+      // A row of the record passes a tarball with no index file, and only that fault.
+      if (known !== undefined && index.missing) {
+        counts.unindexed += 1;
+        notes.push(
+          `${UNINDEXED_FILE} lists ${at} (${known.date}: ${known.reason}), so its missing docs index passes`,
+        );
+      } else if (known !== undefined && index.faults.length === 0)
+        failures.push(
+          `${at}: ${UNINDEXED_FILE} lists it, and its tarball holds the docs index; remove the row`,
+        );
+      else {
+        for (const f of index.faults) failures.push(`${at}: ${f}`);
+        if (index.faults.length === 0) counts.indexed += 1;
+      }
     }
     const attestations = doc.dist?.attestations;
     const predicate = attestations?.provenance?.predicateType;
@@ -436,6 +519,8 @@ export function readVerifyInput(
   const names = releasedNames(root);
   const fallback = JSON.parse(readFileSync(join(root, FALLBACK_FILE), "utf8")) as unknown;
   if (!Array.isArray(fallback)) throw new Error(`${FALLBACK_FILE} is not a JSON array`);
+  const unindexed = JSON.parse(readFileSync(join(root, UNINDEXED_FILE), "utf8")) as unknown;
+  if (!Array.isArray(unindexed)) throw new Error(`${UNINDEXED_FILE} is not a JSON array`);
   const { url } = JSON.parse(readFileSync(join(root, "release/repository.json"), "utf8")) as {
     url?: unknown;
   };
@@ -444,6 +529,7 @@ export function readVerifyInput(
     names,
     version: version ?? groupVersion(root, names),
     fallback: fallback as FallbackEntry[],
+    unindexed: unindexed as FallbackEntry[],
     repository: url,
     workflow: WORKFLOW_PATH,
   };

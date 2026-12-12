@@ -13,12 +13,15 @@ import {
   entry,
   FALLBACK_FILE,
   type FallbackEntry,
+  INDEXED_FROM,
   PROVENANCE_PREDICATE,
   provenanceWorkflow,
   purlOf,
   type RegistryGet,
   readVerifyInput,
   tarballUrl,
+  UNINDEXED_FILE,
+  unindexedFaults,
   type VerifyInput,
   verifyPublished,
   versionUrl,
@@ -239,7 +242,7 @@ describe("verify-published", () => {
     const r = await verify({ names: NAMES, version: "0.1.0", fallback: [], get });
     expect(r.failures).toEqual([]);
     expect(summaryLine(r)).toBe(
-      "verify-published: PASS packages=2 attested=2 fallback=0 indexed=0 failures=0",
+      "verify-published: PASS packages=2 attested=2 fallback=0 indexed=0 unindexed=0 failures=0",
     );
     expect(urls).toEqual([
       "https://registry.npmjs.org/@authtempo%2fcli/0.1.0",
@@ -362,7 +365,7 @@ describe("verify-published", () => {
       "@authtempo/core@0.1.0: the provenance predicate is https://slsa.dev/provenance/v0.2, not https://slsa.dev/provenance/v1",
     ]);
     expect(summaryLine(r)).toBe(
-      "verify-published: FAIL packages=2 attested=0 fallback=0 indexed=0 failures=2",
+      "verify-published: FAIL packages=2 attested=0 fallback=0 indexed=0 unindexed=0 failures=2",
     );
   });
 
@@ -417,7 +420,7 @@ describe("verify-published", () => {
       get,
     });
     expect(summaryLine(listed)).toBe(
-      "verify-published: PASS packages=2 attested=0 fallback=2 indexed=0 failures=0",
+      "verify-published: PASS packages=2 attested=0 fallback=2 indexed=0 unindexed=0 failures=0",
     );
     expect(listed.notes).toEqual(
       NAMES.map(
@@ -528,7 +531,7 @@ describe("verify-published", () => {
     const good = allAttested();
     const r = await verify({ names: MCP, version: "0.1.0", fallback: [], get: good.get });
     expect(reportLines(r)).toEqual([
-      "verify-published: PASS packages=1 attested=1 fallback=0 indexed=1 failures=0",
+      "verify-published: PASS packages=1 attested=1 fallback=0 indexed=1 unindexed=0 failures=0",
     ]);
     // The form of the registry, read 2026-12-12: the version document of @authtempo/mcp 0.9.0.
     expect(tarballUrl(PUBLIC_REGISTRY, "@authtempo/mcp", "0.9.0")).toBe(
@@ -549,7 +552,7 @@ describe("verify-published", () => {
       get: allAttested(tarball(bare)).get,
     });
     expect(reportLines(missing)).toEqual([
-      "verify-published: FAIL packages=1 attested=1 fallback=0 indexed=0 failures=2",
+      "verify-published: FAIL packages=1 attested=1 fallback=0 indexed=0 unindexed=0 failures=2",
       `  ${at}: the tarball lacks dist/agent/index.json, so the local MCP server from npm cannot start`,
       `  ${at}: the tarball lacks dist/agent/skills.json, the skill pack of the docs index`,
     ]);
@@ -606,6 +609,90 @@ describe("verify-published", () => {
     ).toEqual([`${at}: the registry answered status 404 for the tarball`]);
   });
 
+  // Fix round 1 of task 8, I1: the published versions with no index are a
+  // record of a known fault. A listed version passes with a note and a count.
+  // An unlisted version keeps the rule, so a patch of an old line with no
+  // index fails until it has its own row.
+  it("passes a listed version with no index, with a note, and fails a wrong row", async () => {
+    const MCP = ["@authtempo/mcp"];
+    const { "dist/agent/index.json": _i, "dist/agent/skills.json": _s, ...bare } = MCP_FILES;
+    const row = (spec: string): FallbackEntry => ({
+      package: spec,
+      date: "2026-12-11",
+      reason: "Published before the release build ran the index task.",
+    });
+    const run = (unindexed: FallbackEntry[], bytes: Buffer, version = "0.1.0") =>
+      verify({ names: MCP, version, fallback: [], unindexed, get: allAttested(bytes).get });
+
+    const listed = await run([row("@authtempo/mcp@0.1.0")], tarball(bare));
+    expect(reportLines(listed)).toEqual([
+      "verify-published: PASS packages=1 attested=1 fallback=0 indexed=0 unindexed=1 failures=0",
+      `  note: ${UNINDEXED_FILE} lists @authtempo/mcp@0.1.0 (2026-12-11: Published before the release build ran the index task.), so its missing docs index passes`,
+    ]);
+    // A row of another version passes nothing.
+    const other = await run([row("@authtempo/mcp@0.0.9")], tarball(bare));
+    expect(other.failures).toEqual([
+      "@authtempo/mcp@0.1.0: the tarball lacks dist/agent/index.json, so the local MCP server from npm cannot start",
+      "@authtempo/mcp@0.1.0: the tarball lacks dist/agent/skills.json, the skill pack of the docs index",
+    ]);
+    // A listed version whose tarball holds the index has a wrong row.
+    const wrong = await run([row("@authtempo/mcp@0.1.0")], MCP_TARBALL);
+    expect(wrong.failures).toEqual([
+      `@authtempo/mcp@0.1.0: ${UNINDEXED_FILE} lists it, and its tarball holds the docs index; remove the row`,
+    ]);
+  });
+
+  it("fails a row of the record at or above the first release with the index", () => {
+    const row = (spec: string, date = "2026-12-11", reason = "No index.") => ({
+      package: spec,
+      date,
+      reason,
+    });
+    expect(INDEXED_FROM).toBe("0.9.1");
+    expect(unindexedFaults([row("@authtempo/mcp@0.9.0"), row("@authtempo/mcp@0.8.4")])).toEqual([]);
+    expect(
+      unindexedFaults([
+        row("@authtempo/mcp@0.9.1"),
+        row("@authtempo/mcp@1.0.0"),
+        row("@authtempo/core@0.9.0"),
+        row("@authtempo/mcp@0.9.0", "2026-02-30", " "),
+        row("@authtempo/mcp@0.9.0"),
+      ]),
+    ).toEqual([
+      `${UNINDEXED_FILE} entry 1: the version 0.9.1 is at or above 0.9.1, the first release that can hold the index`,
+      `${UNINDEXED_FILE} entry 2: the version 1.0.0 is at or above 0.9.1, the first release that can hold the index`,
+      `${UNINDEXED_FILE} entry 3: the package @authtempo/core@0.9.0 is not @authtempo/mcp`,
+      `${UNINDEXED_FILE} entry 4: the date 2026-02-30 is not a real YYYY-MM-DD`,
+      `${UNINDEXED_FILE} entry 4: it has no reason`,
+      `${UNINDEXED_FILE} entry 5: the package @authtempo/mcp@0.9.0 is listed twice`,
+    ]);
+  });
+
+  it("holds the real record to the 15 versions of npm with no index (read 2026-12-12)", () => {
+    const rows = JSON.parse(
+      readFileSync(new URL(`../../../${UNINDEXED_FILE}`, import.meta.url), "utf8"),
+    ) as FallbackEntry[];
+    expect(unindexedFaults(rows)).toEqual([]);
+    // `npm view @authtempo/mcp versions --json`, without 0.0.0-stage, which is no release.
+    expect(rows.map((r) => r.package.slice("@authtempo/mcp@".length))).toEqual([
+      "0.1.0",
+      "0.1.1",
+      "0.1.4",
+      "0.2.0",
+      "0.2.3",
+      "0.3.0",
+      "0.3.1",
+      "0.4.0",
+      "0.4.1",
+      "0.4.2",
+      "0.5.0",
+      "0.6.0",
+      "0.7.0",
+      "0.8.0",
+      "0.9.0",
+    ]);
+  });
+
   it("notes a registry other than the public one", async () => {
     const { get } = fake((url) => {
       const [scoped = "", version = ""] = url.slice("http://127.0.0.1:9/".length).split("/");
@@ -641,6 +728,9 @@ describe("the entry of verify-published", () => {
     expect(input.fallback).toEqual(
       JSON.parse(readFileSync(new URL(`../../../${FALLBACK_FILE}`, import.meta.url), "utf8")),
     );
+    expect(input.unindexed).toEqual(
+      JSON.parse(readFileSync(new URL(`../../../${UNINDEXED_FILE}`, import.meta.url), "utf8")),
+    );
     expect(readVerifyInput(ROOT, "0.1.0").version).toBe("0.1.0");
   });
 
@@ -649,9 +739,15 @@ describe("the entry of verify-published", () => {
     // The fallback list is empty here on purpose. The live release/fallback-published.json changes with
     // each hand publish, and a listed name that is attested adds a note line. This test is about the
     // names and the urls, so it must not depend on the live file. The notes have their own tests.
-    const report = await verifyPublished({ ...readVerifyInput(ROOT, "0.1.0"), fallback: [], get });
+    // The record of the versions with no index lists 0.1.0, so it is empty here for the same reason.
+    const report = await verifyPublished({
+      ...readVerifyInput(ROOT, "0.1.0"),
+      fallback: [],
+      unindexed: [],
+      get,
+    });
     expect(reportLines(report)).toEqual([
-      "verify-published: PASS packages=27 attested=27 fallback=0 indexed=1 failures=0",
+      "verify-published: PASS packages=27 attested=27 fallback=0 indexed=1 unindexed=0 failures=0",
     ]);
     expect(report.failures).toEqual([]);
     // The MCP server is the one released name whose tarball the check reads.
@@ -666,12 +762,15 @@ describe("the entry of verify-published", () => {
 
   it("fails at the group version 0.0.0 of a tree with no release, with no read", async () => {
     // A fixture tree at 0.0.0, so the probe holds at each version of the tree (ruling 65 of plan 12j, C1).
-    const dir = copyFixture((d) => writeFileSync(join(d, FALLBACK_FILE), "[]\n"));
+    const dir = copyFixture((d) => {
+      writeFileSync(join(d, FALLBACK_FILE), "[]\n");
+      writeFileSync(join(d, UNINDEXED_FILE), "[]\n");
+    });
     try {
       const { urls, get } = allAttested();
       const { lines, code } = await entry(dir, undefined, get);
       expect(lines).toEqual([
-        "verify-published: FAIL packages=2 attested=0 fallback=0 indexed=0 failures=1",
+        "verify-published: FAIL packages=2 attested=0 fallback=0 indexed=0 unindexed=0 failures=1",
         "  the group version is 0.0.0, so no release exists to verify",
       ]);
       expect(code).toBe(1);
