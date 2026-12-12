@@ -715,6 +715,11 @@ describe("RUNBOOK.md, the steps of the site analytics", () => {
   const mine = block.split("\n").filter((l) => /^ {3}\d+\. /.test(l));
   /** The first sentence of a numbered line: the name of the step. */
   const title = (line: string) => /^\s*\d+\. ([^.]+\.)/.exec(line)?.[1] ?? "";
+  /** The probe command, from the root of the repository (second review M-7). */
+  const PROBE = "pnpm --filter @authtempo/site exec node scripts/probe-container.ts";
+  /** The value of a string constant of a source file of the site. */
+  const constant = (path: string, name: string) =>
+    new RegExp(`export const ${name} =\\s*\\n?\\s*"([^"]+)"`).exec(read(path))?.[1] ?? "";
 
   it("keeps the older dated lines of step 16 and adds the block after them", () => {
     expect(step16.indexOf("Dated 2026-12-12, deploy the MCP Worker")).toBeGreaterThan(-1);
@@ -749,7 +754,7 @@ describe("RUNBOOK.md, the steps of the site analytics", () => {
 
   it("adds the probe to the pre-release checks of step 1", () => {
     const step = stepOf(TEXT, "At each release", 1);
-    expect(step).toContain("cd apps/site && node scripts/probe-container.ts");
+    expect(step).toContain(PROBE);
     expect(step).toContain(
       'A release must not pack the page "Analytics on this site" into the tarball of `@authtempo/mcp` while the probe fails.',
     );
@@ -768,7 +773,7 @@ describe("RUNBOOK.md, the steps of the site analytics", () => {
     const secret = "GA_API_SECRET";
     expect(read("worker/sink.ts")).toContain(`${secret}?: string`);
     expect(read("wrangler.jsonc")).not.toMatch(new RegExp(`"${secret}"`));
-    expect(block).toContain(`cd apps/site && pnpm exec wrangler secret put ${secret}`);
+    expect(block).toContain(`pnpm --filter @authtempo/site exec wrangler secret put ${secret}`);
     expect(block).toContain(
       `Dated 2026-12-12, set \`${secret}\` before or after the deploy; without it, the Worker serves each file and counts nothing.`,
     );
@@ -778,7 +783,7 @@ describe("RUNBOOK.md, the steps of the site analytics", () => {
     expect(block).toContain("`G-K7J07TSRRQ`");
     expect(block).toContain("`GTM-KW2ZCGC3`");
     expect(existsSync(new URL("scripts/probe-container.ts", SITE))).toBe(true);
-    expect(block).toContain("cd apps/site && node scripts/probe-container.ts");
+    expect(block).toContain(PROBE);
     expect(block).toContain("probe-container: PASS");
     expect(read("scripts/lib/container.ts")).toContain("probe-container: PASS");
     expect(read("wrangler.jsonc")).toContain('"pattern": "authtempo.com"');
@@ -829,5 +834,48 @@ describe("RUNBOOK.md, the steps of the site analytics", () => {
   it("tells what to do when the probe still fails", () => {
     expect(block).toContain("Do not edit the probe to make it pass.");
     expect(block).toContain("stop and report each line of its output.");
+  });
+
+  // Second review M-7: a person runs the steps in order in one shell. No step
+  // changes the folder of the next one, so each command starts at the root.
+  it("runs each command from the root of the repository", () => {
+    const step1 = stepOf(TEXT, "At each release", 1);
+    for (const text of [block, step1]) expect(text).not.toMatch(/\bcd\s/);
+    expect(block).toContain("Run each command of this block from the root of the repository.");
+    expect(block).toContain(
+      'pnpm --filter @authtempo/site exec node -e \'Promise.all([import("./scripts/check-script.ts")',
+    );
+    expect(block).toContain("cmp - apps/site/dist/llms.txt");
+  });
+
+  // Second review M-5: one path for the user-provided data setting, from the data file.
+  it("names the path of the user-provided data setting that the probe names", () => {
+    const place = constant("src/data/site-analytics.ts", "USER_DATA_PLACE");
+    expect(place).toMatch(/User-provided data collection$/);
+    expect(block).toContain(place);
+    expect(read("scripts/lib/container.ts")).toContain(`turn off $${"{"}USER_DATA_PLACE}`);
+    expect(block).toContain("This path is not verified in the Google interface");
+  });
+
+  // Second review M-6: what the gate prints when it refuses, and where to go back to.
+  it("says what the deploy guard prints when it refuses the container", () => {
+    const hint = constant("scripts/lib/guard.ts", "CONTAINER_HINT");
+    expect(hint).toMatch(/^the page Analytics on this site states these settings/);
+    expect(read("scripts/lib/guard.ts")).toContain('name: "check-container"');
+    // The guard prints each summary line, and the hint last, each with this prefix.
+    const open = `$${"{"}`;
+    expect(read("scripts/guard-deploy.ts")).toContain(
+      `console.log(\`guard-deploy: ${open}summaryLine(r)}\`)`,
+    );
+    expect(read("scripts/guard-deploy.ts")).toContain(
+      `console.error(\`guard-deploy: FAIL ${open}guardHint(`,
+    );
+    expect(read("scripts/lib/report.ts")).toContain('"FAIL"');
+    expect(block).toContain("`guard-deploy: check-container: FAIL`");
+    expect(block).toContain(`\`guard-deploy: FAIL ${hint}\``);
+    expect(block).toContain("Then go back to step 1.");
+    expect(block).toContain(
+      "Do not deploy with another config file or with a changed environment to pass it.",
+    );
   });
 });

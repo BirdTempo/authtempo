@@ -5,7 +5,7 @@ import { checkFrontmatter } from "../scripts/check-frontmatter.ts";
 import { checkSentences } from "../scripts/check-sentences.ts";
 import { checkTerms } from "../scripts/check-terms.ts";
 import { distPages, docsPages, rootPages } from "../scripts/lib/load.ts";
-import { DIST, DOCS, REPO } from "../scripts/lib/paths.ts";
+import { DIST, DOCS, REPO, SITE } from "../scripts/lib/paths.ts";
 import { COMPARE_ROWS } from "../src/data/compare.ts";
 import { FOOTER_LINKS } from "../src/data/site.ts";
 import {
@@ -273,6 +273,14 @@ describe("the page Analytics on this site", () => {
     expect(part).toContain(
       "one user with the Publish permission, 2-step verification, and no custom template",
     );
+    // Second review M-4: what the deploy guard reads, as containerReport fails it.
+    expect(part).toContain("This repository cannot check the first two.");
+    expect(part).toContain(
+      "At each deploy, the deploy guard reads the published container. It refuses a custom template, a Custom HTML tag, or a Custom JavaScript variable.",
+    );
+    expect(part).not.toContain("This repository cannot check them.");
+    const reader = readFileSync(`${SITE}scripts/lib/container.ts`, "utf8");
+    for (const fn of ['"__html"', '"__jsm"', '"__cvt_"']) expect(reader, fn).toContain(fn);
     // No claim of more: no "refuses each other script", no "no script can run", no control from check-external.
     expect(text).not.toMatch(/refuses each other script|no script can run|check-external/);
   });
@@ -393,8 +401,14 @@ describe("the page Analytics on this site", () => {
     );
     // The probe, and what it fails on.
     expect(part).toContain("The script `probe-container` reads the published container.");
+    // Second review I-B: the rule in its true direction. "This list" is the list of settings that are off.
     expect(part).toContain(
-      "It fails when an event outside this list is on, or when the container collects user-provided data.",
+      "It fails when a setting of this list is on, or when an event that this page does not name is on. It also fails when the container collects user-provided data.",
+    );
+    expect(part).not.toContain("an event outside this list");
+    // Second review M-4: the deploy check and the retention are two paragraphs.
+    expect(source()).toMatch(
+      /stops when it fails\.\n\nThe owner sets in Google Analytics how long/,
     );
     // Final review C1: the page states the decision and the rule with its check, never a live state.
     // The page ships in an npm package and cannot change, so no sentence says "is off now".
