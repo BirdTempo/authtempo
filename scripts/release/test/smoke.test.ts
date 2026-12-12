@@ -260,7 +260,16 @@ const CLI = "0.1.0";
 const NODE_STEPS = ["pnpm install", "cp .env.example .env", "node --env-file=.env src/main.ts"];
 
 /** How the fixture scaffold of node goes wrong, or "ok". */
-type Mode = "ok" | "workspace" | "install" | "typecheck" | "sleep" | "status" | "step" | "escape";
+type Mode =
+  | "ok"
+  | "workspace"
+  | "install"
+  | "typecheck"
+  | "sleep"
+  | "status"
+  | "step"
+  | "escape"
+  | "after";
 
 /**
  * The server of the fixture scaffold: plain JavaScript, so Node runs the .ts
@@ -381,7 +390,12 @@ if (existsSync("TYPE_ERROR")) {
     }[mode as string];
     if (marker !== undefined) file(join(scaffold, marker), "");
     if (mode === "escape") file(join(scaffold, "ESCAPE"), "setInterval(() => {}, 1000);\n");
-    const steps = mode === "step" ? [...NODE_STEPS.slice(0, 2), "deno run main.ts"] : NODE_STEPS;
+    const steps =
+      mode === "step"
+        ? [...NODE_STEPS.slice(0, 2), "deno run main.ts"]
+        : mode === "after"
+          ? [...NODE_STEPS, "curl http://127.0.0.1:3000/auth/health"]
+          : NODE_STEPS;
     file(
       join(app, "node_modules/.bin/authtempo"),
       `#!/usr/bin/env node
@@ -591,6 +605,13 @@ describe("the scaffold part of the apps phase", () => {
     expect(run.failures).toContain(
       "  the smoke counts scaffolds=1 typecheck=1 started=0 for 1 stacks of the packed CLI",
     );
+  });
+
+  it("fails a printed step after the start, which it cannot run on a stopped app", () => {
+    const run = scaffoldRun("after");
+    expect(nodeLines(run.failures)).toEqual([
+      "  node: the smoke runs no printed step after the start: curl http://127.0.0.1:3000/auth/health",
+    ]);
   });
 
   it("compares the files of the MCP tool scaffold with the files of init", () => {

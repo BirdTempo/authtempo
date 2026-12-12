@@ -263,9 +263,12 @@ const SECRET_STEP = ["exec", "authtempo", "secret", "--version", "1", "--out", "
 /**
  * The limits of the children of the scaffold part, in ms. Each one ends the
  * process group of its child. On 2026-12-12, on one host with 18 cores and a
- * 1-minute load of 1 to 25, the offline install of a scaffold took at most
- * 1 s, its typecheck 1 s, a D1 migration 7 s, and the first answer of wrangler
- * dev 3 s. The limits leave room for a cold store and a 4-core runner. Only a
+ * 1-minute load of 13 to 46, the offline install of a scaffold took at most
+ * 3 s, its typecheck 1 s, a D1 migration 16 s, and a start with its two
+ * requests and its stop 4 s. The whole scaffold part took 68 s (log:
+ * the report of Task 6 of the tutorials plan). The limits leave room for a
+ * cold store and a 4-core runner. The step limit of the dry run, 20 minutes,
+ * ends a smoke that hangs in more than one child. Only a
  * test sets AUTHTEMPO_SMOKE_START_MS: the dry run gives no such key to the
  * smoke (KEPT_ENV of dry-run.ts), so a release run keeps 90 s.
  */
@@ -770,6 +773,7 @@ async function runCli() {
     const env = { ...start[2] };
     for (const key of state.fileKeys) delete env[key];
     const at = Date.now();
+    state.started = true;
     await startApp(stack, app, start[0], start[1], env, state.port);
     state.times.push(`start ${seconds(Date.now() - at)} s`);
     return false;
@@ -796,8 +800,15 @@ async function runCli() {
       if (init === null) continue;
       scaffolds++;
       initFiles.set(stack, init.out.files);
-      const state = { tmp, env: {}, port: null, fileKeys: [], times: [] };
-      for (const step of init.out.next) if (!(await runStep(stack, init.app, step, state))) break;
+      const state = { tmp, env: {}, port: null, fileKeys: [], times: [], started: false };
+      const next = init.out.next;
+      for (const [i, step] of next.entries()) {
+        if (await runStep(stack, init.app, step, state)) continue;
+        // The start ends the app, so a later printed step would not run: a silent skip.
+        if (state.started && i < next.length - 1)
+          failures.push(`${stack}: the smoke runs no printed step after the start: ${next[i + 1]}`);
+        break;
+      }
       console.error(`smoke: ${stack} ${state.times.join(", ")}`);
     }
   } finally {
