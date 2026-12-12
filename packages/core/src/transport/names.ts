@@ -77,10 +77,10 @@ export const REPORT_LIMIT_CODES = ["module_refused", "tls_sockets_unseen"] as co
 export type ReportLimitCode = (typeof REPORT_LIMIT_CODES)[number];
 
 /**
- * The most keys of host, port, and group or code that one report holds
- * (ruling J8). The host of a CIMD client comes from an agent, so the set of
- * hosts has no bound. The oldest key leaves first, and a key that left is
- * reported again.
+ * The most keys that one report holds (ruling J8). A key is the host, the
+ * port, the source, the group, and the code of a hop. The host of a CIMD
+ * client comes from an agent, so the set of hosts has no bound. The oldest
+ * key leaves first, and a key that left is reported again.
  */
 export const HOPS_MAX = 1024;
 

@@ -348,7 +348,17 @@ const running = new WeakMap<Auth, () => void>();
  * stop function. A second call for the same `auth` answers the same function.
  * Throws a `TypeError`, in this order, for an object that `createAuth` did not
  * make, on a runtime that is not Node.js (J7), and for an `auth` with no
- * `observe.sink` (J6). On Node 22.0 to 22.2 (no `process.getBuiltinModule`)
+ * `observe.sink` (J6).
+ *
+ * On a runtime that is not Node.js the call throws "reportKeyAgreement runs on
+ * Node.js only: this runtime shows no TLS session". The check reads marks, not
+ * features: `navigator.userAgent` `Cloudflare-Workers`, `process.versions.bun`,
+ * `process.versions.deno`, or no `process.versions.node`. The reason (J7): the
+ * report was measured on Node.js only, so on another runtime it would claim to
+ * watch hops that no one showed it can see. It does not test whether Bun or
+ * Deno have the channels of Node.
+ *
+ * On Node 22.0 to 22.2 (no `process.getBuiltinModule`)
  * the call answers at once and the report starts when its import ends, a few
  * ticks later; a hop of those ticks gives no event. When that import fails,
  * the sink gets one `outbound.report_limited` event with `module_refused`,
