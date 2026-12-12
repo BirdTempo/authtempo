@@ -26,7 +26,7 @@ sidebar:
 2. Put each origin of the app in `trustedOrigins`, and each app scheme of a native app.
 3. Store `secret` as a secret of 32 characters or more, never in the code. It needs an estimate of 100 bits or more: make one with `openssl rand -base64 32`.
 4. Use the owned limiter of your adapter: `createD1Limiter` or `createPostgresLimiter`.
-5. Replace the mail port with a call to your mail provider.
+5. Replace the mail port with a call to your mail provider. [Send mail from a deploy](/docs/guides/mail-transport/) gives the message, the rules, and a tested example.
 6. Apply every migration before the first request. [Upgrades](/docs/operations/upgrades/) tells how.
 7. Run `auth.api.sweepExpired()` on a schedule, such as once an hour.
 8. Off Workers, pass `clientIp`, and read only the header that your server or proxy sets. Without it, every request with no client IP is one client for each per-IP limit. In the body budget, it is one client of 4 MiB.

@@ -12,14 +12,27 @@ class MailProviderError extends Error {
   }
 }
 
+/**
+ * The longest wait for the provider. Core sets no limit on `send`, and a request that
+ * sends a mail waits for it. A provider that does not answer ends with a TimeoutError.
+ */
+const SEND_TIMEOUT_MS = 10_000;
+
 export function providerMail(apiUrl: string, apiKey: string): MailPort {
   return {
     async send(message) {
       const answer = await fetch(apiUrl, {
         method: "POST",
         headers: { authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
-        body: JSON.stringify({ to: message.to, subject: message.subject, text: message.text }),
+        body: JSON.stringify({
+          to: message.to,
+          subject: message.subject,
+          text: message.text,
+          ...(message.html === undefined ? {} : { html: message.html }),
+        }),
+        signal: AbortSignal.timeout(SEND_TIMEOUT_MS),
       });
+      // A throw makes the request answer 500, so no one reads "sent" for a lost mail.
       if (!answer.ok) throw new MailProviderError(answer.status);
     },
   };

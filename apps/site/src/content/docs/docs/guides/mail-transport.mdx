@@ -1,0 +1,109 @@
+---
+title: Send mail from a deploy
+description: Write the send function of the mail port, so that a deployed app sends its sign-in links and codes through your mail provider.
+type: how-to
+sources:
+  - packages/core/src/config.ts
+  - packages/core/src/engine/magic-link.ts
+  - packages/core/src/http/router.ts
+  - apps/site/samples/start/mail-provider.ts
+---
+
+import { Code } from "@astrojs/starlight/components";
+import mail from "../../../../../samples/start/mail-provider.ts?raw";
+
+**For:** a developer who deploys an app with authtempo, such as an app of `authtempo init`.
+
+**What it does:** this guide gives the message that core sends, the rules for `send`, and a tested call to a mail provider.
+
+## Before you start
+
+- An app with authtempo, such as the app of a [getting started tutorial](/docs/start/).
+- An account at a mail provider with an HTTP API, and its API token. [Deploy](/docs/operations/deploy/) lists the other parts of a deploy.
+
+## The mail transport
+
+Core sends each mail through the mail port, the `mail` key of `createAuth`. The port has one function, `send`, and core calls it once for each mail. In an app of `authtempo init`, `mailFor` makes the port: in `src/index.ts` on Workers, and in `src/app.ts` on Node and Bun.
+
+`mailFor` writes each mail to the terminal of the app only on this machine, with a local `BASE_URL`. Everywhere else, its `send` throws `NoMailTransportError`. Then a sign-in request answers `500`. So a deploy needs a `send` that calls your mail provider.
+
+## The message
+
+`send` gets one `MailMessage`:
+
+| Field | What it holds |
+| --- | --- |
+| `to` | The address of the person. |
+| `subject` | The subject line, with the name of the app. |
+| `text` | The plain text of the mail. It holds the link or the code. |
+| `html` | Optional. No default mail of core sets it. A mail builder of your config can set it. |
+
+## The mails that core sends
+
+| Mail | Sent by |
+| --- | --- |
+| A sign-in link | `engine/magic-link.ts` |
+| A sign-in code, and a password reset code | `engine/email-otp.ts` |
+| A sign-up proof by link or code, a mail to an address that has an account, and a password reset link | `engine/password.ts` |
+| A code of the second factor by mail | `engine/second-factor-methods.ts` |
+| A code of re-authentication, `reauth_code` | `engine/reauth.ts` |
+| The mails of an address change, of an account delete, and of a user that an operator made: `email_change_link`, `email_change_code`, `email_change_taken`, `delete_confirm`, and `user_invite` | `engine/account-mail.ts` |
+| An invitation to an organization | `engine/invitations.ts` |
+| A security notice, such as a changed password | `engine/notices.ts` |
+
+The files are in `packages/core/src/`. Each mail with a link or a code holds a credential.
+
+## The rules for send
+
+1. Never write the message or its link to a log outside local development. A link signs a person in.
+2. Throw when the provider refuses the mail. Then no person reads "sent" for a mail that was not sent.
+3. Give `fetch` a signal of `AbortSignal.timeout`. Core sets no limit on `send`, and the request waits for it.
+
+For most mails, core first writes the row of the link or the code, then awaits `send` before it answers. When `send` throws or rejects, the request answers `500` with the body `{"error":"internal"}`. Core emits one `error.internal` event with the name of the error, and does not retry. The row stays unspent, and the person asks again. So the timeout of `send` is the longest wait that a slow provider adds to such a request.
+
+Two kinds of mail do not change the answer:
+
+- A security notice. A throw emits `notice.mail_failed`, and the request answers as before.
+- The proof of a sign-up with a password, with `password.verifyBy: "code"` or `password.uniformSignUp`. Core answers `{"sent":true}` first and sends after the answer, so its time tells no account. A throw then emits only `error.internal`. On Workers, pass `waitUntil` to `handle`. With no `waitUntil`, `handle` waits for the mail before it answers.
+
+## Steps
+
+1. Add the example below to the file of `mailFor`.
+
+<Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
+
+The example posts the fields to `https://mail.example.com/send`, a placeholder. Take the URL, the header, and the body from the API of your own provider. A refused mail throws `MailProviderError`. A provider that does not answer in 10 seconds ends the wait with `TimeoutError`. Core logs only the error name, never the message.
+
+2. Pass `providerMail(<url>, <key>)` as the mail port, in place of `mailFor(...)`.
+3. On Workers, add `MAIL_API_URL` and `MAIL_API_KEY` to `Env`, and put the URL in `vars` of `wrangler.jsonc`.
+4. On Workers, store the key with `pnpm exec wrangler secret put MAIL_API_KEY`, in your own terminal.
+5. On Node and Bun, set `MAIL_API_URL` and `MAIL_API_KEY` in the server environment, from the secret store of your host.
+6. On Node and Bun, read both from `process.env`, and stop the start when one is empty.
+
+:::caution
+Warning: the API token of the provider sends mail in the name of your domain. Never write it into a file that git tracks, into the code, or into a chat.
+:::
+
+## Prove it after a deploy
+
+1. Ask for a sign-in link for an address of your own.
+
+```sh
+curl -i -X POST https://<your API>/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"<your address>"}'
+```
+
+2. Check that the request answers `200` with the body `{"sent":true}`.
+3. Find the mail in the log of your provider, with the state "sent" or "delivered".
+4. Open the link from your mailbox, and sign in one time.
+
+## If it fails
+
+- The request answers `500`, and the log names `NoMailTransportError`: the app still uses `mailFor`. Do step 2.
+- The log names `MailProviderError`: the provider refused the mail. Read the log of your provider for the reason.
+- The log names `TimeoutError`: the provider did not answer in 10 seconds. Check the URL and the status of the provider.
+
+## Next
+
+- [Deploy](/docs/operations/deploy/)
+- [Sign in with a magic link](/docs/guides/magic-link/)
+- [Secrets](/docs/operations/secrets/)
