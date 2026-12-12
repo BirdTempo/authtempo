@@ -60,15 +60,24 @@ describe("prompts/get-started.txt", () => {
     expect(ask).toBeLessThan(step.indexOf("Run `authtempo migrate --target <target> --dry-run`"));
   });
 
-  // Fix round 2, N2: another product can read AUTH_SECRET, so the agent never removes the line.
-  it("stops at an AUTH_SECRET line that the env file has", () => {
+  // Fix round 2, N2, and ruling Q2 of fix round 3: another product can read AUTH_SECRET, so a
+  // line with a value stops the agent. An empty placeholder is no secret: the agent removes it, so
+  // the file ends with one AUTH_SECRET line. The commands were run on 2026-12-12 in sh, bash, zsh,
+  // and dash on macOS, and in Debian and Alpine, on .env and .dev.vars, with an empty line, a line
+  // with a value, no line, and no final newline.
+  it("stops at an AUTH_SECRET line with a value, and removes an empty one", () => {
     const step = steps[4] ?? "";
+    const count = step.indexOf("Run `grep -c '^AUTH_SECRET=.' .env`");
     const stop = step.indexOf(
-      "If the env file has an `AUTH_SECRET` line, stop and ask me. Do not remove or replace it.",
+      "If the count is above 0, stop and ask me. Do not remove or replace that line.",
     );
-    expect(stop).toBeGreaterThan(step.indexOf("Run `grep -c AUTH_SECRET= .env`"));
-    expect(stop).toBeLessThan(step.indexOf("Then copy the value"));
-    expect(step).not.toMatch(/\bRemove\b/);
+    const empty = step.indexOf(
+      'If the count is 0, remove an empty `AUTH_SECRET=` line with `t=$(mktemp); grep -v \'^AUTH_SECRET=$\' .env > "$t"; mv "$t" .env`.',
+    );
+    expect(count).toBeGreaterThan(-1);
+    expect(stop).toBeGreaterThan(count);
+    expect(empty).toBeGreaterThan(stop);
+    expect(empty).toBeLessThan(step.indexOf("Then copy the value"));
     expect(step).toContain("If the project is not a git repository, tell me and stop.");
   });
 
