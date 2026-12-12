@@ -8,7 +8,7 @@ import { createApp, mail, type Serve } from "./app.ts";
 const FILLED_BY: Readonly<Record<string, string>> = {
   BASE_URL: ".env.example gives the local origin; copy it to .env",
   DATABASE_URL: ".env.example names the local Postgres of the docker run step; copy it to .env",
-  AUTH_SECRET: "run pnpm exec authtempo secret --env-file .env",
+  AUTH_SECRET: "run pnpm exec authtempo secret --write-env .env",
 };
 
 function required(name: string): string {

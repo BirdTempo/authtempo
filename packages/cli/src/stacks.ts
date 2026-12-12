@@ -17,8 +17,31 @@ export type Stack = (typeof STACKS)[number];
  * holds the values of the command to the address, and the address to each file.
  */
 export const LOCAL_POSTGRES_URL = "postgres://tempo:tempo@localhost:5439/tempo_auth";
+/**
+ * The port binds to 127.0.0.1 only: the password is a known test value, so
+ * no other host may reach the database. The image has a full version tag, so
+ * the command starts the same Postgres each day: 17.12 is the newest 17
+ * release on Docker Hub (`docker manifest inspect postgres:17.12-alpine`
+ * answers, 17.13 does not; read 2026-12-12).
+ */
 export const LOCAL_POSTGRES_RUN =
-  "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 5439:5432 postgres:17-alpine";
+  "docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine";
+/**
+ * Waits until that Postgres accepts a TCP connection, at most 30 s. The
+ * entrypoint of the image first runs a server with no TCP listener to make
+ * the database, so a TCP answer means the final server. Neither the
+ * migration nor the start of node retries a refused connection. By hand on
+ * 2026-12-12 the step ended 2.1 s after the start of a new container.
+ */
+export const LOCAL_POSTGRES_WAIT =
+  "docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'";
+
+/**
+ * The first step of each stack. The secret step writes only into a file that
+ * git ignores in a git work tree, and the folder of init is none yet. The
+ * .gitignore of the scaffold lists each copy of the secrets file.
+ */
+const GIT_INIT = "git init";
 
 export interface StackInfo {
   /** The example app under examples/ that the stack copies. */
@@ -30,9 +53,8 @@ export interface StackInfo {
   /** The file that lists the secrets: wrangler dev reads .dev.vars, the Node and Bun servers .env. */
   secrets: ".dev.vars.example" | ".env.example";
   /**
-   * The steps after `cd` and before `pnpm install`: the start of the local
-   * Postgres. `authtempo migrate` has no connect retry, so the database starts
-   * first and is up when a later step connects.
+   * The steps after `cd` and before `pnpm install`: `git init`, and the start
+   * of the local Postgres, so the database starts during the install.
    */
   before: readonly string[];
   /** The steps after `pnpm install`. Each one runs as printed (ruling Q3 of the tutorials plan). */
@@ -48,7 +70,7 @@ export interface StackInfo {
 }
 
 /** The secret step: it writes AUTH_SECRET into the copy of the secrets file, and prints no value. */
-const secretStep = (file: string) => `authtempo secret --env-file ${file}`;
+const secretStep = (file: string) => `authtempo secret --write-env ${file}`;
 
 /** wrangler dev answers on port 8787 by default (wrangler 4.148.0, read 2026-12-12). */
 const WRANGLER_CHECK = "curl -i http://localhost:8787/auth/health";
@@ -64,6 +86,9 @@ const D1_NEXT = [
 ];
 /** wrangler bundles with esbuild, and wrangler dev runs workerd: each links its binary at install. */
 const WRANGLER_BUILDS = ["esbuild", "workerd"];
+/** The steps before the install of a stack with no Postgres, and of a stack with one. */
+const D1_BEFORE = [GIT_INIT];
+const POSTGRES_BEFORE = [GIT_INIT, LOCAL_POSTGRES_RUN];
 
 export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
   "workers-d1": {
@@ -71,7 +96,7 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
     label: "Cloudflare Workers on D1",
     page: "workers-d1",
     secrets: ".dev.vars.example",
-    before: [],
+    before: D1_BEFORE,
     next: D1_NEXT,
     check: WRANGLER_CHECK,
     builds: WRANGLER_BUILDS,
@@ -81,8 +106,9 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
     label: "Cloudflare Workers on Postgres through Hyperdrive",
     page: "workers-hyperdrive",
     secrets: ".dev.vars.example",
-    before: [LOCAL_POSTGRES_RUN],
+    before: POSTGRES_BEFORE,
     next: [
+      LOCAL_POSTGRES_WAIT,
       "cp .dev.vars.example .dev.vars",
       secretStep(".dev.vars"),
       // The migration reads DATABASE_URL. wrangler dev reads localConnectionString
@@ -101,8 +127,13 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
     label: "Node",
     page: "node",
     secrets: ".env.example",
-    before: [LOCAL_POSTGRES_RUN],
-    next: ["cp .env.example .env", secretStep(".env"), "node --env-file=.env src/main.ts"],
+    before: POSTGRES_BEFORE,
+    next: [
+      LOCAL_POSTGRES_WAIT,
+      "cp .env.example .env",
+      secretStep(".env"),
+      "node --env-file=.env src/main.ts",
+    ],
     check: SERVER_CHECK,
     // The example holds bun as a dev dependency for its test: its install script links the binary.
     builds: ["bun"],
@@ -114,8 +145,13 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
     label: "Bun",
     page: "bun",
     secrets: ".env.example",
-    before: [LOCAL_POSTGRES_RUN],
-    next: ["cp .env.example .env", secretStep(".env"), "pnpm exec bun --env-file=.env src/main.ts"],
+    before: POSTGRES_BEFORE,
+    next: [
+      LOCAL_POSTGRES_WAIT,
+      "cp .env.example .env",
+      secretStep(".env"),
+      "pnpm exec bun --env-file=.env src/main.ts",
+    ],
     check: SERVER_CHECK,
     builds: ["bun"],
   },
@@ -126,7 +162,7 @@ export const STACK_INFO: Readonly<Record<Stack, StackInfo>> = {
     label: "an MCP server on Cloudflare Workers with D1",
     page: "mcp-server",
     secrets: ".dev.vars.example",
-    before: [],
+    before: D1_BEFORE,
     next: D1_NEXT,
     check: WRANGLER_CHECK,
     builds: WRANGLER_BUILDS,

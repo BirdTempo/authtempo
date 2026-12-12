@@ -119,9 +119,10 @@ describe("the scaffold after publication (plan 12j)", () => {
       const doc = JSON.parse(r.stdout) as { next: string[] };
       expect(doc.next).toEqual([
         `cd ${app}`,
+        "git init",
         "pnpm install",
         "cp .dev.vars.example .dev.vars",
-        "pnpm exec authtempo secret --env-file .dev.vars",
+        "pnpm exec authtempo secret --write-env .dev.vars",
         "pnpm exec authtempo migrate --target d1",
         "pnpm dev",
       ]);
@@ -153,9 +154,10 @@ describe("the scaffold after publication (plan 12j)", () => {
 
   it("calls pnpm exec authtempo in the next steps when published", () => {
     expect(nextSteps("workers-d1", true)).toEqual([
+      "git init",
       "pnpm install",
       "cp .dev.vars.example .dev.vars",
-      "pnpm exec authtempo secret --env-file .dev.vars",
+      "pnpm exec authtempo secret --write-env .dev.vars",
       "pnpm exec authtempo migrate --target d1",
       "pnpm dev",
     ]);
@@ -172,9 +174,10 @@ describe("the scaffold after publication (plan 12j)", () => {
 
   it("keeps the node /path/to/authtempo form and the note when unpublished", () => {
     expect(nextSteps("workers-d1", false)).toEqual([
+      "git init",
       "pnpm install",
       "cp .dev.vars.example .dev.vars",
-      "authtempo secret --env-file .dev.vars",
+      "authtempo secret --write-env .dev.vars",
       "authtempo migrate --target d1",
       "pnpm dev",
     ]);

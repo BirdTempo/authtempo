@@ -1,7 +1,14 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { LOCAL_POSTGRES_URL, STACK_INFO, STACKS, type Stack, type StackInfo } from "./stacks.js";
+import {
+  LOCAL_POSTGRES_RUN,
+  LOCAL_POSTGRES_URL,
+  STACK_INFO,
+  STACKS,
+  type Stack,
+  type StackInfo,
+} from "./stacks.js";
 import { CLI_VERSION } from "./version.js";
 
 /**
@@ -175,15 +182,17 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
   const info = STACK_INFO[stack];
   const steps = nextSteps(stack, published);
   const copy = info.secrets.replace(/\.example$/, "");
-  const postgres =
-    info.before.length === 0
-      ? []
-      : [
-          info.secrets === ".env.example"
-            ? `The \`docker run\` step starts a local Postgres in Docker. \`DATABASE_URL\` of \`${info.secrets}\` names it. For another Postgres, change that line of \`${copy}\`.`
-            : "The `docker run` step starts a local Postgres in Docker. The `export` step and `localConnectionString` of `wrangler.jsonc` name it. For another Postgres, change both.",
-          "",
-        ];
+  // The name of the container, from the one command (stacks.ts).
+  const container = /--name (\S+) /.exec(LOCAL_POSTGRES_RUN)?.[1] ?? "";
+  const postgres = !info.before.includes(LOCAL_POSTGRES_RUN)
+    ? []
+    : [
+        info.secrets === ".env.example"
+          ? `The \`docker run\` step starts a local Postgres in Docker, on 127.0.0.1 only. \`DATABASE_URL\` of \`${info.secrets}\` names it. For another Postgres, change that line of \`${copy}\`.`
+          : "The `docker run` step starts a local Postgres in Docker, on 127.0.0.1 only. The `export` step and `localConnectionString` of `wrangler.jsonc` name it. For another Postgres, change both.",
+        `The \`docker exec\` step waits until the database answers, at most 30 seconds. Stop and remove it with \`docker rm -f ${container}\`.`,
+        "",
+      ];
   const builds = info.builds.join(" and ");
   const readme = [
     "# my-app",
@@ -197,10 +206,14 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
     `Then, in a second terminal, run \`${info.check}\`. It answers 200.`,
     "",
     ...(published ? [] : [UNPUBLISHED_NOTE, ""]),
-    ...postgres,
-    `The secret step writes a new value into the empty \`AUTH_SECRET\` line of \`${copy}\`, and prints no value.`,
+    info.secrets === ".env.example"
+      ? "If another process holds port 3000, add `PORT=<port>` to `.env`, set `BASE_URL` to that port, and use it in the check."
+      : "If another process holds port 8787, run `pnpm dev --port <port>`, and use that port in the check.",
     "",
-    `\`${info.secrets}\` lists each secret with no value. Do not commit a copy with values: \`.gitignore\` lists it.`,
+    ...postgres,
+    `The secret step writes a new value into the empty \`AUTH_SECRET\` line of \`${copy}\`, and prints no value. It writes only when git proves that the file is safe: a git work tree holds it, and git ignores it and does not track it. So \`git init\` comes first. Inside a git repository of your own, skip \`git init\`.`,
+    "",
+    `\`${info.secrets}\` gives \`AUTH_SECRET\` no value${info.secrets === ".env.example" ? ", and names only the local Postgres" : ""}. Do not commit a copy with values: \`.gitignore\` lists \`${copy}*\`.`,
     "",
     `\`pnpm-workspace.yaml\` lets pnpm run the install scripts of ${builds}. pnpm 11 and later refuse an install script that the file does not allow. Other package managers do not read it.`,
     "If the app is inside your own pnpm workspace, move `allowBuilds` into the `pnpm-workspace.yaml` of its root, and delete this one.",
@@ -212,7 +225,18 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
     "- The CLI: https://authtempo.com/docs/reference/cli/",
     "",
   ].join("\n");
-  const gitignore = ["node_modules", ".wrangler/", ".dev.vars", ".env", "dist", ""].join("\n");
+  // Each copy of a secrets file and the temp file of `secret --write-env` (`.env.authtempo-tmp`),
+  // but not the examples, which the app commits.
+  const gitignore = [
+    "node_modules",
+    ".wrangler/",
+    ".dev.vars*",
+    "!.dev.vars.example",
+    ".env*",
+    "!.env.example",
+    "dist",
+    "",
+  ].join("\n");
   const secretLine = `# AUTH_SECRET: at least 32 characters and 100 bits or more. Fill it with: pnpm exec ${STACK_INFO[stack].next.find((s) => s.startsWith("authtempo secret ")) ?? ""}`;
   const secrets =
     info.secrets === ".dev.vars.example"

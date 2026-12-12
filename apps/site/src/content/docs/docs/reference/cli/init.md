@@ -58,7 +58,7 @@ The `node` stack and the `bun` stack need Node 22.18 or newer. Node runs their `
 - Each file of the example app of the stack. The tutorial of the stack shows them.
 - `tsconfig.base.json`, a copy of the base config of authtempo. Each `tsconfig*.json` of the app extends it.
 - `README.md`, with the next steps, the check, and the links.
-- `.gitignore`, which lists `node_modules`, `.wrangler/`, `.dev.vars`, `.env`, and `dist`.
+- `.gitignore`, which lists `node_modules`, `.wrangler/`, `.dev.vars*`, `.env*`, and `dist`, and keeps `.dev.vars.example` and `.env.example`.
 - `.dev.vars.example` on Workers, or `.env.example` on Node and Bun. Its `AUTH_SECRET` line has no value. On Node and Bun, `DATABASE_URL` names the local Postgres of the `docker run` step.
 - `pnpm-workspace.yaml`, whose `allowBuilds` lets pnpm run the install scripts of the stack: `esbuild` and `workerd` on Workers, `bun` on Node and Bun. pnpm 11 and later stop an install with `ERR_PNPM_IGNORED_BUILDS` without it. Other package managers do not read it.
 
@@ -66,13 +66,16 @@ The `node` stack and the `bun` stack need Node 22.18 or newer. Node runs their `
 
 `init` prints these steps after `cd my-app`. Each one runs as printed, and the release check runs them from the packed CLI. The start runs in the foreground, so the check runs in a second terminal.
 
+`git init` comes first, because the secret step writes only into a file that git ignores in a git work tree. Inside a git repository of your own, skip it. The Postgres stacks start a database in Docker on `127.0.0.1` only, and wait until it answers. Stop and remove it with `docker rm -f my-app-postgres`.
+
 ### `workers-d1`
 
 ```sh
 cd my-app
+git init
 pnpm install
 cp .dev.vars.example .dev.vars
-pnpm exec authtempo secret --env-file .dev.vars
+pnpm exec authtempo secret --write-env .dev.vars
 pnpm exec authtempo migrate --target d1
 pnpm dev
 ```
@@ -83,10 +86,12 @@ Check: `curl -i http://localhost:8787/auth/health`
 
 ```sh
 cd my-app
-docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 5439:5432 postgres:17-alpine
+git init
+docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine
 pnpm install
+docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'
 cp .dev.vars.example .dev.vars
-pnpm exec authtempo secret --env-file .dev.vars
+pnpm exec authtempo secret --write-env .dev.vars
 export DATABASE_URL='postgres://tempo:tempo@localhost:5439/tempo_auth'
 pnpm exec authtempo migrate --target postgres
 pnpm dev
@@ -100,10 +105,12 @@ The migration reads `DATABASE_URL`. `wrangler dev` reads `localConnectionString`
 
 ```sh
 cd my-app
-docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 5439:5432 postgres:17-alpine
+git init
+docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine
 pnpm install
+docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'
 cp .env.example .env
-pnpm exec authtempo secret --env-file .env
+pnpm exec authtempo secret --write-env .env
 node --env-file=.env src/main.ts
 ```
 
@@ -113,10 +120,12 @@ Check: `curl -i http://127.0.0.1:3000/auth/health`
 
 ```sh
 cd my-app
-docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 5439:5432 postgres:17-alpine
+git init
+docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine
 pnpm install
+docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'
 cp .env.example .env
-pnpm exec authtempo secret --env-file .env
+pnpm exec authtempo secret --write-env .env
 pnpm exec bun --env-file=.env src/main.ts
 ```
 
@@ -126,9 +135,10 @@ Check: `curl -i http://127.0.0.1:3000/auth/health`
 
 ```sh
 cd my-app
+git init
 pnpm install
 cp .dev.vars.example .dev.vars
-pnpm exec authtempo secret --env-file .dev.vars
+pnpm exec authtempo secret --write-env .dev.vars
 pnpm exec authtempo migrate --target d1
 pnpm dev
 ```
@@ -142,7 +152,7 @@ Check: `curl -i http://localhost:8787/auth/health`
 - Each `tsconfig*.json` extends the copied base config. The test script of `workers-d1` and `mcp-server` has no bundle proof of the example.
 - The start script of the Bun stack is `bun src/main.ts`.
 - `init` runs no install, starts no container, and needs no network. It prints each of these as a next step.
-- `init` writes no secret. The step `authtempo secret --env-file` fills `AUTH_SECRET`, and prints no value. A test scans each file for a key, a token, and a password.
+- `init` writes no secret. The step `authtempo secret --write-env` fills `AUTH_SECRET`, and prints no value. A test scans each file for a key, a token, and a password.
 - A folder that holds any file of the stack stops the run with exit 2. `init` then lists each such file, and writes nothing.
 - The Node and Bun servers apply the migrations at their start. On Workers, a next step runs `authtempo migrate`.
 - `GET /auth/health` answers 200 in each app. `GET /auth/ready` answers 404, because readiness needs `observe` with a sink.

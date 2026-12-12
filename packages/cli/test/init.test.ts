@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 // (apps/site/test/test-ports.test.ts) reads no helper here.
 import { NPM_ONLY_RULES, TEST_URL_NAME } from "../../../apps/site/src/data/npm-only.js";
 import { INIT_JSON_KEYS } from "../src/json.js";
-import { LOCAL_POSTGRES_RUN, LOCAL_POSTGRES_URL } from "../src/stacks.js";
+import { LOCAL_POSTGRES_RUN, LOCAL_POSTGRES_URL, LOCAL_POSTGRES_WAIT } from "../src/stacks.js";
 import {
   exampleFiles,
   extraFiles,
@@ -257,7 +257,7 @@ describe("authtempo init (spec 19)", () => {
     // A published scaffold runs each authtempo step with pnpm exec (spec 33 item 11).
     const exec = UNPUBLISHED ? "" : "pnpm exec ";
     expect(r.stdout).toContain(
-      `\nNext:\n  cd ${dir}\n  pnpm install\n  cp .dev.vars.example .dev.vars\n  ${exec}authtempo secret --env-file .dev.vars\n  ${exec}authtempo migrate --target d1\n  pnpm dev\nCheck, in a second terminal:\n  curl -i http://localhost:8787/auth/health\n`,
+      `\nNext:\n  cd ${dir}\n  git init\n  pnpm install\n  cp .dev.vars.example .dev.vars\n  ${exec}authtempo secret --write-env .dev.vars\n  ${exec}authtempo migrate --target d1\n  pnpm dev\nCheck, in a second terminal:\n  curl -i http://localhost:8787/auth/health\n`,
     );
     expect(linesOf(r.stdout).at(-1)).toBe("Docs: https://authtempo.com/docs/start/mcp-server/");
     for (const path of [
@@ -290,7 +290,9 @@ describe("authtempo init (spec 19)", () => {
     const dir = fresh("init a b");
     const r = runBin(["init", dir, "--stack", "node"]);
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain(`\nNext:\n  cd '${dir}'\n  ${LOCAL_POSTGRES_RUN}\n  pnpm install\n`);
+    expect(r.stdout).toContain(
+      `\nNext:\n  cd '${dir}'\n  git init\n  ${LOCAL_POSTGRES_RUN}\n  pnpm install\n`,
+    );
     const odd = fresh("init-it's");
     const j = runBin(["init", odd, "--stack", "node", "--json"]);
     expect(j.status, j.stderr).toBe(0);
@@ -376,10 +378,11 @@ describe("authtempo init (spec 19)", () => {
  * Q3 of the tutorials plan): each one runs as printed. The release smoke runs
  * them from the packed CLI; this table holds the text.
  */
-const SECRET_D1 = "pnpm exec authtempo secret --env-file .dev.vars";
-const SECRET_ENV = "pnpm exec authtempo secret --env-file .env";
+const SECRET_D1 = "pnpm exec authtempo secret --write-env .dev.vars";
+const SECRET_ENV = "pnpm exec authtempo secret --write-env .env";
 const PRINTED: Readonly<Record<Stack, readonly string[]>> = {
   "workers-d1": [
+    "git init",
     "pnpm install",
     "cp .dev.vars.example .dev.vars",
     SECRET_D1,
@@ -387,8 +390,10 @@ const PRINTED: Readonly<Record<Stack, readonly string[]>> = {
     "pnpm dev",
   ],
   "workers-postgres": [
+    "git init",
     LOCAL_POSTGRES_RUN,
     "pnpm install",
+    LOCAL_POSTGRES_WAIT,
     "cp .dev.vars.example .dev.vars",
     SECRET_D1,
     `export DATABASE_URL='${LOCAL_POSTGRES_URL}'`,
@@ -396,20 +401,25 @@ const PRINTED: Readonly<Record<Stack, readonly string[]>> = {
     "pnpm dev",
   ],
   node: [
+    "git init",
     LOCAL_POSTGRES_RUN,
     "pnpm install",
+    LOCAL_POSTGRES_WAIT,
     "cp .env.example .env",
     SECRET_ENV,
     "node --env-file=.env src/main.ts",
   ],
   bun: [
+    "git init",
     LOCAL_POSTGRES_RUN,
     "pnpm install",
+    LOCAL_POSTGRES_WAIT,
     "cp .env.example .env",
     SECRET_ENV,
     "pnpm exec bun --env-file=.env src/main.ts",
   ],
   "mcp-server": [
+    "git init",
     "pnpm install",
     "cp .dev.vars.example .dev.vars",
     SECRET_D1,
@@ -435,7 +445,14 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
   it("prints the steps of each stack: the Postgres, the install, the env file, the secret, and the start", () => {
     for (const stack of STACKS) expect(nextSteps(stack, true), stack).toEqual(PRINTED[stack]);
     // An unpublished scaffold keeps the bare authtempo form.
-    expect(nextSteps("node", false)).toContain("authtempo secret --env-file .env");
+    expect(nextSteps("node", false)).toContain("authtempo secret --write-env .env");
+  });
+
+  it("ignores each copy of the secrets file and its temp file, and keeps the examples", () => {
+    for (const stack of STACKS)
+      expect(fileText(stack, ".gitignore"), stack).toBe(
+        "node_modules\n.wrangler/\n.dev.vars*\n!.dev.vars.example\n.env*\n!.env.example\ndist\n",
+      );
   });
 
   it("prints the check after the steps, and the README says the same", () => {
@@ -458,10 +475,22 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
   it("starts a Postgres with the values that the scaffold names, in each place", () => {
     const run = LOCAL_POSTGRES_RUN;
     const env = (name: string) => new RegExp(`-e ${name}=(\\S+)`).exec(run)?.[1];
-    const port = /-p (\d+):5432 /.exec(run)?.[1];
+    // Bound to this machine only: the password is a known test value.
+    const port = /-p 127\.0\.0\.1:(\d+):5432 /.exec(run)?.[1];
     expect(
       `postgres://${env("POSTGRES_USER")}:${env("POSTGRES_PASSWORD")}@localhost:${port}/${env("POSTGRES_DB")}`,
     ).toBe(LOCAL_POSTGRES_URL);
+    // A full version tag, so the image does not move; a name, so the wait step and a removal find it.
+    expect(run).toMatch(/ postgres:\d+\.\d+-alpine$/);
+    const name = /--name (\S+) /.exec(run)?.[1];
+    expect(name).toBe("my-app-postgres");
+    expect(LOCAL_POSTGRES_WAIT).toBe(
+      `docker exec ${name} timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U ${env("POSTGRES_USER")} -q; do sleep 1; done'`,
+    );
+    for (const stack of ["workers-postgres", "node", "bun"] as const)
+      expect(fileText(stack, "README.md"), stack).toContain(
+        `Stop and remove it with \`docker rm -f ${name}\`.`,
+      );
     // wrangler dev reads localConnectionString; the migration reads the export step. One address.
     expect(fileText("workers-postgres", "wrangler.jsonc")).toContain(
       `"localConnectionString": "${LOCAL_POSTGRES_URL}"`,
@@ -481,7 +510,7 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
         stack,
       ).toEqual(["AUTH_SECRET="]);
       expect(text, stack).toContain(
-        `pnpm exec authtempo secret --env-file ${name.replace(/\.example$/, "")}`,
+        `pnpm exec authtempo secret --write-env ${name.replace(/\.example$/, "")}`,
       );
       expect(text, stack).not.toContain("openssl");
     }
