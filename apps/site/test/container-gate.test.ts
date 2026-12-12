@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { dryRunEnv } from "../scripts/check-deploy.ts";
+import { siteCheckConfig } from "../scripts/check-deploy.ts";
+import { parseJsonc } from "../scripts/check-worker-config.ts";
 import { PROBE_LIMIT_MS, probeContainer } from "../scripts/lib/container.ts";
 import { walk } from "../scripts/lib/files.ts";
 import {
@@ -8,14 +9,15 @@ import {
   CONTAINER_HINT,
   containerGate,
   containerGateDecision,
-  GUARD_CONTEXT,
+  containerLoadable,
+  cspAdmitsTagHost,
   guardHint,
-  pagesHoldTag,
-  SITE_CHECK_CONTEXT,
+  pageNamesTag,
+  SITE_CHECK_ARG,
 } from "../scripts/lib/guard.ts";
-import { REPO, SITE } from "../scripts/lib/paths.ts";
-import type { CheckReport } from "../scripts/lib/report.ts";
-import { TAG_SRC } from "../src/data/site-analytics.ts";
+import { DIST, REPO, SITE } from "../scripts/lib/paths.ts";
+import { type CheckReport, summaryLine } from "../scripts/lib/report.ts";
+import { MEASUREMENT_ID, TAG_CONTAINER_ID, TAG_SRC } from "../src/data/site-analytics.ts";
 
 // The container gate of the deploy guard (ruling G5 of the final review of
 // plan 2026-12-12-site-analytics, finding C1). The page "Analytics on this
@@ -38,6 +40,18 @@ function stubFetch(answer: () => Promise<Response>) {
 
 const passing = () => stubFetch(async () => new Response(fixture("measurement-allowed.js")));
 const failing = () => stubFetch(async () => new Response(fixture("measurement-all.js")));
+
+/** A body that gives `first` and then fails with `error`, as a stall after the headers does. */
+function brokenBody(first: string, error: Error): Response {
+  return new Response(
+    new ReadableStream({
+      start(c) {
+        c.enqueue(new TextEncoder().encode(first));
+        c.error(error);
+      },
+    }),
+  );
+}
 
 const report = (name: string, failures: string[] = []): CheckReport => ({
   name,
@@ -64,6 +78,17 @@ describe("probeContainer: one GET of the published container, then probeLines", 
     expect(r.err.at(-1)).toMatch(/^probe-container: FAIL functions=\d+ failures=\d+$/);
   });
 
+  // Second review M-3: the ids alone are no container.
+  it("fails a body that holds the ids and no Google tag", async () => {
+    const r = await probeContainer(
+      stubFetch(async () => new Response(`${TAG_CONTAINER_ID} "${MEASUREMENT_ID}"`)).fn,
+    );
+    expect(r.ok).toBe(false);
+    expect(r.failures).toEqual([
+      `the container holds no Google tag (__googtag); a pass needs the tag of ${MEASUREMENT_ID}`,
+    ]);
+  });
+
   it("fails when the GET throws, answers an error, or ends at the time limit", async () => {
     const thrown = await probeContainer(
       stubFetch(async () => {
@@ -86,48 +111,121 @@ describe("probeContainer: one GET of the published container, then probeLines", 
     expect(late.failures).toEqual([`no answer in ${PROBE_LIMIT_MS / 1000} s from ${TAG_SRC}`]);
     expect(PROBE_LIMIT_MS).toBe(30_000);
   });
+
+  // Second review M-1: the body read is under the same limit, and a fault there is a failure.
+  it("fails, with no stack, when the body stalls or breaks after the headers", async () => {
+    const stalled = await probeContainer(
+      stubFetch(async () =>
+        brokenBody("(function(){", new DOMException("The operation timed out.", "TimeoutError")),
+      ).fn,
+    );
+    expect(stalled.ok).toBe(false);
+    expect(stalled.failures).toEqual([
+      `the body of ${TAG_SRC} did not end in ${PROBE_LIMIT_MS / 1000} s`,
+    ]);
+    expect(stalled.err).toEqual([
+      `probe-container: FAIL the body of ${TAG_SRC} did not end in ${PROBE_LIMIT_MS / 1000} s`,
+    ]);
+    const broken = await probeContainer(
+      stubFetch(async () => brokenBody("(function(){", new TypeError("terminated"))).fn,
+    );
+    expect(broken.failures).toEqual([`the read of the body of ${TAG_SRC} failed: terminated`]);
+  });
+});
+
+/** A CSP line of dist/_headers with the given script-src. */
+const headersWith = (scriptSrc: string) =>
+  `/*\n  Content-Security-Policy: default-src 'self'; script-src ${scriptSrc}; object-src 'none'\n`;
+/** The headers of a site with no tag host in any script source. */
+const NO_HOST = headersWith("'self' 'sha256-abc='");
+
+// Second review I-A: the gate is off only when no container can load. Each
+// form of the tag, and each CSP that admits the tag host, runs the gate.
+describe("containerLoadable: the gate skips only when no container can load", () => {
+  const page = (body: string) => new Map([["index.html", `<html><head>${body}</head></html>`]]);
+  const loader = `<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src='https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);})(window,document,'script','dataLayer','${TAG_CONTAINER_ID}');</script>`;
+
+  it("sees each form of the tag in a page", () => {
+    const forms: Record<string, string> = {
+      "double quotes": `<script async src="${TAG_SRC}"></script>`,
+      "single quotes": `<script async src='${TAG_SRC}'></script>`,
+      "no quotes": `<script async src=${TAG_SRC}></script>`,
+      "a query after the id": `<script async src="${TAG_SRC}&l=dataLayer"></script>`,
+      "the inline loader of Tag Manager": loader,
+      "a URL with no scheme": `<script async src="//www.googletagmanager.com/gtm.js?id=${TAG_CONTAINER_ID}"></script>`,
+      "the gtag.js form": `<script async src="https://www.googletagmanager.com/gtag/js?id=${MEASUREMENT_ID}"></script>`,
+      "a loader that builds the host from two strings": `<script>var j=document.createElement('script');j.src='https://www.'+'googletagmanager.com/gtm.js?id='+'${TAG_CONTAINER_ID}';document.head.appendChild(j);</script>`,
+    };
+    for (const [form, html] of Object.entries(forms)) {
+      expect({ form, page: pageNamesTag(html) }).toEqual({ form, page: true });
+      expect({ form, loadable: containerLoadable(page(html), NO_HOST) }).toEqual({
+        form,
+        loadable: true,
+      });
+    }
+  });
+
+  it("sees a CSP that admits the tag host, also with no tag in a page", () => {
+    const bare = page("<title>x</title>");
+    for (const [name, headers] of [
+      ["script-src names the host", headersWith("'self' https://www.googletagmanager.com")],
+      ["script-src admits each https host", headersWith("'self' https:")],
+      ["script-src admits each host", headersWith("*")],
+      [
+        "script-src-elem names the host",
+        `/*\n  Content-Security-Policy: script-src 'self'; script-src-elem 'self' https://www.googletagmanager.com\n`,
+      ],
+      [
+        "no script-src, and default-src names the host",
+        `/*\n  Content-Security-Policy: default-src 'self' https://www.googletagmanager.com\n`,
+      ],
+      ["no dist/_headers", null],
+      ["a dist/_headers with no CSP", "/*\n  X-Content-Type-Options: nosniff\n"],
+    ] as const) {
+      expect({ name, admits: cspAdmitsTagHost(headers) }).toEqual({ name, admits: true });
+      expect({ name, loadable: containerLoadable(bare, headers) }).toEqual({
+        name,
+        loadable: true,
+      });
+    }
+    // Only a page with no tag and a CSP with no tag host gives no container.
+    expect(cspAdmitsTagHost(NO_HOST)).toBe(false);
+    expect(containerLoadable(bare, NO_HOST)).toBe(false);
+  });
+
+  it("sees the tag on each built page, as check-tag counts it", () => {
+    const pages = walk(DIST, (p) => p.endsWith(".html") && !p.includes("/pagefind/"));
+    expect(pages.length).toBeGreaterThan(150);
+    for (const p of pages)
+      expect({ p, tag: pageNamesTag(readFileSync(p, "utf8")) }).toEqual({ p, tag: true });
+    expect(cspAdmitsTagHost(readFileSync(`${DIST}_headers`, "utf8"))).toBe(true);
+  });
 });
 
 describe("containerGateDecision: the gate runs at each deploy and at each dry run of a person", () => {
   it("runs at a deploy, at a dry run, and when a person runs the guard", () => {
     for (const command of ["deploy", "versions upload", undefined])
       expect(
-        containerGateDecision({ tagged: true, wranglerCommand: command, context: undefined }),
+        containerGateDecision({ loadable: true, wranglerCommand: command, siteCheck: false }),
       ).toEqual({ run: true });
   });
 
-  it("does not run when no page holds the tag, for wrangler dev, or in the site check", () => {
+  it("does not run when no container can load, for wrangler dev, or in the site check", () => {
     expect(
-      containerGateDecision({ tagged: false, wranglerCommand: "deploy", context: undefined }),
+      containerGateDecision({ loadable: false, wranglerCommand: "deploy", siteCheck: false }),
     ).toEqual({
       run: false,
-      reason: `no page of dist holds the tag ${TAG_SRC}, so no setting of the container reaches a visitor`,
+      reason: `no page of dist names ${TAG_CONTAINER_ID} or www.googletagmanager.com, and the CSP of dist/_headers admits no script of www.googletagmanager.com, so no container can load`,
     });
     expect(
-      containerGateDecision({ tagged: true, wranglerCommand: "dev", context: undefined }),
+      containerGateDecision({ loadable: true, wranglerCommand: "dev", siteCheck: false }),
     ).toEqual({ run: false, reason: "wrangler dev uploads nothing" });
     expect(
-      containerGateDecision({
-        tagged: true,
-        wranglerCommand: "deploy",
-        context: SITE_CHECK_CONTEXT,
-      }),
+      containerGateDecision({ loadable: true, wranglerCommand: "deploy", siteCheck: true }),
     ).toEqual({
       run: false,
-      reason:
-        "the dry run of the site check (scripts/check-deploy.ts) stays offline; a deploy and a dry run of a person run this gate",
+      reason: `the dry run of the site check passes ${SITE_CHECK_ARG} through its own config (scripts/check-deploy.ts); a deploy with apps/site/wrangler.jsonc cannot pass it`,
     });
-    // Another value of the variable is no context: the gate runs.
-    expect(
-      containerGateDecision({ tagged: true, wranglerCommand: "deploy", context: "skip" }),
-    ).toEqual({ run: true });
-  });
-
-  it("decides by the tag in the built pages", () => {
-    const tagged = new Map([["index.html", `<head><script async src="${TAG_SRC}"></script>`]]);
-    const bare = new Map([["index.html", "<head></head>"]]);
-    expect(pagesHoldTag(tagged)).toBe(true);
-    expect(pagesHoldTag(bare)).toBe(false);
   });
 });
 
@@ -164,7 +262,8 @@ describe("containerGate: the fifth report of the guard", () => {
     );
   });
 
-  it("makes no request when the decision says not to run", async () => {
+  // Second review M-2: a gate that does not run says SKIP and why, never PASS.
+  it("makes no request, and prints SKIP with the reason, when the decision says not to run", async () => {
     const { fn } = passing();
     const gate = await containerGate({ run: false, reason: "wrangler dev uploads nothing" }, fn);
     expect(fn).not.toHaveBeenCalled();
@@ -172,19 +271,54 @@ describe("containerGate: the fifth report of the guard", () => {
       name: "check-container",
       counts: { run: 0 },
       failures: [],
-      exempt: ["wrangler dev uploads nothing"],
+      skip: "wrangler dev uploads nothing",
     });
+    expect(summaryLine(gate.report)).toBe(
+      "check-container: SKIP run=0 failures=0: wrangler dev uploads nothing",
+    );
   });
 });
 
-describe("the context of the site check", () => {
-  it("is set by the dry run of check-deploy and by no other file", () => {
-    expect(dryRunEnv({ PATH: "/bin" })[GUARD_CONTEXT]).toBe(SITE_CHECK_CONTEXT);
-    // The variable name is written in one source file: scripts/lib/guard.ts.
-    const roots = [`${SITE}scripts/`, `${SITE}src/`, `${REPO}scripts/`, `${REPO}.github/`];
-    const named = roots
-      .flatMap((root) => walk(root, (p) => /\.(ts|mjs|js|ya?ml|json|md)$/.test(p)))
-      .filter((p) => readFileSync(p, "utf8").includes(GUARD_CONTEXT))
+// Ruling G6: no environment switch. Only the config that the site check writes
+// passes the argument; a deploy with the config of the repository cannot.
+describe("the argument of the site check", () => {
+  const config = parseJsonc(readFileSync(`${SITE}wrangler.jsonc`, "utf8")) as Record<
+    string,
+    unknown
+  >;
+
+  it("is passed by the config of the site check only", () => {
+    const check = siteCheckConfig(config) as Record<string, unknown>;
+    expect(check.build).toEqual({
+      command: `node scripts/guard-deploy.ts ${SITE_CHECK_ARG}`,
+      cwd: SITE.replace(/\/$/, ""),
+    });
+    expect(check.main).toBe(`${SITE}worker/index.ts`);
+    expect((check.assets as Record<string, unknown>).directory).toBe(`${SITE}dist`);
+    // Each other key is the key of the repository.
+    const rest = (c: Record<string, unknown>) => {
+      const { build: _b, main: _m, $schema: _s, assets, ...other } = c;
+      const { directory: _d, ...a } = assets as Record<string, unknown>;
+      return { ...other, assets: a };
+    };
+    expect(rest(check)).toEqual(rest(config));
+    expect(config.build).toEqual({ command: "node scripts/guard-deploy.ts" });
+  });
+
+  it("is written in one source file", () => {
+    expect(SITE_CHECK_ARG).toBe("--site-check");
+    const roots = [
+      `${SITE}scripts/`,
+      `${SITE}src/`,
+      `${REPO}scripts/`,
+      `${REPO}.github/`,
+      `${REPO}docs/release/`,
+    ];
+    const named = [
+      ...roots.flatMap((r) => walk(r, (p) => /\.(ts|mjs|js|ya?ml|json|md)$/.test(p))),
+      `${SITE}wrangler.jsonc`,
+    ]
+      .filter((p) => readFileSync(p, "utf8").includes(SITE_CHECK_ARG))
       .map((p) => p.slice(REPO.length));
     expect(named).toEqual(["apps/site/scripts/lib/guard.ts"]);
   });

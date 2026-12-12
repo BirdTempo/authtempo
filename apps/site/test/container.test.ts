@@ -7,6 +7,7 @@ import {
   ENHANCED_MEASUREMENT_DECIDED,
   MEASUREMENT_ID,
   TAG_CONTAINER_ID,
+  USER_DATA_PLACE,
 } from "../src/data/site-analytics.ts";
 
 // Plan 2026-12-12-site-analytics Task 2 rows 10 and 11. The fixtures are short
@@ -56,8 +57,17 @@ describe("containerReport", () => {
 
   // Fix round 1, M5: the automatic collection of user-provided data.
   const USER_DATA = fixture("user-data.js");
-  const TURN_OFF =
-    'turn off Google Analytics, Admin, Data collection, "User-provided data collection"';
+  // Second review M-5: one source for the path of the setting, the data file.
+  const TURN_OFF = `turn off ${USER_DATA_PLACE}`;
+
+  it("names one path of the setting, from the data file", () => {
+    expect(USER_DATA_PLACE).toBe(
+      "Google Analytics, Admin, Data collection and modification, Data collection, User-provided data collection",
+    );
+    expect(readFileSync(`${SITE}scripts/lib/container.ts`, "utf8")).not.toContain(
+      "Data collection,",
+    );
+  });
 
   it("refuses the automatic collection of user-provided data, with the setting to turn off", () => {
     const r = containerReport(USER_DATA, EXPECT);

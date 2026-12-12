@@ -245,6 +245,16 @@ export function clientId(c: string): string {
 export const ENHANCED_MEASUREMENT_DECIDED = "2026-12-13";
 
 /**
+ * Where the owner turns off the collection of user-provided data: the one text
+ * that the probe failure line and the runbook name (second review M-5). Not
+ * verified in the Google interface on 2026-12-13: no source was read for it,
+ * and this repository reads no Google page. The owner corrects this one line
+ * after the first visit of the console.
+ */
+export const USER_DATA_PLACE =
+  "Google Analytics, Admin, Data collection and modification, Data collection, User-provided data collection";
+
+/**
  * The events that Google Analytics 4 collects on its own on a web stream, with
  * no setting of enhanced measurement. Source: "Automatically collected
  * events", https://support.google.com/analytics/answer/9234069, read

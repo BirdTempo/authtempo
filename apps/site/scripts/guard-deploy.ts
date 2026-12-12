@@ -25,12 +25,12 @@ import { readChangelogs, readVersions } from "./lib/feed.ts";
 import {
   containerGate,
   containerGateDecision,
+  containerLoadable,
   distMissing,
-  GUARD_CONTEXT,
   guardHint,
   guardReports,
-  pagesHoldTag,
   readConfig,
+  SITE_CHECK_ARG,
 } from "./lib/guard.ts";
 import { distFiles, distPages } from "./lib/load.ts";
 import { DIST, SITE } from "./lib/paths.ts";
@@ -79,13 +79,14 @@ const offline = guardReports({
   ignore: read(ASSETS_IGNORE),
 });
 // The fifth report: the container gate (ruling G5). It reads the published
-// container unless the built pages hold no tag, the command is `wrangler dev`,
-// or the dry run is the one of the site check (lib/guard.ts says why).
+// container unless no container can load on the build, the command is
+// `wrangler dev`, or the build command of the site check passed SITE_CHECK_ARG
+// (lib/guard.ts says why). A skipped gate prints SKIP and the reason.
 const gate = await containerGate(
   containerGateDecision({
-    tagged: pagesHoldTag(pages),
+    loadable: containerLoadable(pages, headers),
     wranglerCommand: process.env.WRANGLER_COMMAND,
-    context: process.env[GUARD_CONTEXT],
+    siteCheck: process.argv.slice(2).includes(SITE_CHECK_ARG),
   }),
   fetch,
 );

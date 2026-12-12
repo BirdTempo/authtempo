@@ -9,6 +9,12 @@ export interface CheckReport {
    * reader can see every exemption. The runner prints them after the summary.
    */
   exempt?: string[];
+  /**
+   * Why the check did not run. A check that did not run proved nothing, so its
+   * line says SKIP and the reason, never PASS (second review M-2 of the site
+   * analytics).
+   */
+  skip?: string;
 }
 
 /**
@@ -19,6 +25,8 @@ export function summaryLine(r: CheckReport): string {
   const counts = Object.entries(r.counts)
     .map(([k, v]) => `${k}=${v}`)
     .join(" ");
+  if (r.failures.length === 0 && r.skip !== undefined)
+    return `${r.name}: SKIP ${counts} failures=0: ${r.skip}`;
   const verdict = r.failures.length === 0 ? "PASS" : "FAIL";
   return `${r.name}: ${verdict} ${counts} failures=${r.failures.length}`;
 }

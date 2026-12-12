@@ -1,4 +1,10 @@
-import { COUNT_PATTERNS, MEASUREMENT_ID, TAG_SRC } from "../../src/data/site-analytics.ts";
+import {
+  COUNT_PATTERNS,
+  MEASUREMENT_ID,
+  TAG_CONTAINER_ID,
+  TAG_HOST,
+  TAG_SRC,
+} from "../../src/data/site-analytics.ts";
 import { checkCountManifest } from "../check-count-manifest.ts";
 import { checkCsp } from "../check-csp.ts";
 import { checkFeed, type FeedInput } from "../check-feed.ts";
@@ -22,21 +28,28 @@ import type { CheckReport } from "./report.ts";
  * person who types `wrangler deploy` alone. The guard is not.
  *
  * When the gate does not run, each case decided by data that a person does
- * not set by accident:
- * - No built page holds the tag: no setting of the container reaches a visitor.
+ * not set by accident. The report then says SKIP and the reason, never PASS:
+ * - No container can load: no built page names the container id or the tag
+ *   host in any form, AND the CSP of dist/_headers admits no script of the tag
+ *   host (second review I-A). With no tag host in the script sources, no form
+ *   of a tag can load a container, so the reason is true by construction.
  * - WRANGLER_COMMAND is `dev`: wrangler sets this variable for the build
  *   command and merges it over the environment, so a deploy always gets
  *   `deploy` (wrangler 4.148.0, runCommand, read 2026-12-13). `wrangler dev`
  *   uploads nothing.
- * - GUARD_CONTEXT is SITE_CHECK_CONTEXT: only the dry run of check-deploy.ts
- *   sets it, so the site check, its tests, and CI make no network call. A test
- *   holds that no other file names the variable. A person who sets it by hand
- *   skips the gate on purpose; the same person can deploy with a second config
- *   file with no build command (final review M10). There is no flag for it.
+ * - The argument SITE_CHECK_ARG (ruling G6): only the config that the dry run
+ *   of check-deploy.ts writes passes it in its build command. A `wrangler
+ *   deploy` with apps/site/wrangler.jsonc runs the build command of that file,
+ *   which has no argument, and wrangler passes no argument of its own. So the
+ *   site check, its tests, and CI make no network call, and no environment
+ *   value turns the gate off. A test holds that no other file names the
+ *   argument. The one way around it is a deploy with `--config` and another
+ *   file (final review M10).
  */
-export const GUARD_CONTEXT = "AUTHTEMPO_GUARD_CONTEXT";
-/** The value of GUARD_CONTEXT in the dry run of the site check. */
-export const SITE_CHECK_CONTEXT = "site-check";
+export const SITE_CHECK_ARG = "--site-check";
+
+/** The host name of the tag: it matches a URL in quotes, with no quotes, or with no scheme. */
+const TAG_HOSTNAME = new URL(TAG_HOST).hostname;
 
 /** The hint of a refusal by the probe. */
 export const CONTAINER_HINT =
@@ -44,10 +57,59 @@ export const CONTAINER_HINT =
 /** The hint of a refusal when the guard cannot read the container. */
 export const CONTAINER_FETCH_HINT = `the guard cannot read the published container, so it cannot hold the settings that the page Analytics on this site states; deploy again when a GET of ${TAG_SRC} answers`;
 
-/** True when a built page loads the tag container. */
-export function pagesHoldTag(pages: ReadonlyMap<string, string>): boolean {
-  for (const html of pages.values()) if (html.includes(`src="${TAG_SRC}"`)) return true;
-  return false;
+/**
+ * True when a page names the container id or the tag host in any form: a
+ * script tag in each quote form, a query after the id, a URL with no scheme,
+ * or the inline loader of Tag Manager. It is wider than check-tag on purpose:
+ * a page that check-tag counts as tagged always names both.
+ */
+export function pageNamesTag(html: string): boolean {
+  return html.includes(TAG_CONTAINER_ID) || html.includes(TAG_HOSTNAME);
+}
+
+/** True when one CSP source admits a script of the tag host. */
+function admitsTagHost(source: string): boolean {
+  const s = source.toLowerCase();
+  if (s === "*" || s === "https:" || s === "http:") return true;
+  const host = s.replace(/^[a-z][a-z0-9+.-]*:\/\//, "").split(/[/:]/)[0] ?? "";
+  if (host === TAG_HOSTNAME) return true;
+  return host.startsWith("*.") && TAG_HOSTNAME.endsWith(host.slice(1));
+}
+
+/**
+ * True when a Content-Security-Policy of dist/_headers can admit a script of
+ * the tag host: script-src-elem, else script-src, else default-src, and
+ * script-src, else default-src. No file, no policy, or a policy with no such
+ * directive admits each host, so each of these is true: the rule fails closed.
+ */
+export function cspAdmitsTagHost(headers: string | null): boolean {
+  if (headers === null) return true;
+  const policies = [...headers.matchAll(/^\s*Content-Security-Policy:\s*(.*)$/gim)].map(
+    (m) => m[1] ?? "",
+  );
+  if (policies.length === 0) return true;
+  return policies.some((policy) => {
+    const directives = new Map<string, string[]>();
+    for (const part of policy.split(";")) {
+      const [name, ...sources] = part.trim().split(/\s+/);
+      if (name !== undefined && name !== "") directives.set(name.toLowerCase(), sources);
+    }
+    const first = (...names: string[]) =>
+      names.map((n) => directives.get(n)).find((l) => l !== undefined);
+    return [
+      first("script-src-elem", "script-src", "default-src"),
+      first("script-src", "default-src"),
+    ].some((list) => list === undefined || list.some(admitsTagHost));
+  });
+}
+
+/** True when a container can load on a page of the build: the gate must run. */
+export function containerLoadable(
+  pages: ReadonlyMap<string, string>,
+  headers: string | null,
+): boolean {
+  for (const html of pages.values()) if (pageNamesTag(html)) return true;
+  return cspAdmitsTagHost(headers);
 }
 
 /** Whether the container gate runs, and the reason when it does not. */
@@ -55,22 +117,21 @@ export type GateDecision = { run: true } | { run: false; reason: string };
 
 /** The decision of the gate. Each other case runs it: the gate fails closed. */
 export function containerGateDecision(input: {
-  tagged: boolean;
+  loadable: boolean;
   wranglerCommand: string | undefined;
-  context: string | undefined;
+  siteCheck: boolean;
 }): GateDecision {
-  if (!input.tagged)
+  if (!input.loadable)
     return {
       run: false,
-      reason: `no page of dist holds the tag ${TAG_SRC}, so no setting of the container reaches a visitor`,
+      reason: `no page of dist names ${TAG_CONTAINER_ID} or ${TAG_HOSTNAME}, and the CSP of dist/_headers admits no script of ${TAG_HOSTNAME}, so no container can load`,
     };
   if (input.wranglerCommand === "dev")
     return { run: false, reason: "wrangler dev uploads nothing" };
-  if (input.context === SITE_CHECK_CONTEXT)
+  if (input.siteCheck)
     return {
       run: false,
-      reason:
-        "the dry run of the site check (scripts/check-deploy.ts) stays offline; a deploy and a dry run of a person run this gate",
+      reason: `the dry run of the site check passes ${SITE_CHECK_ARG} through its own config (scripts/check-deploy.ts); a deploy with apps/site/wrangler.jsonc cannot pass it`,
     };
   return { run: true };
 }
@@ -85,12 +146,7 @@ export async function containerGate(
 ): Promise<{ report: CheckReport; lines: string[] }> {
   if (!decision.run)
     return {
-      report: {
-        name: "check-container",
-        counts: { run: 0 },
-        failures: [],
-        exempt: [decision.reason],
-      },
+      report: { name: "check-container", counts: { run: 0 }, failures: [], skip: decision.reason },
       lines: [],
     };
   const probe = await probeContainer(fetcher);

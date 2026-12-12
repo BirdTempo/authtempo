@@ -3,6 +3,7 @@ import {
   MEASUREMENT_ID,
   TAG_CONTAINER_ID,
   TAG_SRC,
+  USER_DATA_PLACE,
 } from "../../src/data/site-analytics.ts";
 
 /**
@@ -72,7 +73,13 @@ export function containerReport(
   const userData = userDataOf(text);
   if (userData?.enabled === true)
     failures.push(
-      `the container collects user-provided data, with ${userData.auto.length === 0 ? "no automatic detection" : `automatic detection of ${userData.auto.join(", ")}`}; turn off Google Analytics, Admin, Data collection, "User-provided data collection"`,
+      `the container collects user-provided data, with ${userData.auto.length === 0 ? "no automatic detection" : `automatic detection of ${userData.auto.join(", ")}`}; turn off ${USER_DATA_PLACE}`,
+    );
+  // A pass needs the Google tag beside the ids (second review M-3): a body that
+  // names the ids and runs no tag is no container of the site.
+  if (!functions.includes("__googtag"))
+    failures.push(
+      `the container holds no Google tag (__googtag); a pass needs the tag of ${expect.destination}`,
     );
   const measurement = functions.filter((f) => f.startsWith("__ccd_em_"));
   for (const fn of measurement) {
@@ -183,10 +190,23 @@ export async function probeContainer(
     );
   }
   if (!answer.ok) {
-    await answer.body?.cancel();
+    await answer.body?.cancel().catch(() => undefined);
     return fault(`${TAG_SRC} answered ${answer.status}`);
   }
-  const text = await answer.text();
+  // The body read is under the same signal, so the 30 s limit holds it too. A
+  // stall or a break after the headers gives one failure, not a stack (second
+  // review M-1).
+  let text: string;
+  try {
+    text = await answer.text();
+  } catch (e) {
+    const timeout = e instanceof Error && e.name === "TimeoutError";
+    return fault(
+      timeout
+        ? `the body of ${TAG_SRC} did not end in ${limitMs / 1000} s`
+        : `the read of the body of ${TAG_SRC} failed: ${e instanceof Error ? e.message : String(e)}`,
+    );
+  }
   const r = containerReport(text, {
     container: TAG_CONTAINER_ID,
     destination: MEASUREMENT_ID,
