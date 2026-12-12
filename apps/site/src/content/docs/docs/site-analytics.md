@@ -18,9 +18,11 @@ sources:
 
 ## What the site measures in a browser
 
-Each HTML page of the site loads one Google Tag Manager container, `GTM-KW2ZCGC3`. The container runs one Google Analytics 4 tag for the stream `G-K7J07TSRRQ`. The tag sends page views and the built-in events of Google Analytics 4. Each event holds the page address, the page title, and the referrer. It also holds the language, the screen size, the browser, the device, and the place that Google finds from the IP address.
+Each HTML page of the site loads one Google Tag Manager container, `GTM-KW2ZCGC3`. The container runs one Google Analytics 4 tag for the stream `G-K7J07TSRRQ`. The tag sends three events of Google Analytics 4: page view (`page_view`), outbound click (`click`), and file download (`file_download`). Each event holds the page address, the page title, and the referrer. It also holds the language, the screen size, the browser, the device, and the place that Google finds from the IP address.
 
 The browser of each visitor connects to the servers of Google to load the container and to send the page data. In each region, Google sees the IP address and the user-agent of the browser, and the address of the page. This holds also where analytics storage is denied.
+
+The other events of enhanced measurement are off: scroll, site search, form, and video. User-provided data collection is also off. These are settings in the Google account, and this repository cannot enforce them. The script `probe-container` reads the published container and fails when another event is on.
 
 The owner sets in Google Analytics how long Google keeps the data. The site does not hold that value.
 
@@ -56,7 +58,10 @@ The file `apps/site/src/data/site-analytics.ts` holds the list and the choice. A
 
 A small Worker counts each read of an agent file. The agent files are `llms.txt` and the other `llms` files, the Markdown copy of each page, the prompt files, `robots.txt`, and `agent/index.json`. No script of a browser can see these reads.
 
-Each count holds four values: the path, the kind of file, the client class, and the status. The client class is one of 18 names. The list holds the AI crawlers that the site names, then `browser` and `other`.
+The Worker counts a read only when it is a GET request with status 200 for a real agent file. It does not count a cached read, where the server answers "not modified". It does not count a HEAD request or a path that is not a file.
+
+Each count sends the event name `agent_fetch`, the path, the kind of file, the client class, and the status. It also sends a `client_id`. The `client_id` is one fixed value for each client class. It is not an id of a person.
+The client class is one of 18 names. The list holds the AI crawlers that the site names, then `browser` and `other`. No user-agent text leaves the Worker.
 
 The Worker reads the user-agent header only to choose the class. It sends none of the header. The count never holds an IP address, a full user-agent, a query, or an id of a person. The send comes from the Worker, so Google sees an address of Cloudflare and not the address of the client.
 

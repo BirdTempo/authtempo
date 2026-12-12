@@ -12,6 +12,7 @@ import {
   ANALYTICS_PAGE,
   ANALYTICS_STORAGE,
   CLIENT_CLASSES,
+  COUNT_EVENT,
   CSP_HOSTS,
   DENIED_REGIONS,
   MEASUREMENT_ID,
@@ -265,6 +266,60 @@ describe("the page Analytics on this site", () => {
     );
     // No claim of more: no "refuses each other script", no "no script can run", no control from check-external.
     expect(text).not.toMatch(/refuses each other script|no script can run|check-external/);
+  });
+
+  // Fix round 3 (1): what the count counts.
+  it("states that only a GET with status 200 of a real file is counted", () => {
+    const text = source().replace(/\s+/g, " ");
+    expect(text).toContain("only when it is a GET request with status 200 for a real agent file");
+    expect(text).toContain(
+      'It does not count a cached read, where the server answers "not modified".',
+    );
+    expect(text).toContain("It does not count a HEAD request or a path that is not a file.");
+  });
+
+  // Fix round 3 (2): each value that leaves, as worker/sinks/measurement.ts builds it.
+  it("lists each value of the count, with the client id and the client class", () => {
+    const text = source().replace(/\s+/g, " ");
+    expect(text).toContain(
+      `the event name \`${COUNT_EVENT}\`, the path, the kind of file, the client class, and the status. It also sends a \`client_id\`.`,
+    );
+    expect(text).toContain(
+      "The `client_id` is one fixed value for each client class. It is not an id of a person.",
+    );
+    expect(text).toContain("No user-agent text leaves the Worker.");
+    // The class is a name of the fixed list, `browser`, or `other`.
+    expect(text).toContain(`The client class is one of ${CLIENT_CLASSES.length} names.`);
+    expect(CLIENT_CLASSES.slice(-2)).toEqual(["browser", "other"]);
+  });
+
+  // Fix round 3 (3): the events that stay on. The owner's three events of the browser tag.
+  // After Task 2 fix round 2 lands, the controller replaces ON with the export of
+  // src/data/site-analytics.ts (task-2-report.md, "Fix round 2"), so one source holds the list.
+  it("names the three events that stay on, and says that the settings are in the Google account", () => {
+    const ON = ["page_view", "click", "file_download"];
+    const OFF = ["scroll", "site search", "form", "video"];
+    const text = source().replace(/\s+/g, " ");
+    const part = text.slice(
+      text.indexOf("## What the site measures in a browser"),
+      text.indexOf("## Consent and cookies"),
+    );
+    for (const name of ON) expect(part).toContain(`\`${name}\``);
+    expect(part).toContain("The tag sends three events of Google Analytics 4: page view");
+    expect(part).toContain(
+      "The other events of enhanced measurement are off: scroll, site search, form, and video.",
+    );
+    for (const name of OFF) expect(part).toContain(name);
+    expect(part).toContain("User-provided data collection is also off.");
+    expect(part).toContain(
+      "These are settings in the Google account, and this repository cannot enforce them.",
+    );
+    expect(part).toContain(
+      "The script `probe-container` reads the published container and fails when another event is on.",
+    );
+    // A check fails on the full tag URL and on the setup call in a page text.
+    expect(text).not.toContain("gtm.js");
+    expect(text).not.toContain("gtag(");
   });
 
   // Case 7.
