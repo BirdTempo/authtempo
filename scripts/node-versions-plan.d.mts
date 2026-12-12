@@ -38,14 +38,18 @@ export interface TransportRow {
   node: string;
   openssl: string;
   start: "now" | "later";
-  runtimeHasGroup: boolean | "measure";
+  runtimeHasGroup: boolean;
   offer: string | null;
   hybrid: string;
+  /** The raw key data of the hybrid server, as the script read it. */
+  hybridKeyInfo: unknown;
   classical: string;
   fetchSource: string;
-  fetchChannels: readonly string[] | "measure";
-  fetchOrder: readonly string[] | "measure";
-  socketChannels: readonly string[] | "measure";
+  fetchChannels: readonly string[];
+  fetchOrder: readonly string[];
+  socketChannels: readonly string[];
+  /** The events of a direct TLS socket: 0 where the runtime publishes no client socket. */
+  socketEvents: 0 | 1;
   reason: string;
 }
 

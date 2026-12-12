@@ -133,7 +133,8 @@ export const TRANSPORT_GROUP = "X25519MLKEM768";
 
 /**
  * The value of a row that no run has measured. Only the hard rules hold it.
- * The controller reads the line of the first CI run and pins the value then.
+ * The first CI run (2026-12-12) pinned each value of the job rows; only the
+ * OpenSSL of a local build stays open.
  */
 export const MEASURE = "measure";
 
@@ -156,21 +157,31 @@ const NO = "no post_quantum_off";
  * subscribes when the import of its modules ends.
  */
 const NOW = "now";
-/** A row of a Node with OpenSSL 3.0 (F4 of the plan: no ML-KEM before OpenSSL 3.5). */
+/** The key data of an X25519 hop, as Node names it (measure.md M1; each CI Node, 2026-12-12). */
+const X25519_KEY = { type: "ECDH", name: "X25519", size: 253 };
+/** Where the CI run of 2026-12-12 comes from: the job node-versions, the official build of nodejs.org. */
+const ON_CI =
+  "Measured on CI 2026-12-12, official build (.superpowers/sdd/2026-12-12-q2/ci-node-versions-run1.log).";
+/**
+ * A row of a Node with OpenSSL 3.0 that publishes no client socket, as the CI
+ * run read it. The fetch hop comes through connected only, and is a `fetch`
+ * hop. `socketEvents: 0` is the named exception of the rule "one event for
+ * each hop": a direct TLS socket gives no event, because no channel shows it.
+ */
 const OPENSSL_3_0 = {
-  openssl: "3.0.",
   start: NOW,
   runtimeHasGroup: false,
   offer: "runtime_no_ml_kem",
   hybrid: NO,
+  hybridKeyInfo: X25519_KEY,
   classical: NO,
-  fetchSource: MEASURE,
-  fetchChannels: MEASURE,
-  fetchOrder: MEASURE,
-  socketChannels: MEASURE,
+  fetchSource: "fetch",
+  fetchChannels: [CONNECTED],
+  fetchOrder: ["connected"],
+  socketChannels: [],
+  socketEvents: 0,
 };
-const OPENSSL_3_0_REASON =
-  "has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. Where each channel fires on this Node, and the order of connected and the judge, are not measured.";
+const OPENSSL_3_0_REASON = `has no ML-KEM, so the context with the group throws and the offer is runtime_no_ml_kem. The hybrid server keeps its defaults and takes X25519, which Node names as ECDH: each hop says no. This runtime does not publish client sockets: net.client.socket fired for neither the fetch socket nor the tls.connect socket. So the fetch hop comes through connected only, and a direct TLS socket gives 0 events. ${ON_CI}`;
 /** A row of a local Node that measure.md read (Homebrew builds, OpenSSL 3.6.5, 2026-12-12). */
 const MEASURED_HERE = {
   openssl: MEASURE,
@@ -178,11 +189,13 @@ const MEASURED_HERE = {
   runtimeHasGroup: true,
   offer: null,
   hybrid: "yes",
+  hybridKeyInfo: { type: "TLSGroup", name: "X25519MLKEM768" },
   classical: NO,
   fetchSource: "fetch",
   fetchChannels: [NET, CONNECTED],
   fetchOrder: ["secureConnect", "connected", "microtask"],
   socketChannels: [NET],
+  socketEvents: 1,
 };
 const MEASURED_HERE_REASON =
   "measure.md M1, M2, M5 and the tests of Task 3 (Homebrew build, OpenSSL 3.6.5, 2026-12-12): the key data names TLSGroup X25519MLKEM768; a fetch fires net.client.socket, then connected in the secureConnect of undici, before the microtask of the judge; tls.connect fires net.client.socket. The OpenSSL of an official build differs, so it stays open.";
@@ -192,51 +205,57 @@ const MEASURED_HERE_REASON =
  * value, or MEASURE where no run has read it. `openssl` is the start of the
  * version text. `start` is `now` or `later`. `hybrid` and `classical` are the
  * answer of each hop of that server that has an event: `postQuantum`, and the
- * code after one space. `fetchSource` is the source of each fetch hop; the
- * channels are the names that fire during one hop, in their order.
- * `fetchOrder` is the order of the secureConnect of the fetch socket, the
- * channel connected, and a microtask queued at that secureConnect: the report
- * judges a hop in such a microtask, so connected must come first for a
- * `fetch` source (J22). Where it does not, the hop is one `socket` hop.
+ * code after one space. `hybridKeyInfo` is the raw key data of the hybrid
+ * server. `fetchSource` is the source of each fetch hop; the channels are the
+ * names that fire during one hop, in their order. `fetchOrder` is the order of
+ * the secureConnect of the fetch socket, the channel connected, and a
+ * microtask queued at that secureConnect: the report judges a hop in such a
+ * microtask, so connected must come first for a `fetch` source (J22). Where
+ * it does not, the hop is one `socket` hop. `socketEvents` is the count of
+ * events of a direct TLS socket: 1, or 0 where the runtime publishes no
+ * client socket. A Node with no row must give 1.
  */
 export const TRANSPORT_EXPECTED = [
   {
     node: "22.0.0",
+    openssl: "3.0.13",
     ...OPENSSL_3_0,
     start: "later",
-    reason: `OpenSSL 3.0.13 (F4) ${OPENSSL_3_0_REASON} No process.getBuiltinModule before 22.3.0, so the report starts later.`,
+    reason: `OpenSSL 3.0.13 ${OPENSSL_3_0_REASON} No process.getBuiltinModule before 22.3.0, so the report started later, after 1 turn.`,
   },
-  { node: "22.13.0", ...OPENSSL_3_0, reason: `OpenSSL 3.0.15 (F4) ${OPENSSL_3_0_REASON}` },
+  {
+    node: "22.13.0",
+    openssl: "3.0.15",
+    ...OPENSSL_3_0,
+    reason: `OpenSSL 3.0.15 ${OPENSSL_3_0_REASON}`,
+  },
   {
     node: "23.4.0",
-    openssl: MEASURE,
-    start: NOW,
-    runtimeHasGroup: MEASURE,
-    offer: MEASURE,
-    hybrid: MEASURE,
-    classical: NO,
-    fetchSource: MEASURE,
-    fetchChannels: MEASURE,
-    fetchOrder: MEASURE,
-    socketChannels: MEASURE,
-    reason:
-      "F4 names no OpenSSL for 23.4.0, so the group in the runtime is not known before the first CI run. The classical server takes X25519 only, which Node names as ECDH: no.",
+    openssl: "3.0.15",
+    ...OPENSSL_3_0,
+    reason: `OpenSSL 3.0.15 ${OPENSSL_3_0_REASON}`,
   },
-  { node: "24.0.0", ...OPENSSL_3_0, reason: `OpenSSL 3.0.16 (F4) ${OPENSSL_3_0_REASON}` },
+  {
+    node: "24.0.0",
+    openssl: "3.0.16",
+    ...OPENSSL_3_0,
+    reason: `OpenSSL 3.0.16 ${OPENSSL_3_0_REASON}`,
+  },
   {
     node: "24.7.0",
-    openssl: "3.5.",
+    openssl: "3.5.2",
     start: NOW,
     runtimeHasGroup: true,
     offer: null,
-    hybrid: MEASURE,
+    hybrid: "unknown group_not_named",
+    hybridKeyInfo: {},
     classical: NO,
-    fetchSource: MEASURE,
-    fetchChannels: MEASURE,
-    fetchOrder: MEASURE,
-    socketChannels: MEASURE,
-    reason:
-      "OpenSSL 3.5.2 (F4) has the group, so the offer check passes and the hybrid server takes the group. The docs of v24.7.0 name no TLSGroup (F2), so unknown is expected, but no run read it. A hard rule refuses no; yes needs the raw name.",
+    fetchSource: "socket",
+    fetchChannels: [NET, CONNECTED],
+    fetchOrder: ["secureConnect", "microtask", "connected"],
+    socketChannels: [NET],
+    socketEvents: 1,
+    reason: `OpenSSL 3.5.2 has the group, so the offer check passes and the hybrid server takes the group. The key data of the hybrid hop is {}: this Node names no TLSGroup (F2), so the hybrid hop is unknown, group_not_named. connected comes after the microtask of the judge, so the fetch hop is one socket hop. ${ON_CI}`,
   },
   { node: "24.21.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
   { node: "26.10.0", ...MEASURED_HERE, reason: MEASURED_HERE_REASON },
@@ -256,8 +275,8 @@ export function answerOf(hop) {
 /**
  * The failures of one line of the transport script on Node `version`. The
  * hard rules hold on each Node: the script did not stop; the offer agrees with
- * the runtime; a fetch hop has one event; a socket hop has one event when
- * net.client.socket showed it, else none; a `yes` needs TLS 1.3 and the group,
+ * the runtime; a fetch hop has one event; a socket hop has one event, or the
+ * `socketEvents` of the row of `version`; a `yes` needs TLS 1.3 and the group,
  * both in the event and in the raw read of the socket; no `yes` without the
  * group in the runtime or from a classical server; no `no` from a server that
  * offers the group only. Then each value of the row of `version` that is not
@@ -308,6 +327,7 @@ export function transportFailures(line, version) {
     }
     const raw = isObject(part.raw) ? part.raw : {};
     const rawName = isObject(raw.keyInfo) ? raw.keyInfo.name : null;
+    if (side === "hybrid") pin("hybrid raw keyInfo", raw.keyInfo, row?.hybridKeyInfo);
     for (const kind of ["fetch", "socket"]) {
       const where = `${side}.${kind}`;
       const hop = part[kind];
@@ -318,12 +338,15 @@ export function transportFailures(line, version) {
       if (hop.error !== null) failures.push(`${where}: the hop failed: ${hop.error}`);
       const channels = Array.isArray(hop.channels) ? hop.channels : [];
       // J20: a fetch hop is reported one time, also when the order of the
-      // channels differs. A socket that no channel showed cannot be reported.
+      // channels differs. A direct TLS socket is reported one time, except on
+      // a row that names socketEvents 0: there the runtime publishes no client
+      // socket (CI 2026-12-12). A Node with no row and no publisher fails, so
+      // the exception is never silent.
       let expected = 1;
       if (kind === "fetch") {
         if (!channels.includes(CONNECTED))
           failures.push(`${where}: no channel showed the fetch hop`);
-      } else if (!channels.includes(NET)) expected = 0;
+      } else expected = row?.socketEvents ?? 1;
       if (hop.events !== expected)
         failures.push(`${where}: the report named the hop ${hop.events} times, not ${expected}`);
       pin(

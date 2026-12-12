@@ -381,13 +381,14 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     classical: classical(FETCH, hop("socket", "X25519", [NET])),
   });
   /**
-   * Node 22.0.0 with OpenSSL 3.0: no group in the runtime, so the server keeps
-   * its defaults and takes X25519. The channels here are one value that the
-   * first CI run can show: tls.connect on no channel.
+   * Node 22.0.0 with OpenSSL 3.0, as the CI run of 2026-12-12 printed it: no
+   * group in the runtime, so the server keeps its defaults and takes X25519.
+   * No client socket on net.client.socket: the fetch hop comes through
+   * connected only, and the direct TLS socket has no event.
    */
-  const line22 = (node = "22.0.0"): Line => ({
+  const line22 = (node = "22.0.0", openssl = "3.0.13+quic"): Line => ({
     ...line26(node),
-    openssl: "3.0.13+quic",
+    openssl,
     runtimeHasGroup: false,
     offer: "runtime_no_ml_kem",
     offerEvents: 1,
@@ -402,13 +403,25 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     },
     classical: classical([CONNECTED], unseen([])),
   });
-  /** Node 24.7.0 with OpenSSL 3.5 and no name for the group: each hybrid hop is unknown. */
-  const line247 = (): Line => {
-    const line = line26("24.7.0");
+  /** The order of Node 24.7.0: connected after the microtask of the judge, so a fetch hop is a socket hop. */
+  const LATE_ORDER = ["secureConnect", "microtask", "connected"];
+  /**
+   * Node 24.7.0 with OpenSSL 3.5.2, as the CI run of 2026-12-12 printed it:
+   * the key data of the hybrid hop is {}, so each hybrid hop is unknown.
+   */
+  const line247 = (node = "24.7.0"): Line => {
+    const line = line26(node);
     line.openssl = "3.5.2";
     line.hybrid.raw = { keyInfo: {}, protocol: "TLSv1.3" };
-    line.hybrid.fetch = hop("fetch", null, FETCH);
+    line.hybrid.fetch = { ...hop("socket", null, FETCH), order: LATE_ORDER };
     line.hybrid.socket = hop("socket", null, [NET]);
+    line.classical.fetch = { ...hop("socket", "X25519", FETCH), order: LATE_ORDER };
+    return line;
+  };
+  /** A line whose direct TLS sockets each have their one event: a Node with no row needs it. */
+  const published = (line: Line): Line => {
+    line.hybrid.socket = hop("socket", "X25519", [NET]);
+    line.classical.socket = hop("socket", "X25519", [NET]);
     return line;
   };
   const fails = (
@@ -434,23 +447,56 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
   it("passes a good line on each kind of Node", () => {
     expect(transportFailures(line26(), "26.10.0")).toEqual([]);
     expect(transportFailures(line26("24.21.0"), "24.21.0")).toEqual([]);
+    // The five lines of the CI run of 2026-12-12.
     expect(transportFailures(line22(), "22.0.0")).toEqual([]);
-    expect(transportFailures(line22("24.0.0"), "24.0.0")).toEqual([]);
+    for (const node of ["22.13.0", "23.4.0"]) {
+      const line = line22(node, "3.0.15+quic");
+      expect(transportFailures(line, node)).toEqual([]);
+    }
+    expect(transportFailures(line22("24.0.0", "3.0.16"), "24.0.0")).toEqual([]);
     expect(transportFailures(line247(), "24.7.0")).toEqual([]);
-    // 24.7.0 is a row to measure: a runtime that names the group may say yes.
-    expect(transportFailures({ ...line26("24.7.0"), openssl: "3.5.2" }, "24.7.0")).toEqual([]);
+    // A 24.7.0 that names the group differs from the pins: a change of the runtime fails.
+    expect(transportFailures({ ...line26("24.7.0"), openssl: "3.5.2" }, "24.7.0")).toContain(
+      'the row of 24.7.0: hybrid.fetch answer is "yes", not "unknown group_not_named"',
+    );
     // A Node with no row gets the hard rules only.
     expect(transportFailures(line247(), "25.1.0")).toEqual([
       "the line is of Node 24.7.0, not 25.1.0",
     ]);
-    expect(transportFailures({ ...line247(), node: "25.1.0" }, "25.1.0")).toEqual([]);
+    expect(transportFailures(line247("25.1.0"), "25.1.0")).toEqual([]);
+  });
+
+  it("names the runtime with no client socket on its row, never in silence", () => {
+    // The row of 22.0.0 names socketEvents 0: the direct TLS socket has no event.
+    expect(transportFailures(line22(), "22.0.0")).toEqual([]);
+    // A Node with no row must give the event: the exception is never silent.
+    expect(transportFailures(line22("22.5.0"), "22.5.0")).toEqual([
+      "hybrid.socket: the report named the hop 0 times, not 1",
+      "classical.socket: the report named the hop 0 times, not 1",
+    ]);
+    // A change in the other direction fails too: the runtime now shows the socket.
+    fails(
+      line22(),
+      "22.0.0",
+      set("hybrid.socket", hop("socket", "X25519", [NET])),
+      "hybrid.socket: the report named the hop 1 times, not 0",
+      `the row of 22.0.0: hybrid.socket channels is ${JSON.stringify([NET])}, not []`,
+    );
+    fails(
+      line26(),
+      "26.10.0",
+      set("hybrid.socket", unseen([])),
+      "hybrid.socket: the report named the hop 0 times, not 1",
+      `the row of 26.10.0: hybrid.socket channels is [], not ${JSON.stringify([NET])}`,
+    );
   });
 
   it("fails a line that says yes with no group named", () => {
     // The fixture of the task: the report says yes, and the socket named no group.
+    // A Node with no row, so the hard rule alone must catch it.
     fails(
-      line26(),
-      "26.10.0",
+      line26("25.1.0"),
+      "25.1.0",
       (l) => {
         l.hybrid.raw = { keyInfo: {}, protocol: "TLSv1.3" };
         l.hybrid.fetch.group = null;
@@ -473,8 +519,8 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       `hybrid.socket: ${SAYS_YES}`,
     );
     fails(
-      line26(),
-      "26.10.0",
+      line26("25.1.0"),
+      "25.1.0",
       set("hybrid.raw", null),
       `hybrid.fetch: ${SAYS_YES}`,
       `hybrid.socket: ${SAYS_YES}`,
@@ -483,7 +529,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
 
   it("fails a yes on a runtime with no group, and a yes for a classical server", () => {
     fails(
-      line22("22.5.0"),
+      published(line22("22.5.0")),
       "22.5.0",
       (l) => {
         l.hybrid.raw = { keyInfo: HYBRID_KEY, protocol: "TLSv1.3" };
@@ -502,8 +548,8 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
 
   it("fails a no for a server that offers the group only, on a runtime with the group", () => {
     fails(
-      line247(),
-      "24.7.0",
+      line247("25.1.0"),
+      "25.1.0",
       set("hybrid.fetch", hop("fetch", "X25519", FETCH)),
       `hybrid.fetch: says no for a server that offers ${TRANSPORT_GROUP} only`,
     );
@@ -537,7 +583,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       "hybrid.socket: the report named the hop 1 times, not 0",
     );
     fails(
-      line22("22.5.0"),
+      published(line22("22.5.0")),
       "22.5.0",
       set("hybrid.fetch.channels", [NET]),
       "hybrid.fetch: no channel showed the fetch hop",
@@ -564,7 +610,7 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
       'the offer is "runtime_no_ml_kem" in 1 events, not null in 0 events',
     );
     fails(
-      line22("22.5.0"),
+      published(line22("22.5.0")),
       "22.5.0",
       set("offerEvents", 2),
       'the offer is "runtime_no_ml_kem" in 2 events, not "runtime_no_ml_kem" in 1 events',
@@ -618,13 +664,21 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
         l.hybrid.raw = { keyInfo: {}, protocol: "TLSv1.3" };
         l.hybrid.fetch = hop("fetch", null, [CONNECTED]);
       },
+      `the row of 22.0.0: hybrid raw keyInfo is {}, not ${JSON.stringify({ type: "ECDH", name: "X25519", size: 253 })}`,
       'the row of 22.0.0: hybrid.fetch answer is "unknown group_not_named", not "no post_quantum_off"',
     );
     fails(
       line22(),
       "22.0.0",
       set("openssl", "3.5.1"),
-      'the row of 22.0.0: openssl is "3.5.1", not "3.0." at the start',
+      'the row of 22.0.0: openssl is "3.5.1", not "3.0.13" at the start',
+    );
+    // 24.7.0 named no group: its key data was {} on CI.
+    fails(
+      line247(),
+      "24.7.0",
+      set("hybrid.raw.keyInfo", HYBRID_KEY),
+      `the row of 24.7.0: hybrid raw keyInfo is ${JSON.stringify(HYBRID_KEY)}, not {}`,
     );
     // J22: the order of secureConnect, connected, and the microtask of the judge is a fact of each Node.
     const late = ["secureConnect", "microtask", "connected"];
@@ -676,9 +730,15 @@ describe("the transport rules of scripts/node-versions.mjs", () => {
     const rows = new Map(TRANSPORT_EXPECTED.map((r) => [r.node, r]));
     for (const version of PACKAGE_NODES) expect(rows.get(version)?.node, version).toBe(version);
     for (const row of TRANSPORT_EXPECTED) expect(row.reason.length, row.node).toBeGreaterThan(40);
-    // The values that no run measured stay open on the rows of the job.
-    expect(rows.get("23.4.0")?.hybrid).toBe(MEASURE);
-    expect(rows.get("24.7.0")?.hybrid).toBe(MEASURE);
+    // The CI run of 2026-12-12 pinned each value of the rows of the job, with its source.
+    for (const version of PACKAGE_NODES) {
+      const row = rows.get(version);
+      expect(Object.values(row ?? {}), version).not.toContain(MEASURE);
+      expect(row?.reason, version).toContain("Measured on CI 2026-12-12, official build");
+    }
+    // Each row with no event of a direct socket says why.
+    for (const row of TRANSPORT_EXPECTED.filter((r) => r.socketEvents === 0))
+      expect(row.reason, row.node).toContain("This runtime does not publish client sockets");
     // process.getBuiltinModule starts at Node 22.3.0: only the floor row starts later.
     expect(TRANSPORT_EXPECTED.map((r) => [r.node, r.start])).toEqual(
       TRANSPORT_EXPECTED.map((r) => [r.node, r.node === "22.0.0" ? "later" : "now"]),
