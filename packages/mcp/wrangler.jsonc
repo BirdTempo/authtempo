@@ -1,7 +1,8 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // The remote docs MCP server (plan 11e Task 16). Only `wrangler deploy
-  // --dry-run` runs in this repo. Publication is the owner's call.
+  // The remote docs MCP server (plan 11e Task 16). The owner deployed it on
+  // 2026-12-12 from the tag of the release. docs/release/RUNBOOK.md step 16
+  // deploys it again for each release of the highest minor.
   "name": "authtempo-mcp",
   "main": "src/worker.ts",
   // The date of apps/site/wrangler.jsonc. From compatibility date 2026-08-04
@@ -11,11 +12,16 @@
   "compatibility_date": "2026-09-30",
   "compatibility_flags": ["no_nodejs_compat", "no_nodejs_compat_v2"],
   // Wrangler sets workers_dev to true when no route is given, so the first
-  // deploy would publish a workers.dev URL. Publication is the owner's call:
-  // the owner turns these two on, or adds the route of MCP_HOST, at
-  // publication (the comment of apps/site/wrangler.jsonc). No routes here.
+  // deploy would publish a workers.dev URL. These two stay false, so the route
+  // below is the only public address (wrangler docs, read 2026-10-14).
   "workers_dev": false,
   "preview_urls": false,
+  // The one public address of the server, set at publication on 2026-12-12. It
+  // is the host of MCP_HOST. Cloudflare makes the DNS record and the certificate
+  // for a custom domain when the zone is in the same account (the zone
+  // authtempo.com is active there). Without this route and with workers_dev
+  // false, the Worker has no public address.
+  "routes": [{ "pattern": "mcp.authtempo.com", "custom_domain": true }],
   "assets": {
     // copy-index.mjs writes index.json and skills.json here.
     "directory": "./dist/agent",

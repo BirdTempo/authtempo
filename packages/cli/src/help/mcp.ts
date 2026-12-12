@@ -48,7 +48,7 @@ export const MCP_HELP: HelpText = {
     {
       flag: "--remote",
       // One source for the URL: editors.ts. The page holds the literal.
-      says: `Use the remote server at ${REMOTE_MCP_URL}. It serves the docs tools only and is not live before publication.`,
+      says: `Use the remote server at ${REMOTE_MCP_URL}. It serves the docs tools only.`,
     },
     {
       flag: "--url-env <NAME>",

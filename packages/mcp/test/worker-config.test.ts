@@ -23,6 +23,7 @@ const KEYS = [
   "compatibility_flags",
   "workers_dev",
   "preview_urls",
+  "routes",
   "assets",
   "observability",
   "vars",
@@ -46,6 +47,15 @@ describe("wrangler.jsonc of the remote Worker", () => {
   it("binds no storage: the keys are the typed list, with no storage key", () => {
     expect(Object.keys(config).sort()).toEqual([...KEYS].sort());
     for (const key of STORAGE) expect(Object.hasOwn(config, key), key).toBe(false);
+  });
+
+  it("holds the route to one custom domain, the host of MCP_HOST, with no workers.dev URL", () => {
+    // One fact: the host that the Worker answers is the host that the route serves.
+    const vars = config.vars as Record<string, string>;
+    expect(config.routes).toEqual([{ pattern: vars.MCP_HOST, custom_domain: true }]);
+    expect(vars.MCP_HOST).toBe("mcp.authtempo.com");
+    expect(config.workers_dev).toBe(false);
+    expect(config.preview_urls).toBe(false);
   });
 
   it("holds the rate limit binding to LIMITS.bindingPerMinute, for one minute", () => {
