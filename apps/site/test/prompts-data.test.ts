@@ -8,13 +8,16 @@ import { parseFrontmatter } from "../scripts/lib/markdown.ts";
 import { promptText, promptTexts } from "../scripts/lib/prompts.ts";
 import { FEATURES, PACKAGE_FEATURES } from "../src/data/features.ts";
 import {
+  CLI_RULE,
   CUSTOMER_VALUES,
   EXISTING_APP_GUIDE,
+  OPERATOR_SECRET,
   PROMPTS,
   PROMPTS_PAGE,
   type PromptRow,
   promptFile,
   promptUrl,
+  SALT_SEPARATOR,
   SECRET_ENV_FILE,
   SECRET_FILE,
   SECRET_IN_SHELL,
@@ -101,6 +104,119 @@ const row = (id: string): PromptRow => {
   if (!r) throw new Error(`no row ${id}`);
   return r;
 };
+
+/**
+ * Ruling P8 (fix round 2, R-I1). The fixed sentences that give a secret its place, longest
+ * first: the rule removes each one before it reads the other sentences.
+ */
+const FIXED = [
+  SECRET_TO_ENV,
+  OPERATOR_SECRET,
+  SECRET_IN_SHELL,
+  SALT_SEPARATOR,
+  SECRET_ENV_FILE,
+  SECRET_FILE,
+  CUSTOMER_VALUES,
+];
+/** A prompt that names a secret holds one of these. OPERATOR_SECRET ends with SECRET_FILE. */
+const PLACES = [SECRET_TO_ENV, SECRET_IN_SHELL, SECRET_FILE, CUSTOMER_VALUES];
+/** The words of a secret: a value that must never pass through the chat or a tool output. */
+const SECRET_WORDS = [
+  /\bsecrets?\b/i,
+  /\bAppSecret\b/,
+  /\bpasswords?\b/i,
+  /\bpassphrases?\b/i,
+  /\bconnection strings?\b/i,
+  /\b(?:secret|private|signer|signing|API) keys?\b/i,
+  /\bsalt separators?\b/i, // firebase.mdx stores it "as secrets of the API"
+  /\b(?:auth|access|bearer|refresh|operator|SCIM|API|session|ID) tokens?\b/i,
+  // "the token" as one value; "the tokens" of the api-tokens prompt are the feature.
+  /\bthe token\b/i,
+];
+/** Names of features that are no credential of the person, each removed before the words. */
+const FEATURE_NAMES = [
+  "API tokens", // the feature of the api-tokens prompt: the tokens that the app makes for its users
+  "token routes", // the routes of that feature
+  "password sign-in", // a sign-in method, not a password
+  "breach check of passwords", // the feature of the breach-check prompt
+  "reset of a password", // a flow of the email-code prompt
+];
+/** A request to the person, in any case. A sentence with a secret word and a request fails. */
+const REQUEST =
+  /\b(?:tell me|give me|send me|paste|share|what is your|ask me for|provide|enter|type)\b/i;
+/**
+ * The forms of a sentence that may name a secret, each with its reason. The rule reads a
+ * sentence with its code spans and URLs removed. Each other sentence with a secret word fails.
+ */
+const ALLOWED: readonly { form: RegExp; reason: string }[] = [
+  {
+    form: /^(?:The|Each|For a)\b[^?]* (?:is a secret|are secrets)\.$/,
+    reason: "it marks a value as a secret, before the fixed sentence that gives it a place",
+  },
+  {
+    form: /^[^?]* needs? (?:a|an) [^?]*secret\.$/,
+    reason: "it states that a step needs a secret, before OPERATOR_SECRET",
+  },
+  {
+    form: /^[A-Z]\w* names the client id [^?]*\.$/,
+    reason: "it maps the names of a provider to the client id and the client secret",
+  },
+  {
+    form: /^(?:\d+\. )?(?:The list holds|It also holds) [^?]*\.$/,
+    reason: "it lists the work that stays with the person, in the last step",
+  },
+  {
+    form: /^(?:Core|The owner) [^?]* at run time[^?]*\.$/,
+    reason: "it says that the app makes the value at run time, before CUSTOMER_VALUES",
+  },
+  {
+    form: /^I write [^?]*\.$/,
+    reason: "the person writes the value, and the agent reads only its name",
+  },
+  {
+    form: /^Never write the [^?]* into the code: [^?]*\.$/,
+    reason: "it forbids a secret in the code, and names the variable that holds it",
+  },
+];
+
+/** The text with each code span and URL removed, and each feature name. */
+function plainOf(text: string): string {
+  let plain = text.replace(/`[^`\n]*`/g, " ").replace(/https:\/\/\S+/g, " ");
+  for (const f of FEATURE_NAMES) plain = plain.split(f).join(" ");
+  return plain.replace(/\s+/g, " ").trim();
+}
+
+/** The lines of a prompt outside its Rules block. */
+function bodyOf(text: string): string[] {
+  const lines = text.split("\n");
+  const rules = lines.indexOf("Rules:");
+  return rules < 0
+    ? lines
+    : [...lines.slice(0, rules), ...lines.slice(lines.indexOf("Steps:", rules))];
+}
+
+function namesSecret(text: string): boolean {
+  const plain = plainOf(bodyOf(text).join("\n"));
+  return SECRET_WORDS.some((w) => w.test(plain));
+}
+
+/** Each fault of P8 in one prompt text. A fault of a sentence ends with ": " and the sentence. */
+function secretFaults(id: string, text: string): string[] {
+  const faults: string[] = [];
+  const body = bodyOf(text).join("\n");
+  if (namesSecret(text) && !PLACES.some((p) => body.includes(p)))
+    faults.push(`${id} names a secret and gives it no place`);
+  let rest = body;
+  for (const f of FIXED) rest = rest.split(f).join("\n");
+  for (const s of rest.split("\n").flatMap((l) => l.split(/(?<=[.!?])\s+/))) {
+    const plain = plainOf(s);
+    if (!SECRET_WORDS.some((w) => w.test(plain))) continue;
+    if (REQUEST.test(plain)) faults.push(`${id}: a request names a secret: ${s.trim()}`);
+    else if (!ALLOWED.some((a) => a.form.test(plain)))
+      faults.push(`${id}: a secret in no allowed form: ${s.trim()}`);
+  }
+  return faults;
+}
 
 describe("PROMPTS", () => {
   it("holds the 55 rows of the two waves, in the order of the tables, each id one time", () => {
@@ -272,8 +388,41 @@ describe("promptText", () => {
   it("gives each migrate prompt and the check prompt the rule for the secret of a command", () => {
     for (const r of PROMPTS.filter((p) => p.kind === "migrate" || p.kind === "check"))
       expect(promptText(r), r.id).toContain(SECRET_IN_SHELL);
+    // R-M2 of fix round 2: the salt separator of Firebase has no variable form in the CLI.
     for (const r of PROMPTS.filter((p) => p.kind === "migrate"))
-      expect(promptText(r), r.id).toContain(`${SECRET_IN_SHELL} ${SECRET_ENV_FILE}`);
+      expect(promptText(r), r.id).toContain(
+        `${SECRET_IN_SHELL} ${SALT_SEPARATOR} ${SECRET_ENV_FILE}`,
+      );
+    // R-M1: the CLI reads the shell, so the agent loads the variable in the same command.
+    expect(SECRET_IN_SHELL).toContain(
+      "Load the variable from the env file in the same command, with no tool that shows the value.",
+    );
+  });
+
+  // Ruling P9 of fix round 2: an app with the CLI as a dev dependency has no bare command.
+  it("tells each prompt to run the CLI through the package manager of the app", () => {
+    expect(CLI_RULE).toContain("such as `pnpm exec authtempo`");
+    for (const r of PROMPTS.filter((p) => p.kind !== "start"))
+      expect(promptText(r).split("\n"), r.id).toContain(`- ${CLI_RULE}`);
+    expect(promptText(row("get-started"))).toContain(
+      "Run each `authtempo` command through the package manager, such as `pnpm exec authtempo`.",
+    );
+  });
+
+  // R-I2 of fix round 2: step 3 of the SSO guide makes an operator secret, and
+  // `authtempo secret --operator` with no --out prints the value. The key rotation of the
+  // post-quantum prompt needs the operator secret in the shell.
+  it("gives each prompt whose guide needs an operator secret the rule for it", () => {
+    expect(OPERATOR_SECRET).toContain("`authtempo secret --operator --out <file>`");
+    expect(OPERATOR_SECRET.endsWith(SECRET_FILE)).toBe(true);
+    for (const id of ["sso", "operator-tools", ...DIRECTORIES])
+      expect(promptText(row(id)), id).toContain(OPERATOR_SECRET);
+    for (const id of ["sso", ...DIRECTORIES])
+      expect(promptText(row(id)), id).toContain(
+        `Step 3 of the SSO guide needs an operator secret. ${OPERATOR_SECRET}`,
+      );
+    for (const id of ["post-quantum", "organization-audit", "check-deployment"])
+      expect(promptText(row(id)), id).toContain(SECRET_IN_SHELL);
   });
 
   // Final review B-M3: an MCP prompt is user-controlled, so the model cannot start it. The
@@ -400,63 +549,61 @@ describe("the second wave", () => {
       ["phone", `The API token of the supplier is a secret. ${SECRET_TO_ENV}`],
       ["one-tap", "If the config has no `social.google`, stop and tell me."],
       ["native-apple", "If the config has no `social.apple`, stop and tell me."],
-      ["one-tap", "Never copy a placeholder value of the sample, such as its client secret."],
-      ["native-apple", "Never copy a placeholder value of the sample, such as its private key."],
+      [
+        "one-tap",
+        "Never write the client secret into the code: the sample reads it from a variable.",
+      ],
+      [
+        "native-apple",
+        "Never write the private key into the code: the sample reads it from a variable.",
+      ],
       ["operator-tools", SECRET_FILE],
       ["organization-audit", SECRET_IN_SHELL],
     ];
     for (const [id, need] of needs) expect(promptText(row(id)), id).toContain(need);
   });
 
-  // Ruling P8 as a machine rule. A prompt that names a secret holds one of the four fixed
-  // sentences that give it a place, and no request "Ask me for" names a secret. The words
-  // cover a secret, a password, a connection string, a private key, an API token, and a
-  // token or key that is a credential. The start kind has its own rules: get-started.txt
-  // makes AUTH_SECRET with no tool that shows it, and GET_STARTED_STEPS holds that step.
-  it("gives each secret that a prompt names a place, and never asks the person for one", () => {
-    const places = [SECRET_TO_ENV, SECRET_IN_SHELL, SECRET_FILE, CUSTOMER_VALUES];
-    const words = [
-      /\bsecrets?\b/i,
-      /\bAppSecret\b/,
-      /\bpasswords?\b/i,
-      /\bconnection strings?\b/i,
-      /\bprivate keys?\b/i,
-      /\bsigner key\b/i,
-      /\bAPI (?:key|token)s?\b/i,
-      /\b(?:auth|access|bearer|refresh|operator|SCIM) tokens?\b/i,
-    ];
-    // Names of features that are no credential of the person, each removed before the words.
-    const features = [
-      "API tokens", // the feature of the api-tokens prompt: the tokens that the app makes for its users
-      "password sign-in", // a sign-in method, not a password
-      "breach check of passwords", // the feature of the breach-check prompt
-      "reset of a password", // a flow of the email-code prompt
-    ];
-    const secretIn = (s: string): boolean => {
-      let plain = s.replace(/`[^`\n]*`/g, " ").replace(/https:\/\/\S+/g, " ");
-      for (const f of features) plain = plain.split(f).join(" ");
-      return words.some((w) => w.test(plain));
-    };
+  // Ruling P8 as a machine rule (fix round 2, R-I1: an allow list). The start kind has its
+  // own rules: get-started.txt makes AUTH_SECRET with no tool that shows it, and
+  // GET_STARTED_STEPS holds that step.
+  it("holds each sentence of each prompt that names a secret to a fixed sentence or an allowed form", () => {
     let named = 0;
     for (const r of PROMPTS.filter((p) => p.kind !== "start")) {
-      const lines = promptText(r).split("\n");
-      const body = [
-        ...lines.slice(0, lines.indexOf("Rules:")),
-        ...lines.slice(lines.indexOf("Steps:")),
-      ];
-      const text = body.join("\n");
-      if (!secretIn(text)) continue;
-      named += 1;
-      expect(
-        places.some((p) => text.includes(p)),
-        `${r.id} names a secret and gives it no place`,
-      ).toBe(true);
-      for (const s of body.flatMap((l) => l.split(/(?<=[.!?:])\s+/)))
-        if (s.includes("Ask me for")) expect(secretIn(s), `${r.id}: ${s}`).toBe(false);
+      const text = promptText(r);
+      if (namesSecret(text)) named += 1;
+      expect(secretFaults(r.id, text), r.id).toEqual([]);
     }
-    // 35 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 1).
+    // 36 of the 54 prompts that are not the start kind named a secret on 2026-12-12 (fix round 2).
     // A smaller count shows a word list that no longer finds a secret.
-    expect(named).toBe(35);
+    expect(named).toBe(36);
+  });
+
+  // R-I1: the six wordings of the re-review, and six more. Each one fails in a row that holds a
+  // place sentence (captcha) and in a row that holds none (username), by the sentence rule.
+  it("refuses each wording that asks the person for a secret, or names one in no allowed form", () => {
+    const wordings = [
+      "Tell me the client secret.",
+      "Paste the API key here.",
+      "Give me the password of the database.",
+      "What is your signing key?",
+      "Send me the connection string.",
+      "ask me for the token.",
+      "Please provide the private key.",
+      "Enter the passphrase below.",
+      "Type the session token into the chat.",
+      "Write the salt separator into this chat.",
+      "The list holds the operator secret, so paste it here.",
+      "I write the secret here, so share it with me.",
+    ];
+    for (const id of ["captcha", "username"])
+      for (const w of wordings) {
+        const r = row(id);
+        const faults = secretFaults(id, promptText({ ...r, ask: `${r.ask} ${w}` }));
+        expect(
+          faults.some((f) => f.endsWith(`: ${w}`)),
+          `${id}: ${w}: ${faults.join(" | ")}`,
+        ).toBe(true);
+      }
   });
 
   it("says in each row what its check proves and what it does not", () => {

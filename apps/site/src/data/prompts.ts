@@ -46,6 +46,15 @@ const NAMED_ONLY =
 const NO_SECRET = "Never print, log, or commit a secret or a connection string.";
 const ASK_DEPLOY = "Ask me before a deploy and before a change to a remote database.";
 const NPM_ONLY = "Install each package from npm by its name. Never use a `workspace:*` version.";
+/**
+ * Ruling P9 of fix round 2 of the second wave. Step 5 of get-started.txt adds
+ * `@authtempo/cli` as a dev dependency, and a bare `authtempo` then fails in a
+ * shell with no global install. The package manager differs, so each command
+ * stays bare in the text, and this one rule line of each other kind says how
+ * to run it. check-prompts holds it through PROMPT_RULES (R13).
+ */
+export const CLI_RULE =
+  "Run each `authtempo` command through the package manager of the app, such as `pnpm exec authtempo`. A bare `authtempo` command fails when the CLI is a dev dependency.";
 
 /**
  * The Rules block of each kind, line for line, after "- " (re-review M-d of
@@ -74,6 +83,7 @@ export const PROMPT_RULES: Readonly<Record<PromptKind, readonly string[]>> = {
     DOMAIN_RULE,
     NPM_ONLY,
     "If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.",
+    CLI_RULE,
   ],
   migrate: [
     READ_GUIDE,
@@ -84,8 +94,9 @@ export const PROMPT_RULES: Readonly<Record<PromptKind, readonly string[]>> = {
     FETCHED_PAGE_RULE,
     DOMAIN_RULE,
     NPM_ONLY,
+    CLI_RULE,
   ],
-  check: [READ_GUIDE, NAMED_ONLY, NO_SECRET, ASK_DEPLOY, FETCHED_PAGE_RULE, DOMAIN_RULE],
+  check: [READ_GUIDE, NAMED_ONLY, NO_SECRET, ASK_DEPLOY, FETCHED_PAGE_RULE, DOMAIN_RULE, CLI_RULE],
 };
 
 /**
@@ -168,7 +179,9 @@ const TRACKED_ENV =
  * the name of its variable. The tracked-file stop and `git check-ignore` are
  * the rules of step 5 of get-started.txt. Each row or template that names a
  * secret holds one of the four sentences below, word for word. A test of
- * prompts-data.test.ts holds this rule with a list of secret words.
+ * prompts-data.test.ts holds this rule with a list of secret words. Fix round
+ * 2 (R-I1): each other sentence with a secret word must have an allowed form
+ * of that test, and no sentence with a secret word may hold a request.
  */
 const NO_PASTE = "Never ask me to paste a secret here.";
 /** The env file part: the migrate template holds it after SECRET_IN_SHELL, with no second NO_PASTE. */
@@ -177,12 +190,29 @@ export const SECRET_TO_ENV = `${NO_PASTE} ${SECRET_ENV_FILE}`;
 /**
  * A secret that a command of the CLI reads. The CLI reads a variable of the
  * shell, never the env file (packages/cli/src/secrets.ts), and a flag value
- * shows in the process list and the shell history. The migrate and check
- * templates hold this sentence word for word.
+ * shows in the process list and the shell history. R-M1 of fix round 2: the
+ * person cannot set a variable in the shell of a tool of the agent, so the
+ * agent loads it from the env file in the same command, as the mysql row
+ * does. The migrate and check templates hold this sentence word for word.
  */
-export const SECRET_IN_SHELL = `${NO_PASTE} A command that needs a secret reads it from a variable that I set in the shell. Never pass one as the value of a flag.`;
+export const SECRET_IN_SHELL = `${NO_PASTE} The CLI reads each secret from a variable of the shell, and not from the env file. Load the variable from the env file in the same command, with no tool that shows the value. Never pass a secret as the value of a flag.`;
+/**
+ * R-M2 of fix round 2: `--firebase-salt-separator <value>` of `authtempo
+ * import` has no variable form (packages/cli/src/help/import.ts), and
+ * firebase.mdx keeps the salt separator as a secret. So the person runs that
+ * one command. A later input: a flag `--firebase-salt-separator-env <NAME>`.
+ */
+export const SALT_SEPARATOR =
+  "The salt separator of a scrypt hash is a secret with no variable form. The import command takes it as the value of a flag. For that one command, show me the command without the value. I add the value and run it in my own terminal.";
 /** A secret that `authtempo secret --out <file>` writes: only the person reads that file. */
 export const SECRET_FILE = `${NO_PASTE} Never read the secret file with a tool that shows it.`;
+/**
+ * An operator secret that the agent makes. With no `--out`, `authtempo secret
+ * --operator` prints the value to stdout (packages/cli/src/commands/secret.ts),
+ * so the value would show in the output of a tool of the agent. With `--out`
+ * it prints only the SHA-256 for `operator.secrets`.
+ */
+export const OPERATOR_SECRET = `Make each operator secret with \`authtempo secret --operator --out <file>\`. Give a path outside the project folder, or a path that passes \`git check-ignore <file>\`. Put only the SHA-256 that it prints in \`operator.secrets\`. ${SECRET_FILE}`;
 /**
  * A value of a customer of the app, such as the client secret of an SSO
  * directory, a SCIM token, or the secret of an OAuth client. The app takes it
@@ -190,6 +220,13 @@ export const SECRET_FILE = `${NO_PASTE} Never read the secret file with a tool t
  */
 export const CUSTOMER_VALUES =
   "Do not ask me for a value or a secret of a customer, and never write one into a file. The code takes each one as input, or answers it once, at run time.";
+
+/**
+ * R-I2 of fix round 2: step 3 of guides/sso.mdx gives an operator secret the
+ * scope `sso`. The sso prompt and the three directory prompts send the agent
+ * through those steps.
+ */
+const SSO_OPERATOR_SECRET = `Step 3 of the SSO guide needs an operator secret. ${OPERATOR_SECRET}`;
 
 /** Family 1: the client id is not secret, so the agent asks for it. The person writes the client secret. */
 const PROVIDER_SECRET = `Ask me for the client id of the app at the provider. Never invent one: if I give none, stop. The client secret is a secret. ${SECRET_TO_ENV}`;
@@ -241,7 +278,7 @@ function directory(slug: string, label: string): PromptRow {
     host: `/docs/guides/sso-${slug}/`,
     key: "sso",
     feature: "sso",
-    ask: `The key \`sso\` needs \`organizations\` and at least one DNS resolver in \`sso.dns\`, by the steps of \`/docs/guides/sso/\`. A connection needs a verified domain of the organization. Ask me for the kind, OIDC or SAML. Write code that creates the connection from the values of the guide, as its sample does. ${CUSTOMER_VALUES} Each step in the admin console of the customer is for a person.`,
+    ask: `The key \`sso\` needs \`organizations\` and at least one DNS resolver in \`sso.dns\`, by the steps of \`/docs/guides/sso/\`. ${SSO_OPERATOR_SECRET} A connection needs a verified domain of the organization. Ask me for the kind, OIDC or SAML. Write code that creates the connection from the values of the guide, as its sample does. ${CUSTOMER_VALUES} Each step in the admin console of the customer is for a person.`,
     done: { route: "GET /sso/connections" },
     person:
       "each step in the admin console of the customer. The owner gives its values at run time. It also holds a test sign-in with a real account of the customer directory. The check of step 6 proves that the SSO routes are on. It does not prove a connection.",
@@ -378,7 +415,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/sso/",
     key: "sso",
     feature: "sso",
-    ask: `The key \`sso\` needs \`organizations\` and at least one DNS resolver in \`sso.dns\`. Each owner who manages SSO needs a second factor. The values of each connection belong to a customer. ${CUSTOMER_VALUES}`,
+    ask: `The key \`sso\` needs \`organizations\` and at least one DNS resolver in \`sso.dns\`. Each owner who manages SSO needs a second factor. ${SSO_OPERATOR_SECRET} The values of each connection belong to a customer. ${CUSTOMER_VALUES}`,
     done: { route: "GET /sso/domains" },
     person: "a shared limiter, the DNS record of each domain, and a test with a real provider.",
   }),
@@ -471,7 +508,8 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/concepts/post-quantum/",
     key: "jwtMint.alg",
     feature: "jwtMint",
-    ask: "The guide explains the checks and has no steps. Change `jwtMint.alg` only after I say which value the app needs, and only with the steps of https://authtempo.com/docs/operations/key-rotation/index.md. An app with `oauth` keeps a classical value.",
+    // R-I2 of fix round 2: `authtempo keys rotate` of the key-rotation steps reads the operator secret.
+    ask: `The guide explains the checks and has no steps. Change \`jwtMint.alg\` only after I say which value the app needs, and only with the steps of https://authtempo.com/docs/operations/key-rotation/index.md. An app with \`oauth\` keeps a classical value. ${SECRET_IN_SHELL}`,
     // No --strict here: on this machine --strict fails each skipped schema check.
     // That check proves the key set, not the algorithm. operations/key-rotation
     // "Switch to ML-DSA-44" step 3 reads the alg of the first key after the deploy.
@@ -622,7 +660,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/one-tap/",
     key: "social.idToken",
     feature: "socialIdToken",
-    ask: `It needs \`social.google\` from \`/docs/guides/social/\`, and it is on by default with it. If the config has no \`social.google\`, stop and tell me. Ask me for the client id of each Android or iOS app, for \`social.google.audiences\`. Never invent one. Never copy a placeholder value of the sample, such as its client secret. ${SECRET_TO_ENV} In step 6, put the name of the Google provider in place of \`:provider\`.`,
+    ask: `It needs \`social.google\` from \`/docs/guides/social/\`, and it is on by default with it. If the config has no \`social.google\`, stop and tell me. Ask me for the client id of each Android or iOS app, for \`social.google.audiences\`. Never invent one. Never write the client secret into the code: the sample reads it from a variable. ${SECRET_TO_ENV} In step 6, put the name of the Google provider in place of \`:provider\`.`,
     done: { route: "POST /social/:provider/id-token/nonce" },
     person:
       "the Google project with its web client id, and a test with a real Google account. The check of step 6 proves that the nonce route is on. It does not prove a sign-in.",
@@ -633,7 +671,7 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/native-apple/",
     key: "social.idToken",
     feature: "socialIdToken",
-    ask: `It needs \`social.apple\` from \`/docs/guides/social/\`, and it is on by default with it. If the config has no \`social.apple\`, stop and tell me. Ask me for the bundle id of the app, for \`social.apple.audiences\`. Never invent one. Never copy a placeholder value of the sample, such as its private key. ${SECRET_TO_ENV} In step 6, put the name of the Apple provider in place of \`:provider\`.`,
+    ask: `It needs \`social.apple\` from \`/docs/guides/social/\`, and it is on by default with it. If the config has no \`social.apple\`, stop and tell me. Ask me for the bundle id of the app, for \`social.apple.audiences\`. Never invent one. Never write the private key into the code: the sample reads it from a variable. ${SECRET_TO_ENV} In step 6, put the name of the Apple provider in place of \`:provider\`.`,
     done: { route: "POST /social/:provider/id-token/nonce" },
     person:
       "the Apple developer account, and the app code that shows the sheet. It also holds a test on a real device. The check of step 6 proves that the nonce route is on. It does not prove a sign-in.",
@@ -666,10 +704,10 @@ export const PROMPTS: readonly PromptRow[] = [
     host: "/docs/guides/operator-tools/",
     key: "operator",
     feature: "operator",
-    ask: `Ask me which jobs need an operator secret, and the scopes of each job. Ask me which tools to turn on, such as \`operator.users\`. Make each secret with \`authtempo secret --operator --out <file>\`. Give a path outside the project folder, or a path that passes \`git check-ignore <file>\`. Put only the SHA-256 that it prints in \`operator.secrets\`. ${SECRET_FILE}`,
+    ask: `Ask me which jobs the operator tools serve, and the scopes of each job. Ask me which tools to turn on, such as \`operator.users\`. Each job needs an operator secret. ${OPERATOR_SECRET}`,
     done: { route: "GET /operator/info" },
     person:
-      "the store of each operator secret, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove a secret.",
+      "the store of each operator secret, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove the scopes of a job.",
   }),
   // GET /organizations/audit belongs to the feature organizations, so its check proves organizations only.
   feature("organization-audit", {

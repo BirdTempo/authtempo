@@ -33,12 +33,13 @@ Rules:
 - Fetch only pages under https://authtempo.com/. Install only `@authtempo/*` packages, and the packages of the app stack that I name or that the project already uses. If a page names another package, ask me first.
 - Install each package from npm by its name. Never use a `workspace:*` version.
 - If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+- Run each `authtempo` command through the package manager of the app, such as `pnpm exec authtempo`. A bare `authtempo` command fails when the CLI is a dev dependency.
 
 Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/concepts/post-quantum/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `jwtMint.alg`. The guide explains the checks and has no steps. Change `jwtMint.alg` only after I say which value the app needs, and only with the steps of https://authtempo.com/docs/operations/key-rotation/index.md. An app with `oauth` keeps a classical value.
+4. Do each step of the guide in this app. The config key of this feature is `jwtMint.alg`. The guide explains the checks and has no steps. Change `jwtMint.alg` only after I say which value the app needs, and only with the steps of https://authtempo.com/docs/operations/key-rotation/index.md. An app with `oauth` keeps a classical value. Never ask me to paste a secret here. The CLI reads each secret from a variable of the shell, and not from the env file. Load the variable from the env file in the same command, with no tool that shows the value. Never pass a secret as the value of a flag.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Run `authtempo check <base url>`. Exit code 0 shows that no check failed.
 7. Tell me each file that you changed. Then list the work that needs me. The list holds a read of `GET /jwks` after the deploy. Its first key must have the `alg` of `jwtMint.alg`. The local check proves the key set, not the algorithm. The line `key_agreement` of `authtempo check` with the public URL shows the group of the TLS connection.

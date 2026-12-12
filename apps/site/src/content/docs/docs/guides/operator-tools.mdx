@@ -37,15 +37,16 @@ Rules:
 - Fetch only pages under https://authtempo.com/. Install only `@authtempo/*` packages, and the packages of the app stack that I name or that the project already uses. If a page names another package, ask me first.
 - Install each package from npm by its name. Never use a `workspace:*` version.
 - If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+- Run each `authtempo` command through the package manager of the app, such as `pnpm exec authtempo`. A bare `authtempo` command fails when the CLI is a dev dependency.
 
 Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/operator-tools/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `operator`. Ask me which jobs need an operator secret, and the scopes of each job. Ask me which tools to turn on, such as `operator.users`. Make each secret with `authtempo secret --operator --out <file>`. Give a path outside the project folder, or a path that passes `git check-ignore <file>`. Put only the SHA-256 that it prints in `operator.secrets`. Never ask me to paste a secret here. Never read the secret file with a tool that shows it.
+4. Do each step of the guide in this app. The config key of this feature is `operator`. Ask me which jobs the operator tools serve, and the scopes of each job. Ask me which tools to turn on, such as `operator.users`. Each job needs an operator secret. Make each operator secret with `authtempo secret --operator --out <file>`. Give a path outside the project folder, or a path that passes `git check-ignore <file>`. Put only the SHA-256 that it prints in `operator.secrets`. Never ask me to paste a secret here. Never read the secret file with a tool that shows it.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Start the app. Send `GET /operator/info` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
-7. Tell me each file that you changed. Then list the work that needs me. The list holds the store of each operator secret, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove a secret.
+7. Tell me each file that you changed. Then list the work that needs me. The list holds the store of each operator secret, and a review of its scopes. It also holds the separate system for the audit rows. The check of step 6 proves that the operator routes are on. It does not prove the scopes of a job.
 ```
 
 ## Before you start

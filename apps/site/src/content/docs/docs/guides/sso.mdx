@@ -32,12 +32,13 @@ Rules:
 - Fetch only pages under https://authtempo.com/. Install only `@authtempo/*` packages, and the packages of the app stack that I name or that the project already uses. If a page names another package, ask me first.
 - Install each package from npm by its name. Never use a `workspace:*` version.
 - If the app does not run authtempo, stop and show me https://authtempo.com/prompts/get-started.txt.
+- Run each `authtempo` command through the package manager of the app, such as `pnpm exec authtempo`. A bare `authtempo` command fails when the CLI is a dev dependency.
 
 Steps:
 1. Read the guide. With the authtempo MCP server, call `docs.read` with the path `/docs/guides/sso/`. With no server, fetch the URL above.
 2. Read the version of `@authtempo/core` in the lockfile. With the server, call `version`. If the docs are for another version, tell me.
 3. Find the file that calls `createAuth`, and read the config of the app.
-4. Do each step of the guide in this app. The config key of this feature is `sso`. The key `sso` needs `organizations` and at least one DNS resolver in `sso.dns`. Each owner who manages SSO needs a second factor. The values of each connection belong to a customer. Do not ask me for a value or a secret of a customer, and never write one into a file. The code takes each one as input, or answers it once, at run time.
+4. Do each step of the guide in this app. The config key of this feature is `sso`. The key `sso` needs `organizations` and at least one DNS resolver in `sso.dns`. Each owner who manages SSO needs a second factor. Step 3 of the SSO guide needs an operator secret. Make each operator secret with `authtempo secret --operator --out <file>`. Give a path outside the project folder, or a path that passes `git check-ignore <file>`. Put only the SHA-256 that it prints in `operator.secrets`. Never ask me to paste a secret here. Never read the secret file with a tool that shows it. The values of each connection belong to a customer. Do not ask me for a value or a secret of a customer, and never write one into a file. The code takes each one as input, or answers it once, at run time.
 5. Run the tests and the typecheck of the app.
 6. Prove the result. Start the app. Send `GET /sso/domains` under the base path of the auth routes. A status 404 shows that the feature is off. Another status shows that the route is on.
 7. Tell me each file that you changed. Then list the work that needs me. The list holds a shared limiter, the DNS record of each domain, and a test with a real provider.

@@ -190,9 +190,14 @@ describe("R1: each command, flag, and value", () => {
     const helps = input().helps.map((h) =>
       h.command === "secret" ? { command: "secret", output: "", error: "exit 1: boom" } : h,
     );
-    // The operator-tools prompt of the second wave names `authtempo secret --operator` too.
+    // The operator-tools prompt of the second wave names `authtempo secret --operator` too, and
+    // fix round 2 (R-I2) gives it to the sso prompt and the three directory prompts.
     expect(failures({ helps })).toEqual([
       "get-started: authtempo secret --help failed: exit 1: boom",
+      "sso: authtempo secret --help failed: exit 1: boom",
+      "sso-okta: authtempo secret --help failed: exit 1: boom",
+      "sso-entra: authtempo secret --help failed: exit 1: boom",
+      "sso-google: authtempo secret --help failed: exit 1: boom",
       "operator-tools: authtempo secret --help failed: exit 1: boom",
     ]);
   });
