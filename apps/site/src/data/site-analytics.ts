@@ -35,11 +35,11 @@ export const CSP_HOSTS: {
 
 /**
  * `by-region`: no analytics cookie in DENIED_REGIONS, cookies in each other
- * region. `granted` and `denied` apply in each region. Global Privacy Control
- * gives `denied` in each mode.
+ * region. `granted` and `denied` apply in each region. The site does not
+ * honour Global Privacy Control (owner ruling Q5 of 2026-12-12): no mode reads it.
  */
 export type StorageMode = "by-region" | "granted" | "denied";
-/** The one constant of the owner (plan Question 1). Change only this line to change the mode. */
+/** The one constant of the owner (ruling Q1 of 2026-12-12). Change only this line to change the mode. */
 export const ANALYTICS_STORAGE: StorageMode = "by-region";
 
 /**
@@ -52,7 +52,23 @@ export const ANALYTICS_STORAGE: StorageMode = "by-region";
  * - The EEA is the EU and Norway, Iceland, and Liechtenstein: European
  *   Parliament fact sheet 169, "The European Economic Area (EEA), Switzerland
  *   and the North" (05-2026).
+ * - The EU places with their own ISO 3166-1 code. Six outermost regions of
+ *   Article 349 TFEU: ec.europa.eu/regional_policy/policy/themes/outermost-regions_en
+ *   and European Parliament fact sheet 100 (05-2026). Åland is part of Finland
+ *   in the EU, outside the tax union only (Protocol 2): regeringen.ax/
+ *   aland-omvarlden/aland-eu (modified 2026-01-16).
  * - The code of each name: CLDR 48.0 of Node 26.10.0 (`Intl.DisplayNames`).
+ * Not in the list, with the reason of each:
+ * - The Azores, Madeira, and the Canary Islands have no ISO 3166-1 code of
+ *   their own. PT and ES cover their subdivision codes (P5: the region code
+ *   covers its subdivisions).
+ * - BL, Saint Barthélemy: an overseas country and territory since 2012, not in
+ *   the EU (fact sheet 100; the OCT list of
+ *   international-partnerships.ec.europa.eu, dateModified 2026-11-30).
+ * - PM, Saint Pierre and Miquelon: an overseas country and territory, not in the EU (the same OCT list).
+ * - GL, Greenland: an overseas country and territory, not in the EU (the same OCT list).
+ * - FO, the Faroe Islands: not in the EU or the EEA; the EU relation is three
+ *   bilateral agreements (eeas.europa.eu/faroe-islands_en).
  */
 export const DENIED_REGIONS: readonly string[] = [
   // The 27 member states of the EU.
@@ -83,6 +99,14 @@ export const DENIED_REGIONS: readonly string[] = [
   "SI",
   "ES",
   "SE",
+  // The EU places with their own ISO 3166-1 code: six outermost regions, then Åland.
+  "GF",
+  "GP",
+  "MQ",
+  "YT",
+  "RE",
+  "MF",
+  "AX",
   // The three EFTA states of the EEA.
   "IS",
   "LI",
@@ -98,13 +122,12 @@ export const TAG_SETUP_MAX_LINES = 40;
 
 const AD_DENIED =
   "'ad_storage': 'denied', 'ad_user_data': 'denied', 'ad_personalization': 'denied'";
-const GPC_STORAGE = "gpc ? 'denied' : 'granted'";
 
 /** One `consent default` call with all four types (P5). */
-function consentCall(storage: string, region?: readonly string[]): string {
+function consentCall(storage: "granted" | "denied", region?: readonly string[]): string {
   const where =
     region === undefined ? "" : `, 'region': [${region.map((c) => `'${c}'`).join(", ")}]`;
-  return `gtag('consent', 'default', {${AD_DENIED}, 'analytics_storage': ${storage}${where}});`;
+  return `gtag('consent', 'default', {${AD_DENIED}, 'analytics_storage': '${storage}'${where}});`;
 }
 
 /**
@@ -116,21 +139,20 @@ function consentCall(storage: string, region?: readonly string[]): string {
  * call, and the region call comes before the call with no region, as in the
  * example of P5 (developers.google.com/tag-platform/security/guides/consent,
  * last updated 2026-10-13, read 2026-12-12). The ad types are denied in each
- * mode. `gpc` is true when the browser sends Global Privacy Control.
+ * mode. The calls go into `dataLayer` before `gtm.js` loads; Task 6 reads the
+ * cookies of the live container as the evidence. The text reads no
+ * Global Privacy Control (ruling Q5).
  */
 export function tagSetupText(mode: StorageMode = ANALYTICS_STORAGE): string {
   const head = [
     "window.dataLayer = window.dataLayer || [];",
     "function gtag(){dataLayer.push(arguments);}",
   ];
-  const js = "gtag('js', new Date());";
-  if (mode === "denied") return [...head, consentCall("'denied'"), js].join("\n");
-  const calls =
+  const consent =
     mode === "by-region"
-      ? [`  if (!gpc) ${consentCall("'denied'", DENIED_REGIONS)}`, `  ${consentCall(GPC_STORAGE)}`]
-      : [`  ${consentCall(GPC_STORAGE)}`];
-  const consent = ["(function (gpc) {", ...calls, "})(navigator.globalPrivacyControl === true);"];
-  return [...head, ...consent, js].join("\n");
+      ? [consentCall("denied", DENIED_REGIONS), consentCall("granted")]
+      : [consentCall(mode)];
+  return [...head, ...consent, "gtag('js', new Date());"].join("\n");
 }
 
 /**

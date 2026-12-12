@@ -30,8 +30,10 @@ const AD_DENIED = { ad_storage: "denied", ad_user_data: "denied", ad_personaliza
 /**
  * Runs the setup text in a new context, as a browser runs the inline script.
  * The stub `dataLayer` is the array of the page, and `gpc` is the value of
- * `navigator.globalPrivacyControl`. The calls go through JSON, so the test
- * compares plain values and the date of the `js` call is a string.
+ * `navigator.globalPrivacyControl`. The site does not honour Global Privacy
+ * Control (ruling Q5), so `gpc` must change nothing. The calls go through
+ * JSON, so the test compares plain values and the date of the `js` call is a
+ * string.
  */
 function run(mode: StorageMode, gpc?: boolean): Call[] {
   const dataLayer: unknown[] = [];
@@ -64,7 +66,7 @@ describe("site analytics", () => {
   it("2. denies storage by region", () => {
     // Google's example of P5 puts the region call before the call with no
     // region. The more specific region wins, so the order is a safe margin.
-    for (const gpc of [undefined, false])
+    for (const gpc of [undefined, false, true])
       expect(run("by-region", gpc)).toEqual([
         [
           "consent",
@@ -86,9 +88,14 @@ describe("site analytics", () => {
     expect(tagSetupText()).toBe(tagSetupText(ANALYTICS_STORAGE));
   });
 
-  it("4. honours Global Privacy Control", () => {
-    for (const mode of ["by-region", "granted"] as const)
-      expect(consents(run(mode, true))).toEqual([{ ...AD_DENIED, analytics_storage: "denied" }]);
+  it("4. does not read Global Privacy Control (ruling Q5)", () => {
+    for (const mode of MODES) {
+      expect(tagSetupText(mode)).not.toMatch(/globalPrivacyControl|navigator|gpc/);
+      expect(consents(run(mode, true))).toEqual(consents(run(mode)));
+    }
+    expect(consents(run("granted", true))).toEqual([
+      { ...AD_DENIED, analytics_storage: "granted" },
+    ]);
   });
 
   it("5. orders the calls", () => {
@@ -113,13 +120,15 @@ describe("site analytics", () => {
   });
 
   it("7. holds the regions", () => {
-    expect(DENIED_REGIONS).toHaveLength(32);
-    expect(new Set(DENIED_REGIONS).size).toBe(32);
+    expect(DENIED_REGIONS).toHaveLength(39);
+    expect(new Set(DENIED_REGIONS).size).toBe(39);
     for (const code of DENIED_REGIONS) expect(code).toMatch(/^[A-Z]{2}$/);
-    expect(DENIED_REGIONS).toContain("GB");
-    expect(DENIED_REGIONS).toContain("CH");
-    expect(DENIED_REGIONS).not.toContain("UK");
-    expect(DENIED_REGIONS).not.toContain("US");
+    // The EU places with their own ISO 3166-1 code (fix round 1), then GB and CH.
+    for (const code of ["GF", "GP", "MQ", "YT", "RE", "MF", "AX", "GB", "CH"])
+      expect(DENIED_REGIONS).toContain(code);
+    // Not in the EU or the EEA: three overseas countries and territories, and the Faroe Islands.
+    for (const code of ["BL", "PM", "GL", "FO", "UK", "US"])
+      expect(DENIED_REGIONS).not.toContain(code);
   });
 
   it("8. keeps the ids of the classes", () => {
