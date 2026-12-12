@@ -16,6 +16,7 @@ export const SECRET_HELP: HelpText = {
   usage: [
     "authtempo secret [--version <n>] [--out <path>]",
     "authtempo secret --operator [--out <path>]",
+    "authtempo secret --env-file <path>",
   ],
   examples: [
     {
@@ -29,6 +30,10 @@ export const SECRET_HELP: HelpText = {
     {
       line: "authtempo secret --operator",
       says: "Make an operator secret, and print the hash for the config.",
+    },
+    {
+      line: "authtempo secret --env-file .dev.vars",
+      says: "Write a new app secret into the empty AUTH_SECRET line of .dev.vars, and print no value.",
     },
   ],
   flags: [
@@ -44,13 +49,17 @@ export const SECRET_HELP: HelpText = {
       flag: "--operator",
       says: "Make an operator secret, and print its SHA-256 for the secretHash of an entry of operator.secrets. Do not give it with --version.",
     },
+    {
+      flag: "--env-file <path>",
+      says: "Write the value into the AUTH_SECRET line of an env file with mode 0600, and print no value. The line must be empty or absent; a missing file is made. The command refuses a file that git tracks or does not ignore. Do not give it with --out, --version, or --operator.",
+    },
     ...COMMON_FLAGS,
   ],
   exits: [
     { code: 0, says: "The command printed or wrote the value." },
     {
       code: 2,
-      says: "A usage error, a path that exists, or a stop: the random source gave three weak values.",
+      says: "A usage error, a path that exists, or a stop: an env file that the command refuses, or the random source gave three weak values.",
     },
   ],
 };

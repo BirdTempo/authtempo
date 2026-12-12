@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { isOperatorSecret } from "@authtempo/core/operator-secret";
 import {
@@ -27,6 +27,7 @@ const OPTIONS = {
   version: { type: "string" },
   out: { type: "string" },
   operator: { type: "boolean" },
+  "env-file": { type: "string" },
 } as const;
 
 /** The flags of a call of an operator route: the same four as `keys rotate`. */
@@ -362,10 +363,100 @@ async function runRewrap(argv: string[], ctx: Ctx): Promise<number> {
 }
 
 /**
+ * The AUTH_SECRET line of an env file: an optional export word, the name, and
+ * the value. The examples, `node --env-file`, Bun, and wrangler dev read this
+ * name (examples/worker-d1/src/index.ts, examples/node/src/main.ts).
+ */
+const SECRET_LINE = /^\s*(?:export\s+)?AUTH_SECRET\s*=(.*)$/;
+
+/** The values of an env line that dotenv, `node --env-file`, and wrangler read as empty. */
+const EMPTY_VALUES: ReadonlySet<string> = new Set(["", '""', "''"]);
+
+/** A line with no carriage return at its end, so a file with CRLF lines reads the same. */
+const bare = (line: string) => (line.endsWith("\r") ? line.slice(0, -1) : line);
+
+/**
+ * The git checks of `--env-file`. In a git work tree, the file must be
+ * untracked and ignored, so no commit takes the secret. Outside a work tree,
+ * or with no git, no commit can take it now: the command says that no check
+ * ran, and writes. The scaffold of `init` lists .dev.vars and .env in its
+ * .gitignore, so a later `git init` keeps both out.
+ */
+async function checkGit(ctx: Ctx, file: string): Promise<void> {
+  const dir = dirname(file);
+  const name = basename(file);
+  let inside: Awaited<ReturnType<Ctx["run"]>> | null = null;
+  try {
+    inside = await ctx.run("git", ["rev-parse", "--is-inside-work-tree"], { cwd: dir });
+  } catch {
+    // No git binary: spawn fails with ENOENT.
+  }
+  if (inside === null || inside.status !== 0 || inside.stdout.trim() !== "true") {
+    ctx.err(`note: no git work tree holds ${dir}, so no git check ran`);
+    return;
+  }
+  const tracked = await ctx.run("git", ["ls-files", "--error-unmatch", "--", name], { cwd: dir });
+  if (tracked.status === 0)
+    throw new Stop(
+      `git tracks ${file}, so a commit takes the secret: run git rm --cached on it, and list it in .gitignore`,
+    );
+  if (tracked.status !== 1) throw new Stop(`git ls-files exited ${tracked.status} for ${file}`);
+  const ignored = await ctx.run("git", ["check-ignore", "-q", "--", name], { cwd: dir });
+  if (ignored.status === 1)
+    throw new Stop(
+      `git does not ignore ${file}, so a commit could take the secret: list it in .gitignore first`,
+    );
+  if (ignored.status !== 0) throw new Stop(`git check-ignore exited ${ignored.status} for ${file}`);
+}
+
+/**
+ * The text of the env file, and the index of its empty AUTH_SECRET line, or
+ * null for a file with no such line. The text is null for a file that does
+ * not exist. A stop for a link, for two lines, and for a line with a value:
+ * the command replaces no secret.
+ */
+function readEnvFile(ctx: Ctx, file: string): { text: string | null; slot: number | null } {
+  if (!ctx.exists(file)) return { text: null, slot: null };
+  if (ctx.realpath(file) !== join(ctx.realpath(dirname(file)), basename(file)))
+    throw new Stop(`${file} is a link: the command follows no link`);
+  const text = ctx.readFile(file);
+  const lines = text.split("\n").map(bare);
+  const at = lines.flatMap((l, i) => (SECRET_LINE.test(l) ? [i] : []));
+  if (at.length > 1) throw new Stop(`${file} has ${at.length} AUTH_SECRET lines: keep one`);
+  const slot = at[0];
+  if (slot === undefined) return { text, slot: null };
+  const value = SECRET_LINE.exec(lines[slot] ?? "")?.[1]?.trim() ?? "";
+  if (!EMPTY_VALUES.has(value))
+    throw new Stop(
+      `${file} gives AUTH_SECRET a value: the command replaces no secret, because a replaced secret locks out each second-factor user`,
+    );
+  return { text, slot };
+}
+
+/** The text of the env file with the value: in the empty line, on a new last line, or as a new file. */
+function withSecret(text: string | null, slot: number | null, value: string): string {
+  if (text === null) return `AUTH_SECRET=${value}\n`;
+  if (slot === null)
+    return `${text}${text === "" || text.endsWith("\n") ? "" : "\n"}AUTH_SECRET=${value}\n`;
+  const lines = text.split("\n");
+  const line = lines[slot] ?? "";
+  // The name part stays as it is, with an export word; a CRLF line keeps its CR.
+  lines[slot] = `${line.slice(0, line.indexOf("=") + 1)}${value}${line.endsWith("\r") ? "\r" : ""}`;
+  return lines.join("\n");
+}
+
+/**
  * `authtempo secret` (plan 11c2): a new app secret or operator secret from
  * 32 bytes of the Web Crypto source. The value goes to stdout once, or to a
  * new file with mode 0600, never both and never to stderr. After that one
  * write the value joins the scrub list, so no later line can carry it.
+ *
+ * `--env-file` (ruling Q3 of the tutorials plan) is the secret step that
+ * `init` prints. It writes the value into the AUTH_SECRET line of an env
+ * file, so the value never reaches the screen or the clipboard. Each check
+ * runs before the draw: the git checks, a link, two lines, and a line with a
+ * value. The file then has mode 0600: writePrivate renames a new file over
+ * it. The line was empty, so no secret is replaced.
  */
 async function runGenerator(argv: string[], ctx: Ctx): Promise<number> {
   const { values, positionals } = parseOrUsage(
@@ -375,6 +466,19 @@ async function runGenerator(argv: string[], ctx: Ctx): Promise<number> {
   if (positionals.length > 0) throw new UsageError(SUBCOMMANDS_USAGE);
   const json = values.json === true;
   const operator = values.operator === true;
+  const envFlag = values["env-file"];
+  if (
+    envFlag !== undefined &&
+    (values.out !== undefined || values.version !== undefined || operator)
+  )
+    throw new UsageError(
+      "--env-file writes AUTH_SECRET, the app secret of a new app: do not give --out, --version, or --operator",
+    );
+  const envFile = envFlag === undefined ? null : resolve(ctx.cwd, envFlag);
+  if (envFile?.endsWith(".example"))
+    throw new UsageError(
+      `--env-file names ${envFile}, an example file that a repository keeps: give its copy, such as .dev.vars or .env`,
+    );
   const version = versionOf(values.version);
   if (operator && version !== null)
     throw new UsageError("--operator makes an operator secret: do not give --version");
@@ -382,6 +486,13 @@ async function runGenerator(argv: string[], ctx: Ctx): Promise<number> {
     throw new UsageError(
       "--out needs --version or --operator, so the result names what the file holds",
     );
+  let env: { text: string | null; slot: number | null } | null = null;
+  if (envFile !== null) {
+    if (!ctx.exists(dirname(envFile)))
+      throw new Stop(`the folder ${dirname(envFile)} does not exist`);
+    await checkGit(ctx, envFile);
+    env = readEnvFile(ctx, envFile);
+  }
   const { value, bits } = draw(ctx);
   // Core's own rule of the operator secret (one source): the route refuses any other form.
   if (operator && !isOperatorSecret(value))
@@ -400,6 +511,18 @@ async function runGenerator(argv: string[], ctx: Ctx): Promise<number> {
           `${out} exists: the command refuses a path that exists, because a replaced secret locks out each second-factor user`,
         );
       throw new Stop(`cannot write ${out}`);
+    }
+  }
+  if (envFile !== null && env !== null) {
+    out = envFile;
+    ctx.err(`writing AUTH_SECRET into ${envFile} with mode 0600`);
+    try {
+      const text = withSecret(env.text, env.slot, value);
+      // A new file: O_EXCL, so a file or a link that appeared since the read stops the write.
+      if (env.text === null) ctx.writeNewPrivate(envFile, text);
+      else ctx.writePrivate(envFile, text);
+    } catch {
+      throw new Stop(`cannot write ${envFile}`);
     }
   }
   const doc: SecretJson = {
