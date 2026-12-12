@@ -3,6 +3,7 @@ import { pageUrl } from "./check-frontmatter.ts";
 import { SITE_ORIGIN } from "./lib/agent.ts";
 import {
   AGENTS_GUIDE,
+  groupFile,
   OPTIONAL_GROUPS,
   SITE_ORDER,
   SITE_SECTION,
@@ -59,10 +60,11 @@ export function checkLlms(
   order: readonly string[],
   groups: Readonly<Record<string, string>>,
   rootPaths: readonly string[],
+  groupTexts?: ReadonlyMap<string, string>,
 ): CheckReport {
   const r: CheckReport = {
     name: "check-llms",
-    counts: { pages: pages.length, site: rootPaths.length, links: 0, twins: 0 },
+    counts: { pages: pages.length, site: rootPaths.length, links: 0, twins: 0, groups: 0 },
     failures: [],
     exempt: [],
   };
@@ -75,6 +77,8 @@ export function checkLlms(
   const sections = new Map<string, string[]>();
   let section = "";
   let mcp: string | null = null;
+  // The group files under Tools (Task 1 of the agent quickstarts): file name -> the notes of its line.
+  const groupLines = new Map<string, string>();
   for (const line of lines) {
     if (line.startsWith("## ")) section = line.slice(3);
     if (!line.startsWith("- ")) continue;
@@ -96,6 +100,7 @@ export function checkLlms(
       const file = url.startsWith(`${SITE_ORIGIN}/`) ? url.slice(SITE_ORIGIN.length + 1) : null;
       if (file === null || !files.has(file)) r.failures.push(`a link names no file: ${url}`);
       else if (section !== "Tools") r.failures.push(`${url} is under ## ${section}, not ## Tools`);
+      else if (/^llms-[a-z0-9-]+\.txt$/.test(file)) groupLines.set(file, m[3] ?? "");
       continue;
     }
     // The item lists its page even when the twin is missing, so one fault gives one failure.
@@ -122,6 +127,8 @@ export function checkLlms(
     r.failures.push(
       `llms.txt: the H2 order is ${h2s.join(", ")}; the sidebar gives ${expected.join(", ")}`,
     );
+
+  checkGroupFiles(r, groupLines, groupTexts, rootPaths.length > 0, order, groups);
 
   // Both directions: each page of the tree once, and no twin of a page the tree lacks.
   const once = (path: string) => {
@@ -170,5 +177,44 @@ export function checkLlms(
     r.failures.push(
       `llms-full.txt holds the pages in another order than llms.txt: page ${first + 1} is ${listed[first] ?? "(none)"} in llms.txt and ${sources[first] ?? "(none)"} in llms-full.txt`,
     );
-  return requireCounts(r, ["pages", "site", "links", "twins"]);
+  return requireCounts(r, ["pages", "site", "links", "twins", "groups"]);
+}
+
+/**
+ * Each H2 list but Tools has one group file, and llms.txt lists it under Tools
+ * with the page count and the KB of the file (rounded up). `texts` holds the
+ * group files of the build by name. A missing `texts` skips the size compare;
+ * check.ts always gives it.
+ */
+function checkGroupFiles(
+  r: CheckReport,
+  lines: ReadonlyMap<string, string>,
+  texts: ReadonlyMap<string, string> | undefined,
+  hasSite: boolean,
+  order: readonly string[],
+  groups: Readonly<Record<string, string>>,
+): void {
+  const headings: string[] = hasSite ? [SITE_SECTION] : [];
+  for (const path of order) {
+    const h = headingOf(path, groups);
+    if (h !== null && h !== "Tools" && h !== "Optional" && !headings.includes(h)) headings.push(h);
+  }
+  if (order.some((path) => headingOf(path, groups) === "Optional")) headings.push("Optional");
+  for (const heading of headings) {
+    const file = groupFile(heading);
+    const notes = lines.get(file);
+    if (notes === undefined) {
+      r.failures.push(`llms.txt does not list ${file}`);
+      continue;
+    }
+    r.counts.groups = (r.counts.groups ?? 0) + 1;
+    const text = texts?.get(file);
+    if (text === undefined) continue;
+    const pagesIn = [...text.matchAll(/^# .*\n\nSource: \S+$/gm)].length;
+    const kb = Math.ceil(Buffer.byteLength(text, "utf8") / 1024);
+    if (notes !== `${pagesIn} pages, ${kb} KB.`)
+      r.failures.push(
+        `llms.txt: the line of ${file} says ${notes.replace(/\.$/, "")}; the file has ${pagesIn} pages, ${kb} KB`,
+      );
+  }
 }

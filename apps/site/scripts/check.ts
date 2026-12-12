@@ -40,6 +40,7 @@ import {
   UNPUBLISHED_PAGES,
 } from "../src/data/unpublished.ts";
 import { checkAgentIndex, sampleIncludes } from "./check-agent-index.ts";
+import { checkAgentLinks } from "./check-agent-links.ts";
 import { checkChangelog } from "./check-changelog.ts";
 import { checkClaims, FACT_PAGES } from "./check-claims.ts";
 import { checkCli } from "./check-cli.ts";
@@ -248,8 +249,19 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         home === "" ? {} : sidebarGroups(home),
         // Task 4 of the site update: each root page has its twin and its line under ## Site.
         [...rootPages().keys()].map(rootPathOf),
+        // Task 1 of the agent quickstarts: the group files, so each Tools line holds to its file.
+        new Map(
+          [...distFiles()]
+            .filter((f) => /^llms-[a-z0-9-]+\.txt$/.test(f) && f !== "llms-full.txt")
+            .map((f) => [f, distText(f)] as const),
+        ),
       );
     },
+  },
+  // Task 1 of the agent quickstarts: each page with a Markdown copy links it.
+  {
+    name: "check-agent-links",
+    run: () => checkAgentLinks({ pages: distPages(), files: distFiles() }),
   },
   // Brand spec 13: each root and docs page has one description under 160 characters (site update Task 4).
   { name: "check-descriptions", run: () => checkDescriptions(distPages()) },

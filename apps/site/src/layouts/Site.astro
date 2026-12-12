@@ -14,6 +14,7 @@ import { jsonLdText } from "../data/json-ld.ts";
 import { FEED_PATH, FEED_TITLE } from "../data/releases.ts";
 import { rootLicense } from "../data/repo.ts";
 import { FOOTER_LINKS, NAV_LINKS, REPO_URL, SITE } from "../data/site.ts";
+import { twinHref } from "../data/twins.ts";
 import toggle from "../scripts/theme-toggle.js?raw";
 import "../styles/tokens.css";
 import tokensCss from "../styles/tokens.css?raw";
@@ -44,6 +45,8 @@ const license: string = rootLicense() ?? HOME.noLicense;
     <title>{Astro.props.title === HOME.title ? Astro.props.title : `${Astro.props.title} · ${HOME.title}`}</title>
     <meta name="description" content={Astro.props.description} />
     <link rel="canonical" href={canonical} />
+    {/* The Markdown copy of the page (Task 1 of the agent quickstarts). build-agent.ts writes it from the main of this page. */}
+    <link rel="alternate" type="text/markdown" href={twinHref(Astro.props.path)} />
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="manifest" href="/site.webmanifest" />
@@ -83,6 +86,7 @@ const license: string = rootLicense() ?? HOME.noLicense;
       <span>{HOME.title} · {license}</span>
       <nav aria-label={SITE.footerNav}>
         {FOOTER_LINKS.map((link) => <a href={link.href} aria-current={current(link.href)}>{link.label}</a>)}
+        <a href={twinHref(Astro.props.path)}>{SITE.markdown}</a>
       </nav>
       <span class="mono">{corePackage.version}</span>
     </footer>

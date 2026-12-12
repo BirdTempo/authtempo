@@ -315,7 +315,8 @@ describe("the root layout (plan 11b)", () => {
   it("links the feed in the footer after Changelog, and in the head of each root page", () => {
     const footer = page("index.html").split('class="site-footer')[1] ?? "";
     const labels = [...footer.matchAll(/<a\b[^>]*>([^<]*)<\/a>/g)].map((m) => m[1]);
-    expect(labels.slice(-2)).toEqual(["Changelog", "Feed"]);
+    // Task 1 of the agent quickstarts: llms.txt and the Markdown copy of the page follow the feed.
+    expect(labels.slice(-4)).toEqual(["Changelog", "Feed", "llms.txt", "Markdown"]);
     expect(footer).toMatch(/<a\b[^>]* href="\/feed\.xml"[^>]*>Feed<\/a>/);
     for (const path of ["index.html", "features/index.html", "compare/index.html"]) {
       const head = page(path).split("</head>")[0] ?? "";
@@ -323,6 +324,7 @@ describe("the root layout (plan 11b)", () => {
       expect({ path, alternates }).toEqual({
         path,
         alternates: [
+          `<link rel="alternate" type="text/markdown" href="/${path.replace("index.html", "index.md")}">`,
           '<link rel="alternate" type="application/atom+xml" title="authtempo releases" href="/feed.xml">',
         ],
       });

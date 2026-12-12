@@ -85,6 +85,8 @@ export default defineConfig({
       // props from Astro.locals.starlightRoute (Starlight 0.42.6).
       components: {
         SiteTitle: "./src/components/docs/SiteTitle.astro",
+        // The default page title and one link to the Markdown copy of the page.
+        PageTitle: "./src/components/docs/PageTitle.astro",
         ThemeSelect: "./src/components/docs/ThemeSelect.astro",
         Sidebar: "./src/components/docs/Sidebar.astro",
       },

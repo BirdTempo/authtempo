@@ -1,0 +1,17 @@
+---
+// biome-ignore-all lint/correctness/noUnusedImports: the template uses each import, and Biome 2.5.15 reads the frontmatter only
+// Starlight's own page title, and one link under it to the Markdown copy of the
+// page (Task 1 of the agent quickstarts). The build writes the copy for each
+// docs page but the not-found page (id "404"), so that page gets no link. The
+// link has data-pagefind-ignore, so a search result never shows its text.
+import Default from "@astrojs/starlight/components/PageTitle.astro";
+import { SITE } from "../../data/site.ts";
+import { twinHref } from "../../data/twins.ts";
+---
+<Default />
+{Astro.locals.starlightRoute.id !== "404" && (
+  <p class="at-view-markdown"><a href={twinHref(Astro.url.pathname)} data-pagefind-ignore>{SITE.viewMarkdown}</a></p>
+)}
+<style>
+  .at-view-markdown { margin: 0.25rem 0 0; font-size: var(--at-text-small); }
+</style>

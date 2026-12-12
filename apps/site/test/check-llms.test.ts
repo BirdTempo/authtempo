@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,7 +43,11 @@ afterEach(() => {
 });
 
 /** A fresh build of the fixture tree into a new temp dist, with the default optional groups. */
-function fresh(tree: readonly Page[] = pages, sidebar: readonly string[] = order) {
+function fresh(
+  tree: readonly Page[] = pages,
+  sidebar: readonly string[] = order,
+  sidebarGroup: Readonly<Record<string, string>> = groups,
+) {
   const dist = `${mkdtempSync(join(tmpdir(), "check-llms-"))}/`;
   temps.push(dist);
   const index = buildAgentIndex(tree, sidebar, {
@@ -51,7 +55,7 @@ function fresh(tree: readonly Page[] = pages, sidebar: readonly string[] = order
     readFile,
     terms: {},
     bindings: [],
-    groups,
+    groups: sidebarGroup,
   });
   buildAgentFiles(index, dist, site);
   // The site build writes the OpenAPI document beside the pages (plan 11g), and llms.txt lists it.
@@ -75,8 +79,9 @@ describe("checkLlms", () => {
     const b = fresh();
     const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual([]);
-    // Five pages and eleven root pages, sixteen twins, the MCP server line, and the OpenAPI document.
-    expect(r.counts).toEqual({ pages: 5, site: 11, links: 18, twins: 16 });
+    // Five pages and eleven root pages, sixteen twins, the MCP server line, the OpenAPI document,
+    // and five group files (Task 1 of the agent quickstarts: links 18 -> 23).
+    expect(r.counts).toEqual({ pages: 5, site: 11, links: 23, twins: 16, groups: 5 });
     expect(r.exempt).toEqual([
       `${REMOTE_MCP_URL}: the remote MCP server is a planned address, not a file of the build`,
     ]);
@@ -102,8 +107,9 @@ describe("checkLlms", () => {
     ).toEqual({
       pages: 5,
       site: 11,
-      links: 18,
+      links: 23,
       twins: 16,
+      groups: 5,
     });
 
     const guide: Page = {
@@ -116,8 +122,8 @@ describe("checkLlms", () => {
     const b = fresh(tree, sidebar);
     const r = checkLlms(b.files(), b.llms, b.full, tree, sidebar, groups, ROOTS);
     expect(r.failures).toEqual([]);
-    // One more page, one more link: links stay pages + site + 2.
-    expect(r.counts).toEqual({ pages: 6, site: 11, links: 19, twins: 17 });
+    // One more page, one more link: links stay pages + site + 2 + the group files (19 -> 24).
+    expect(r.counts).toEqual({ pages: 6, site: 11, links: 24, twins: 17, groups: 5 });
     const item =
       "- [Set up an agent](https://authtempo.com/docs/guides/agents/index.md): Install the MCP server in your editor.";
     const tools = b.llms.slice(
@@ -410,5 +416,62 @@ describe("checkLlms", () => {
     const r = checkLlms(b.files(), b.llms, b.full, [], order, groups, ROOTS);
     expect(r.counts.pages).toBe(0);
     expect(r.failures).toContain("read 0 pages");
+  });
+
+  // Task 1 of the agent quickstarts. The group files: one line each under Tools, with its size.
+  const texts = (b: ReturnType<typeof fresh>) =>
+    new Map(
+      [...b.files()]
+        .filter((f) => /^llms-[a-z-]+\.txt$/.test(f) && f !== "llms-full.txt")
+        .map((f) => [f, readFileSync(`${b.dist}${f}`, "utf8")] as const),
+    );
+
+  // Case 8: a wrong page count or a wrong KB number fails.
+  it("holds the pages and the KB of each group line to its file", () => {
+    const b = fresh();
+    const ok = checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS, texts(b));
+    expect(ok.failures).toEqual([]);
+    const line = b.llms.split("\n").find((l) => l.includes("llms-reference.txt)")) ?? "";
+    const m = /: (\d+) pages, (\d+) KB\.$/.exec(line);
+    expect(m).not.toBeNull();
+    const pagesWrong = line.replace(`${m?.[1]} pages`, `${Number(m?.[1]) + 1} pages`);
+    const kbWrong = line.replace(`${m?.[2]} KB`, `${Number(m?.[2]) + 1} KB`);
+    for (const wrong of [pagesWrong, kbWrong]) {
+      expect(wrong).not.toBe(line);
+      const r = checkLlms(
+        b.files(),
+        b.llms.replace(line, wrong),
+        b.full,
+        pages,
+        order,
+        groups,
+        ROOTS,
+        texts(b),
+      );
+      expect(r.failures).toEqual([
+        `llms.txt: the line of llms-reference.txt says ${wrong.slice(wrong.indexOf(": ") + 2, -1)}; the file has ${m?.[1]} pages, ${m?.[2]} KB`,
+      ]);
+    }
+  });
+
+  // Case 9: a group file with no line. The fixture gets a Migration group for it.
+  it("fails when llms.txt does not list a group file", () => {
+    const move: Page = {
+      path: "docs/migrate/x.md",
+      source:
+        "---\ntitle: Move to the fixture\ndescription: Move an app to the fixture.\ntype: how-to\n---\n\nText.\n",
+    };
+    const tree = [...pages, move];
+    const sidebar = [...order, "/docs/migrate/x/"];
+    const grp = { ...groups, "/docs/migrate/x/": "Migration" };
+    const b = fresh(tree, sidebar, grp);
+    expect(existsSync(`${b.dist}llms-migration.txt`)).toBe(true);
+    const ok = checkLlms(b.files(), b.llms, b.full, tree, sidebar, grp, ROOTS, texts(b));
+    expect(ok.failures).toEqual([]);
+    expect(ok.counts.groups).toBe(6);
+    const llms = b.llms.replace(/^- \[Migration in one file\].*\n/m, "");
+    expect(llms).not.toBe(b.llms);
+    const r = checkLlms(b.files(), llms, b.full, tree, sidebar, grp, ROOTS, texts(b));
+    expect(r.failures).toEqual(["llms.txt does not list llms-migration.txt"]);
   });
 });

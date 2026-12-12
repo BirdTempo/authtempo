@@ -24,6 +24,24 @@ function withoutSite(text: string): string {
   return [...lines.slice(0, start), ...(next < 0 ? [] : lines.slice(next))].join("\n");
 }
 
+/**
+ * The group file lines of the site llms.txt (Task 1 of the agent quickstarts).
+ * The site lists one file for each H2 list under `## Tools`, with its page
+ * count and its size. The index holds no root page and no size, and the server
+ * is a released package, so the server answer has no such line. Only a line of
+ * exactly this form goes. It throws when no line matches, so a renamed form
+ * fails here and never passes in silence.
+ */
+const GROUP_LINE =
+  /^- \[[^\]]+ in one file\]\(https:\/\/authtempo\.com\/llms-[a-z0-9-]+\.txt\): \d+ pages, \d+ KB\.$/;
+function withoutGroupFiles(text: string): string {
+  const lines = text.split("\n");
+  const kept = lines.filter((line) => !GROUP_LINE.test(line));
+  if (kept.length === lines.length)
+    throw new Error("llms.txt has no group file line; the rule removes at least one");
+  return kept.join("\n");
+}
+
 type Session = Awaited<ReturnType<typeof connect>>;
 let local: Session;
 let remote: Session;
@@ -179,7 +197,7 @@ describe("docs.read", () => {
     // The site build writes llms.txt from the same index. The server rebuilds
     // the text, and this compare holds the two copies byte-equal, except the
     // Site block of the root pages, which the index does not hold (ruling S4).
-    expect(r.markdown).toBe(withoutSite(readFileSync(SITE_LLMS, "utf8")));
+    expect(r.markdown).toBe(withoutGroupFiles(withoutSite(readFileSync(SITE_LLMS, "utf8"))));
     const links = r.links as string[];
     expect(links).toHaveLength(index.pages.length);
     expect([...links].sort()).toEqual(index.pages.map((p) => p.path).sort());
@@ -202,11 +220,26 @@ describe("docs.read", () => {
     );
   });
 
+  it("removes only the group file lines of llms.txt, and fails when it finds none", () => {
+    const line = "- [Site in one file](https://authtempo.com/llms-site.txt): 11 pages, 40 KB.";
+    expect(withoutGroupFiles(`# a\n\n## Tools\n\n- t\n${line}\n\n## Site\n`)).toBe(
+      "# a\n\n## Tools\n\n- t\n\n## Site\n",
+    );
+    // A line with another form stays, so the compare above sees it.
+    const other = "- [Site in one file](https://authtempo.com/llms-site.txt): all pages.";
+    expect(withoutGroupFiles(`${line}\n${other}\n`)).toBe(`${other}\n`);
+    expect(() => withoutGroupFiles(`# a\n- [x](https://authtempo.com/x.md): y.\n`)).toThrow(
+      "llms.txt has no group file line",
+    );
+  });
+
   it("finds one Site block in the site llms.txt, and no root page after the strip", () => {
     const text = readFileSync(SITE_LLMS, "utf8");
     expect(text.split("\n").filter((line) => line === "## Site")).toHaveLength(1);
     // Each link that stays is the MCP server or a link under /docs/.
-    const links = [...withoutSite(text).matchAll(/^- \[[^\]]+\]\((\S+)\): /gm)].map((m) => m[1]);
+    const links = [
+      ...withoutGroupFiles(withoutSite(text)).matchAll(/^- \[[^\]]+\]\((\S+)\): /gm),
+    ].map((m) => m[1]);
     expect(links.length).toBeGreaterThan(100);
     const outside = links.filter(
       (url) =>
