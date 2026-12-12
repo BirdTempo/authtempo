@@ -223,8 +223,10 @@ function fake(
         // The real smoke.mjs reads the released list from the config of the copy.
         const config = join(smokeRepo ?? join(cwd, "../repo"), ".changeset/config.json");
         const phase = args[2];
+        // The apps phase takes --no-scaffolds as a fourth argument, and only that one.
+        const extra = args.slice(3);
         if (
-          args.length !== 3 ||
+          (extra.length > 0 && (phase !== "apps" || extra.join(" ") !== "--no-scaffolds")) ||
           args[0] !== "smoke.mjs" ||
           args[1] !== config ||
           !existsSync(config) ||
@@ -1588,6 +1590,21 @@ describe("the dry run of a tag and of the tarballs of the job check (ruling 67 o
     expect(kinds(g.calls)).toEqual(READS);
   });
 
+  it("skips the scaffold part of the smoke with --no-scaffolds, and names the skip", async () => {
+    // Ruling T2 of fix round 1 of Task 6: at the tag, the dry run inside
+    // release:check skips it, and the step "Dry run the tarballs" runs it.
+    const { root, tmp } = setup();
+    const f = fake();
+    const report = await dryRun({ root, run: f.run, tmp, scaffolds: false });
+    expect(report.exit).toBe(0);
+    const smokes = f.calls.filter((c) => c.kind.startsWith("smoke ") && c.cmd === "node");
+    expect(smokes.map((c) => c.args.slice(2))).toEqual([["apps", "--no-scaffolds"], ["kits"]]);
+    expect(dryRunLine(report)).toBe(
+      "release-dry-run: PASS packages=2 of 2 version=0.1.0 tarballs=2 files=11 smoke=2 scaffold-part=skipped failures=0",
+    );
+    expect(parseArgs(["--no-scaffolds", "--keep"])).toEqual({ keep: true, scaffolds: false });
+  });
+
   it("reads --keep, --at, and --tarballs, and refuses another argument", () => {
     expect(parseArgs([])).toEqual({ keep: false });
     expect(parseArgs(["--keep", "--at", "0.1.0"])).toEqual({ keep: true, at: "0.1.0" });
@@ -1599,7 +1616,7 @@ describe("the dry run of a tag and of the tarballs of the job check (ruling 67 o
       "give --at or --tarballs, not both",
     );
     expect(parseArgs(["--base", "main"])).toBe(
-      "unknown argument --base; give --keep, --at <version>, or --tarballs <folder>",
+      "unknown argument --base; give --keep, --no-scaffolds, --at <version>, or --tarballs <folder>",
     );
   });
 

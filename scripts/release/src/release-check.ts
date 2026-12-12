@@ -452,6 +452,14 @@ export interface ReleaseCheckOptions {
   osv?: boolean;
   /** False with --no-dry-run: the dry run prints as not run. */
   dryRun?: boolean;
+  /**
+   * False with --no-scaffolds: the dry run skips the install, the typecheck,
+   * and the start of each scaffold, and both summary lines say
+   * scaffold-part=skipped. Only the tag step of release.yml gives it, and
+   * check-workflows holds it there: the step "Dry run the tarballs" of the
+   * same job runs the whole part (ruling T2 of fix round 1 of Task 6).
+   */
+  scaffolds?: boolean;
   /** The ref of check-changesets and check-records: --base, or main. */
   base?: string;
   /** The env that the OSV rule reads. The default is process.env. */
@@ -464,15 +472,21 @@ export interface ReleaseCheckReport extends Report {
   stopped: Step | null;
   /** not-run with --no-dry-run, or after an earlier step failed. */
   dryRun: "PASS" | "FAIL" | "not-run";
+  /** False with --no-scaffolds. */
+  scaffolds: boolean;
   /** The 1-minute load average at the start. */
   load: number;
 }
 
-/** The summary line: `release-check: PASS tasks=<n> of <n> cached=0 packages=<p> of <p> checks=<c> of <c> dry-run=PASS load=<l>`. */
+/**
+ * The summary line: `release-check: PASS tasks=<n> of <n> cached=0 packages=<p> of <p> checks=<c> of <c> dry-run=PASS load=<l>`.
+ * With --no-scaffolds, `scaffold-part=skipped` follows the dry-run field.
+ */
 export function releaseCheckLine(r: ReleaseCheckReport): string {
   const c = r.counts;
   const verdict = r.failures.length === 0 ? "PASS" : "FAIL";
-  return `release-check: ${verdict} tasks=${c.tasks ?? 0} of ${c.total ?? 0} cached=${c.cached ?? 0} packages=${c.packages ?? 0} of ${c.withTest ?? 0} checks=${c.checks ?? 0} of ${c.checksTotal ?? 0} dry-run=${r.dryRun} load=${r.load.toFixed(2)} failures=${r.failures.length}`;
+  const skip = r.scaffolds ? "" : " scaffold-part=skipped";
+  return `release-check: ${verdict} tasks=${c.tasks ?? 0} of ${c.total ?? 0} cached=${c.cached ?? 0} packages=${c.packages ?? 0} of ${c.withTest ?? 0} checks=${c.checks ?? 0} of ${c.checksTotal ?? 0} dry-run=${r.dryRun}${skip} load=${r.load.toFixed(2)} failures=${r.failures.length}`;
 }
 
 const formatLoad = (l: number[]) => l.map((v) => v.toFixed(2)).join(" ");
@@ -541,6 +555,7 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
     notes,
     stopped: null,
     dryRun: "not-run",
+    scaffolds: options.scaffolds !== false,
     load: start[0] ?? 0,
   };
   const seconds = (options.uptime ?? uptime)();
@@ -691,7 +706,13 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
   log("release-check: dry run");
   // The smoke of the dry run starts the Postgres stacks on the Postgres of the run.
   const [pgCmd = "", ...pgArgs] = WITH_POSTGRES;
-  const dry = await exec(pgCmd, [...pgArgs, "node", "scripts/release/src/dry-run.ts"], root, false);
+  const skip = options.scaffolds === false;
+  const dry = await exec(
+    pgCmd,
+    [...pgArgs, "node", "scripts/release/src/dry-run.ts", ...(skip ? ["--no-scaffolds"] : [])],
+    root,
+    false,
+  );
   const lines = stripColours(dry.stdout).split(/\r?\n/);
   const summary = lines.find((l) => l.startsWith("release-dry-run: "));
   const shas = lines.filter((l) => /^\S+@\S+ [0-9a-f]{64} files=\d+$/.test(l));
@@ -718,6 +739,16 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
         failures.push(`the dry run printed a SHA-256 line for ${name}, which is not released`);
     if (Number(m[2]) !== released.size)
       failures.push(`the dry run counts ${m[2]} packages for ${released.size} released packages`);
+    // The line of the dry run names a skip of the scaffold part. It agrees with the flag.
+    const said = / scaffold-part=skipped /.test(summary);
+    if (skip && !said)
+      failures.push(
+        "the dry run line does not say scaffold-part=skipped, and release-check gave --no-scaffolds",
+      );
+    if (!skip && said)
+      failures.push(
+        "the dry run line says scaffold-part=skipped, and release-check gave no --no-scaffolds",
+      );
   }
   notes.push(...shas, ...(summary === undefined ? [] : [summary]));
   notes.push(
@@ -730,22 +761,24 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
   return finish();
 }
 
-/** The options of the command line: --no-osv, --no-dry-run, and --base <ref>. */
+/** The options of the command line: --no-osv, --no-dry-run, --no-scaffolds, and --base <ref>. */
 export function parseArgs(argv: readonly string[]): {
   osv: boolean;
   dryRun: boolean;
+  scaffolds: boolean;
   base: string;
 } {
-  const out = { osv: true, dryRun: true, base: "main" };
+  const out = { osv: true, dryRun: true, scaffolds: true, base: "main" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--no-osv") out.osv = false;
     else if (a === "--no-dry-run") out.dryRun = false;
+    else if (a === "--no-scaffolds") out.scaffolds = false;
     else if (a === "--base" && argv[i + 1] !== undefined && !argv[i + 1]?.startsWith("--"))
       out.base = argv[++i] ?? out.base;
     else
       throw new Error(
-        `release-check: unknown argument ${a}; give --no-osv, --no-dry-run, or --base <ref>`,
+        `release-check: unknown argument ${a}; give --no-osv, --no-dry-run, --no-scaffolds, or --base <ref>`,
       );
   }
   return out;

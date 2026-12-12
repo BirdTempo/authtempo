@@ -15,6 +15,7 @@ import {
 } from "./lib/release-copy.ts";
 import {
   CI_FILE,
+  DRY_RUN_FILE,
   ENVIRONMENT,
   FACTS_FILE,
   NODE_FLOOR,
@@ -291,6 +292,63 @@ const CHECK_ENV = { TURBO_CONCURRENCY: "2" };
 export const FACTS_CRON = "23 5 * * 1";
 
 /**
+ * The install of the job check of release.yml and of release-dry-run.yml,
+ * and the warm step: the metadata cache for the offline smoke installs of the
+ * dry run. A frozen install leaves it empty on a new runner (read on
+ * 2026-11-16). On 2026-12-12, a store with only the versions of the lockfile
+ * and this cache installed the five scaffolds of the smoke offline, so the
+ * step needs no install of the scaffolds (fix round 1 of Task 6, ruling T3).
+ */
+const INSTALL_STEPS: Step[] = [
+  { run: "pnpm install --frozen-lockfile" },
+  {
+    name: "Warm the metadata cache",
+    run: [
+      'mkdir "$RUNNER_TEMP/warm"',
+      'git archive HEAD | tar -x -C "$RUNNER_TEMP/warm"',
+      'rm "$RUNNER_TEMP/warm/pnpm-lock.yaml"',
+      'cd "$RUNNER_TEMP/warm"',
+      "pnpm install --lockfile-only --ignore-scripts",
+    ].join("\n"),
+  },
+];
+
+/**
+ * The release copy, its build and pack, check-pack, and the dry run of the
+ * tarballs: the same steps in release.yml and release-dry-run.yml.
+ */
+const COPY_STEPS: Step[] = [
+  {
+    name: "Make the release copy",
+    run: [
+      'mkdir "$RUNNER_TEMP/release-copy"',
+      'git archive HEAD | tar -x -C "$RUNNER_TEMP/release-copy"',
+      `touch "$RUNNER_TEMP/release-copy/${RELEASE_COPY_MARKER}"`,
+    ].join("\n"),
+  },
+  // The commands of the release copy come from src/lib/release-copy.ts,
+  // which the dry run also runs (ruling 21 of plan 12j).
+  { run: shellLine(COPY_INSTALL), copy: true },
+  { name: "Prepare the manifests", run: shellLine(COPY_PREPARE), copy: true },
+  { run: `${shellLine(COPY_BUILD)} ${RELEASED_FILTERS_SHELL}`, copy: true },
+  {
+    name: "Pack each released package",
+    run: [
+      "mkdir out",
+      `for name in ${RELEASED_NAMES_SHELL}; do`,
+      `  ${shellLine(packCommand('"$name"', '"$PWD/out"'))}`,
+      "done",
+    ].join("\n"),
+    copy: true,
+  },
+  { run: `${shellLine(COPY_CHECK_PACK)} --sums out/SHA256SUMS out/*.tgz`, copy: true },
+  // The smoke and both publish dry runs read these tarballs (ruling 67 of plan 12j, Major 1).
+  // The step runs in the checkout, so the test servers find their worktree, and the smoke
+  // gets the Postgres of the run (Task 6 of the tutorials plan).
+  { name: "Dry run the tarballs", run: TAG_DRY_RUN_LINE },
+];
+
+/**
  * The jobs of each file. A key that this table does not name fails. A step
  * that is gone, new, or moved fails too. So a change of a workflow changes
  * this table in the same commit. The comment above each step in the workflow
@@ -374,49 +432,13 @@ const JOBS: Record<string, Record<string, Job>> = {
         PNPM,
         NODE,
         { name: "Check the tag", run: 'node scripts/release/src/check-tag.ts "$GITHUB_REF_NAME"' },
-        { run: "pnpm install --frozen-lockfile" },
-        // The metadata cache for the offline smoke installs of the dry run. A frozen
-        // install leaves it empty on a new runner (read on 2026-11-16).
-        {
-          name: "Warm the metadata cache",
-          run: [
-            'mkdir "$RUNNER_TEMP/warm"',
-            'git archive HEAD | tar -x -C "$RUNNER_TEMP/warm"',
-            'rm "$RUNNER_TEMP/warm/pnpm-lock.yaml"',
-            'cd "$RUNNER_TEMP/warm"',
-            "pnpm install --lockfile-only --ignore-scripts",
-          ].join("\n"),
-        },
-        // A tag checkout has no local main (ruling 16 of plan 12j).
-        { run: "pnpm release:check --base origin/main", env: CHECK_ENV },
-        {
-          name: "Make the release copy",
-          run: [
-            'mkdir "$RUNNER_TEMP/release-copy"',
-            'git archive HEAD | tar -x -C "$RUNNER_TEMP/release-copy"',
-            `touch "$RUNNER_TEMP/release-copy/${RELEASE_COPY_MARKER}"`,
-          ].join("\n"),
-        },
-        // The commands of the release copy come from src/lib/release-copy.ts,
-        // which the dry run also runs (ruling 21 of plan 12j).
-        { run: shellLine(COPY_INSTALL), copy: true },
-        { name: "Prepare the manifests", run: shellLine(COPY_PREPARE), copy: true },
-        { run: `${shellLine(COPY_BUILD)} ${RELEASED_FILTERS_SHELL}`, copy: true },
-        {
-          name: "Pack each released package",
-          run: [
-            "mkdir out",
-            `for name in ${RELEASED_NAMES_SHELL}; do`,
-            `  ${shellLine(packCommand('"$name"', '"$PWD/out"'))}`,
-            "done",
-          ].join("\n"),
-          copy: true,
-        },
-        { run: `${shellLine(COPY_CHECK_PACK)} --sums out/SHA256SUMS out/*.tgz`, copy: true },
-        // The smoke and both publish dry runs read these tarballs (ruling 67 of plan 12j, Major 1).
-        // The step runs in the checkout, so the test servers find their worktree, and the smoke
-        // gets the Postgres of the run (Task 6 of the tutorials plan).
-        { name: "Dry run the tarballs", run: TAG_DRY_RUN_LINE },
+        ...INSTALL_STEPS,
+        // A tag checkout has no local main (ruling 16 of plan 12j). The step
+        // "Dry run the tarballs" runs the scaffold part of the smoke one time
+        // on the tarballs that npm receives, so this dry run skips it (ruling
+        // T2 of fix round 1 of Task 6). Only this step gives --no-scaffolds.
+        { run: "pnpm release:check --base origin/main --no-scaffolds", env: CHECK_ENV },
+        ...COPY_STEPS,
         {
           name: "Export the SHA-256 list",
           id: "sums",
@@ -443,6 +465,16 @@ const JOBS: Record<string, Record<string, Job>> = {
           env: { RELEASE_SHA256SUMS: SUMS_ENV },
         },
       ],
+    },
+  },
+  // The job check of release.yml with no tag, no release:check, and no
+  // publish: the same install, warm step, build, pack, and dry run of the
+  // tarballs, from the two lists above, so the two files cannot drift (ruling
+  // T3 of fix round 1 of Task 6). A person runs it on the version branch.
+  [DRY_RUN_FILE]: {
+    "dry-run": {
+      keys: ["runs-on", "timeout-minutes", "steps"],
+      steps: [checkout(false), PNPM, NODE, ...INSTALL_STEPS, ...COPY_STEPS],
     },
   },
 };
@@ -720,11 +752,15 @@ function checkFile(
     // A run on a pull request would fail the pull request 30 days early.
     if (!same(on, { schedule: [{ cron: FACTS_CRON }], workflow_dispatch: null }))
       fail(`on is not { schedule: [{ cron: "${FACTS_CRON}" }], workflow_dispatch }`);
+  } else if (file === DRY_RUN_FILE) {
+    // A person starts it on the version branch. A run on each push or a
+    // schedule would spend a runner hour with no release to prove.
+    if (!same(on, { workflow_dispatch: null })) fail("on is not { workflow_dispatch }");
   } else if (!same(on, { push: { tags: [`${TAG_PREFIX}*`] } }))
     fail(`on is not { push: { tags: ["${TAG_PREFIX}*"] } }`);
 
   const permissions = top.permissions;
-  if (file === CI_FILE || file === FACTS_FILE) {
+  if (file === CI_FILE || file === FACTS_FILE || file === DRY_RUN_FILE) {
     if (!same(permissions, { contents: "read" }))
       fail("the top-level permissions are not { contents: read }");
   } else if (!same(permissions, {})) fail("the top-level permissions are not {}");
@@ -738,8 +774,9 @@ function checkFile(
 }
 
 /**
- * The rules of spec 33 item 5 over the three workflows: ci.yml, release.yml,
- * and facts-age.yml (ruling S8 of the site update). Each action is pinned to
+ * The rules of spec 33 item 5 over the four workflows: ci.yml, release.yml,
+ * facts-age.yml (ruling S8 of the site update), and release-dry-run.yml (fix
+ * round 1 of Task 6 of the tutorials plan). Each action is pinned to
  * a commit SHA with its version. The triggers and the permissions are the
  * least, and only the job publish has id-token: write and the environment.
  * Each runner is GitHub-hosted, and each job has a time limit. No run line
@@ -753,12 +790,13 @@ export function checkWorkflows(input: {
   const failures: string[] = [];
   const counts = { files: 0, uses: 0, pinned: 0 };
   const names = input.files.map((f) => f.name);
-  for (const file of [CI_FILE, WORKFLOW_FILE, FACTS_FILE])
+  const known = [CI_FILE, WORKFLOW_FILE, FACTS_FILE, DRY_RUN_FILE];
+  for (const file of known)
     if (!names.includes(file)) failures.push(`${file}: the file is missing`);
   for (const { name, text } of input.files) {
     counts.files++;
     const fail = (message: string) => failures.push(`${name}: ${message}`);
-    if (name !== CI_FILE && name !== WORKFLOW_FILE && name !== FACTS_FILE) {
+    if (!known.includes(name)) {
       fail(`another workflow; a workflow needs its rules in check-workflows`);
       continue;
     }

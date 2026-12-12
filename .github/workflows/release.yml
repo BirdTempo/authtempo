@@ -35,6 +35,12 @@ jobs:
     # seconds on a 4-core runner on 2026-11-13, with TURBO_CONCURRENCY at 2. This
     # job adds the OSV read and the dry run, so 40 minutes leaves no margin. A run
     # that the limit cancels at the tag proves nothing. So the limit is 60.
+    # The job of 0.10.0 took 44 minutes (run 48946405649). Task 6 of the
+    # tutorials plan (2026-12-12) adds the scaffold part of the smoke to the
+    # step "Dry run the tarballs": 36 to 68 seconds on one host with 18 cores.
+    # At 2.5 to 7 times slower on a runner, that is 2 to 8 minutes, one time,
+    # because release:check skips the part with --no-scaffolds. The first tag
+    # run with this part must write the real time of that step here.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -89,7 +95,11 @@ jobs:
       # TURBO_CONCURRENCY limits the tasks that Turbo runs at once. Without it,
       # the same step of ci.yml failed 9 test tasks on timeouts on 2026-11-13,
       # and this step would fail the same way at the tag.
-      - run: pnpm release:check --base origin/main
+      # --no-scaffolds: its dry run runs init for each stack, and no install,
+      # typecheck, or start. The step "Dry run the tarballs" runs that part one
+      # time on the tarballs that npm receives. Without the flag, the job runs
+      # it two times, and the limit of 60 minutes is at risk.
+      - run: pnpm release:check --base origin/main --no-scaffolds
         env:
           TURBO_CONCURRENCY: "2"
       # The release copy of the tagged commit. prepare refuses a folder with

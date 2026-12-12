@@ -8,6 +8,7 @@ import { CI_BASE } from "../src/check-workflows.ts";
 import { TAG_DRY_RUN_LINE } from "../src/lib/release-copy.ts";
 import {
   CI_FILE,
+  DRY_RUN_FILE,
   ENVIRONMENT,
   FIRST_RELEASE,
   NODE_FLOOR,
@@ -198,9 +199,13 @@ describe("docs/release/RUNBOOK.md", () => {
       expect(TEXT, value).toContain(value);
   });
 
-  it("names the two workflows only, and the branch protection names CI_FILE", () => {
+  it("names the three workflows of a release only, and the branch protection names CI_FILE", () => {
     const named = new Set(spans(TEXT).filter((s) => /^[\w.-]+\.ya?ml$/.test(s)));
-    expect([...named].sort()).toEqual([CI_FILE, WORKFLOW_FILE].sort());
+    expect([...named].sort()).toEqual([CI_FILE, DRY_RUN_FILE, WORKFLOW_FILE].sort());
+    // Ruling T3 of fix round 1 of Task 6: a run on a runner before the merge.
+    expect(stepOf(TEXT, "At each release", 7)).toContain(
+      `run the workflow \`${DRY_RUN_FILE}\` on the version branch`,
+    );
     expect(stepOf(TEXT, "Once, before the first release", 3)).toContain(
       `Require a pull request and the job \`check\` of \`${CI_FILE}\`.`,
     );

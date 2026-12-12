@@ -12,6 +12,10 @@ const real = (name: string) => readFileSync(`${root}.github/workflows/${name}`, 
 const CI = real("ci.yml");
 const RELEASE = real("release.yml");
 const FACTS = real("facts-age.yml");
+/** The dry run of the tarballs on a runner before a tag (fix round 1 of Task 6, ruling T3). */
+const DRY = existsSync(`${root}.github/workflows/release-dry-run.yml`)
+  ? real("release-dry-run.yml")
+  : "";
 
 /**
  * The line number of the one line `line` of `text`, so a probe that adds a
@@ -80,16 +84,26 @@ const TREE = {
   >,
 };
 
-const check = (ci: string, release: string, tree = TREE, facts = FACTS) =>
+const check = (ci: string, release: string, tree = TREE, facts = FACTS, dry = DRY) =>
   checkWorkflows({
     files: [
       { name: "ci.yml", text: ci },
       { name: "facts-age.yml", text: facts },
+      { name: "release-dry-run.yml", text: dry },
       { name: "release.yml", text: release },
     ],
     tree,
   });
 const factsFailures = (facts: string) => check(CI, RELEASE, TREE, facts).failures;
+const dryFailures = (dry: string) => check(CI, RELEASE, TREE, FACTS, dry).failures;
+
+/** Replaces the one place of `from` in release-dry-run.yml. A change that does not apply throws. */
+function swapDry(from: string, to: string): string {
+  const at = DRY.indexOf(from);
+  if (at === -1 || DRY.indexOf(from, at + 1) !== -1)
+    throw new Error(`release-dry-run.yml holds ${from} not exactly once`);
+  return DRY.slice(0, at) + to + DRY.slice(at + from.length);
+}
 
 /** Replaces the one place of `from` in facts-age.yml. A change that does not apply throws. */
 function swapFacts(from: string, to: string): string {
@@ -118,7 +132,41 @@ describe("check-workflows", () => {
     expect(r.failures).toEqual([]);
     // 24 uses: the setup-node of Node 22.24.0 is the 24th (final review M7, 2026-12-13).
     // 26: the setup-node of the transport Nodes 24.21.0 and 26.10.0 (ruling J32).
-    expect(summaryLine(r)).toBe("check-workflows: PASS files=3 uses=26 pinned=26 failures=0");
+    // 29, files=4: release-dry-run.yml adds its checkout, pnpm setup, and setup-node (ruling T3
+    // of the tutorials plan), joined with main's count at the rebase of 2026-12-13.
+    expect(summaryLine(r)).toBe("check-workflows: PASS files=4 uses=29 pinned=29 failures=0");
+  });
+
+  // Fix round 1 of Task 6, ruling T3: the job check of release.yml on a runner
+  // before the tag, with no publish. Ruling T2: only the tag skips the
+  // scaffold part in release:check.
+  it("holds release-dry-run.yml to a run by hand, read-only, and the steps of the job check", () => {
+    expect(dryFailures(DRY)).toEqual([]);
+    expect(
+      dryFailures(swapDry("  workflow_dispatch:\n", "  workflow_dispatch:\n  push:\n")),
+    ).toEqual(["release-dry-run.yml: on is not { workflow_dispatch }"]);
+    expect(dryFailures(swapDry("  contents: read", "  contents: write"))).toEqual([
+      "release-dry-run.yml: the top-level permissions are not { contents: read }",
+    ]);
+    // Its steps are the steps of the job check of release.yml from the install
+    // to the dry run of the tarballs, one list in check-workflows.
+    expect(dryFailures(swapDry("--tarballs", "--keep --tarballs"))).toEqual([
+      "release-dry-run.yml: jobs.dry-run: step 12 is not Dry run the tarballs",
+    ]);
+    expect(dryFailures(`${DRY}  publish:\n    runs-on: ubuntu-24.04\n`)).toContain(
+      "release-dry-run.yml: the jobs are not dry-run",
+    );
+    expect(
+      releaseFailures(
+        swap(
+          RELEASE,
+          "run: pnpm release:check --base origin/main --no-scaffolds",
+          "run: pnpm release:check --base origin/main",
+        ),
+      ),
+    ).toEqual([
+      "release.yml: jobs.check: step 7 is not pnpm release:check --base origin/main --no-scaffolds",
+    ]);
   });
 
   // Ruling S8 of the site update (2026-12-12): the weekly run of the fact checks, 30 days ahead.
@@ -208,9 +256,9 @@ describe("check-workflows", () => {
     expect(
       check(CI, swap(RELEASE, CHECKOUT + HISTORY, `actions/checkout@v5${HISTORY}`)).counts,
     ).toEqual({
-      files: 3,
-      uses: 26,
-      pinned: 25,
+      files: 4,
+      uses: 29,
+      pinned: 28,
     });
   });
 
@@ -957,16 +1005,18 @@ describe("check-workflows", () => {
       "ci.yml: the file is missing",
       "release.yml: the file is missing",
       "facts-age.yml: the file is missing",
+      "release-dry-run.yml: the file is missing",
       "read 0 files",
     ]);
-    expect(summaryLine(r)).toBe("check-workflows: FAIL files=0 uses=0 pinned=0 failures=4");
-    // A fourth workflow has no rules here, so it fails.
+    expect(summaryLine(r)).toBe("check-workflows: FAIL files=0 uses=0 pinned=0 failures=5");
+    // A fifth workflow has no rules here, so it fails.
     expect(
       checkWorkflows({
         files: [
           { name: "ci.yml", text: CI },
           { name: "deploy.yml", text: CI },
           { name: "facts-age.yml", text: FACTS },
+          { name: "release-dry-run.yml", text: DRY },
           { name: "release.yml", text: RELEASE },
         ],
         tree: TREE,
@@ -974,9 +1024,9 @@ describe("check-workflows", () => {
     ).toEqual(["deploy.yml: another workflow; a workflow needs its rules in check-workflows"]);
   });
 
-  it("reads the three files of the tree", () => {
+  it("reads the four files of the tree", () => {
     expect(entry(root)).toEqual({
-      lines: ["check-workflows: PASS files=3 uses=26 pinned=26 failures=0"],
+      lines: ["check-workflows: PASS files=4 uses=29 pinned=29 failures=0"],
       code: 0,
     });
   });
