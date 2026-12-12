@@ -14,11 +14,17 @@ import {
   CLIENT_CLASSES,
   COUNT_EVENT,
   CSP_HOSTS,
+  clientId,
   DENIED_REGIONS,
+  ENHANCED_MEASUREMENT,
+  ENHANCED_MEASUREMENT_DECIDED,
   MEASUREMENT_ID,
   TAG_CONTAINER_ID,
   tagSetupText,
 } from "../src/data/site-analytics.ts";
+import { classify } from "../worker/count.ts";
+import { createSink } from "../worker/sink.ts";
+import { SEND_LIMIT_MS, toPayload } from "../worker/sinks/measurement.ts";
 
 // Task 5 of plan 2026-12-12-site-analytics: the page "Analytics on this site"
 // and the two corrected sentences. `pnpm test` runs `astro build` and
@@ -269,13 +275,35 @@ describe("the page Analytics on this site", () => {
   });
 
   // Fix round 3 (1): what the count counts.
-  it("states that only a GET with status 200 of a real file is counted", () => {
+  it("states the count rule that worker/count.ts holds", () => {
     const text = source().replace(/\s+/g, " ");
-    expect(text).toContain("only when it is a GET request with status 200 for a real agent file");
+    expect(text).toContain("only when it is a GET request with status 200 for a file of the build");
     expect(text).toContain(
       'It does not count a cached read, where the server answers "not modified".',
     );
-    expect(text).toContain("It does not count a HEAD request or a path that is not a file.");
+    expect(text).toContain(
+      "It does not count a partial read, a HEAD request, or a path that is not a file.",
+    );
+    // The landed rule: a GET with 200 of an agent file is an event; the four other reads are not.
+    const read = (method: string, path: string, status: number) =>
+      classify(new Request(`https://authtempo.com${path}`, { method }), status);
+    expect(read("GET", "/llms.txt", 200)).not.toBeNull();
+    expect(read("HEAD", "/llms.txt", 200)).toBeNull();
+    expect(read("GET", "/llms.txt", 304)).toBeNull();
+    expect(read("GET", "/llms.txt", 206)).toBeNull();
+    expect(read("GET", "/not-a-file", 200)).toBeNull();
+    // The send: a limit of 2 seconds, in the page and in the sink; no secret, no sink.
+    expect(SEND_LIMIT_MS).toBe(2_000);
+    expect(text).toContain(`The send has a limit of ${SEND_LIMIT_MS / 1000} seconds.`);
+    expect(text).toContain("never waits for the send, so the count never delays a reader");
+    expect(createSink({})).toBeNull();
+    expect(createSink({ GA_MEASUREMENT_ID: MEASUREMENT_ID })).toBeNull();
+    expect(text).toContain(
+      "With no `GA_API_SECRET` set, the Worker serves each file and counts nothing.",
+    );
+    // The way back: four keys of the config, with a link to the file and no key name that can drift.
+    expect(text).toContain("removes four keys of [the config](");
+    expect(text).toContain("/apps/site/wrangler.jsonc)");
   });
 
   // Fix round 3 (2): each value that leaves, as worker/sinks/measurement.ts builds it.
@@ -288,34 +316,69 @@ describe("the page Analytics on this site", () => {
       "The `client_id` is one fixed value for each client class. It is not an id of a person.",
     );
     expect(text).toContain("No user-agent text leaves the Worker.");
+    expect(text).toContain("The status is always 200.");
+    // Each value that leaves is on the page and no other: the payload of the landed sink.
+    const event = classify(
+      new Request("https://authtempo.com/llms.txt", { headers: { "User-Agent": "GPTBot/1.0" } }),
+      200,
+    );
+    if (event === null) throw new Error("classify gave no event");
+    const payload = toPayload(event);
+    expect(Object.keys(payload).sort()).toEqual(["client_id", "events"]);
+    expect(Object.keys(payload.events[0].params).sort()).toEqual([
+      "client",
+      "file_kind",
+      "path",
+      "status",
+    ]);
+    expect(payload.events[0].name).toBe(COUNT_EVENT);
+    expect(payload.events[0].params.status).toBe(200);
+    expect(CLIENT_CLASSES).toContain(payload.events[0].params.client);
+    expect(payload.client_id).toBe(clientId(payload.events[0].params.client));
     // The class is a name of the fixed list, `browser`, or `other`.
     expect(text).toContain(`The client class is one of ${CLIENT_CLASSES.length} names.`);
     expect(CLIENT_CLASSES.slice(-2)).toEqual(["browser", "other"]);
   });
 
-  // Fix round 3 (3): the events that stay on. The owner's three events of the browser tag.
-  // After Task 2 fix round 2 lands, the controller replaces ON with the export of
-  // src/data/site-analytics.ts (task-2-report.md, "Fix round 2"), so one source holds the list.
-  it("names the three events that stay on, and says that the settings are in the Google account", () => {
-    const ON = ["page_view", "click", "file_download"];
-    const OFF = ["scroll", "site search", "form", "video"];
+  // Fix round 4 (1): the events come from ENHANCED_MEASUREMENT. The page is Markdown, so the
+  // hand-written names must equal the export both ways: each event of the export is on the page,
+  // and each event name that the page writes in a code span of the part is in the export.
+  it("names the events of ENHANCED_MEASUREMENT, on and off, and says that the settings are in the Google account", () => {
     const text = source().replace(/\s+/g, " ");
     const part = text.slice(
       text.indexOf("## What the site measures in a browser"),
       text.indexOf("## Consent and cookies"),
     );
-    for (const name of ON) expect(part).toContain(`\`${name}\``);
-    expect(part).toContain("The tag sends three events of Google Analytics 4: page view");
+    const on = ENHANCED_MEASUREMENT.filter((s) => s.on);
+    const off = ENHANCED_MEASUREMENT.filter((s) => !s.on);
+    expect(on.flatMap((s) => s.events)).toHaveLength(3);
+    const onPart = part.slice(0, part.indexOf("The owner decided"));
+    const offPart = part.slice(part.indexOf("The owner decided"));
+    for (const e of on.flatMap((s) => s.events)) expect(onPart).toContain(`\`${e}\``);
+    for (const s of off) {
+      expect(offPart).toContain(s.setting);
+      for (const e of s.events) expect(offPart).toContain(`\`${e}\``);
+    }
+    // The other way: each event name in a code span of the part (a name with an underscore, or
+    // `click` and `scroll`) is an event of the export.
+    const known = new Set(ENHANCED_MEASUREMENT.flatMap((s) => s.events));
+    const named = [...part.matchAll(/`([a-z_]+)`/g)]
+      .map((m) => m[1] ?? "")
+      .filter((n) => !["agent_fetch", "client_id"].includes(n) && !n.startsWith("ad_"))
+      .filter((n) => !/^(GTM|G-)/.test(n) && !n.startsWith("_ga") && n !== "analytics_storage");
+    for (const n of named) expect(known.has(n), n).toBe(true);
+    expect(new Set(named)).toEqual(known);
     expect(part).toContain(
-      "The other events of enhanced measurement are off: scroll, site search, form, and video.",
+      `The owner decided on ${ENHANCED_MEASUREMENT_DECIDED} which events stay on.`,
     );
-    for (const name of OFF) expect(part).toContain(name);
     expect(part).toContain("User-provided data collection is also off.");
     expect(part).toContain(
       "These are settings in the Google account, and this repository cannot enforce them.",
     );
+    // The probe, and what it fails on.
+    expect(part).toContain("The script `probe-container` reads the published container.");
     expect(part).toContain(
-      "The script `probe-container` reads the published container and fails when another event is on.",
+      "It fails when an event outside this list is on, or when the container collects user-provided data.",
     );
     // A check fails on the full tag URL and on the setup call in a page text.
     expect(text).not.toContain("gtm.js");

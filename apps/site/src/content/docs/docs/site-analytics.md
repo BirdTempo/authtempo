@@ -22,7 +22,14 @@ Each HTML page of the site loads one Google Tag Manager container, `GTM-KW2ZCGC3
 
 The browser of each visitor connects to the servers of Google to load the container and to send the page data. In each region, Google sees the IP address and the user-agent of the browser, and the address of the page. This holds also where analytics storage is denied.
 
-The other events of enhanced measurement are off: scroll, site search, form, and video. User-provided data collection is also off. These are settings in the Google account, and this repository cannot enforce them. The script `probe-container` reads the published container and fails when another event is on.
+The owner decided on 2026-12-13 which events stay on. The other settings of enhanced measurement are off:
+
+- Scrolls (`scroll`)
+- Site search (`view_search_results`)
+- Form interactions (`form_start`, `form_submit`)
+- Video engagement (`video_start`, `video_progress`, `video_complete`)
+
+User-provided data collection is also off. These are settings in the Google account, and this repository cannot enforce them. The script `probe-container` reads the published container. It fails when an event outside this list is on, or when the container collects user-provided data.
 
 The owner sets in Google Analytics how long Google keeps the data. The site does not hold that value.
 
@@ -58,14 +65,19 @@ The file `apps/site/src/data/site-analytics.ts` holds the list and the choice. A
 
 A small Worker counts each read of an agent file. The agent files are `llms.txt` and the other `llms` files, the Markdown copy of each page, the prompt files, `robots.txt`, and `agent/index.json`. No script of a browser can see these reads.
 
-The Worker counts a read only when it is a GET request with status 200 for a real agent file. It does not count a cached read, where the server answers "not modified". It does not count a HEAD request or a path that is not a file.
+The Worker counts a read only when it is a GET request with status 200 for a file of the build. It does not count a cached read, where the server answers "not modified". It does not count a partial read, a HEAD request, or a path that is not a file.
 
-Each count sends the event name `agent_fetch`, the path, the kind of file, the client class, and the status. It also sends a `client_id`. The `client_id` is one fixed value for each client class. It is not an id of a person.
+Each count sends the event name `agent_fetch`, the path, the kind of file, the client class, and the status. It also sends a `client_id`. The status is always 200. The `client_id` is one fixed value for each client class. It is not an id of a person.
+
 The client class is one of 18 names. The list holds the AI crawlers that the site names, then `browser` and `other`. No user-agent text leaves the Worker.
 
 The Worker reads the user-agent header only to choose the class. It sends none of the header. The count never holds an IP address, a full user-agent, a query, or an id of a person. The send comes from the Worker, so Google sees an address of Cloudflare and not the address of the client.
 
-If the count fails, the Worker still serves the file. The remote MCP server is another Worker, and this count does not run there.
+The Worker never waits for the send, so the count never delays a reader. The send has a limit of 2 seconds. With no `GA_API_SECRET` set, the Worker serves each file and counts nothing. If the count fails, the Worker still serves the file.
+
+The site can go back to static files with no Worker. The owner removes four keys of [the config](https://github.com/BirdTempo/authtempo/blob/main/apps/site/wrangler.jsonc), and the count stops.
+
+The remote MCP server is another Worker, and this count does not run there.
 
 ## The library sends no telemetry
 
