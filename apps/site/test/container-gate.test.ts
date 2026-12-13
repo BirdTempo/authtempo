@@ -86,9 +86,7 @@ describe("probeContainer: one GET of the published container, then probeLines", 
       stubFetch(async () => new Response(`${TAG_CONTAINER_ID} "${MEASUREMENT_ID}"`)).fn,
     );
     expect(r.ok).toBe(false);
-    expect(r.failures).toEqual([
-      `the container holds no Google tag (__googtag); a pass needs the tag of ${MEASUREMENT_ID}`,
-    ]);
+    expect(r.failures).toEqual([`the container holds no Google tag (__gct) for ${MEASUREMENT_ID}`]);
   });
 
   it("fails when the GET throws, answers an error, or ends at the time limit", async () => {

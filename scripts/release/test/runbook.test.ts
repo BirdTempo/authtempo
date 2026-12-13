@@ -857,7 +857,12 @@ describe("RUNBOOK.md, the steps of the site analytics", () => {
     expect(place).toMatch(/User-provided data collection$/);
     expect(block).toContain(place);
     expect(read("scripts/lib/container.ts")).toContain(`turn off $${"{"}USER_DATA_PLACE}`);
-    expect(block).toContain("This path is not verified in the Google interface");
+    // The owner read the path on the screen of Google Analytics on 2026-12-13.
+    expect(block).not.toContain("This path is not verified");
+    expect(block).toContain("The owner read this path on the screen on 2026-12-13.");
+    expect(read("src/data/site-analytics.ts")).toContain("Verified 2026-12-13");
+    // The property setting can be off while the container still collects.
+    expect(block).toContain("read the Google tag settings of the web stream");
   });
 
   // Second review M-6: what the gate prints when it refuses, and where to go back to.

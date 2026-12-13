@@ -412,7 +412,7 @@ describe("the page Analytics on this site", () => {
     );
     const reader = readFileSync(`${SITE}scripts/lib/container.ts`, "utf8");
     for (const cause of [
-      "the container holds no Google tag (__googtag)",
+      "the container holds no Google tag (__gct)",
       "; it names only ",
       "the container text lacks ",
       "the GET of ",
