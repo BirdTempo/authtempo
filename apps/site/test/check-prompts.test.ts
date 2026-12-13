@@ -502,7 +502,8 @@ describe("R10: no value that looks like a secret", () => {
   const SECRET = "passkeys: a value that looks like a secret";
 
   it("refuses AUTH_SECRET= with a value of 43 base64url characters", () => {
-    const value = randomBytes(32).toString("base64url");
+    // A fixed value: a random one can hold a name such as "-mV-" that R14 refuses too (2026-12-13).
+    const value = "Xk3pQ9-vL2mTz7RbN4cYd8WfHs1JgAe6UoVi_En0Ktq";
     expect(value).toHaveLength(43);
     expect(failures({ texts: append("passkeys", `AUTH_SECRET=${value}`) })).toEqual([SECRET]);
   });
