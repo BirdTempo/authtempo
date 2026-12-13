@@ -250,7 +250,8 @@ describe("authtempo secret (plan 11c2)", () => {
     // with no repository around it.
     const answer = (status: number, stdout = "", stderr = "") => ({ status, stdout, stderr });
     const env = fakeIo({
-      files: { "/work/.dev.vars": "AUTH_SECRET=\n" },
+      // The .git folder of the work tree: the walk finds a repository on the disk first.
+      files: { "/work/.dev.vars": "AUTH_SECRET=\n", "/work/.git/HEAD": "ref: refs/heads/main\n" },
       run: async (_cmd, args, cwd) => {
         if (args.includes("--is-inside-work-tree")) return answer(0, "true\n");
         if (args.includes("--show-toplevel"))
@@ -304,7 +305,11 @@ describe("authtempo secret --write-env: the status net (ruling T9)", () => {
     let written = false;
     const calls: string[] = [];
     const io = fakeIo({
-      files: { "/work/.dev.vars": "AUTH_SECRET=\nA=1\n" },
+      // The .git folder of the work tree: the walk finds a repository on the disk first.
+      files: {
+        "/work/.dev.vars": "AUTH_SECRET=\nA=1\n",
+        "/work/.git/HEAD": "ref: refs/heads/main\n",
+      },
       run: async (_cmd, args, cwd) => {
         calls.push(args.join(" "));
         if (args.includes("--is-inside-work-tree")) return answer(0, "true\n");

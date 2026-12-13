@@ -13,7 +13,7 @@ import {
 import { COMMON_OPTIONS, parseOrUsage } from "../args.js";
 import type { Command } from "../command.js";
 import { Stop, UsageError } from "../errors.js";
-import { firstLine, noRepository, runGit } from "../git.js";
+import { firstLine, runGit } from "../git.js";
 import { SECRET_HELP, SECRET_REWRAP_HELP, SECRET_STATUS_HELP } from "../help/secret.js";
 import type { SecretJson, SecretRewrapJson, SecretStatusJson } from "../json.js";
 import { baseOf, basePathOf, timeoutOf } from "../net.js";
@@ -432,19 +432,36 @@ const IGNORED = ["check-ignore", "-q"];
 const couldNot = (where: string, r: { status: number; stderr: string }) =>
   new Stop(`git could not answer for ${where}: ${firstLine(r)}`);
 
-/** True for the answer of git for a path inside a submodule or gitlink of the repository. */
-const inSubmodule = (r: { stderr: string }) => /is in submodule/.test(r.stderr);
-
 /**
- * True for the answer of git in a folder that no repository holds, here or
- * above: the walk ends there. A `.git` file whose gitdir is missing gives
- * "not a git repository: <path>" with no such end, and the walk goes on
- * above it (fix round 3, R3-M1). runGit sets GIT_DISCOVERY_ACROSS_FILESYSTEM,
- * so git gives no "parent up to mount point" end (R4-M1). If it does, the
- * walk goes on above that folder too.
+ * True when `folder` holds a `.git` entry of a work tree: a `.git` folder, or a
+ * `.git` file whose `gitdir:` line names a path that exists (a submodule or a
+ * linked worktree). An empty `.git` file, one with no `gitdir:` line, or one
+ * that names a missing path is no repository at this level, and the walk goes
+ * on above it (fix round 3, R3-M1).
+ *
+ * The walk reads the file system, not the message of git: the messages of a
+ * broken `.git` file differ by version. git 2.54.0 (Apple Git-157, this
+ * machine, 2026-12-13) answers "not a git repository: (null)" or "invalid
+ * gitfile format: <path>"; git 2.56.1 (GitHub Actions ubuntu-24.04, image
+ * 20261129.29.1, the CI of 2026-12-13) answers "gitfile does not point to a
+ * valid repository: <path>". A bare repository has no `.git` entry and no
+ * work tree to commit from, so the walk passes it (R3-M6). The walk passes a
+ * mount point too (R4-M1).
  */
-const noRepositoryAbove = (r: { status: number; stderr: string }) =>
-  r.status === 128 && /not a git repository \(or any of the parent directories\)/.test(r.stderr);
+function holdsRepository(ctx: Ctx, folder: string): boolean {
+  const entry = join(folder, ".git");
+  if (!ctx.exists(entry)) return false;
+  let text: string;
+  try {
+    text = ctx.readFile(entry);
+  } catch {
+    // A folder (EISDIR), or a file that the command cannot read: git decides, and its
+    // failure is a refusal.
+    return true;
+  }
+  const target = /^gitdir:[ \t]*(.+?)[ \t]*$/m.exec(text)?.[1];
+  return target !== undefined && ctx.exists(resolve(folder, target));
+}
 
 /** One repository of the walk: the top folder as git names it, its real path, and whether it is the nearest. */
 interface Repo {
@@ -535,6 +552,38 @@ async function proveIn(
   const relTmp = relative(repo.real, tmp);
   const of = nearest ? "git" : `git of ${top}`;
   const there = nearest ? "" : " there";
+  // The index with the mode of each entry, as git holds it: with -z, no quoted path; with
+  // precompose off, no conversion of the bytes. "<mode> <object> <stage>\t<path>".
+  const listed = await gitIn(ctx, top, base, [
+    "-c",
+    "core.quotePath=false",
+    "-c",
+    "core.precomposeunicode=false",
+    "ls-files",
+    "-s",
+    "-z",
+  ]);
+  if (listed.status !== 0) throw couldNot(top, listed);
+  const index = listed.stdout
+    .split("\0")
+    .filter((e) => e !== "")
+    .map((e) => ({ mode: e.slice(0, e.indexOf(" ")), path: e.slice(e.indexOf("\t") + 1) }));
+  // R4-M4: a gitlink (mode 160000) at or above the path. Read from the index, not from the
+  // text "is in submodule" of git, which can change with a git version (fix of 2026-12-13
+  // for the Linux CI). In the nearest repository it is a submodule with no work tree of its
+  // own yet (a checked-out one would be the nearest), so no repository proves the file: a
+  // stop. In an outer one, the gitlink's own repository is in the walk.
+  const gitlink = index.find(
+    (e) =>
+      e.mode === "160000" &&
+      (folded(rel) === folded(e.path) || folded(rel).startsWith(`${folded(e.path)}/`)),
+  );
+  if (gitlink !== undefined) {
+    if (!nearest) return false;
+    throw new Stop(
+      `${dirname(file)} is in the submodule ${gitlink.path} of ${top}, which is not checked out: run git submodule update --init first`,
+    );
+  }
   const tracked = await gitIn(ctx, top, base, [...TRACKED, "--", rel]);
   if (tracked.status === 0)
     throw new Stop(
@@ -542,33 +591,8 @@ async function proveIn(
         ? `git tracks ${file}, so a commit takes the secret: run git rm --cached on it, and list it in .gitignore`
         : `git of ${top} tracks ${file}, so a commit there takes the secret: run git rm --cached on it there`,
     );
-  // R4-M4: in the nearest repository, "is in submodule" means a gitlink with no work tree of
-  // its own yet, so no repository proves the file: a stop. In an outer one, the gitlink's own
-  // repository is in the walk. git 2.54.0 (2026-12-13): ls-files gives no such answer there,
-  // check-ignore does.
-  const inGitlink = (r: { stderr: string }) => {
-    if (!inSubmodule(r)) return false;
-    if (!nearest) return true;
-    const sub = /is in submodule '([^']*)'/.exec(r.stderr)?.[1] ?? "";
-    throw new Stop(
-      `${dirname(file)} is in the submodule ${sub} of ${top}, which is not checked out: run git submodule update --init first`,
-    );
-  };
-  if (inGitlink(tracked)) return false;
   if (tracked.status !== 1) throw couldNot(top, tracked);
-  // The index bytes as git holds them: with -z, no quoted path; with precompose off, no conversion.
-  const listed = await gitIn(ctx, top, base, [
-    "-c",
-    "core.quotePath=false",
-    "-c",
-    "core.precomposeunicode=false",
-    "ls-files",
-    "-z",
-  ]);
-  if (listed.status !== 0) throw couldNot(top, listed);
-  const twin = listed.stdout
-    .split("\0")
-    .find((n) => n !== "" && n !== rel && folded(n) === folded(rel));
+  const twin = index.map((e) => e.path).find((n) => n !== rel && folded(n) === folded(rel));
   if (twin !== undefined)
     throw new Stop(
       `${of} tracks ${join(top, twin)}, and a disk that ignores case or Unicode form reads it as ${file}: ${nearest ? "" : `in ${top}, `}run git rm --cached ${shellPath(twin)}, then run the command again`,
@@ -576,7 +600,6 @@ async function proveIn(
   const ignoredBy = async (path: string) => {
     const r = await gitIn(ctx, top, base, [...IGNORED, "--", path]);
     if (r.status === 0 || r.status === 1) return r.status === 0;
-    if (inGitlink(r)) return null;
     throw couldNot(top, r);
   };
   if (nearest) {
@@ -603,7 +626,6 @@ async function proveIn(
     );
   if (!exists) {
     const [forFile, forTemp] = [await ignoredBy(rel), await ignoredBy(relTmp)];
-    if (forFile === null || forTemp === null) return false;
     if (forFile !== forTemp)
       throw new Stop(
         `${of} ignores ${file} and its temp file ${tmp} in two ways: list both in the .gitignore of that repository`,
@@ -615,54 +637,48 @@ async function proveIn(
 /**
  * The repositories of the git proof of `--write-env` (fix round 1 of Task 5,
  * ruling T4; round 2, ruling T6): the nearest one, which holds the folder of
- * the file, and each one above it. Only exit 128 with "not a git repository"
- * means no work tree; any other failure, such as "dubious ownership", is
- * "git could not answer". `file` is canonical: each name as the disk holds it.
+ * the file, and each one above it. The walk finds each one on the file system
+ * (holdsRepository), and asks git only in a folder with a `.git` entry. There
+ * each failure of git, such as "dubious ownership", is "git could not answer".
+ * `file` is canonical: each name as the disk holds it.
  *
  * The walk (round 2): git 2.54.0, read 2026-12-13 in scratch repositories:
  * an outer repository that tracks web/.env commits the new value after a
  * `git init` in web; an outer repository that tracks another file of web
  * also adds a new web/.env that it does not ignore; an outer repository that
- * tracks nothing in web adds a gitlink only. The walk goes on above a `.git`
- * file whose gitdir is missing (R3-M1), above a bare repository, which has
- * no work tree to commit from (R3-M6), and above a mount point (R4-M1).
+ * tracks nothing in web adds a gitlink only.
  */
 async function reposOf(ctx: Ctx, file: string): Promise<Repo[]> {
   const dir = dirname(file);
   const base = basename(file);
-  const inside = await gitIn(ctx, dir, base, ["rev-parse", "--is-inside-work-tree"]);
-  if (noRepository(inside))
-    throw new Stop(
-      `no git work tree holds ${dir}, so git cannot prove that it ignores ${base}: run git init in the folder of the app first, or use --out <path> --version 1 and copy the value`,
-    );
-  if (inside.status !== 0) throw couldNot(dir, inside);
-  if (inside.stdout.trim() !== "true")
+  /** The top folder of the repository whose `.git` entry is in `folder`, as git names it. */
+  const topAt = async (folder: string) => {
+    const r = await gitIn(ctx, folder, base, ["rev-parse", "--show-toplevel"]);
+    if (r.status !== 0) throw couldNot(folder, r);
+    const top = r.stdout.trim();
+    if (ctx.realpath(top) !== ctx.realpath(folder))
+      throw new Stop(`git could not answer for ${folder}: it names ${top}, not this folder`);
+    return top;
+  };
+  let at = dir;
+  while (!holdsRepository(ctx, at)) {
+    if (at === dirname(at))
+      throw new Stop(
+        `no git work tree holds ${dir}, so git cannot prove that it ignores ${base}: run git init in the folder of the app first, or use --out <path> --version 1 and copy the value`,
+      );
+    at = dirname(at);
+  }
+  // A folder inside the .git folder of a repository is in no work tree.
+  if (relative(at, dir).split(/[\\/]/)[0] === ".git")
     throw new Stop(`${dir} is not in a git work tree: give a file in the folder of the app`);
-  const nearest = await gitIn(ctx, dir, base, ["rev-parse", "--show-toplevel"]);
-  if (nearest.status !== 0) throw couldNot(dir, nearest);
-  let top = nearest.stdout.trim();
+  const top = await topAt(at);
   const repos: Repo[] = [{ top, real: ctx.realpath(top), nearest: true }];
-  if (top === dirname(top)) return repos;
-  let up = dirname(top);
-  for (;;) {
-    const r = await gitIn(ctx, up, base, ["rev-parse", "--show-toplevel"]);
-    if (r.status === 0) {
-      const outer = r.stdout.trim();
-      // Each step goes up: an answer that is no ancestor of the last top folder stops the walk.
-      if (!top.startsWith(`${outer}/`) && outer !== "/")
-        throw new Stop(`git could not answer for ${up}: it names ${outer}, no folder above ${top}`);
+  for (let up = dirname(at); ; up = dirname(up)) {
+    if (holdsRepository(ctx, up)) {
+      const outer = await topAt(up);
       repos.push({ top: outer, real: ctx.realpath(outer), nearest: false });
-      top = outer;
-      up = outer;
-    } else if (noRepositoryAbove(r)) return repos;
-    else if (!noRepository(r)) {
-      // A bare repository has no work tree, so no commit there takes the file.
-      const bare = await gitIn(ctx, up, base, ["rev-parse", "--is-bare-repository"]);
-      if (bare.status !== 0 || bare.stdout.trim() !== "true") throw couldNot(up, r);
     }
-    // Here up is a repository top, a broken .git file, a bare repository, or a mount point: go on above it.
     if (up === dirname(up)) return repos;
-    up = dirname(up);
   }
 }
 

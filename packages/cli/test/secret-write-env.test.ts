@@ -61,6 +61,25 @@ const fresh = () => {
   made.push(dir);
   return dir;
 };
+/**
+ * The kind of the disk of the temp folder, read once from the disk itself:
+ * it reads another case of a name as the same file (APFS of macOS, NTFS), and
+ * another Unicode form of a name as the same file (APFS). ext4 of the Linux
+ * CI does neither. A row that depends on it asserts the true answer of each kind.
+ */
+const DISK = (() => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-write-env-disk-")));
+  try {
+    writeFileSync(join(dir, "probe-a"), "");
+    writeFileSync(join(dir, "café"), "");
+    return {
+      foldsCase: existsSync(join(dir, "PROBE-A")),
+      foldsUnicode: existsSync(join(dir, "café")),
+    };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+})();
 /** Runs git in `cwd`, and throws on a failure. */
 const git = (cwd: string, ...args: string[]) => {
   const r = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, ...GIT_ENV } });
@@ -241,16 +260,26 @@ describe("authtempo secret --write-env: each refusal writes nothing and exits 2"
     );
   });
 
-  it("refuses when git cannot answer, such as for a repository of another owner", () => {
-    const dir = repo();
+  it("refuses when git cannot answer, here for a .git file that names a folder with no repository", () => {
+    // On every platform: the state needs no other owner. GIT_TEST_ASSUME_DIFFERENT_OWNER made
+    // "dubious ownership" with git 2.54.0 of macOS, but git 2.56.1 of the Linux CI ignored it
+    // (2026-12-13). The first line of git differs by version, so the row asks git itself.
+    const dir = fresh();
+    mkdirSync(join(dir, "not-a-repository"));
+    writeFileSync(join(dir, ".git"), "gitdir: not-a-repository\n");
     writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
-    git(dir, "add", "-f", ".dev.vars");
+    const said = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, ...GIT_ENV, LC_ALL: "C" },
+    });
+    expect(said.status).not.toBe(0);
+    const first = said.stderr.split("\n").find((l) => l.trim() !== "") ?? "";
     refuses(
       dir,
       ".dev.vars",
       ["--write-env", ".dev.vars"],
-      `git could not answer for ${dir}: fatal: detected dubious ownership in repository at '${dir}'`,
-      { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" },
+      `git could not answer for ${dir}: ${first}`,
     );
   });
 
@@ -336,18 +365,21 @@ describe("authtempo secret --write-env: each refusal writes nothing and exits 2"
     expect(readFileSync(tmp, "utf8")).toBe("");
   });
 
-  it("refuses a name in another case than the name on the disk", () => {
+  it("refuses a name in another case than the name on the disk, on each kind of disk", () => {
     const dir = repo();
     writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
-    // A file system that tells the case apart has no file .DEV.VARS: the row then has nothing to prove.
-    if (!existsSync(join(dir, ".DEV.VARS"))) return;
     git(dir, "add", "-f", ".dev.vars");
     refuses(
       dir,
       ".dev.vars",
       ["--write-env", ".DEV.VARS"],
-      `${join(dir, ".DEV.VARS")} is .dev.vars on the disk: give the name as the folder lists it`,
+      DISK.foldsCase
+        ? // A disk that ignores case: .DEV.VARS opens .dev.vars.
+          `${join(dir, ".DEV.VARS")} is .dev.vars on the disk: give the name as the folder lists it`
+        : // A disk that tells case apart: .DEV.VARS is a new file, and git tracks its twin.
+          `git tracks ${join(dir, ".dev.vars")}, and a disk that ignores case or Unicode form reads it as ${join(dir, ".DEV.VARS")}: run git rm --cached .dev.vars, then run the command again`,
     );
+    expect(existsSync(join(dir, ".DEV.VARS"))).toBe(DISK.foldsCase);
   });
 
   it("refuses each form of a line with a value, and names no value", () => {
@@ -532,20 +564,22 @@ describe("authtempo secret --write-env: fix round 2", () => {
     );
   });
 
-  it("R2-M3: refuses a name in another Unicode form than the name on the disk", () => {
+  it("R2-M3: refuses a name in another Unicode form than the name on the disk, on each kind of disk", () => {
     const nfc = "café.env";
     const nfd = "café.env";
     const dir = repo("*.env*\n");
     git(dir, "config", "core.precomposeunicode", "false");
     writeFileSync(join(dir, nfc), "AUTH_SECRET=\n");
     git(dir, "add", "-f", nfc);
-    // A file system that keeps both forms apart has no file of the NFD name: nothing to prove there.
-    if (!existsSync(join(dir, nfd))) return;
     refusal(
       dir,
       nfc,
       ["--write-env", nfd],
-      `${join(dir, nfd)} is ${nfc} on the disk: give the name as the folder lists it`,
+      DISK.foldsUnicode
+        ? // A disk that ignores the Unicode form (APFS): the NFD name opens the NFC file.
+          `${join(dir, nfd)} is ${nfc} on the disk: give the name as the folder lists it`
+        : // A disk that keeps both forms apart: the NFD name is a new file, and git tracks its twin.
+          `git tracks ${join(dir, nfc)}, and a disk that ignores case or Unicode form reads it as ${join(dir, nfd)}: run git rm --cached '${nfc}', then run the command again`,
     );
   });
 
@@ -692,56 +726,72 @@ describe("authtempo secret --write-env: fix round 3", () => {
     return { outer, web };
   };
 
-  it("R3-I1 input 1: refuses WEB/.env for a folder web, so the outer commit takes no value", () => {
+  it("R3-I1 input 1: refuses WEB/.env for a folder web on each kind of disk, so the outer commit takes no value", () => {
     const { outer, web } = tracksWeb();
-    // A file system that tells the case apart has no folder WEB: nothing to prove there.
-    if (!existsSync(join(outer, "WEB"))) return;
     refusal(
       outer,
       "web/.env",
       ["--write-env", "WEB/.env"],
-      `git of ${outer} tracks ${join(web, ".env")}, so a commit there takes the secret: run git rm --cached on it there`,
+      DISK.foldsCase
+        ? // A disk that ignores case (APFS of macOS): WEB is the folder web.
+          `git of ${outer} tracks ${join(web, ".env")}, so a commit there takes the secret: run git rm --cached on it there`
+        : // A disk that tells case apart (ext4 of the Linux CI): there is no folder WEB.
+          `the folder ${join(outer, "WEB")} does not exist`,
     );
     addAndCommit(outer);
     expect(valueIn(atHead(outer, "web/.env") ?? "")).toBe("");
   });
 
-  it("R3-I1 input 2: refuses .ENV when the outer tracks web/.env and the file is gone, so the outer commit takes no value", () => {
+  it("R3-I1 input 2: refuses .ENV on each kind of disk when the outer tracks web/.env and the file is gone, so the outer commit takes no value", () => {
     const { outer, web } = tracksWeb();
     rmSync(join(web, ".env"));
     refusal(
       web,
       ".ENV",
       ["--write-env", ".ENV"],
-      `git of ${outer} tracks ${join(web, ".env")}, and a disk that ignores case or Unicode form reads it as ${join(web, ".ENV")}: in ${outer}, run git rm --cached web/.env, then run the command again`,
+      DISK.foldsCase
+        ? // A disk that ignores case: .ENV is the tracked web/.env of the outer repository.
+          `git of ${outer} tracks ${join(web, ".env")}, and a disk that ignores case or Unicode form reads it as ${join(web, ".ENV")}: in ${outer}, run git rm --cached web/.env, then run the command again`
+        : // A disk that tells case apart: .ENV is another file, and .env* of web does not match it.
+          `git does not ignore ${join(web, ".ENV")}, so a commit could take the secret: list it in .gitignore first`,
     );
     expect(existsSync(join(web, ".ENV"))).toBe(false);
     addAndCommit(outer);
     expect(valueIn(atHead(outer, "web/.env") ?? "")).toBe("");
+    expect(atHead(outer, "web/.ENV")).toBeNull();
   });
 
-  it("R3-M1: walks past a .git file whose gitdir is missing, to the repository above", () => {
-    const top = fresh();
-    const mid = join(top, "J2");
-    const web = join(mid, "web");
-    git(top, "init", "-q");
-    mkdirSync(web, { recursive: true });
-    writeFileSync(join(web, ".env"), "AUTH_SECRET=\n");
-    writeFileSync(join(web, "a.txt"), "a\n");
-    gitOut(top, "add", "-f", "J2/web/.env", "J2/web/a.txt");
-    gitOut(top, "commit", "-qm", "first");
-    writeFileSync(join(mid, ".git"), `gitdir: ${join(top, "no-such-gitdir")}\n`);
-    git(web, "init", "-q");
-    writeFileSync(join(web, ".gitignore"), ".env*\n");
-    refusal(
-      web,
-      ".env",
-      ["--write-env", ".env"],
-      `git of ${top} tracks ${join(web, ".env")}, so a commit there takes the secret: run git rm --cached on it there`,
-    );
-    addAndCommit(top);
-    expect(valueIn(atHead(top, "J2/web/.env") ?? "")).toBe("");
-  });
+  // R3-M1: a .git file that names no repository is no repository at its level, and the
+  // walk goes on above it. The walk reads the file, not the message of git (which differs
+  // between git 2.54.0 of macOS and git 2.56.1 of the Linux CI). One row for each form.
+  const brokenGitFiles: [string, (top: string) => string][] = [
+    ["a .git file whose gitdir is missing", (top) => `gitdir: ${join(top, "no-such-gitdir")}\n`],
+    ["an empty .git file", () => ""],
+    ["a .git file with no gitdir: line", () => "not a gitdir line\n"],
+  ];
+  for (const [form, text] of brokenGitFiles)
+    it(`R3-M1: walks past ${form}, to the repository above`, () => {
+      const top = fresh();
+      const mid = join(top, "J2");
+      const web = join(mid, "web");
+      git(top, "init", "-q");
+      mkdirSync(web, { recursive: true });
+      writeFileSync(join(web, ".env"), "AUTH_SECRET=\n");
+      writeFileSync(join(web, "a.txt"), "a\n");
+      gitOut(top, "add", "-f", "J2/web/.env", "J2/web/a.txt");
+      gitOut(top, "commit", "-qm", "first");
+      writeFileSync(join(mid, ".git"), text(top));
+      git(web, "init", "-q");
+      writeFileSync(join(web, ".gitignore"), ".env*\n");
+      refusal(
+        web,
+        ".env",
+        ["--write-env", ".env"],
+        `git of ${top} tracks ${join(web, ".env")}, so a commit there takes the secret: run git rm --cached on it there`,
+      );
+      addAndCommit(top);
+      expect(valueIn(atHead(top, "J2/web/.env") ?? "")).toBe("");
+    });
 
   it("R3-M2: writes when the outer tracks nothing in the inner repository, and the outer commit takes no value", () => {
     const outer = fresh();
@@ -1076,6 +1126,26 @@ describe("authtempo secret --write-env: fix round 4", () => {
       ["--write-env", "s0/.env"],
       `${join(dir, "s0")} is in the submodule s0 of ${dir}, which is not checked out: run git submodule update --init first`,
     );
+  });
+
+  it("R4-M4: writes in a checked-out submodule that ignores the file, and the outer commit takes the gitlink only", () => {
+    // The outer repository holds web as a gitlink (mode 160000), found from its index, not
+    // from the text "is in submodule" of git. Its commit takes the gitlink, never a file of web.
+    const outer = fresh();
+    git(outer, "init", "-q");
+    const web = join(outer, "web");
+    mkdirSync(web);
+    git(web, "init", "-q");
+    writeFileSync(join(web, ".gitignore"), ".env*\n");
+    gitOut(web, "add", ".gitignore");
+    gitOut(web, "commit", "-qm", "web");
+    const head = gitOut(web, "rev-parse", "HEAD").trim();
+    gitOut(outer, "update-index", "--add", "--cacheinfo", `160000,${head},web`);
+    gitOut(outer, "commit", "-qm", "gitlink");
+    const r = secret(web, ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    commitsHoldNoValue(outer);
+    expect(atHead(outer, "web/.env")).toBeNull();
   });
 });
 
