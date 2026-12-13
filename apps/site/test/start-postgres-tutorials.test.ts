@@ -1,4 +1,7 @@
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   LOCAL_MAIL_LINE,
   SESSION_COOKIE,
@@ -6,6 +9,7 @@ import {
   STACK_INFO,
   type Stack,
 } from "@authtempo/cli/stacks";
+import { createAuth, createMemoryAdapter } from "@authtempo/core";
 import { describe, expect, it } from "vitest";
 import { nextSteps, POSTGRES_WARNINGS } from "../../../packages/cli/dist/templates.js";
 import { checkInitPages, INIT_PAGES, INIT_PENDING } from "../scripts/check-init-pages.ts";
@@ -55,6 +59,55 @@ const TEMPLATES = JSON.parse(
 ) as Record<Stack, { path: string; text: string }[]>;
 
 const repoFile = (path: string) => readFileSync(`${REPO}${path}`, "utf8");
+
+/**
+ * The default magic link mail of core for an app on `origin`, on one line, with the token as
+ * `<token>`: the text that the local mail transport of a scaffold writes. A run of the export
+ * createAuth with a memory adapter gives it, so no row reads the source of core.
+ */
+async function defaultMail(origin: string): Promise<string> {
+  const sent: string[] = [];
+  const auth = createAuth({
+    baseURL: origin,
+    // A secret of 32 characters, made at run time: no key-like text in the file.
+    secret: "0123456789abcdef".repeat(2),
+    trustedOrigins: [origin],
+    storage: createMemoryAdapter(),
+    mail: { send: async (m) => void sent.push(m.text) },
+  });
+  await auth.handle(
+    new Request(`${origin}/auth/magic-link/request`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ email: SIGN_IN_EMAIL }),
+    }),
+  );
+  return (sent[0] ?? "").replace(/token=[^\s]+/, "token=<token>").replace(/\s*\n+\s*/g, " ");
+}
+
+/**
+ * The stderr line of `authtempo secret --write-env <copy>` of the built CLI in a new git work
+ * tree that ignores the copy and its temp file, with the folder as /path/to/my-app.
+ */
+function wroteLine(copy: string): string {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-site-wrote-")));
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "authtempo-site-home-")));
+  try {
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    spawnSync("git", ["init", "-q"], { cwd: dir, env });
+    writeFileSync(join(dir, ".gitignore"), `${copy}\n${copy}.authtempo-tmp\n`);
+    const r = spawnSync(
+      process.execPath,
+      [`${REPO}packages/cli/dist/bin/authtempo.js`, "secret", "--write-env", copy],
+      { cwd: dir, encoding: "utf8", env: { ...env, HOME: home } },
+    );
+    if (r.status !== 0) throw new Error(`secret --write-env exited ${r.status}: ${r.stderr}`);
+    return (r.stderr.trim().split("\n").at(-1) ?? "").replace(dir, "/path/to/my-app");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(home, { recursive: true, force: true });
+  }
+}
 
 /** The text of a file that init writes for a stack. */
 const templateText = (stack: Stack, path: string) =>
@@ -218,7 +271,7 @@ describe("the Postgres tutorials", () => {
   });
 
   // Review I1: each page ends its local part with one sign-in, from the data of the CLI.
-  it.each(MINE)("I1: %s signs a person in on this machine", (stack) => {
+  it.each(MINE)("I1: %s signs a person in on this machine", async (stack) => {
     const info = STACK_INFO[stack];
     const source = pageOf(stack).source;
     const part = section(source, "## Sign in on this machine");
@@ -242,8 +295,10 @@ describe("the Postgres tutorials", () => {
     expect(mail[0]).toBe(
       `${LOCAL_MAIL_LINE} to ${SIGN_IN_EMAIL}: Open this link to sign in. It is valid for 15 minutes. ${info.origin}/auth/magic-link/verify?token=<token> If you did not ask for it, ignore this message.`,
     );
-    expect(repoFile("packages/core/src/engine/magic-link.ts")).toContain(
-      "text: `Open this link to sign in. It is valid for ${config.magicLink.ttlMinutes} minutes.\\n\\n${link}\\n\\nIf you did not ask for it, ignore this message.`",
+    // Final review M3: the mail text is the default text of core, read by a run of the export
+    // createAuth, not by a text match of the core source. The console line puts it on one line.
+    expect(mail[0]).toBe(
+      `${LOCAL_MAIL_LINE} to ${SIGN_IN_EMAIL}: ${await defaultMail(info.origin)}`,
     );
     expect(repoFile(`examples/${info.example}/${info.mailFile}`)).toContain(LOCAL_MAIL_LINE);
     // The answers: the request, the cookie of the verify, and the person of the session.
@@ -342,16 +397,16 @@ describe("the Postgres tutorials", () => {
     expect(fenceLines(steps, "text")).toContain(
       `wrote AUTH_SECRET into /path/to/my-app/${copy} with mode 0600`,
     );
-    expect(repoFile("packages/cli/src/commands/secret.ts")).toContain(
-      "`wrote AUTH_SECRET into ${canon} with mode 0600`",
-    );
+    // Final review M3: the line of a run of the built CLI, not a text match of its source.
+    expect(fenceLines(steps, "text")).toContain(wroteLine(copy));
     expect(templateText(stack, info.secrets)).toContain(`BASE_URL=${info.origin}`);
     if (stack === "workers-postgres") {
       expect(fenceLines(steps, "text")).toContain(`[wrangler:info] Ready on ${info.origin}`);
       return;
     }
     const main = repoFile("examples/node/src/main.ts");
-    expect(main).toContain("console.log(`main: listening for ${baseURL}`);");
+    // An example app has no export of its log line, so a pattern holds it.
+    expect(main).toMatch(/console\.log\(`main: listening for \$\{baseURL\}`\);/);
     // The second start line, as main.ts prints it on a local origin and a loopback bind.
     const on = /"(main: LOCAL DEV MAIL is on: [^"]+)"/.exec(main)?.[1] ?? "?";
     const start = fenceLines(steps, "text");
