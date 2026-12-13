@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { EVENTS } from "@authtempo/core/observe";
 import { describe, expect, it } from "vitest";
 import {
@@ -14,13 +14,47 @@ import { DOCS, REPO, SITE_CONTENT } from "../scripts/lib/paths.ts";
 // tables of the runtimes page to it, and each other page links them.
 
 const read = (path: string) => readFileSync(path, "utf8");
+
+/**
+ * The text of a changeset, before and after `pnpm changeset version`. Before,
+ * it is the changeset file with no front matter. The version step deletes
+ * that file and writes its text into the changelog as one bullet:
+ * `- <commit>: <first line>`, then each later line with two spaces before it
+ * (`@changesets/cli/changelog`, the `changelog` of `.changeset/config.json`).
+ * So after it, the text is the bullet that holds `firstSentence`, with the
+ * bullet mark, the commit, and the indent taken off. The test then holds the
+ * same text on the release branch, with no version number in it. No bullet
+ * with the sentence throws, so a lost text fails each row and skips none.
+ */
+function changesetText(changeset: string, changelog: string, firstSentence: string): string {
+  if (existsSync(changeset))
+    return read(changeset)
+      .replace(/^---\n[\s\S]*?\n---\n/, "")
+      .trim();
+  const lines = read(changelog).split("\n");
+  const start = lines.findIndex((l) => /^- /.test(l) && l.includes(firstSentence));
+  if (start === -1)
+    throw new Error(`${changeset} is gone, and no bullet of ${changelog} holds "${firstSentence}"`);
+  const end = lines.findIndex((l, i) => i > start && /^(?:- |#)/.test(l));
+  const bullet = lines.slice(start, end === -1 ? undefined : end);
+  return [
+    (bullet[0] ?? "").replace(/^- (?:[0-9a-f]{7,40}: )?/, ""),
+    ...bullet.slice(1).map((l) => l.replace(/^ {2}/, "")),
+  ]
+    .join("\n")
+    .trim();
+}
 const RUNTIMES = read(`${DOCS}docs/reference/runtimes.md`);
 const CONCEPTS = read(`${DOCS}docs/concepts/post-quantum.md`);
 const OBSERVABILITY = read(`${DOCS}docs/operations/observability.mdx`);
 const API = read(`${DOCS}docs/reference/api.md`);
 const README = read(`${REPO}packages/core/README.md`);
 const SITE_PAGE = read(`${SITE_CONTENT}post-quantum.md`);
-const CHANGESET = read(`${REPO}.changeset/core-transport-report.md`);
+const CHANGESET = changesetText(
+  `${REPO}.changeset/core-transport-report.md`,
+  `${REPO}packages/core/CHANGELOG.md`,
+  "Add the key agreement report, for Node only.",
+);
 /** The row of `outbound.key_agreement` on the events page. */
 const EVENTS_ROW =
   read(`${DOCS}docs/reference/events.md`)
