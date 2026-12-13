@@ -10,6 +10,7 @@ import {
   CHECKS,
   EVIDENCE_RUN,
   type Exec,
+  evidenceWorkers,
   parseArgs,
   proofRun,
   proofTests,
@@ -21,6 +22,7 @@ import {
   reporterPackages,
   type Stat,
   stripColours,
+  vitestDefaultWorkers,
 } from "../src/release-check.ts";
 
 const fixture = (path: string) => fileURLToPath(new URL(`./fixtures/${path}`, import.meta.url));
@@ -83,7 +85,9 @@ function fakeExec(change: Record<string, (args: readonly string[]) => RunResult>
   const calls: string[] = [];
   /** The full command of each call, as one line. */
   const lines: string[] = [];
-  const exec: Exec = async (cmd, args, _cwd, echo) => {
+  /** The extra env of each call that has one, by its label. */
+  const envs: Record<string, Readonly<Record<string, string>>> = {};
+  const exec: Exec = async (cmd, args, _cwd, echo, env) => {
     lines.push([cmd, ...args].join(" "));
     // The dry run also runs through scripts/test-servers.mjs, with the Postgres of the run.
     const label = args.includes("-t")
@@ -94,6 +98,7 @@ function fakeExec(change: Record<string, (args: readonly string[]) => RunResult>
           ? "evidence run"
           : (args[0]?.split("/").pop()?.replace(/\.ts$/, "") ?? cmd);
     calls.push(echo ? `${label} (echo)` : label);
+    if (env !== undefined) envs[label] = env;
     const changed = change[label];
     if (changed !== undefined) return changed(args);
     if (label === "evidence run") return ok(PASS);
@@ -101,7 +106,7 @@ function fakeExec(change: Record<string, (args: readonly string[]) => RunResult>
     if (label === "proof") return ok(PROOF_PASS);
     return ok(`${label}: PASS items=1 failures=0\n`);
   };
-  return { exec, calls, lines };
+  return { exec, calls, lines, envs };
 }
 
 /** Each released package has a dist newer than its src. */
@@ -117,6 +122,8 @@ const check = (options: Partial<Parameters<typeof releaseCheck>[0]> = {}) =>
     stat: freshStat,
     load: () => [1.5, 2.25, 3],
     uptime: () => 2 * 86_400 + 5 * 3600,
+    // The CPUs of the GitHub runner, so each line below is the line of the runner.
+    cpus: () => 4,
     env: {},
     ...options,
   });
@@ -146,7 +153,7 @@ describe("release-check", () => {
     const report = await check({ exec: f.exec });
     expect(report.failures).toEqual([]);
     expect(releaseCheckLine(report)).toBe(
-      "release-check: PASS tasks=33 of 33 cached=0 packages=5 of 5 checks=11 of 11 dry-run=PASS load=1.50 failures=0",
+      "release-check: PASS tasks=33 of 33 cached=0 packages=5 of 5 checks=11 of 11 dry-run=PASS load=1.50 workers=3 failures=0",
     );
     expect(report.notes).toContain(
       "check-security-policy: PASS sections=7 rows=0 channels=2 failures=0",
@@ -197,7 +204,7 @@ describe("release-check", () => {
     const f = fakeExec({ "evidence run": () => ok(cached) });
     const report = await check({ exec: f.exec });
     expect(releaseCheckLine(report)).toBe(
-      "release-check: FAIL tasks=33 of 33 cached=1 packages=5 of 5 checks=0 of 11 dry-run=not-run load=1.50 failures=1",
+      "release-check: FAIL tasks=33 of 33 cached=1 packages=5 of 5 checks=0 of 11 dry-run=not-run load=1.50 workers=3 failures=1",
     );
   });
 
@@ -246,9 +253,50 @@ describe("release-check", () => {
     const report = await check({
       load: () => (reads++ === 0 ? [1.5, 2.25, 3] : [12, 8, 4]),
     });
-    expect(releaseCheckLine(report)).toMatch(/ load=1\.50 failures=0$/);
+    expect(releaseCheckLine(report)).toMatch(/ load=1\.50 workers=3 failures=0$/);
     expect(report.notes[0]).toBe("uptime 2 days 5 hours, load 1.50 2.25 3.00 at the start");
     expect(report.notes.at(-1)).toBe("load 12.00 8.00 4.00 at the end");
+  });
+
+  it("caps the vitest workers of each task by the CPU count, and keeps vitest's own count on the runner", () => {
+    // vitest 5.0.3 starts cpus - 1 workers in a run (resolveMaxWorkers).
+    expect([1, 2, 4, 8, 18, 64].map(vitestDefaultWorkers)).toEqual([1, 1, 3, 7, 17, 63]);
+    // On 4 CPUs (the GitHub runner) the cap is vitest's own count there, so nothing changes.
+    expect(evidenceWorkers(4)).toBe(vitestDefaultWorkers(4));
+    expect([2, 4, 8, 18, 64].map(evidenceWorkers)).toEqual([1, 3, 3, 3, 12]);
+  });
+
+  it("gives VITEST_MAX_WORKERS to the evidence run only where the cap is below vitest's count, and names the cap in the line", async () => {
+    const runner = fakeExec();
+    const onRunner = await check({ exec: runner.exec, cpus: () => 4 });
+    // The run of the runner keeps its env as it was: adapter-mysql keeps its own 4.
+    expect(runner.envs).toEqual({});
+    expect(onRunner.workers).toBe(3);
+    expect(releaseCheckLine(onRunner)).toMatch(/ load=1\.50 workers=3 failures=0$/);
+    for (const [cpus, workers] of [
+      [8, 3],
+      [18, 3],
+      [64, 12],
+    ] as const) {
+      const host = fakeExec();
+      const report = await check({ exec: host.exec, cpus: () => cpus });
+      expect(report.failures, `${cpus} CPUs`).toEqual([]);
+      // Only the evidence run gets it: no check, proof, or dry run.
+      expect(host.envs, `${cpus} CPUs`).toEqual({
+        "evidence run": { VITEST_MAX_WORKERS: String(workers) },
+      });
+      expect(releaseCheckLine(report)).toMatch(new RegExp(` workers=${workers} failures=0$`));
+    }
+  });
+
+  it("lets VITEST_MAX_WORKERS through the strict env of turbo", () => {
+    // Turbo runs each task in strict env mode: a variable that turbo.json does not list never
+    // reaches vitest, and the cap would do nothing with no sign.
+    const root = fileURLToPath(new URL("../../../", import.meta.url));
+    const turbo = JSON.parse(
+      readFileSync(join(root, "turbo.json"), "utf8").replace(/^\s*\/\/.*$/gm, ""),
+    ) as { globalPassThroughEnv?: string[] };
+    expect(turbo.globalPassThroughEnv).toContain("VITEST_MAX_WORKERS");
   });
 
   it("runs the dry run with the Postgres of the test servers", async () => {
@@ -365,7 +413,7 @@ describe("release-check", () => {
     const report = await check({ exec: f.exec, osv: false, dryRun: false });
     expect(report.failures).toEqual([]);
     expect(releaseCheckLine(report)).toBe(
-      "release-check: PASS tasks=33 of 33 cached=0 packages=5 of 5 checks=10 of 11 dry-run=not-run load=1.50 failures=0",
+      "release-check: PASS tasks=33 of 33 cached=0 packages=5 of 5 checks=10 of 11 dry-run=not-run load=1.50 workers=3 failures=0",
     );
     expect(report.notes).toContain("not run: check-osv (--no-osv)");
     expect(report.notes).toContain("not run: dry run (--no-dry-run)");
