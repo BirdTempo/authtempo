@@ -7,6 +7,8 @@ sources:
   - examples/worker/wrangler.jsonc
   - packages/adapter-sqlite/README.md "Workers"
   - packages/adapter-mysql/README.md "Workers through Hyperdrive"
+  - packages/core/src/transport-report.ts
+  - scripts/node-versions-plan.mjs
 ---
 
 **For:** a developer who picks a runtime, or an operator who writes a `wrangler.jsonc`.
@@ -44,6 +46,51 @@ Workers turn Node.js compatibility on by default from compatibility date 2026-08
 - The example Worker bundles itself in its test, and fails on any `node:` import.
 - The vitest pool of Workers turns Node.js modules on for its own runner. A test in the pool cannot show a `node:` import. Only the bundle check shows it.
 - The import CLI runs on Node.
+
+## The key agreement report
+
+`@authtempo/core/transport-report` runs on Node only. On Workers, Bun, and Deno the entry loads with no Node.js module, but `reportKeyAgreement` throws a `TypeError`. [The report of a running process](/docs/concepts/post-quantum/#the-report-of-a-running-process) tells what the report does.
+
+What the report sees depends on the Node version, its OpenSSL, and the kind of socket. Each row is one measure of one official build, on the CI job `node-versions`. A version that is not in the tables is not measured. A build that links another OpenSSL, such as a Homebrew build, can differ.
+The first table gives a `fetch` hop and a direct `tls.connect`, each to the hybrid server and to a classical server. The hybrid server is a local server of the same Node. It offers only `X25519MLKEM768` where the runtime has the group. On the four OpenSSL 3.0 rows the runtime has no group, so that server cannot offer the group and keeps its defaults. The classical server offers only X25519.
+
+| Node | OpenSSL | Measured | The hybrid server | A classical server | `source` of a `fetch` hop | A direct `tls.connect` | Events at the start |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 22.0.0 | 3.0.13 | 2026-12-12, CI job `node-versions`, official build | `no`, `post_quantum_off` | `no`, `post_quantum_off` | `fetch` | no event | `tls_sockets_unseen`, `runtime_no_ml_kem` |
+| 22.13.0 | 3.0.15 | 2026-12-12, CI job `node-versions`, official build | `no`, `post_quantum_off` | `no`, `post_quantum_off` | `fetch` | no event | `tls_sockets_unseen`, `runtime_no_ml_kem` |
+| 22.24.0 | 3.5.10 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `group_not_named` | `no`, `post_quantum_off` | `socket` | one event | none |
+| 23.4.0 | 3.0.15 | 2026-12-12, CI job `node-versions`, official build | `no`, `post_quantum_off` | `no`, `post_quantum_off` | `fetch` | no event | `tls_sockets_unseen`, `runtime_no_ml_kem` |
+| 24.0.0 | 3.0.16 | 2026-12-12, CI job `node-versions`, official build | `no`, `post_quantum_off` | `no`, `post_quantum_off` | `fetch` | no event | `tls_sockets_unseen`, `runtime_no_ml_kem` |
+| 24.7.0 | 3.5.2 | 2026-12-12, CI job `node-versions`, official build | `unknown`, `group_not_named` | `no`, `post_quantum_off` | `socket` | one event | none |
+| 24.21.0 | 3.5.8 | 2026-12-13, CI job `node-versions`, official build | `yes` | `no`, `post_quantum_off` | `fetch` | one event | none |
+| 26.10.0 | 3.5.8 | 2026-12-13, CI job `node-versions`, official build | `yes` | `no`, `post_quantum_off` | `fetch` | one event | none |
+
+The second table gives five more kinds of socket, each to a hybrid server of its own, as above. Each server is on 127.0.0.1, so a plain socket gives the code `loopback`. To another machine, the code of a plain socket is `socket_unseen`.
+
+| Node | Measured | `net.connect` | `http.request` | `https.request` with an agent | A driver: plain, then `tls.connect` | HTTP/2 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 22.0.0 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `loopback` | `unknown`, `loopback` | no event | `unknown`, `loopback` | no event |
+| 22.13.0 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `loopback` | `unknown`, `loopback` | no event | `unknown`, `loopback` | no event |
+| 22.24.0 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `loopback` | `unknown`, `loopback` | `unknown`, `group_not_named` | `unknown`, `loopback` | `unknown`, `group_not_named` |
+| 23.4.0 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `loopback` | `unknown`, `loopback` | no event | `unknown`, `loopback` | no event |
+| 24.0.0 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `loopback` | `unknown`, `loopback` | no event | `unknown`, `loopback` | no event |
+| 24.7.0 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `loopback` | `unknown`, `loopback` | `unknown`, `group_not_named` | `unknown`, `loopback` | `unknown`, `group_not_named` |
+| 24.21.0 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `loopback` | `unknown`, `loopback` | `yes` | `unknown`, `loopback` | `yes` |
+| 26.10.0 | 2026-12-13, CI job `node-versions`, official build | `unknown`, `loopback` | `unknown`, `loopback` | `yes` | `unknown`, `loopback` | `yes` |
+
+- The CI job `node-versions` runs the report on each official build of the tables, and pins each value. A site test holds both tables to those pins.
+- Node 22.0.0, 22.13.0, 23.4.0, and 24.0.0 have OpenSSL 3.0, which has no ML-KEM. So each TLS hop that the report sees is `no`, and the report sends `runtime_no_ml_kem`.
+- These four versions do not show a socket that `tls.connect` makes. A direct TLS socket, an `https` request with an agent, and an HTTP/2 session give no event.
+- On these four versions the report says so: it sends `tls_sockets_unseen` one time at each start of a report.
+- On these four versions a `fetch` hop is still reported. A plain socket of `net.connect` or `http.request` is reported as `unknown`. No hop can be `yes`.
+- Node 22.24.0 (OpenSSL 3.5.10) and 24.7.0 (OpenSSL 3.5.2) show each measured kind of socket, but they name no group for `X25519MLKEM768`.
+- So on these two versions a hybrid TLS hop is `unknown`, `group_not_named`, never `yes`. A classical hop is `no`.
+- On Node 22.24.0 and 24.7.0 the `fetch` of Node names its socket after the report judges the hop. So a `fetch` hop has `source` `socket` there.
+- Node 24.21.0 and 26.10.0 (OpenSSL 3.5.8) show each measured kind of socket and name the group. A classical hop is `no`.
+- On these two versions a `fetch` hop, a direct TLS socket, an `https` hop, and an HTTP/2 hop are `yes`, with the group `X25519MLKEM768`.
+- The driver column is a plain socket that the driver then wraps with `tls.connect`. On each measured Node, the one event is that of the plain socket: `unknown`.
+- The TLS of the driver gives no event, because the runtime does not show the upgrade. So the answer stays `unknown`, also when the TLS is post-quantum.
+- Node 22.0 to 22.2 have no `process.getBuiltinModule` (Node docs, read 2026-12-12). There the report starts a few ticks after the call, and a hop in those ticks gives no event.
 
 ## What each runtime needs
 

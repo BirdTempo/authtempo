@@ -34,8 +34,13 @@ vi.mock("../src/observe/observer.js", async (importOriginal) => {
 });
 
 const SRC = new URL("../src/", import.meta.url);
-/** The two files that may name the flush: the observer that has it, and the Auth that hands it out. */
-const ALLOWED = new Set(["observe/observer.ts", "create-auth.ts"]);
+/**
+ * The files that may name the flush: the observer that has it, the Auth that
+ * hands it out, and the key agreement report (plan q2 ruling J9). A hop has
+ * no request whose answer flushes it, so the report starts a flush after each
+ * event and awaits none; the test below holds that.
+ */
+const ALLOWED = new Set(["observe/observer.ts", "create-auth.ts", "transport-report.ts"]);
 /** An `await` of a flush, as `await config.observe.flush()`. */
 const AWAIT_FLUSH = /await\s+[\w.?]*\.flush\(/g;
 
@@ -70,6 +75,15 @@ describe("no flow waits for a sink (plan 12h Task 2, Global Constraints)", () =>
     const end = auth.indexOf("\n      },", sweep);
     const at = awaits[0]?.index ?? -1;
     expect(at > sweep && at < end).toBe(true);
+  });
+
+  it("the key agreement report starts each flush detached, and awaits none", async () => {
+    const report = (await sources()).get("transport-report.ts") ?? "";
+    expect([...report.matchAll(AWAIT_FLUSH)]).toEqual([]);
+    // Each call of the flush catches its own fault, so no rejection reaches the process.
+    const calls = [...report.matchAll(/\.flush\(\)(\.catch\()?/g)];
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.filter((c) => c[1] === undefined)).toEqual([]);
   });
 
   it("handle passes the flush to waitUntil before it answers", async () => {

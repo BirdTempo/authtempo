@@ -68,6 +68,14 @@ import {
   USE_DECISIONS,
   USE_DENY_REASONS,
 } from "../schema.js";
+import {
+  HOP_CODES,
+  HOP_SOURCES,
+  OFFER_CODES,
+  POST_QUANTUM_ANSWERS,
+  REPORT_LIMIT_CODES,
+  TLS_VERSIONS,
+} from "../transport/names.js";
 import type { AuthEvent } from "./port.js";
 
 export interface FieldSpec {
@@ -1058,6 +1066,40 @@ export const EVENTS = {
     },
   },
   sweep: { level: "info", fields: { ...SWEEP_COUNTS, durationMs: { kind: "durationMs" } } },
+  // One outbound hop of the process and its key agreement (plan q2, contract 2.4). The host is
+  // the name that the caller gave, never a resolved address. The event holds no URL, no path,
+  // no query, and no certificate. `group` is the name as the runtime gives it.
+  "outbound.key_agreement": {
+    level: "info",
+    fields: {
+      host: { kind: "host" },
+      port: COUNT,
+      source: enumOf(HOP_SOURCES),
+      postQuantum: enumOf(POST_QUANTUM_ANSWERS),
+      tlsVersion: { kind: "enum", values: TLS_VERSIONS, optional: true },
+      group: { kind: "identifier", optional: true },
+      code: { kind: "enum", values: HOP_CODES, optional: true },
+    },
+  },
+  // The process offers no post-quantum group (plan q2, ruling J11): one time, at the call.
+  "outbound.offer_classical": fault(
+    "warn",
+    "authtempo: this process offers no post-quantum key agreement (<code>)",
+    { code: enumOf(OFFER_CODES) },
+    {
+      args: (e) => [
+        filled("authtempo: this process offers no post-quantum key agreement (<code>)", e),
+      ],
+    },
+  ),
+  // The report runs but cannot see each hop (plan q2 rulings J26 and J28): one time at each
+  // start of a report, or when its import fails on Node 22.0 to 22.2. It holds no host and no path.
+  "outbound.report_limited": fault(
+    "warn",
+    "authtempo: the key agreement report is limited (<code>)",
+    { code: enumOf(REPORT_LIMIT_CODES) },
+    { args: (e) => [filled("authtempo: the key agreement report is limited (<code>)", e)] },
+  ),
 } as const satisfies Readonly<Record<string, EventSpec>>;
 
 export type EventName = keyof typeof EVENTS;

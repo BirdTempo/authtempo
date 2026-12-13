@@ -9,9 +9,18 @@ import { hasRefusedChar } from "./primitives/text.js";
  * limits of the operator routes, which the CLI prints. It exports the text
  * rules of the operator tools too, which the CLI checks before a request (plan 12f
  * ruling 40). It exports the names of the outbound host list too, which
- * `authtempo check --outbound` reads (plan q1). It imports
- * `primitives/text.ts` only, so the CLI loads no engine module.
+ * `authtempo check --outbound` reads (plan q1), and the post-quantum group,
+ * its protocol, and the local rule, of which core is the one source (plan q2,
+ * ruling J2). It imports `primitives/text.ts` and `transport/names.ts` only,
+ * so the CLI loads no engine module.
  */
+export {
+  isLoopbackHost,
+  LOCAL_RULE_TEXT,
+  POST_QUANTUM_GROUP,
+  POST_QUANTUM_PROTOCOL,
+} from "./transport/names.js";
+
 export const OPERATOR_SECRET = /^[\x21-\x7e]{32,512}$/;
 
 /** True when `value` has the form of an operator secret. */

@@ -15,6 +15,7 @@ import {
   PACKAGE_NODES,
   SCOPE,
   TAG_PREFIX,
+  TRANSPORT_NODES,
   WORKFLOW_FILE,
 } from "../src/lib/release-facts.ts";
 import { groupVersion, releasedNames } from "../src/lib/released.ts";
@@ -658,6 +659,8 @@ describe("docs/release/RUNBOOK.md", () => {
     // The job that runs these floors, and each version that it runs.
     expect(part).toContain(`The job \`node-versions\` of \`${CI_FILE}\``);
     for (const v of PACKAGE_NODES) expect(part, v).toContain(v);
+    // Ruling J32: the transport-only Nodes of the job are named too.
+    expect(part).toContain(`official builds of Node ${TRANSPORT_NODES.join(" and ")}`);
   });
 
   // Plan 13a Task 15. The owner-run items of the enterprise setup. Each item

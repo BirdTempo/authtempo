@@ -138,6 +138,10 @@ const START_LIST: readonly string[] = [
   // the owed trip signals (ruling A14).
   "authtempo: a step of an approval notice failed",
   "authtempo: the sweep agent trip signals step stopped",
+  // Plan q2 Task 0: the process offers no post-quantum group (contract 2.4).
+  "authtempo: this process offers no post-quantum key agreement (<code>)",
+  // Plan q2 Task 3 (rulings J26 and J28): the report runs but cannot see each hop.
+  "authtempo: the key agreement report is limited (<code>)",
 ];
 
 /** Field names that can hold a secret, a credential, or free text (spec 31 item 8). */
@@ -158,6 +162,20 @@ const FORBIDDEN = [
   "header",
 ];
 
+/**
+ * The events whose `code` field is a closed list, not a key of the error codes, each with
+ * the reason (review M1 of plan q2 Task 0). Each other `code` field has the kind `code`.
+ * Both kinds refuse free text.
+ */
+const CODE_LISTS: Readonly<Record<string, string>> = {
+  "outbound.key_agreement":
+    "the hop codes of contract 2.3 of plan q2 name a key agreement, not an error of a route",
+  "outbound.offer_classical":
+    "the offer codes of contract 2.3 of plan q2 name a fact of the TLS library, not an error of a route",
+  "outbound.report_limited":
+    "the limit codes of ruling J28 of plan q2 name what the report cannot see, not an error of a route",
+};
+
 const ENTRIES = Object.entries(EVENTS) as [string, EventSpec][];
 
 describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
@@ -168,12 +186,13 @@ describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
     // plan 12f2 (Task 4: 1, Task 2: 1). Plan 12o Task 3 adds 1. Plan 13b Task 0 adds 1.
     // Plan 13b Task 9 adds 1. Plan 14a Task 13 adds 1. Plan 14a ruling O-R7 adds 1.
     // Plan 16a Task 5 adds 1. Plan 14b Task 4 (ruling C27) adds 1. Plan 14b Task 6 (C35) adds 1.
-    // Plan 14b Task 9 adds 2. Plan 14c Task 0 adds 2.
+    // Plan 14b Task 9 adds 2. Plan 14c Task 0 adds 2. Plan q2 Task 0 adds 1: 98 to 99.
+    // Plan q2 Task 3 (ruling J28) adds 1: 99 to 100.
     expect(START_LIST).toHaveLength(
-      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2,
+      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2 + 1 + 1,
     );
     expect(texts).toHaveLength(
-      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2,
+      77 + 1 + 3 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 1 + 2 + 2 + 1 + 1,
     );
     expect(new Set(texts)).toEqual(new Set(START_LIST));
   });
@@ -205,8 +224,19 @@ describe("the event table (plan 12h Task 3, spec 31 items 6 and 7)", () => {
     for (const [name, spec] of ENTRIES)
       for (const [field, f] of Object.entries(spec.fields)) {
         expect(FORBIDDEN, `${name}.${field}`).not.toContain(field);
-        if (field === "code") expect(f.kind, `${name}.${field}`).toBe("code");
+        // A code is a key of the error codes. Only an event of CODE_LISTS has a closed list.
+        if (field === "code")
+          expect(f.kind, `${name}.${field}`).toBe(
+            Object.hasOwn(CODE_LISTS, name) ? "enum" : "code",
+          );
       }
+  });
+
+  it("names an event with a code field in each row of CODE_LISTS", () => {
+    for (const name of Object.keys(CODE_LISTS)) {
+      const spec = ENTRIES.find(([n]) => n === name)?.[1];
+      expect(spec?.fields.code?.kind, name).toBe("enum");
+    }
   });
 
   it("validateEvent drops a bad field and names it, and keeps the event", () => {

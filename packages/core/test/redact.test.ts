@@ -91,6 +91,25 @@ describe("the redaction source (plan 12h Task 1, spec 31 item 9)", () => {
       expect(FIELD_KINDS.method(bad), String(bad)).toBe(REJECT);
   });
 
+  // The kind of plan q2 (ruling J3): the host rule of the outbound list, isOutboundHostText.
+  it("keeps a host and refuses text that is more than a host", () => {
+    const longest = `${`${"a".repeat(63)}.`.repeat(3)}${"a".repeat(61)}`;
+    expect(longest).toHaveLength(253);
+    for (const host of ["idp.example.com", "127.0.0.1", "2001:db8::1", longest])
+      expect(FIELD_KINDS.host(host), host).toBe(host);
+    for (const bad of [
+      "a b",
+      "h.example/p",
+      "h.example?q=1",
+      "u@h.example",
+      "[::1]",
+      "-x.example",
+      `${longest}a`,
+      7,
+    ])
+      expect(FIELD_KINDS.host(bad), String(bad)).toBe(REJECT);
+  });
+
   it("rejects a value that fails its kind", () => {
     expect(FIELD_KINDS.hash("x")).toBe(REJECT);
     expect(FIELD_KINDS.count(-1)).toBe(REJECT);

@@ -45,8 +45,24 @@ export interface Observer {
    * post. The config secrets stay on the list.
    */
   secrets(values: readonly string[]): Observer;
-  flush(): Promise<void>;
+  flush(options?: FlushOptions): Promise<void>;
   stats(): ObserveStats;
+}
+
+/**
+ * `background`: a flush that no one waits for, such as the flush of the key
+ * agreement report (plan q2, review M1 of Task 3). Its timeout timer does not
+ * hold a Node.js process open: a script whose sink never settles ends when
+ * its own work ends, not after `flushTimeoutMs`.
+ */
+export interface FlushOptions {
+  background?: boolean;
+}
+
+/** `unref` of a Node.js timer. On Workers `setTimeout` answers a number with no `unref`. */
+function unrefTimer(timer: unknown): void {
+  const unref = (timer as { unref?: unknown } | undefined)?.unref;
+  if (typeof unref === "function") unref.call(timer);
 }
 
 const NO_SECRETS: ReadonlySet<string> = new Set();
@@ -179,7 +195,48 @@ export function createObserver(
     return event;
   }
 
-  async function flush(): Promise<void> {
+  /** The background flushes in progress: a normal flush waits for them (re-review R-M2 of plan q2 Task 3). */
+  const background = new Set<Promise<void>>();
+
+  /**
+   * Waits for `work`, at most `flushTimeoutMs`. This timer is not `unref`, so
+   * a Node.js process that awaits the flush lives until a background write
+   * ends. The flush of that write counts its own timeout.
+   */
+  function bounded(work: Promise<unknown>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const limit = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, config.flushTimeoutMs);
+    });
+    const done = work.then(
+      () => {},
+      () => {},
+    );
+    return Promise.race([done, limit]).finally(() => clearTimeout(timer));
+  }
+
+  /**
+   * A background flush runs alone. A normal flush also waits for each
+   * background flush that is in progress at its call, so `await flush()` and
+   * the flush of `waitUntil` cover the events that a background flush took
+   * from the buffer. Both waits run at once, so a normal flush still ends
+   * within `flushTimeoutMs`.
+   */
+  function flush(options?: FlushOptions): Promise<void> {
+    if (options?.background === true) {
+      const run = flushOnce(options);
+      background.add(run);
+      const forget = () => void background.delete(run);
+      run.then(forget, forget);
+      return run;
+    }
+    const waits = [...background];
+    const run = flushOnce(options);
+    if (waits.length === 0) return run;
+    return Promise.all([run, bounded(Promise.all(waits))]).then(() => {});
+  }
+
+  async function flushOnce(options?: FlushOptions): Promise<void> {
     // The swap comes first: a second flush that starts now sees only new events.
     const held = buffer;
     buffer = [];
@@ -214,6 +271,7 @@ export function createObserver(
       const batch = report ? [droppedEvent(carried), ...events] : events;
       const timeout = new Promise<"timeout">((resolve) => {
         timer = setTimeout(() => resolve("timeout"), config.flushTimeoutMs);
+        if (options?.background === true) unrefTimer(timer);
       });
       const written = Promise.resolve(config.sink.write(batch)).then(
         () => "ok" as const,

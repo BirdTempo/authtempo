@@ -6,6 +6,7 @@ sources:
   - packages/observe/README.md "Workers Logs"
   - packages/observe/README.md "OTLP"
   - examples/worker-d1/wrangler.jsonc
+  - packages/core/src/transport-report.ts
 sidebar:
   order: 6
 ---
@@ -18,6 +19,8 @@ import counted from "../../../../../samples/operations/observe-analytics-engine.
 import sql from "../../../../../samples/operations/analytics-engine.sql?raw";
 import traced from "../../../../../samples/operations/observe-otlp.ts?raw";
 import nodeFlush from "../../../../../samples/operations/observe-node-flush.ts?raw";
+import keyAgreement from "../../../../../samples/operations/observe-key-agreement.ts?raw";
+import hostFilter from "../../../../../samples/operations/observe-host-filter.ts?raw";
 import tailWorker from "../../../../../samples/operations/tail-worker.ts?raw";
 import test from "../../../../../samples/operations/observe.test.ts?raw";
 
@@ -140,6 +143,42 @@ The approval of one agent action and the owed signal of a trip add these events.
 - Alert on `agents.approval_notify_failed` when it repeats. While the port fails, each approval waits for a later poll of the agent.
 - Alert on `sweep.agent_trip_signals_stopped`. A person waits for the signal of a trip.
 
+## The key agreement report
+
+On Node, `reportKeyAgreement` of `@authtempo/core/transport-report` sends the key agreement of each new outbound hop that the runtime shows to the thread. The events go to the sink. [The report of a running process](/docs/concepts/post-quantum/#the-report-of-a-running-process) tells what each answer and each code means.
+
+On the measured official builds, a hop can be `yes` only on Node 24.21.0 and 26.10.0. The first Node version that names the group is after 24.7.0 and at or before 24.21.0. No version between them was measured. Node 22, up to the newest measured version 22.24.0, never says `yes`. The report never says `yes` without the group name from the runtime. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) has the table of each measured version.
+
+1. Give `observe` a sink. With no `observe.sink`, `reportKeyAgreement` throws a `TypeError`.
+2. Make the storage client, but send no query yet. Make the `Auth` with it.
+3. Call `reportKeyAgreement` before the first outbound connection of the thread.
+4. Run the first query, such as a migration or a health query, after the call.
+5. At the start, send one `fetch` to a host of yours. Expect its `outbound.key_agreement` event in the sink.
+6. Alert on `outbound.offer_classical` and on `outbound.report_limited`.
+
+<Code code={keyAgreement} lang="ts" title="The key agreement report" />
+
+The order of steps 2 to 4 is the main rule of the report. A connection that is open at the call is not reported while it stays open. Examples are a keep-alive socket and a database pool made at boot. The report cannot tell that such a connection exists, so no notice comes. Call the report in each thread that makes outbound calls.
+
+A report that runs holds its `Auth`, its config, and its sink, until you call its stop function. In a dev server that makes a new `Auth` at each reload, call the stop function of the old report in its dispose hook. The reports of one thread share one subscriber, so many reports add one set of listeners to a socket.
+
+Step 5 is the control of the report. The report reads two diagnostics channels of Node. If a Node release stops a channel, the report sends no event for that source. The event of your own request shows that the report sees `fetch` hops.
+
+- Each event goes to the sink of the `auth`, with a new trace and the mark `unscoped`.
+- A hop has no request that flushes it, so the report starts a flush after each event. Its timer does not keep the process alive.
+- A later `auth.observe.flush()` waits for each flush of the report that is in progress, for at most `observe.flushTimeoutMs`.
+- The report keeps the last 1024 keys (`HOPS_MAX`). A key is the host, the port, the source, the group, and the code.
+- A hop with a known key sends no event. A key that left the table gets its event again at its next hop.
+- The report sends `outbound.offer_classical` and `outbound.report_limited` one time at each start of a report. The default lines below give the action for each code.
+
+### The host field
+
+The `host` field holds the host name or the address as the app gave it. A host name can name a customer, a tenant, an internal service, or a token in a subdomain. The sink gets it as written. Treat the sink of these events as you treat your access logs, with the same access rules.
+
+Core has no option that drops or hashes the `host` field. A sink is a function of the app, so wrap it. The sample below drops the field and keeps the port. To join the events of one host, put a keyed hash of your own in its place.
+
+<Code code={hostFilter} lang="ts" title="A sink that drops the host" />
+
 ## The health and readiness probes
 
 `GET /auth/health` answers 200 `{ "status": "ok" }` in every deployment, and reads no storage. `GET /auth/ready` exists only with `observe.readiness: true`. It checks the store, and answers 200 `{ "status": "ready" }` or 503 [`not_ready`](/docs/reference/errors/#not_ready). One result holds for 10 seconds. [Deploy](/docs/operations/deploy/) gives a probe for each host.
@@ -248,6 +287,8 @@ With no sink, core writes each line of this table with `console`, with the text 
 | `authtempo: an sso client secret did not open` | `sso.client_secret_unopened` | Act. The client secret of an OIDC connection does not open under the configured secrets. Set the secret of the connection again. |
 | `authtempo: sso domain unverified` | `sso.domain_unverified` | Watch. A resolver did not give the record of a domain. Publish the record and verify again. |
 | `authtempo: sso domain lost` | `sso.domain_lost` | Act. The recheck lost a verified domain, so its claim and its enforce are off. Publish the record and verify again. |
+| `authtempo: this process offers no post-quantum key agreement (<code>)` | `outbound.offer_classical` | Act. The key agreement report found that this process offers no post-quantum group, so no outbound hop can be post-quantum. `runtime_no_ml_kem`: the TLS library of this Node refuses `X25519MLKEM768`. Use a Node with OpenSSL 3.5 or newer. `curve_list`: `tls.DEFAULT_ECDH_CURVE` is a list without the group. Add the group to the list, or set it to `auto`. |
+| `authtempo: the key agreement report is limited (<code>)` | `outbound.report_limited` | Act. The key agreement report runs, but it cannot see each hop. It sends this event one time at each start of a report. `tls_sockets_unseen`: this Node does not show a socket that `tls.connect` makes. A direct TLS socket, an `https` request, and an HTTP/2 session give no event. A `fetch` hop and a plain socket are still reported. Use `authtempo check --outbound` as the evidence of the hops that give no event. `module_refused`: on Node 22.0 to 22.2, a loader hook or a policy refused a Node.js module of the report. It reports nothing, and each later call of `reportKeyAgreement` throws. Allow the module, or use Node 22.3 or newer. |
 | `authtempo: cognito legacy verify failed <reason>` | none | Act when it is every user. Cognito refused an imported user, or did not answer. |
 | `authtempo compat: <note>` | none | Read once at start. An option of the compatibility package changes no promise. |
 | `authtempo compat: a credential account row has no password; …` | none | Act. A Better Auth row has no hash. Give the row a hash, or delete it. |

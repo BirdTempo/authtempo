@@ -79,6 +79,10 @@
     "./social-entries": {
       "types": "./dist/social/entries/index.d.ts",
       "default": "./dist/social/entries/index.js"
+    },
+    "./transport-report": {
+      "types": "./dist/transport-report.d.ts",
+      "default": "./dist/transport-report.js"
     }
   },
   "files": [

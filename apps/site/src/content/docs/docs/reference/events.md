@@ -96,6 +96,12 @@ Each event has these fields too:
 | `sweep` | info | `verificationExpired: count`, `verificationConsumed: count`, `invitations: count`, `sessions: count`, `pendingSessions: count`, `apiTokens: count`, `organizationTokens: count`, `trustedDevices: count`, `jwks: count`, `oauthTokens: count`, `oauthClients: count`, `totpSetups: count`, `limits: count`, `oauthDevices: count`, `oauthSessionLinks: count`, `oauthLogouts: count`, `oauthClientSecrets: count`, `ssoDomains: count`, `ssoPendingDomains: count`, `scimTokens: count`, `ssoSetupRows: count`, `ssoExpiryNotices: count`, `organizationRows: count`, `anonymousUsers: count`, `agentGrants: count`, `agentGrantsLeft: flag`, `goneUserGrants: count`, `goneUserGrantsLeft: flag`, `agentReceipts: count`, `agentReceiptsLeft: flag`, `goneUserReceipts: count`, `goneUserReceiptsLeft: flag`, `agentTripSignals: count`, `agentTripSignalsLeft: flag`, `durationMs: durationMs` | `api.sweepExpired()` ends. Each count is a key of its answer. |
 | `observe.dropped` | warn | `buffer_full: count`, `sink_timeout: count`, `sink_threw: count` | The first event of a batch after a loss. Each count is the events lost since the last batch. |
 
+### The outbound hops
+
+| Event | Level | Fields | When |
+| --- | --- | --- | --- |
+| `outbound.key_agreement` | info | `host: host`, `port: count`, `source: enum`, `postQuantum: enum`, `tlsVersion?: enum`, `group?: identifier`, `code?: enum` | The key agreement report of a Node process sees an outbound hop with a new key of host, port, source, group, and code. `postQuantum` is `yes` only for TLS 1.3 and `X25519MLKEM768`, read from the socket. Each other hop has `code`. `host` is the name that the caller gave, never a resolved address. A host name can name a customer, a tenant, an internal service, or a token in a subdomain. Treat the sink of these events as you treat your access logs. The event holds no URL, no path, no query, and no certificate. |
+
 ### The fault events
 
 | Event | Level | Fields | Default line |
@@ -198,6 +204,8 @@ Each event has these fields too:
 | `sso.client_secret_unopened` | error | `rowId: id` | `authtempo: an sso client secret did not open` |
 | `sso.domain_unverified` | error | `port: name`, `domainId: id` | `authtempo: sso domain unverified` |
 | `sso.domain_lost` | error | `rowId: id` | `authtempo: sso domain lost` |
+| `outbound.offer_classical` | warn | `code: enum` | `authtempo: this process offers no post-quantum key agreement (<code>)` |
+| `outbound.report_limited` | warn | `code: enum` | `authtempo: the key agreement report is limited (<code>)` |
 
 `agents.trip_failed` names a row in `rowId`. For a canary value it is the canary, once the lookup read its row; a fault before that read has no `rowId`. For a decoy tool call it is the grant of the call. Use it to find the grant tree.
 
@@ -289,6 +297,12 @@ An enum field takes only the values of its list. A long list names its count and
 | `sso.expiring.kind` | `saml_certificate`, `scim_token`, `setup_link` |
 | `scim.change.resource` | `User`, `Group` |
 | `scim.change.action` | `create`, `update`, `deactivate`, `delete` |
+| `outbound.key_agreement.source` | `fetch`, `socket` |
+| `outbound.key_agreement.postQuantum` | `yes`, `no`, `unknown` |
+| `outbound.key_agreement.tlsVersion` | `TLSv1.3`, `TLSv1.2`, `TLSv1.1`, `TLSv1` |
+| `outbound.key_agreement.code` | `post_quantum_off`, `no_tls`, `group_not_named`, `loopback`, `socket_unseen` |
+| `outbound.offer_classical.code` | `runtime_no_ml_kem`, `curve_list` |
+| `outbound.report_limited.code` | `module_refused`, `tls_sockets_unseen` |
 
 ## The field kinds
 
@@ -312,6 +326,7 @@ No kind is free text. A field that fails its kind is dropped, and its name goes 
 | `clientRef` | A `cl_` client id, or `cimd:` and the first 32 hex of the SHA-256 of a metadata document URL. |
 | `method` | An HTTP method token of RFC 9110, at most 32 characters. |
 | `flag` | `true` or `false`. |
+| `host` | A lowercase DNS name of letters, digits, hyphens, and dots, at most 253 characters, or IPv6 text with no brackets. It holds no path, no query, and no user part. |
 
 ## Next
 

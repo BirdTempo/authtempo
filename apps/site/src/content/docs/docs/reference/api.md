@@ -202,7 +202,8 @@ Each type is exported for an app that writes its own seam, page, or adapter.
 | `@authtempo/core/access` | The pure permission checks, for a browser bundle. The access part lists them. |
 | `@authtempo/core/operator-secret` | The form of the operator secret, for the CLI, not for an app. The operator secret part lists it. |
 | `@authtempo/core/secrets` | The rules of the app secret, for the CLI, not for an app. The secrets part lists it. |
-| `@authtempo/core/social-entries` | The TikTok and WeChat entries of `social.oauth2`. The last part of this page lists them. |
+| `@authtempo/core/social-entries` | The TikTok and WeChat entries of `social.oauth2`. The social entries part lists them. |
+| `@authtempo/core/transport-report` | The key agreement report of each new outbound hop that the runtime shows to the thread that calls it, on Node.js only. The last part of this page lists it. |
 
 ## The route entry
 
@@ -284,7 +285,7 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 
 ## The operator secret entry
 
-`@authtempo/core/operator-secret` holds the one rule of the operator secret, the limits of the operator routes, and the text rules of the operator tools. It also holds the names of the outbound host list. Core and the CLI read each of them.
+`@authtempo/core/operator-secret` holds the one rule of the operator secret, the limits of the operator routes, and the text rules of the operator tools. It also holds the names of the outbound host list, the post-quantum group, and the local rule. Core and the CLI read each of them.
 
 | Export | What it is |
 | --- | --- |
@@ -313,6 +314,10 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | `OUTBOUND_HOSTS_TOTAL_MAX` | The most entries that the CLI reads over each page: 1024, at least 8 pages. |
 | `OUTBOUND_PAGE_READS_MAX` | The most row reads of one page of the outbound host list: 8. A page can then hold fewer than 128 entries. |
 | `OUTBOUND_PAGES_MAX` | The most pages of the outbound host list that one check reads: 16, a small part of the 120 operator calls per IP per hour. |
+| `POST_QUANTUM_GROUP` | The one post-quantum key agreement that a check and the key agreement report accept: `X25519MLKEM768`. |
+| `POST_QUANTUM_PROTOCOL` | The one protocol version that has the group: `TLSv1.3`. |
+| `isLoopbackHost` | True when a host is this machine: `localhost`, 127.0.0.0/8, `0.0.0.0`, `::1`, `::`, or an IPv4-mapped form of one of them. The CLI and the key agreement report read this one rule. |
+| `LOCAL_RULE_TEXT` | The local rule in words, for each text of the CLI that names it. |
 
 ## The secrets entry
 
@@ -336,6 +341,29 @@ An SDK imports `@authtempo/core/routes`, never `@authtempo/core/testing`, which 
 | --- | --- |
 | `tiktokEntry`, `TiktokEntryConfig` | The TikTok entry, from `clientKey`, `clientSecret`, and an optional `redirectURI`. The subject is `open_id`. [Sign in with TikTok](/docs/guides/providers/tiktok/) tells how. |
 | `wechatEntry`, `WechatEntryConfig` | The WeChat website app entry, from `appId`, `appSecret`, and an optional `redirectURI`. The subject is `unionid`, else `openid`. [Sign in with WeChat](/docs/guides/providers/wechat/) tells how. |
+
+## The transport report entry
+
+`@authtempo/core/transport-report` reports the TLS key agreement of the outbound connections that the runtime shows to the Node.js thread that calls it. A diagnostics channel belongs to its thread, so the report of the main thread does not see a `worker_threads` Worker. Each Worker thread that makes outbound calls must call `reportKeyAgreement` with an `Auth` of its own. It is the one entry of core that loads a Node.js module, so a Cloudflare Worker does not import it.
+
+Call `reportKeyAgreement` before the first outbound connection of the thread. A connection that is open at the call is not reported while it stays open. Examples are a keep-alive socket and a database pool made at boot. The report cannot tell, so no notice comes. A socket that a native addon or a child process opens gives no event and no notice.
+
+A report that runs holds its `Auth`, its config, and its sink, until you call its stop function. In a dev server that makes a new `Auth` at each reload, call the stop function of the old report in its dispose hook. The reports of one thread share one subscriber.
+
+What the report sees depends on the Node version and the kind of socket. [The key agreement report](/docs/reference/runtimes/#the-key-agreement-report) has the table of each measured version. [The report of a running process](/docs/concepts/post-quantum/#the-report-of-a-running-process) tells what each answer and each code means.
+
+At its start the report checks, with a socket of its own and no network, whether this Node shows a socket that `tls.connect` makes. When it does not, the sink gets one `outbound.report_limited` event with `tls_sockets_unseen` at each start of a report. On a runtime that sends it, a direct TLS socket, an `https` request, and an HTTP/2 session give no event. A `fetch` hop is still reported through undici. A plain socket, also the plain socket of a database driver, is still reported as `unknown`. `module_refused` in the same event says that the report could not load a Node.js module and reports nothing.
+
+| Export | What it is |
+| --- | --- |
+| `reportKeyAgreement` | Starts the report of an `Auth` and answers the stop function. Each new hop sends one `outbound.key_agreement` event to the sink. On Node 22.0 to 22.2, which have no `process.getBuiltinModule`, the call answers at once and the report starts a few ticks later. It throws a `TypeError` for an object that `createAuth` did not make, on a runtime that is not Node.js, and with no `observe.sink`. |
+| `POST_QUANTUM_ANSWERS`, `PostQuantumAnswer` | The answers of a hop: `yes`, `no`, and `unknown`. |
+| `HOP_SOURCES`, `HopSource` | The source of a hop: `fetch` or `socket`. |
+| `TLS_VERSIONS`, `TlsVersion` | The protocol names that an event keeps. |
+| `HOP_CODES`, `HopCode` | The code of a hop that is not a pass. |
+| `OFFER_CODES`, `OfferCode` | The code of `outbound.offer_classical`. |
+| `REPORT_LIMIT_CODES`, `ReportLimitCode` | The code of `outbound.report_limited`. |
+| `HOPS_MAX` | The most hop keys that one report holds: 1024. |
 
 ## Next
 

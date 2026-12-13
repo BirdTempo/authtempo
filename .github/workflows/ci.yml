@@ -111,7 +111,10 @@ jobs:
   # the packages do. Then it runs scripts/node-versions.mjs on each version of
   # PACKAGE_NODES (scripts/release/src/lib/release-facts.ts). The script fails
   # when another Node runs it, and when its count of checks is not the required
-  # number. A step that fails hides the steps after it.
+  # number. Each Node after 22.0.0 has `if: ${{ !cancelled() }}`, so it runs and
+  # prints its lines also when an earlier Node failed. The failed step still
+  # fails the job (ruling J21 of plan q2, 2026-12-12). Without the if, a failed
+  # Node hides the lines of each later Node. A cancel of the run stops them.
   node-versions:
     runs-on: ubuntu-24.04
     # On 2026-12-04, the build took 5 seconds and each script run 1 to 2 seconds on
@@ -143,27 +146,64 @@ jobs:
       - run: node scripts/node-versions.mjs 22.0.0
       # 22.13.0: the floor of each package with engines ">=22.13".
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           node-version: "22.13.0"
           package-manager-cache: false
       - run: node scripts/node-versions.mjs 22.13.0
+        if: ${{ !cancelled() }}
+      # 22.24.0: the newest Node 22, with OpenSSL 3.5.10 (nodejs.org/dist/index.json,
+      # read 2026-12-13). Node 22 links OpenSSL 3.5 from 22.20.0, and most Node 22
+      # apps run such a version. Without this step no Node 22 with OpenSSL 3.5 is
+      # measured, and the key agreement report there is not known.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "22.24.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 22.24.0
+        if: ${{ !cancelled() }}
       # 23.4.0: the first Node 23 with node:sqlite and no flag. SQLite does not
       # work on 23.0 to 23.3 (scripts/node-versions-plan.mjs).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           node-version: "23.4.0"
           package-manager-cache: false
       - run: node scripts/node-versions.mjs 23.4.0
+        if: ${{ !cancelled() }}
       # 24.0.0: the start of the Node 24 line. Node can add an API to 22 and to 24
       # at different times, so a pass on 22.13.0 does not prove this version.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           node-version: "24.0.0"
           package-manager-cache: false
       - run: node scripts/node-versions.mjs 24.0.0
+        if: ${{ !cancelled() }}
       # 24.7.0: the first Node with ML-DSA-44 (NODE_FLOOR).
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           node-version: "24.7.0"
           package-manager-cache: false
       - run: node scripts/node-versions.mjs 24.7.0
+        if: ${{ !cancelled() }}
+      # The transport part only, on the official build of each version that only
+      # a local Homebrew build had measured (TRANSPORT_NODES, ruling J32 of plan
+      # q2, 2026-12-13). On every official build measured before, no hop says
+      # yes. Without these steps the docs name a yes that no official build showed.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "24.21.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 24.21.0 --transport
+        if: ${{ !cancelled() }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          node-version: "26.10.0"
+          package-manager-cache: false
+      - run: node scripts/node-versions.mjs 26.10.0 --transport
+        if: ${{ !cancelled() }}

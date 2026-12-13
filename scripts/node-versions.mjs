@@ -14,10 +14,22 @@
 // - it signs a person in, mints a JWT with each algorithm, and verifies it with
 //   @authtempo/verify, on the memory adapter and on SQLite through node:sqlite;
 // - it checks ML-DSA-44: core refuses it below ML_DSA_FLOOR and uses it above;
-// - it runs the CLI: --version, and check against a local server.
+// - it runs the CLI: --version, and check against a local server;
+// - it runs the key agreement report of core in a child process against
+//   local TLS servers, prints its line, and holds the line to the rules and to
+//   the row of this Node (scripts/node-versions-transport.mjs, plan q2 Task 4);
+// - from REQUIRE_ESM_FLOOR, it loads each export of core through require() in
+//   a child (packages/core/test/fixtures/require-entries.cjs, ruling J23).
+//   Below that floor it prints "skipped: no require(esm)" and counts no check.
 //
 // No check is skipped in silence. The run prints the packages that do not
 // promise the Node, and the counts must be the row of REQUIRED_CHECKS.
+//
+//   node scripts/node-versions.mjs <version> --transport
+//
+// runs the transport part only, with its 3 checks (TRANSPORT_ONLY_CHECKS): the
+// steps of TRANSPORT_NODES, the official builds of versions that only a local
+// Homebrew build had measured (ruling J32 of plan q2, 2026-12-13).
 // This file runs on Node 22.0.0: no type stripping, and no import.meta.main.
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
@@ -28,14 +40,26 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
-import { compareVersions, ML_DSA_FLOOR, planOf, verdictOf } from "./node-versions-plan.mjs";
+import {
+  compareVersions,
+  ML_DSA_FLOOR,
+  planOf,
+  REQUIRE_ESM_FLOOR,
+  TRANSPORT_ONLY_CHECKS,
+  transportFailures,
+  verdictOf,
+} from "./node-versions-plan.mjs";
 
-const wanted = process.argv[2];
+const [wanted, flag, ...rest] = process.argv.slice(2);
 const version = process.versions.node;
-if (wanted === undefined) {
-  console.error("node-versions: FAIL usage: node scripts/node-versions.mjs <version>");
+if (wanted === undefined || (flag !== undefined && flag !== "--transport") || rest.length > 0) {
+  console.error(
+    "node-versions: FAIL usage: node scripts/node-versions.mjs <version> [--transport]",
+  );
   process.exit(2);
 }
+/** Ruling J32: the transport part only, for a step of TRANSPORT_NODES. */
+const transportOnly = flag === "--transport";
 if (wanted !== version) {
   console.error(`node-versions: FAIL this is Node ${version}, not ${wanted}`);
   process.exit(2);
@@ -228,11 +252,11 @@ async function refuseMlDsa(where, store) {
   );
 }
 
-/** One run of the CLI on this Node. */
-function runCli(bin, args) {
+/** One run of the file `bin` on this Node, with `env` added to the environment. */
+function runCli(bin, args, env = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [bin, ...args], {
-      env: { ...process.env, NO_COLOR: "1" },
+      env: { ...process.env, NO_COLOR: "1", ...env },
       stdio: ["ignore", "pipe", "pipe"],
       timeout: CLI_LIMIT_MS,
     });
@@ -245,8 +269,58 @@ function runCli(bin, args) {
       err += chunk;
     });
     child.once("error", reject);
-    child.once("close", (status) => resolve({ status, out, err }));
+    child.once("close", (status, signal) => resolve({ status, signal, out, err }));
   });
+}
+
+/**
+ * The key agreement report of core on this Node: three checks. The child
+ * imports the two built entries that the exports map of core names. A child
+ * that crashes or prints no line fails here: it is never a skip (ruling J15:
+ * a key read while a socket connects ends the process with SIGSEGV).
+ */
+async function transport() {
+  const { dir } = packages.get("@authtempo/core");
+  const resolveCore = (specifier) => createRequire(join(dir, "package.json")).resolve(specifier);
+  const ran = await runCli(
+    join(ROOT, "scripts/node-versions-transport.mjs"),
+    [resolveCore("@authtempo/core"), resolveCore("@authtempo/core/transport-report")],
+    { NODE_EXTRA_CA_CERTS: join(ROOT, "packages/cli/test/fixtures/tls/ca.crt") },
+  );
+  const lines = ran.out.split("\n").filter((text) => text.trim() !== "");
+  for (const text of lines) console.log(`node-versions: transport ${text}`);
+  // The stderr too: a warning of Node or a line of core there is a fact of this Node.
+  for (const text of ran.err.split("\n").filter((t) => t.trim() !== ""))
+    console.log(`node-versions: transport stderr ${text}`);
+  check("the transport child exit", [ran.status, ran.signal], [0, null]);
+  check("the transport child lines", lines.length, 1);
+  let line = null;
+  try {
+    line = JSON.parse(lines[0] ?? "null");
+  } catch {
+    // Not JSON: the rules name the line as no object.
+  }
+  check("the transport rules", transportFailures(line, version), []);
+}
+
+/**
+ * require() of each export of core in a CommonJS child: one check (ruling
+ * J23). The fixture of the core tests is the one list of how an app does it:
+ * the package resolves its own name, so the exports map decides. It prints
+ * one JSON line of each export with "ok" or the error code.
+ */
+async function requireCore() {
+  const { dir, manifest } = packages.get("@authtempo/core");
+  const ran = await runCli(join(dir, "test/fixtures/require-entries.cjs"), []);
+  console.log(`node-versions: require ${ran.out.trim()}`);
+  let out = null;
+  try {
+    out = JSON.parse(ran.out);
+  } catch {
+    // Not JSON: the check shows the null.
+  }
+  const ok = Object.fromEntries(Object.keys(manifest.exports).map((entry) => [entry, "ok"]));
+  check("the require() of each export of core", [ran.status, out], [0, ok]);
 }
 
 /** The CLI on a SQLite app behind a real local server: four checks. */
@@ -329,7 +403,7 @@ const plan = planOf(
 for (const name of released)
   if (!packages.has(name)) failures.push(`${name} is released, and is not a package folder`);
 
-for (const specifier of plan.entries) {
+for (const specifier of transportOnly ? [] : plan.entries) {
   entries += 1;
   let error = null;
   try {
@@ -346,7 +420,11 @@ try {
   const mlDsa = compareVersions(version, ML_DSA_FLOOR) >= 0;
   const algs = ["EdDSA", "ES256", "RS256", ...(mlDsa ? ["ML-DSA-44"] : [])];
   const promised = new Set(plan.promised);
-  for (const name of ["memory", ...(promised.has("@authtempo/adapter-sqlite") ? ["sqlite"] : [])]) {
+  // J32: a transport-only step runs no flow, no CLI, and no require check.
+  const storeNames = transportOnly
+    ? []
+    : ["memory", ...(promised.has("@authtempo/adapter-sqlite") ? ["sqlite"] : [])];
+  for (const name of storeNames) {
     const withStore = (file, run) => async () => {
       const store = await stores[name](join(dir, file));
       try {
@@ -368,7 +446,15 @@ try {
         withStore("refuse.db", (store) => refuseMlDsa(name, store)),
       );
   }
-  if (promised.has("@authtempo/cli")) await part("the CLI", () => cli(dir));
+  if (!transportOnly && promised.has("@authtempo/cli")) await part("the CLI", () => cli(dir));
+  // Core promises each Node of the job, so the part runs on each; the counts hold that.
+  if (promised.has("@authtempo/core")) await part("the transport report", transport);
+  // The version decides, as for ML-DSA: a probe with a fault would hide the fault.
+  if (!transportOnly && promised.has("@authtempo/core")) {
+    if (compareVersions(version, REQUIRE_ESM_FLOOR) >= 0)
+      await part("the require of core", requireCore);
+    else console.log(`node-versions: require skipped: no require(esm) before ${REQUIRE_ESM_FLOOR}`);
+  }
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
@@ -376,7 +462,14 @@ try {
 for (const text of plan.notPromised) console.log(`node-versions: not promised: ${text}`);
 const verdict = verdictOf(
   { version, packages: plan.promised.length, entries, checks, failures },
-  plan.required,
+  transportOnly
+    ? {
+        from: version,
+        packages: plan.promised.length,
+        entries: 0,
+        checks: TRANSPORT_ONLY_CHECKS,
+      }
+    : plan.required,
 );
 console.log(verdict.line);
 for (const failure of verdict.failures) console.log(`  ${failure}`);

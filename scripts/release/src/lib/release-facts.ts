@@ -66,7 +66,9 @@ export const NODE_FLOOR = "24.7.0";
 
 /**
  * The Node versions of the job node-versions of ci.yml, in the order of its
- * steps. They are each floor of the engines of a released package, the first
+ * steps. They are each floor of the engines of a released package, the newest
+ * Node 22 with OpenSSL 3.5 (22.24.0, the Node 22 that most apps run; final
+ * review M7 of plan q2, nodejs.org/dist/index.json read 2026-12-13), the first
  * Node 23 with node:sqlite and no flag, the start of the Node 24 line, and the
  * first Node with ML-DSA-44. Node adds an API to an old line and to a new line
  * at different times, so a pass on 22.13.0 does not prove 24.0.0.
@@ -74,4 +76,24 @@ export const NODE_FLOOR = "24.7.0";
  * scripts/node-versions-plan.mjs says which versions the promise covers. Read
  * by check-workflows, which gives each step its exact version.
  */
-export const PACKAGE_NODES = ["22.0.0", "22.13.0", "23.4.0", "24.0.0", "24.7.0"] as const;
+export const PACKAGE_NODES = [
+  "22.0.0",
+  "22.13.0",
+  "22.24.0",
+  "23.4.0",
+  "24.0.0",
+  "24.7.0",
+] as const;
+
+/**
+ * The Node versions of the job node-versions that run the transport part only
+ * (`node scripts/node-versions.mjs <version> --transport`), after the steps of
+ * PACKAGE_NODES (ruling J32 of plan q2, 2026-12-13). They are the versions that
+ * only a local Homebrew build had measured: the official build of each is
+ * measured here, so one version has both measures. They are no floor and no
+ * edge of a promise, so they are not in PACKAGE_NODES: that list holds the
+ * versions where each entry and each flow must run, and a docs page reads it.
+ * Newer patches exist (24.24.0 and 26.15.0, nodejs.org/dist/index.json read
+ * 2026-12-13); these stay, so the two builds of one version can be compared.
+ */
+export const TRANSPORT_NODES = ["24.21.0", "26.10.0"] as const;
