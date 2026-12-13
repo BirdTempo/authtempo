@@ -1,4 +1,6 @@
 import { SITE } from "../src/data/site.ts";
+import { TAG_SRC } from "../src/data/site-analytics.ts";
+import { inlineScripts } from "./check-csp.ts";
 import { type CheckReport, requireCounts } from "./lib/report.ts";
 
 /**
@@ -69,11 +71,31 @@ function cssUrls(css: string, kind: "style" | "css" = "style"): { url: string; l
 }
 
 /**
+ * Each host that the text of a script names: the part after `//` of a URL
+ * with a scheme, of a URL that starts with `//`, and of the escaped form
+ * `:\/\/`. A JSON string or a minifier can write the escaped form.
+ */
+function scriptHosts(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/(?:[a-z][a-z0-9+.-]*:)?(?:\/\/|\\\/\\\/)([^\s/"'`<>\\)?#]+)/gi))
+    out.push((m[1] ?? "").toLowerCase());
+  return out;
+}
+
+/**
  * No page loads a file of another origin (plan 11b Global Constraints): no
- * web font, CDN, image, frame, or media. The site sets no cookie, so a
+ * web font, CDN, image, frame, or media. One exemption, exact: a `script`
+ * whose `src` equals TAG_SRC, the Google Tag Manager container of the site
+ * (plan 2026-12-12-site-analytics Task 1). The count tag_loads shows each
+ * one. Another container, another form of the URL, or the URL in another
+ * element fails. The text of an inline script names no host of another
+ * origin. This rule is a tripwire, not a control: a script that builds a URL
+ * from parts, such as 'ht' + 'tps://x', passes it. The CSP is the control in
+ * the browser. The tag stores cookies in the browser in
+ * some regions (the page Analytics on this site); the server sets none, so a
  * Set-Cookie line in dist/_headers fails. An `<a href>` to another origin
- * passes, and the count external_links shows each one. `styles` is each
- * .css file of dist by its path.
+ * passes, and the count external_links shows each one. `styles` is each .css
+ * file of dist by its path.
  */
 export function checkExternal(
   pages: ReadonlyMap<string, string>,
@@ -82,7 +104,7 @@ export function checkExternal(
 ): CheckReport {
   const r: CheckReport = {
     name: "check-external",
-    counts: { pages: pages.size, styles: styles.size, external_links: 0 },
+    counts: { pages: pages.size, styles: styles.size, external_links: 0, tag_loads: 0 },
     failures: [],
   };
   if (headers === null) r.failures.push("dist/_headers is missing");
@@ -91,8 +113,18 @@ export function checkExternal(
       if (/^\s*Set-Cookie\s*:/i.test(line))
         r.failures.push(`_headers sets a cookie: ${line.trim()}`);
 
+  const site = new URL(SITE.origin).host;
   for (const [page, html] of pages) {
     const fail = (url: string, label: string) => r.failures.push(`${page} loads ${url} (${label})`);
+    const named = new Set<string>();
+    for (const text of inlineScripts(html))
+      for (const host of scriptHosts(text))
+        if (host !== site && !named.has(host)) {
+          named.add(host);
+          r.failures.push(
+            `${page} names the host ${host} in an inline script; a page loads no file by script text`,
+          );
+        }
     for (const m of html.matchAll(/<([a-z][a-z0-9]*)\b[^>]*>/gi)) {
       const tag = m[0];
       const name = (m[1] ?? "").toLowerCase();
@@ -109,6 +141,10 @@ export function checkExternal(
         }
         const value = attrOf(tag, load.attr);
         if (value === null) continue;
+        if (name === "script" && value === TAG_SRC) {
+          r.counts.tag_loads = (r.counts.tag_loads ?? 0) + 1;
+          continue;
+        }
         const urls = load.attr === "srcset" ? srcsetUrls(value) : [value];
         for (const url of urls) if (isExternal(url)) fail(url, load.label);
       }

@@ -10,8 +10,45 @@
 # Starlight and Expressive Code write the style attributes, and a hash cannot cover a style attribute.
 # img-src data: Starlight, Expressive Code, and Pagefind draw their icons as data: images in CSS.
 # A data: image is bytes in the style sheet; it sends no request (ruling 12 of the plan 11b lane).
+# The hosts of Google Tag Manager and Google Analytics 4 (plan 2026-12-12-site-analytics, Task 1).
+# CSP_HOSTS of src/data/site-analytics.ts is the one list. check-csp fails a host that is not in it,
+# and fails a host of it that this line lacks. Change both together, or the check fails the build.
+# Source of each host: the table "Google Analytics without any Ads features" (fact P3) of
+# developers.google.com/tag-platform/security/guides/csp, last updated 2026-12-08, read 2026-12-12.
+# script-src https://www.googletagmanager.com: the browser loads gtm.js, the container of the tag, from this host (fact P1).
+# img-src https://www.googletagmanager.com: the guide names it for img-src; the tag in gtm.js can send a request as an image to it.
+# img-src https://*.google-analytics.com: Google Analytics 4 takes page data on hosts of this domain; the guide names it for img-src.
+# connect-src https://www.googletagmanager.com: the guide names it for connect-src; the tag in gtm.js can send a fetch to it.
+# connect-src https://*.google-analytics.com: Google Analytics 4 takes page data by fetch or beacon on hosts of this domain.
+# connect-src https://*.analytics.google.com: the narrow form of the https://*.google.com of the guide (ruling Q3); see below.
+# No https://*.google.com: that domain also serves content of users, so it is too wide (plan decision 3).
+# The narrow host is not yet verified on a live page (U4). Task 6 step 4 reads the browser console;
+# a refused request adds one exact host here, with its reason (ruling Q3).
+# In CSP 3 the source https://*.analytics.google.com matches a subdomain, such as
+# region1.analytics.google.com, and NOT the bare host analytics.google.com (final review I4).
+# Google Analytics 4 can send to that bare host when Google signals is on (the review's reading of
+# Google behaviour, not verified on 2026-12-13, not in fact P3). So Google signals stays off (plan
+# owner step 1). A refusal shows in the browser console as a CSP error of connect-src that names the
+# URL, such as "Refused to connect to https://analytics.google.com/g/collect...", and that hit is lost.
+# Add the exact host only after such a refusal is seen, with the date and the source of the reason.
+# No frame-src: the site has no noscript iframe of Tag Manager (plan decision 2, ruling Q4).
+# The iframe gives Google Analytics 4 no data, and it would send a request with no consent default.
+# A frame falls back to child-src, then to default-src 'self', so a frame of a Google host is refused.
+# No worker-src: a worker falls back to child-src, then to script-src, then to default-src. So
+# script-src admits a worker URL on the tag host. A browser starts a worker or a service worker from
+# a URL of the page origin only, so a worker of the tag host does not start. Pagefind starts its
+# worker from /pagefind/pagefind-worker.js, a URL of the site. The policy keeps its 9 directives.
+# script-src holds no 'unsafe-inline', no 'unsafe-eval', no 'strict-dynamic', and no nonce, and
+# check-csp fails each of these sources. So inline script and eval are refused: a Custom HTML tag
+# that writes an inline script (U3, not verified) and a Custom JavaScript variable that needs eval
+# (fact P4) do not run. Preview Mode of Tag Manager does not work on this site (fact P4).
+# What this CSP does NOT stop: another container or gtag file from https://www.googletagmanager.com
+# (the host source admits each path); a sandboxed custom template that runs inside gtm.js; and a
+# send of page data to another Google Analytics property through the allowed hosts. The controls
+# for these are outside the code: one user with the Publish permission of the container, 2-step
+# verification of the Google account, and no custom template in the container.
 /*
-  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' {{SCRIPT_HASHES}}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval' https://www.googletagmanager.com {{SCRIPT_HASHES}}; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://www.googletagmanager.com https://*.google-analytics.com; connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'
   Referrer-Policy: no-referrer
   X-Content-Type-Options: nosniff
   Permissions-Policy: camera=(), microphone=(), geolocation=()

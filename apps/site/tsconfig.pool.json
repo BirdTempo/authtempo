@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.base.json",
+  // The site Worker and its pool tests (plan 2026-12-12-site-analytics, Task 4),
+  // with the Workers types and no Node types. It includes each file of worker/,
+  // also a file that no test imports (review M4 of Task 3). The Worker's imports
+  // bring in src/data/site-analytics.ts; a Node type there fails this check.
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "sourceMap": false,
+    // The Worker imports its own files with the .ts extension, as the checks do.
+    "allowImportingTsExtensions": true,
+    // The base config adds DOM. workers-types declares the same globals and conflicts with it.
+    "lib": ["ES2023"],
+    "types": ["@cloudflare/workers-types", "@cloudflare/vitest-plugin/types"]
+  },
+  "include": ["worker", "test/pool"]
+}

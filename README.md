@@ -178,8 +178,12 @@ The adapter, CLI, import, compat, and example tests need Postgres, three libSQL 
   exits 0 only when the database holds the whole export. A compat file of
   the Better Auth path is never edited: an edited copy stops the next
   `authtempo migrate`.
-- The site and the demo load nothing from another origin and set no
-  tracker. The site sets no cookie.
+- The demo loads nothing from another origin and sets no tracker. Its only
+  cookies are its sandbox cookie and the session cookie of a sandbox user.
+  The site loads one Google Tag Manager container for Google Analytics 4,
+  and its CSP lets scripts load only from the site and from one Google
+  host. The page Analytics on this site states what it measures and who
+  controls the tag.
 - The demo holds no secret and sends no request out of its Worker. Each
   limit of the demo is our own code.
 - Every operator act writes an audit row in the transaction of the act. Core

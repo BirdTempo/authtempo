@@ -52,6 +52,7 @@
       "@authtempo/import",
       "@authtempo/mcp",
       "@authtempo/observe",
+      "@authtempo/site",
       "authtempo-example-mcp-server",
       "authtempo-example-worker",
       "authtempo-example-worker-d1"
@@ -75,6 +76,7 @@
       "@authtempo/legacy-hashes",
       "@authtempo/mcp",
       "@authtempo/observe",
+      "@authtempo/site",
       "@authtempo/verify",
       "authtempo-example-mcp-server",
       "authtempo-example-pbkdf2-probe",

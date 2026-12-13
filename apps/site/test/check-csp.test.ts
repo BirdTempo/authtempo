@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { checkCsp, inlineScripts } from "../scripts/check-csp.ts";
+import { checkCsp, DIRECTIVES, inlineScripts } from "../scripts/check-csp.ts";
 import { scriptHash } from "../scripts/check-script.ts";
+import { CSP_HOSTS } from "../src/data/site-analytics.ts";
 
 const TOGGLE = "document.documentElement.dataset.theme = 'dark';";
 const PROVIDER = "window.provider = 1;";
@@ -14,10 +15,18 @@ interface Policy {
   replace?: [string, string];
 }
 
+/** The tag host, and the img-src and connect-src values of plan 2026-12-12-site-analytics Task 1, as literal text. */
+const TAG = "https://www.googletagmanager.com";
+const IMG = "img-src 'self' data: https://www.googletagmanager.com https://*.google-analytics.com";
+const CONNECT =
+  "connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com";
+const ONLY =
+  "it has only default-src, frame-ancestors, form-action, base-uri, object-src, img-src, connect-src, script-src, style-src";
+
 /** A _headers file in the form of public/_headers.template, after write-headers. */
 function headers(p: Policy = {}): string {
   const hashes = (p.hashes ?? [scriptHash(TOGGLE), scriptHash(PROVIDER)]).map((h) => `'${h}'`);
-  let csp = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' ${hashes.join(" ")}; style-src ${p.style ?? "'self' 'unsafe-inline'"}; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
+  let csp = `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' ${TAG} ${hashes.join(" ")}; style-src ${p.style ?? "'self' 'unsafe-inline'"}; ${IMG}; ${CONNECT}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
   if (p.replace) csp = csp.replace(p.replace[0], p.replace[1]);
   const comment = p.comment === undefined ? COMMENT : p.comment;
   return [
@@ -58,6 +67,14 @@ describe("inlineScripts", () => {
 });
 
 describe("checkCsp", () => {
+  // One source for the hosts: the literal text of the plan equals the data file.
+  it("holds 9 directives, and the hosts of src/data/site-analytics.ts", () => {
+    expect(DIRECTIVES).toHaveLength(9);
+    expect(CSP_HOSTS.script).toEqual([TAG]);
+    expect(`img-src 'self' data: ${CSP_HOSTS.img.join(" ")}`).toBe(IMG);
+    expect(`connect-src 'self' ${CSP_HOSTS.connect.join(" ")}`).toBe(CONNECT);
+  });
+
   it("passes when each inline script has its hash", () => {
     const r = check(PAGES, headers());
     expect(r.failures).toEqual([]);
@@ -104,26 +121,82 @@ describe("checkCsp", () => {
     ]);
   });
 
-  it("fails an img-src other than 'self' data:", () => {
-    expect(
-      check(PAGES, headers({ replace: ["img-src 'self' data:", "img-src 'self' data: https:"] }))
-        .failures,
-    ).toEqual(["the policy has img-src 'self' data: https:, not img-src 'self' data:"]);
-    expect(
-      check(PAGES, headers({ replace: ["img-src 'self' data:", "img-src 'self'"] })).failures,
-    ).toEqual(["the policy has img-src 'self', not img-src 'self' data:"]);
-    expect(check(PAGES, headers({ replace: ["img-src 'self' data:; ", ""] })).failures).toEqual([
-      "the policy lacks img-src 'self' data:",
+  it("fails an img-src other than the site, data:, and the two tag hosts", () => {
+    expect(check(PAGES, headers({ replace: [IMG, `${IMG} https:`] })).failures).toEqual([
+      `the policy has ${IMG} https:, not ${IMG}`,
+    ]);
+    expect(check(PAGES, headers({ replace: [IMG, "img-src 'self' data:"] })).failures).toEqual([
+      `the policy has img-src 'self' data:, not ${IMG}`,
+    ]);
+    expect(check(PAGES, headers({ replace: [`${IMG}; `, ""] })).failures).toEqual([
+      `the policy lacks ${IMG}`,
     ]);
   });
 
-  it("fails a script source that is not 'self', 'wasm-unsafe-eval', or a hash", () => {
+  // Plan 2026-12-12-site-analytics Task 1 row 4, and ruling Q3: connect-src starts narrow.
+  it("fails a connect-src other than the site and the three tag hosts", () => {
+    const wide = "connect-src 'self' https://*.google.com";
+    expect(check(PAGES, headers({ replace: [CONNECT, wide] })).failures).toEqual([
+      `the policy has ${wide}, not ${CONNECT}`,
+    ]);
+    const less =
+      "connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com";
+    expect(check(PAGES, headers({ replace: [CONNECT, less] })).failures).toEqual([
+      `the policy has ${less}, not ${CONNECT}`,
+    ]);
+    expect(check(PAGES, headers({ replace: [`${CONNECT}; `, ""] })).failures).toEqual([
+      `the policy lacks ${CONNECT}`,
+    ]);
+  });
+
+  // Task 1 row 3: a host added by hand to script-src fails.
+  it("fails a script host that is not the tag host", () => {
+    const r = check(PAGES, headers({ replace: [TAG, `${TAG} https://example.com`] }));
+    expect(r.failures).toEqual([
+      "script-src holds https://example.com; it allows only 'self', 'wasm-unsafe-eval', https://www.googletagmanager.com, and hashes",
+    ]);
+  });
+
+  // A host removed from script-src fails too, so the list holds both ways.
+  it("fails a script-src without the tag host", () => {
+    const r = check(PAGES, headers({ replace: [`${TAG} `, ""] }));
+    expect(r.failures).toEqual([
+      "script-src lacks https://www.googletagmanager.com; it holds each host of CSP_HOSTS.script",
+    ]);
+  });
+
+  // A Custom HTML tag of the container runs only with one of these sources (U3).
+  // Each one, and each wider host form, must fail, so the container keeps Google tags only.
+  it("fails each script source that lets an inline or a wide script run", () => {
+    for (const source of [
+      "'unsafe-inline'",
+      "'unsafe-eval'",
+      "'strict-dynamic'",
+      "'nonce-r4nd0m'",
+      "'unsafe-hashes'",
+      "'report-sample'",
+      "*",
+      "https:",
+      "data:",
+      "blob:",
+      "https://*.googletagmanager.com",
+      "https://www.googletagmanager.com/",
+      "www.googletagmanager.com",
+    ]) {
+      const r = check(PAGES, headers({ replace: [TAG, `${TAG} ${source}`] }));
+      expect(r.failures).toEqual([
+        `script-src holds ${source}; it allows only 'self', 'wasm-unsafe-eval', https://www.googletagmanager.com, and hashes`,
+      ]);
+    }
+  });
+
+  it("fails a script source that is not 'self', 'wasm-unsafe-eval', the tag host, or a hash", () => {
     const r = check(
       PAGES,
       headers({ replace: ["'wasm-unsafe-eval'", "'wasm-unsafe-eval' 'unsafe-inline'"] }),
     );
     expect(r.failures).toEqual([
-      "script-src holds 'unsafe-inline'; it allows only 'self', 'wasm-unsafe-eval', and hashes",
+      "script-src holds 'unsafe-inline'; it allows only 'self', 'wasm-unsafe-eval', https://www.googletagmanager.com, and hashes",
     ]);
   });
 
@@ -186,6 +259,7 @@ describe("checkCsp", () => {
     expect(r.failures).toEqual([
       "the policy has script-src more than once; a browser keeps the first copy",
       "script-src does not start with 'self' 'wasm-unsafe-eval'",
+      "script-src lacks https://www.googletagmanager.com; it holds each host of CSP_HOSTS.script",
       `index.html has an inline script with no hash: ${scriptHash(TOGGLE)}`,
       `docs/index.html has an inline script with no hash: ${scriptHash(PROVIDER)}`,
     ]);
@@ -195,8 +269,9 @@ describe("checkCsp", () => {
     for (const added of [
       "script-src-elem * 'unsafe-inline'",
       "script-src-attr 'unsafe-inline'",
-      "connect-src *",
       "report-uri https://collector.example/r",
+      // Task 1 row 5, and ruling Q4: no noscript iframe, so no frame-src.
+      "frame-src https://www.googletagmanager.com",
     ]) {
       const name = added.split(" ")[0];
       expect(
@@ -204,9 +279,7 @@ describe("checkCsp", () => {
           PAGES,
           headers({ replace: ["default-src 'self'; ", `default-src 'self'; ${added}; `] }),
         ).failures,
-      ).toEqual([
-        `the policy has ${name}; it has only default-src, frame-ancestors, form-action, base-uri, object-src, img-src, script-src, style-src`,
-      ]);
+      ).toEqual([`the policy has ${name}; ${ONLY}`]);
     }
   });
 

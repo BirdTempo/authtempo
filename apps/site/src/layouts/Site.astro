@@ -2,13 +2,15 @@
 // biome-ignore-all lint/correctness/noUnusedImports: the template uses each import, and Biome 2.5.15 reads the frontmatter only
 // biome-ignore-all lint/correctness/noUnusedVariables: the template uses each const, and Biome 2.5.15 reads the frontmatter only
 // The one layout of the root pages (brand spec 9 and 13). Plan 11b builds
-// its pages on it. The one inline script of the root pages is the theme toggle.
+// its pages on it. The root pages hold two inline scripts, the theme toggle
+// and the tag setup, and one script file, the tag (brand spec 19, amended 2026-12-12).
 // The template reads Astro.props in place: Biome 2.5.15 lints this
 // frontmatter and not the template, so a destructured prop reads as unused.
 import corePackage from "../../../../packages/core/package.json";
 import { parseTokens } from "../../scripts/lib/tokens.ts";
 import Icon from "../components/Icon.astro";
 import Lockup from "../components/Lockup.astro";
+import TagHead from "../components/TagHead.astro";
 import { HOME } from "../data/home.ts";
 import { jsonLdText } from "../data/json-ld.ts";
 import { FEED_PATH, FEED_TITLE } from "../data/releases.ts";
@@ -57,8 +59,10 @@ const license: string = rootLicense() ?? HOME.noLicense;
     <meta property="og:title" content={Astro.props.title} />
     <meta property="og:description" content={Astro.props.description} />
     <meta property="og:image" content={`${SITE.origin}/og.png`} />
-    {/* The one inline script of the root pages (brand spec 12, decision of 2026-10-15). It sets data-theme before the first paint and cycles the toggle. check-script allows its SHA-256 only. */}
+    {/* The theme toggle, the first inline script of the root pages (brand spec 12, decision of 2026-10-15). It sets data-theme before the first paint and cycles the toggle. check-script allows its SHA-256 only. */}
     <script is:inline set:html={toggle}></script>
+    {/* Brand spec 19, amended 2026-12-12: the setup script, then the tag of the Google Tag Manager container, from the one source src/data/tag-head.ts. check-script and check-tag hold them. */}
+    <TagHead />
     <meta property="og:type" content="website" />
     <meta property="og:url" content={canonical} />
     <meta name="twitter:card" content="summary_large_image" />

@@ -47,7 +47,9 @@ describe("the package scripts (plan 11a)", () => {
 
   // The test script runs vitest after a failed check, so a unit-test failure
   // never hides behind a check failure, and it fails when either one fails.
-  it("runs vitest after a failed check, and fails when either one fails", () => {
+  // The pool tests of the Worker run last (plan 2026-12-12-site-analytics,
+  // Task 4), also after a failed stage, and a failed pool run fails the script.
+  it("runs vitest and the pool tests after a failed check, and fails when one fails", () => {
     // The test pins the order of plan 11e Task 3. build-agent runs right after
     // astro build and before any check, because the checks read its output.
     // write-headers runs next (plan 11b Task 3), because check-csp reads dist/_headers.
@@ -58,17 +60,22 @@ describe("the package scripts (plan 11a)", () => {
     expect(script.startsWith(build)).toBe(true);
     const rest = script.slice(build.length);
     expect(rest).toContain("node scripts/check.ts");
-    expect(rest).toContain("vitest run");
-    const run = (check: number, vitest: number) => {
+    const pool = "vitest run -c vitest.pool.config.ts";
+    expect(rest).toContain(pool);
+    expect(rest.replace(pool, "")).toContain("vitest run");
+    const run = (check: number, vitest: number, workers: number) => {
       const stubbed = rest
         .replace("node scripts/check.ts", `(echo check; exit ${check})`)
+        .replace(pool, `(echo pool; exit ${workers})`)
         .replace("vitest run", `(echo vitest; exit ${vitest})`);
       const r = spawnSync("sh", ["-c", stubbed], { encoding: "utf8" });
       return { out: r.stdout.trim().split("\n"), failed: r.status !== 0 };
     };
-    expect(run(1, 0)).toEqual({ out: ["check", "vitest"], failed: true });
-    expect(run(0, 1)).toEqual({ out: ["check", "vitest"], failed: true });
-    expect(run(0, 0)).toEqual({ out: ["check", "vitest"], failed: false });
+    const all = ["check", "vitest", "pool"];
+    expect(run(1, 0, 0)).toEqual({ out: all, failed: true });
+    expect(run(0, 1, 0)).toEqual({ out: all, failed: true });
+    expect(run(0, 0, 1)).toEqual({ out: all, failed: true });
+    expect(run(0, 0, 0)).toEqual({ out: all, failed: false });
   });
 
   // Plan 11b1 ruling 22. Astro keeps the rendered body of each .md page in

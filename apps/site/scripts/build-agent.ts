@@ -16,10 +16,12 @@ import { FORBIDDEN_TERMS } from "./check-terms.ts";
 import { bindingsOf, buildAgentIndex, sidebarGroups, sidebarOrder, termsOf } from "./lib/agent.ts";
 import { buildAgentFiles } from "./lib/agent-files.ts";
 import { commitOf } from "./lib/commit.ts";
+import { countedPaths, writeCountManifest } from "./lib/count-manifest.ts";
 import { EXPORT_ENTRIES, SDK_PACKAGES } from "./lib/entries.ts";
 import { docsPages, rootPages } from "./lib/load.ts";
 import { DIST, DOCS, REPO } from "./lib/paths.ts";
 import { buildPromptFiles } from "./lib/prompt-files.ts";
+import { promptTexts } from "./lib/prompts.ts";
 import { rootPathOf, siteTwin } from "./lib/site-twins.ts";
 
 const home = readFileSync(`${DIST}docs/index.html`, "utf8");
@@ -49,11 +51,16 @@ mkdirSync(`${DIST}agent/`, { recursive: true });
 writeFileSync(`${DIST}agent/index.json`, text);
 const { twins } = buildAgentFiles(index, DIST, site);
 // The prompt files that llms.txt lists (Task 2 of the agent quickstarts).
-const { prompts } = buildPromptFiles(DIST);
+const texts = promptTexts();
+const { prompts } = buildPromptFiles(DIST, texts);
 if (prompts === 0) {
   console.error(`build-agent: FAIL pages=${pages} sections=${sections} prompts=0`);
   process.exit(1);
 }
+// The manifest of the counted files: the Worker counts only these paths
+// (plan 2026-12-12-site-analytics, ruling G3). check-count-manifest holds it to dist.
+const counted = countedPaths({ index, site, promptIds: [...texts.keys()] });
+writeCountManifest(DIST, counted);
 console.log(
-  `build-agent: PASS pages=${pages} sections=${sections} site=${site.length} twins=${twins} prompts=${prompts}`,
+  `build-agent: PASS pages=${pages} sections=${sections} site=${site.length} twins=${twins} prompts=${prompts} counted=${counted.length}`,
 );
