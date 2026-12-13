@@ -59,7 +59,7 @@ Steps:
 
 - An app on Better Auth 1.7, on Postgres through postgres.js, on D1, or on a SQLite file through `node:sqlite` or better-sqlite3. [Better Auth compatibility](/docs/reference/compat-better-auth/) lists what it keeps.
 - The tables `user`, `session`, `account`, `verification`, `organization`, `member`, `invitation`, and `passkey`. Create a missing table with Better Auth's own SQL for it. [The Better Auth tables](/docs/reference/schema/#the-better-auth-tables) section lists them.
-- The packages of authtempo in the pnpm workspace of the repo. [Choose your stack](/docs/start/) tells why.
+- The packages of authtempo from npm. [Choose your stack](/docs/start/) tells why.
 
 ## Steps
 
@@ -83,9 +83,9 @@ The password rows stay in the `account` table. Core verifies a Better Auth hash,
 The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`.
 
 ```sh
-authtempo migrate --target postgres --url-env DATABASE_URL --tables compat --dry-run
-authtempo migrate --target d1 --database <database> --remote --tables compat --dry-run
-authtempo migrate --target sqlite --file <path> --tables compat --dry-run
+pnpm exec authtempo migrate --target postgres --url-env DATABASE_URL --tables compat --dry-run
+pnpm exec authtempo migrate --target d1 --database <database> --remote --tables compat --dry-run
+pnpm exec authtempo migrate --target sqlite --file <path> --tables compat --dry-run
 ```
 
 ### Move
@@ -117,11 +117,11 @@ authtempo migrate --target sqlite --file <path> --tables compat --dry-run
 
 ### Verify
 
-1. Run `authtempo check <base url>` against the API.
+1. Run `pnpm exec authtempo check <base url>` against the API.
 2. Sign in once with a known user by each method: the password, the magic link, and each social provider.
 
 ```sh
-authtempo check https://api.example.com
+pnpm exec authtempo check https://api.example.com
 ```
 
 The test below runs the sample against a database in memory. It also shows the error at start.

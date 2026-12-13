@@ -81,12 +81,18 @@ const DRY_RUN = [
 /** A fake of each child process: the real log, a PASS line for each check, and a passing dry run. */
 function fakeExec(change: Record<string, (args: readonly string[]) => RunResult> = {}) {
   const calls: string[] = [];
+  /** The full command of each call, as one line. */
+  const lines: string[] = [];
   const exec: Exec = async (cmd, args, _cwd, echo) => {
+    lines.push([cmd, ...args].join(" "));
+    // The dry run also runs through scripts/test-servers.mjs, with the Postgres of the run.
     const label = args.includes("-t")
       ? "proof"
-      : cmd === EVIDENCE_RUN[0] && args[0] === EVIDENCE_RUN[1]
-        ? "evidence run"
-        : (args[0]?.split("/").pop()?.replace(/\.ts$/, "") ?? cmd);
+      : args.includes("scripts/release/src/dry-run.ts")
+        ? "dry-run"
+        : cmd === EVIDENCE_RUN[0] && args[0] === EVIDENCE_RUN[1]
+          ? "evidence run"
+          : (args[0]?.split("/").pop()?.replace(/\.ts$/, "") ?? cmd);
     calls.push(echo ? `${label} (echo)` : label);
     const changed = change[label];
     if (changed !== undefined) return changed(args);
@@ -95,7 +101,7 @@ function fakeExec(change: Record<string, (args: readonly string[]) => RunResult>
     if (label === "proof") return ok(PROOF_PASS);
     return ok(`${label}: PASS items=1 failures=0\n`);
   };
-  return { exec, calls };
+  return { exec, calls, lines };
 }
 
 /** Each released package has a dist newer than its src. */
@@ -245,6 +251,37 @@ describe("release-check", () => {
     expect(report.notes.at(-1)).toBe("load 12.00 8.00 4.00 at the end");
   });
 
+  it("runs the dry run with the Postgres of the test servers", async () => {
+    // Task 6 of the tutorials plan: the smoke of the dry run starts the
+    // Postgres stacks, and fails with no TEMPO_AUTH_PG_URL.
+    const full = fakeExec();
+    await check({ exec: full.exec });
+    expect(full.lines.at(-1)).toBe(
+      "node scripts/test-servers.mjs run --only postgres -- node scripts/release/src/dry-run.ts",
+    );
+  });
+
+  it("skips the scaffold part with --no-scaffolds, and names the skip in both lines", async () => {
+    // Ruling T2 of fix round 1 of Task 6: only the tag step of release.yml gives the flag.
+    const skippedLine = DRY_RUN.replace(" smoke=2 ", " smoke=2 scaffold-part=skipped ");
+    const skip = fakeExec({ "dry-run": () => ok(`${skippedLine}\n`) });
+    const report = await check({ exec: skip.exec, scaffolds: false });
+    expect(skip.lines.at(-1)).toBe(
+      "node scripts/test-servers.mjs run --only postgres -- node scripts/release/src/dry-run.ts --no-scaffolds",
+    );
+    expect(report.failures).toEqual([]);
+    expect(releaseCheckLine(report)).toMatch(/ dry-run=PASS scaffold-part=skipped load=1\.50 /);
+    // A dry run line that differs from the flag fails, both ways.
+    const ran = await check({ exec: fakeExec().exec, scaffolds: false });
+    expect(ran.failures).toEqual([
+      "the dry run line does not say scaffold-part=skipped, and release-check gave --no-scaffolds",
+    ]);
+    const quiet = await check({ exec: skip.exec });
+    expect(quiet.failures).toEqual([
+      "the dry run line says scaffold-part=skipped, and release-check gave no --no-scaffolds",
+    ]);
+  });
+
   it("stops at the first failed step", async () => {
     // The order: the evidence run, the conformance counts, the release checks, the dry run.
     const full = fakeExec();
@@ -350,9 +387,16 @@ describe("release-check", () => {
     expect(parseArgs(["--no-osv", "--no-dry-run", "--base", "origin/main"])).toEqual({
       osv: false,
       dryRun: false,
+      scaffolds: true,
       base: "origin/main",
     });
-    expect(parseArgs([])).toEqual({ osv: true, dryRun: true, base: "main" });
+    expect(parseArgs([])).toEqual({ osv: true, dryRun: true, scaffolds: true, base: "main" });
+    expect(parseArgs(["--no-scaffolds"])).toEqual({
+      osv: true,
+      dryRun: true,
+      scaffolds: false,
+      base: "main",
+    });
     expect(() => parseArgs(["--base"])).toThrow("unknown argument --base");
     expect(() => parseArgs(["--osv"])).toThrow("unknown argument --osv");
   });

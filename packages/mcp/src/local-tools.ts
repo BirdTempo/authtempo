@@ -359,6 +359,19 @@ export function checkIo(ctx: LocalContext, base: string): ConfinedIo {
   };
 }
 
+/**
+ * The git init step of the scaffold answer (ruling T10 of the tutorials plan).
+ * The tool runs no child process, so init cannot ask git where the folder is,
+ * and it keeps `git init` in its steps. A git init inside a git repository of
+ * the person makes a nested repository (ruling T6). This line asks git when
+ * the agent runs it in the folder of the app, by the rule of init (workTreeOf
+ * of the CLI). It skips git init inside a work tree that keeps package.json of
+ * the app, and runs it in each other case. So `next` holds no unconditional
+ * git init. scaffold.test.ts runs the line in the three cases.
+ */
+export const GIT_INIT_STEP =
+  "git rev-parse --show-toplevel >/dev/null 2>&1 && ! git check-ignore -q -- package.json || git init";
+
 /** The local tool impls. createServer adds them for the local surface only. */
 export function localTools(
   ctx: LocalContext,
@@ -391,9 +404,27 @@ export function localTools(
       } catch (e) {
         return fault(e instanceof Error ? e.message : String(e));
       }
+      const err = io.lines().err;
       // The CLI names each file that stops init on an exists: line of stderr.
-      const exists = io.lines().err.filter((l) => l.startsWith("exists: "));
-      return answer(run.json, exists);
+      if (run.json.exit === 2)
+        return answer(
+          run.json,
+          err.filter((l) => l.startsWith("exists: ")),
+        );
+      // Ruling T10: the git step asks git in the shell of the agent.
+      const next = Array.isArray(run.json.next)
+        ? run.json.next.map((s: unknown) => (s === "git init" ? GIT_INIT_STEP : s))
+        : run.json.next;
+      const structured = { ...run.json, next };
+      // With --json, init prints its human lines on stderr. From "Next:" on, they hold the
+      // check, the Postgres warnings, the line on git init, and the Docs URL (one source).
+      const at = err.indexOf("Next:");
+      const after = at < 0 ? [] : err.slice(at);
+      return {
+        structured,
+        isError: false,
+        text: [JSON.stringify(structured), ...after].join("\n"),
+      };
     },
   };
 

@@ -38,7 +38,7 @@ function outbound(request: Request): Response {
   return Response.json({ host: url.hostname });
 }
 
-// The same pool as examples/worker-d1 (@cloudflare/vitest-plugin 1.4.0). The
+// The same pool as the D1 example of authtempo (@cloudflare/vitest-plugin 1.4.0). The
 // tests run on workerd, as the Worker does, with the settings of wrangler.jsonc.
 export default defineConfig(async () => {
   const migrations = await readD1Migrations(
@@ -48,9 +48,14 @@ export default defineConfig(async () => {
     plugins: [
       cloudflareTest({
         wrangler: { configPath: "./wrangler.jsonc" },
+        // The pool reads the vars of wrangler.jsonc and the reader's .dev.vars, and these
+        // bindings go over both (mergeWorkerOptions of the plugin). Each value that a test
+        // needs is bound here, so the copy of .dev.vars.example (BASE_URL of wrangler dev,
+        // and a real AUTH_SECRET) changes no test result (ruling T11, finding F1).
         miniflare: {
           bindings: {
             AUTH_SECRET: "0123456789abcdef0123456789abcdef",
+            BASE_URL: "https://example.test",
             TEST_MIGRATIONS: migrations,
           },
           outboundService: outbound,

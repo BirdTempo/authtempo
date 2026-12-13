@@ -37,7 +37,7 @@ import {
   type ToolPaths,
 } from "../src/dry-run.ts";
 import { VERSION_CONSTANTS } from "../src/lib/pack-rules.ts";
-import { buildCommand, COPY_DRY_RUN, shellLine } from "../src/lib/release-copy.ts";
+import { buildCommand, TAG_DRY_RUN_LINE } from "../src/lib/release-copy.ts";
 import { DATES_FILE } from "../src/lib/release-dates.ts";
 import { releasedNames } from "../src/lib/released.ts";
 import { reportLines } from "../src/lib/report.ts";
@@ -223,8 +223,10 @@ function fake(
         // The real smoke.mjs reads the released list from the config of the copy.
         const config = join(smokeRepo ?? join(cwd, "../repo"), ".changeset/config.json");
         const phase = args[2];
+        // The apps phase takes --no-scaffolds as a fourth argument, and only that one.
+        const extra = args.slice(3);
         if (
-          args.length !== 3 ||
+          (extra.length > 0 && (phase !== "apps" || extra.join(" ") !== "--no-scaffolds")) ||
           args[0] !== "smoke.mjs" ||
           args[1] !== config ||
           !existsSync(config) ||
@@ -324,6 +326,20 @@ function releaseCopyLines(): string[] {
       .map((l) => l.trim())
       .filter((l) => /^(pnpm|node) /.test(l));
   });
+}
+
+/** The run line of the step "Dry run the tarballs" of the job check of release.yml. */
+function tagDryRun(): string {
+  const text = readFileSync(new URL(".github/workflows/release.yml", repoRoot), "utf8");
+  const map = (n: YamlNode | undefined) => (n?.kind === "map" ? n.entries : {});
+  const steps = map(map(map(readYaml(text)).jobs).check).steps;
+  if (steps?.kind !== "list") throw new Error("release.yml: jobs.check.steps is not a list");
+  const step = steps.items.map(map).find((e) => {
+    const name = e.name;
+    return name?.kind === "scalar" && name.value === "Dry run the tarballs";
+  });
+  const run = step?.run;
+  return run?.kind === "scalar" ? (run.value ?? "") : "";
 }
 
 describe("dry run", () => {
@@ -462,22 +478,21 @@ describe("dry run", () => {
         }
         return `${c.cmd} ${c.args.join(" ")}`;
       });
-    // The job check then runs this dry run itself on its tarballs (ruling 67 of plan 12j, Major 1).
     // The job check also writes the SHA-256 list of check-pack (ruling 67 of plan 12j, Low 4).
-    const tarballRun = `${shellLine(COPY_DRY_RUN)} out`;
-    expect(lines).toEqual(
-      releaseCopyLines()
-        .filter((l) => l !== tarballRun)
-        .map((l) => l.replace(" --sums out/SHA256SUMS", "")),
-    );
+    expect(lines).toEqual(releaseCopyLines().map((l) => l.replace(" --sums out/SHA256SUMS", "")));
     expect(releaseCopyLines()).toEqual([
       "pnpm install --frozen-lockfile --offline --ignore-scripts",
       "node scripts/release/src/prepare.ts",
       `pnpm turbo run build index --cache=local:w $(jq -r '"--filter=" + .fixed[0][]' .changeset/config.json)`,
       'pnpm --filter "$name" pack --ignore-scripts --pack-destination "$PWD/out"',
       "node scripts/release/src/check-pack.ts --sums out/SHA256SUMS out/*.tgz",
-      "node scripts/release/src/dry-run.ts --tarballs out",
     ]);
+    // The job check then runs this dry run itself on its tarballs (ruling 67 of plan 12j,
+    // Major 1), from the checkout, with the Postgres of the run (Task 6 of the tutorials plan).
+    expect(tagDryRun()).toBe(
+      'node scripts/test-servers.mjs run --only postgres -- node "$RUNNER_TEMP/release-copy/scripts/release/src/dry-run.ts" --tarballs "$RUNNER_TEMP/release-copy/out"',
+    );
+    expect(tagDryRun()).toBe(TAG_DRY_RUN_LINE);
   });
 
   it("fails when the pnpm publish list differs from the tarballs", async () => {
@@ -828,6 +843,48 @@ describe("dry run", () => {
           "pnpm_config_store_dir",
         ].sort(),
       ]);
+  });
+
+  it("gives the Postgres of the run to the apps smoke only", async () => {
+    // Task 6 of the tutorials plan: the smoke starts the Postgres stacks on
+    // the Postgres of the run. No other child gets the key.
+    const parent = {
+      PATH: "/bin",
+      NPM_TOKEN: "FAKE-TEST-TOKEN",
+      // An address where nothing listens: a port of the test servers is for scripts/test-ports.mjs only.
+      TEMPO_AUTH_PG_URL: "postgres://tempo:tempo@127.0.0.1:1/tempo_auth",
+    };
+    const { report, calls } = await passingRun(parent);
+    expect(report.exit).toBe(0);
+    const held = calls.map((c) => [
+      c.kind,
+      c.env.TEMPO_AUTH_PG_URL ?? "none",
+      c.env.NPM_TOKEN ?? "none",
+    ]);
+    expect(held.filter(([kind]) => kind === "smoke apps")).toEqual([
+      ["smoke apps", parent.TEMPO_AUTH_PG_URL, "none"],
+    ]);
+    expect(held.filter(([kind]) => kind !== "smoke apps")).toEqual(
+      calls.filter((c) => c.kind !== "smoke apps").map((c) => [c.kind, "none", "none"]),
+    );
+  });
+
+  it("logs the time lines of the smoke on stderr", async () => {
+    const { root, tmp } = setup();
+    const f = fake({
+      "smoke apps": () => ({
+        status: 0,
+        stdout:
+          "smoke: PASS phase=apps packages=2 released=2 entries=2 kits=1 exempt=0 cli=3 failures=0\n",
+        stderr: "smoke: node install 1.2 s, typecheck 0.9 s, start 2.1 s\nnoise\n",
+      }),
+    });
+    const logged: string[] = [];
+    const report = await dryRun({ root, run: f.run, tmp, log: (l) => logged.push(l) });
+    expect(report.exit).toBe(0);
+    expect(logged.filter((l) => l.includes("smoke: "))).toEqual([
+      "dry-run: smoke: node install 1.2 s, typecheck 0.9 s, start 2.1 s",
+    ]);
   });
 
   it("writes the two npmrc files empty before the first call", async () => {
@@ -1533,6 +1590,21 @@ describe("the dry run of a tag and of the tarballs of the job check (ruling 67 o
     expect(kinds(g.calls)).toEqual(READS);
   });
 
+  it("skips the scaffold part of the smoke with --no-scaffolds, and names the skip", async () => {
+    // Ruling T2 of fix round 1 of Task 6: at the tag, the dry run inside
+    // release:check skips it, and the step "Dry run the tarballs" runs it.
+    const { root, tmp } = setup();
+    const f = fake();
+    const report = await dryRun({ root, run: f.run, tmp, scaffolds: false });
+    expect(report.exit).toBe(0);
+    const smokes = f.calls.filter((c) => c.kind.startsWith("smoke ") && c.cmd === "node");
+    expect(smokes.map((c) => c.args.slice(2))).toEqual([["apps", "--no-scaffolds"], ["kits"]]);
+    expect(dryRunLine(report)).toBe(
+      "release-dry-run: PASS packages=2 of 2 version=0.1.0 tarballs=2 files=11 smoke=2 scaffold-part=skipped failures=0",
+    );
+    expect(parseArgs(["--no-scaffolds", "--keep"])).toEqual({ keep: true, scaffolds: false });
+  });
+
   it("reads --keep, --at, and --tarballs, and refuses another argument", () => {
     expect(parseArgs([])).toEqual({ keep: false });
     expect(parseArgs(["--keep", "--at", "0.1.0"])).toEqual({ keep: true, at: "0.1.0" });
@@ -1544,7 +1616,7 @@ describe("the dry run of a tag and of the tarballs of the job check (ruling 67 o
       "give --at or --tarballs, not both",
     );
     expect(parseArgs(["--base", "main"])).toBe(
-      "unknown argument --base; give --keep, --at <version>, or --tarballs <folder>",
+      "unknown argument --base; give --keep, --no-scaffolds, --at <version>, or --tarballs <folder>",
     );
   });
 

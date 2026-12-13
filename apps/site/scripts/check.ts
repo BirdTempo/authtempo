@@ -27,6 +27,7 @@ import { matrixClaims } from "../src/data/compare-matrix.ts";
 import { FEATURES, PACKAGE_EXEMPT, PACKAGE_FEATURES } from "../src/data/features.ts";
 import { ICON_NAMES } from "../src/data/icons.ts";
 import { expectedJsonLd } from "../src/data/json-ld.ts";
+import { NPM_ONLY_ALLOW, NPM_ONLY_PENDING, NPM_ONLY_RULES } from "../src/data/npm-only.ts";
 import { PROMPTS } from "../src/data/prompts.ts";
 import { FEED_START, RELEASE_DATES } from "../src/data/releases.ts";
 import { REPO_ROOT } from "../src/data/repo.ts";
@@ -68,6 +69,7 @@ import { checkFonts } from "./check-fonts.ts";
 import { checkFrontmatter, pageUrl } from "./check-frontmatter.ts";
 import { checkGuidePages } from "./check-guide-pages.ts";
 import { checkIcons } from "./check-icons.ts";
+import { INIT_PENDING } from "./check-init-pages.ts";
 import { checkJsonLd } from "./check-json-ld.ts";
 import { checkLimitConstants, coreConstants } from "./check-limit-constants.ts";
 import { checkLimits, DYNAMIC_LIMITS } from "./check-limits.ts";
@@ -76,6 +78,7 @@ import { checkLlms } from "./check-llms.ts";
 import { checkMcp } from "./check-mcp.ts";
 import { checkMigrate } from "./check-migrate.ts";
 import { checkMotion } from "./check-motion.ts";
+import { checkNpmOnly } from "./check-npm-only.ts";
 import { checkOpenApi } from "./check-openapi.ts";
 import {
   checkObserveTiming,
@@ -109,6 +112,8 @@ import { configKeyPaths } from "./lib/config-keys.ts";
 import { EXPORT_ENTRIES } from "./lib/entries.ts";
 import { factChecks } from "./lib/fact-checks.ts";
 import { readChangelogs, readVersions } from "./lib/feed.ts";
+import { loadCliBuild, runInitPages } from "./lib/init-input.ts";
+import { initInstallInputs } from "./lib/init-install.ts";
 import { coreSources, limitWindows } from "./lib/limit-windows.ts";
 import {
   distBytes,
@@ -201,6 +206,9 @@ function releaseFacts(): {
     examples,
   };
 }
+
+/** The built CLI, or null. check-init-pages then gives one named failure, and the run goes on. */
+const cliBuild = await loadCliBuild();
 
 /** The built MCP server. The site's Turbo test builds it first, through the dev dependency. */
 const MCP_BIN = `${REPO}packages/mcp/dist/bin/authtempo-mcp.js`;
@@ -655,7 +663,24 @@ export const CHECKS: { name: string; run: () => CheckReport }[] = [
         pages: docsPages(),
         listed: UNPUBLISHED_PAGES,
         install: REGISTRY_INSTALL,
+        ...initInstallInputs(),
       }),
+  },
+  // Task 0 of the tutorials from init: no docs page needs a clone, a workspace, or a file of the repo.
+  {
+    name: "check-npm-only",
+    run: () =>
+      checkNpmOnly({
+        pages: docsPages(),
+        rules: NPM_ONLY_RULES,
+        allow: NPM_ONLY_ALLOW,
+        pending: NPM_ONLY_PENDING,
+      }),
+  },
+  // Each tutorial that is not pending shows the files and the steps of `init` (dist/templates.json of the built CLI).
+  {
+    name: "check-init-pages",
+    run: () => runInitPages(docsPages(), INIT_PENDING, cliBuild),
   },
   // Review M2 and L7 of plan 12j Task 13b: each text that holds only before
   // the first release, against the version of core, both ways.

@@ -26,7 +26,7 @@ import test from "../../../../../../../examples/elysia/test/app.test.ts?raw";
 
 ## Steps
 
-1. Add the packages: `pnpm --filter my-app add @authtempo/core @authtempo/verify elysia`.
+1. Add the packages: `pnpm add @authtempo/core @authtempo/verify elysia`.
 2. Copy `withOrigin` from the code below. Bun gives a path only for a Host that does not parse.
 3. Mount core: `.all("/auth/*", ({ request }) => auth.handle(withOrigin(request, env.BASE_URL)))`.
 4. In a `resolve` hook, call `readGate` of `@authtempo/core/bindings` with the `path` of the context.

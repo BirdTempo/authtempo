@@ -55,30 +55,25 @@ Use the package manager of your app. Run each CLI command through it, such as `p
 
 [The framework pages](#the-framework-pages) links the page of each framework. Return the answer of core unchanged, so that each `Set-Cookie` line reaches the browser.
 
-4. Make the secret with `authtempo secret --version 1 --out <file>`, and copy it into `AUTH_SECRET` of `.env`. On Workers, use `.dev.vars` in place of `.env`.
+4. Write the secret into `AUTH_SECRET` of `.env` with `authtempo secret --write-env .env`. On Workers, use `.dev.vars` in place of `.env`.
 
 The first block checks the env file, and writes nothing:
 
 - `git ls-files --error-unmatch .env` must print an error. If it prints `.env`, git tracks the file: stop. A line in `.gitignore` does not untrack a file, so a secret in it reaches each commit.
-- `git check-ignore .env` must print `.env`. If it prints nothing, add `.env` to `.gitignore`, and run `git check-ignore .env` again.
-- The third command must print 0, or find no file. If it prints more than 0, the file has an `AUTH_SECRET` line with a value: stop. Do not replace it: read [Secrets](/docs/operations/secrets/) first. The command also counts `export AUTH_SECRET=x` and `AUTH_SECRET = x`.
+- `git check-ignore .env .env.authtempo-tmp` must print both names, one on each line. `.env.authtempo-tmp` is the temp file that the secret command writes first. If a name is missing, add it to `.gitignore` as a line of its own, and run the command again.
 
 ```sh
 git ls-files --error-unmatch .env
-git check-ignore .env
-grep -cE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*[^[:space:]]' .env
+git check-ignore .env .env.authtempo-tmp
 ```
 
-Run the next block only when the first command printed an error, the second printed `.env`, and the third printed 0. It removes an empty `AUTH_SECRET` line, and keeps the mode and the link of the file. Then it writes the secret:
+Run the next command only when the first command printed an error and the second printed both names. It is the secret step that `authtempo init` prints for a new app:
 
 ```sh
-t=$(mktemp); grep -vE '^[[:space:]]*(export[[:space:]]+)?AUTH_SECRET[[:space:]]*=[[:space:]]*$' .env > "$t" || true; cat "$t" > .env; rm "$t"
-pnpm exec authtempo secret --version 1 --out /tmp/authtempo-secret.txt
-(echo; echo "AUTH_SECRET=$(cat /tmp/authtempo-secret.txt)") >> .env
-rm /tmp/authtempo-secret.txt
+pnpm exec authtempo secret --write-env .env
 ```
 
-The secret file is outside the project, so git never sees it. The first `echo` ends the last line of `.env`. No command shows the value on the screen. The key `secret` holds version 1 of the app secret, so skip the hint about `secrets` that the command prints.
+The command writes a new secret into the empty `AUTH_SECRET` line of `.env`. With no such line, it adds one, and with no file, it makes the file. No command shows the value on the screen. The command checks the file with git again, and refuses a file that git tracks or does not ignore. It also refuses an `AUTH_SECRET` line with a value, and replaces no secret: read [Secrets](/docs/operations/secrets/) first. The key `secret` reads the value of `AUTH_SECRET`.
 
 :::caution
 Warning: a new `AUTH_SECRET` makes each live email code fail, and locks each user out of the second factor. Change it only with the steps of [Secrets](/docs/operations/secrets/).

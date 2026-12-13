@@ -25,20 +25,20 @@ Do the steps in this order. Each step names what happens when you skip it.
 
 1. Check the request against your own records first.
    - A delete cannot be undone. Core keeps no copy of the account.
-2. Run `authtempo users search <base url> --email <address>`. Copy the user id from the `ID` column.
+2. Run `npx -y @authtempo/cli users search <base url> --email <address>`. Copy the user id from the `ID` column.
    - The delete takes a user id, not an address.
-3. Run `authtempo users get <base url> <user id>`. Make sure that it is the account of the request.
+3. Run `npx -y @authtempo/cli users get <base url> <user id>`. Make sure that it is the account of the request.
    - The delete question shows the user id only. A wrong id deletes the wrong person.
 4. Use the secret that holds the `delete` scope.
    - A secret with `users` only gets 403 `operator_required`, and the account stays.
-5. Run `authtempo users delete <base url> <user id> --reason "<case id>"`. Type the user id at the question.
+5. Run `npx -y @authtempo/cli users delete <base url> <user id> --reason "<case id>"`. Type the user id at the question.
    - The reason stays in the audit row after the account is gone. Put the case id of your own system there.
    - The command prints `deleted <user id>; audit row <id>`, then one line for each organization that went.
 6. On 409 `sole_owner`, make another member an owner of each organization of the user. Then run the delete again.
    - The platform organization never goes. Its last owner cannot be deleted.
 7. On 409 `delete_too_large`, delete the organizations that the user alone holds first. Then run the delete again.
    - On D1, the user can also leave each organization that the user owns with another owner.
-8. Run `authtempo audit list <base url> --user <user id>`. Find the row whose `ID` is the audit row id of step 5.
+8. Run `npx -y @authtempo/cli audit list <base url> --user <user id>`. Find the row whose `ID` is the audit row id of step 5.
    - The row has the action `user_delete`. It holds the organization ids that went, and no address.
 9. Remove the data of the user in your own app.
    - Core deletes its own rows only. `user.afterDelete` runs after the commit, so your app can remove its rows there.

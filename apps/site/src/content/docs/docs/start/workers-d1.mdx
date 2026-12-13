@@ -8,6 +8,8 @@ sources:
   - packages/adapter-d1/README.md "Limiter"
   - packages/core/README.md "Sweep"
   - examples/worker-d1/wrangler.jsonc
+  - packages/cli/src/stacks.ts
+  - packages/cli/src/templates.ts
 sidebar:
   order: 2
 ---
@@ -16,60 +18,157 @@ import { Code } from "@astrojs/starlight/components";
 import config from "../../../../../../../examples/worker-d1/wrangler.jsonc?raw";
 import worker from "../../../../../../../examples/worker-d1/src/index.ts?raw";
 import test from "../../../../../../../examples/worker-d1/test/sign-in.test.ts?raw";
+import mail from "../../../../../samples/start/mail-provider.ts?raw";
 
 **For:** a developer who wants sign-in in a Cloudflare Worker with a D1 database.
 
-**What it does:** you make a Worker that serves the authtempo routes under `/auth`. A test signs a person in with a magic link on a local D1 database.
+**What it does:** `authtempo init` writes a Worker that serves the authtempo routes under `/auth`. You sign in with a magic link on your machine, and then deploy the Worker.
 
 An agent can do these steps with the authtempo MCP server. See [Set up an agent](/docs/guides/agents/).
 
 ## Before you start
 
-- Node 22.18 or newer, and pnpm 12.8.1.
-- The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`. [The CLI reference](/docs/reference/cli/) lists each command.
+- Node 22.13 or newer, pnpm 12.8.1, and git. The CLI needs Node 22.13.
 - A Cloudflare account, for the deploy at the end. A magic link runs on Workers Free. A password needs Workers Paid.
 
 ## Steps
 
-The command `authtempo init my-app --stack workers-d1` writes the files of this tutorial for you. [authtempo init](/docs/reference/cli/init/) tells how. The steps below make the same app by hand.
-
-1. Copy the folder `examples/worker-d1` of the repo to `examples/my-app`.
-2. In `examples/my-app/package.json`, change `name` to `my-app`.
-3. Run `pnpm install` at the root of the repo.
-4. Read `wrangler.jsonc`. It binds the D1 database as `DB` and turns Node.js compatibility off.
-
-<Code code={config} lang="jsonc" title="examples/my-app/wrangler.jsonc" />
-
-5. Read `src/index.ts`. It mounts `auth.handle` under `/auth`, serves `/me`, and runs the sweep on a cron trigger.
-
-<Code code={worker} lang="ts" title="examples/my-app/src/index.ts" />
-
-6. Run the test. It applies the migrations to a local D1 database and signs a person in.
+1. Write the app into the new folder `my-app`. The command needs no install of the CLI.
 
 ```sh
-pnpm turbo run test --filter=my-app
+npx -y @authtempo/cli init my-app --stack workers-d1
 ```
 
-<Code code={test} lang="ts" title="examples/my-app/test/sign-in.test.ts" />
+The command writes the files of [the table below](#the-files-that-init-wrote), and prints the next steps. This page gives each printed step in its order. A step that `init` does not print says so.
 
-7. Create the real database with `pnpm --filter my-app exec wrangler d1 create my-app`.
-8. Copy the `database_id` that the command prints into `wrangler.jsonc`.
-9. Apply the migrations to the real database.
+2. Run these two commands. The secret step writes only into a file that git ignores, so the folder must be a git repository.
 
 ```sh
-pnpm --filter my-app exec wrangler d1 migrations apply my-app --remote
+cd my-app
+git init
 ```
 
-10. Replace the body of `mail.send` in `src/index.ts` with a call to your mail provider.
-11. Set `BASE_URL` in `wrangler.jsonc` to the origin of your Worker.
-12. Make a secret of 32 characters or more and an estimate of 100 bits or more with `openssl rand -base64 32`. Store it with `pnpm --filter my-app exec wrangler secret put AUTH_SECRET`.
-13. Deploy the Worker with `pnpm --filter my-app exec wrangler deploy`.
+Inside a git repository of your own, `init` prints no `git init`. It prints `No git init: the app is inside the git repository at <top folder>.` after the steps. Then skip `git init`.
+
+3. Install the packages with `pnpm install`. The file `pnpm-workspace.yaml` lets pnpm run the install scripts of `esbuild` and `workerd`.
+4. Copy the example secrets file with `cp .dev.vars.example .dev.vars`. The copy has an empty `AUTH_SECRET` line and `BASE_URL=http://localhost:8787`.
+5. Fill `AUTH_SECRET` with `pnpm exec authtempo secret --write-env .dev.vars`. The command prints no value.
+
+The command writes only when git proves that the file is safe. A git work tree must hold the file, and git must ignore it and not track it. Else the command stops with exit 2, writes nothing, and names the cause. [authtempo secret](/docs/reference/cli/secret/#the-env-file) gives each check. The file then has mode 0600.
+
+6. Apply the migrations to the local D1 database with `pnpm exec authtempo migrate --target d1`. It prints each migration that it applied.
+7. This step is not in the list of `init`. Run the tests with `pnpm test`. They sign a person in on a local D1 database.
+
+<Code code={test} lang="ts" title="test/sign-in.test.ts" />
+8. Read `wrangler.jsonc`. It binds the D1 database as `DB` and turns Node.js compatibility off.
+
+<Code code={config} lang="jsonc" title="wrangler.jsonc" />
+
+9. Read `src/index.ts`. It mounts `auth.handle` under `/auth`, serves `/me`, and runs the sweep on a cron trigger. `mailFor` is its mail transport.
+
+<Code code={worker} lang="ts" title="src/index.ts" />
+
+10. Start the Worker with `pnpm dev`. It runs in the foreground on `http://localhost:8787`.
+
+If the start stops with `Address already in use`, another process holds port 8787. Then run `pnpm dev --port <port>`, set `BASE_URL` of `.dev.vars` to that port, and use that port in each request below.
+
+11. In a second terminal, send the check that `init` prints.
+
+```sh
+curl -i http://localhost:8787/auth/health
+```
+
+The Worker answers `200` with the body `{"status":"ok"}`. A request to `/me` with no session answers `401` with `{"error":"unauthorized"}`. With no value in `AUTH_SECRET`, each request answers `500` with `ConfigError: secret must be at least 32 characters`.
+
+12. In the second terminal, ask for a sign-in link with the request that `init` prints.
+
+```sh
+curl -i -X POST http://localhost:8787/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"you@example.com"}'
+```
+
+The Worker answers `200` with `{"sent":true}`.
+
+13. In the first terminal, find the line that starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`. Copy the token of its link: the text after `token=`.
+14. Send the token in place of `<token>`.
+
+```sh
+curl -i -X POST http://localhost:8787/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'
+```
+
+The Worker answers `200` with a `set-cookie` line for `__Host-tempo_session`. Its value starts with `ts_`.
+
+15. Read the person with the session. Put the `ts_` value in place of `<value>`.
+
+```sh
+curl -i http://localhost:8787/me -H 'cookie: __Host-tempo_session=<value>'
+```
+
+The Worker answers `200` with `{"email":"you@example.com"}`. Steps 12 to 15 are the part "Sign in on this machine" of `README.md`.
+
+:::caution
+Warning: `wrangler dev` also writes the mail line to a log file in the `logs` folder of its config folder. A sign-in link is a credential: it works once and for 15 minutes. Do not share that file or the terminal output in that time. A deploy needs a mail provider in place of `mailFor` of `src/index.ts`, as step 19 tells.
+:::
+
+`mailFor` writes a mail to the terminal only on this machine. Two conditions must hold: `BASE_URL` is local, and the request comes to a local host. A deployed Worker gets the host that Cloudflare routed, so it writes no link.
+
+With a route in `wrangler.jsonc`, `wrangler dev` gives the Worker the host of the route, and the sign-in request answers `500`. Then start with `pnpm dev --local-upstream localhost:8787`.
+
+`wrangler deploy` reads `BASE_URL` of `wrangler.jsonc`, not of `.dev.vars`. With a `BASE_URL` or a host that is not local, a sign-in request answers `500`. The log then holds a line that starts with `my-app: no mail transport:`, and the error name `NoMailTransportError`. So step 19 gives the app a mail provider before the deploy. [Deploy](/docs/operations/deploy/) gives each step of a deploy.
+
+16. Create the real database with `pnpm exec wrangler d1 create my-app`.
+17. Copy the `database_id` that the command prints into `wrangler.jsonc`.
+18. Apply the migrations to the real database.
+
+```sh
+pnpm exec wrangler d1 migrations apply my-app --remote
+```
+
+19. Add the function of the example to `src/index.ts`. Replace `mailFor(env.BASE_URL, servedLocally)` with `providerMail(env.MAIL_API_URL, env.MAIL_API_KEY)`.
+
+<Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
+
+The example is not a file of `init`. Take the URL, the body, and the header from the API of your own mail provider. Add `MAIL_API_URL` and `MAIL_API_KEY` to `Env` in `src/index.ts`. Put the URL in `vars` of `wrangler.jsonc`, and store the key with `pnpm exec wrangler secret put MAIL_API_KEY`.
+
+20. Set `BASE_URL` in `wrangler.jsonc` to the origin of your Worker.
 
 :::caution
 Warning: a new `AUTH_SECRET` makes every live email code fail and locks every user out of the second factor. Do not change it without the steps on [Secrets](/docs/operations/secrets/).
 :::
 
-The test passes, and the Worker answers `/auth/magic-link/request`. After step 13 a person signs in with a mailed link, and `/me` answers the address.
+21. Store a new secret for the deploy. The pipe gives the value to wrangler, and no line shows it.
+
+```sh
+pnpm exec authtempo secret | pnpm exec wrangler secret put AUTH_SECRET
+```
+
+This value differs from the value in `.dev.vars`. That is correct: the local secret stays on your machine.
+
+22. Deploy the Worker with `pnpm exec wrangler deploy`.
+
+The tests pass, and the local Worker signs a person in. After step 22 a person signs in with a mailed link, and `/me` answers the address.
+
+## The files that init wrote
+
+| File | What it holds |
+| --- | --- |
+| `.dev.vars.example` | The values of `wrangler dev`: an empty `AUTH_SECRET` line, and `BASE_URL` of the local origin. Step 4 copies it. |
+| `.gitignore` | `node_modules`, `.wrangler/`, each copy of the secrets file, and `dist`. It keeps `.dev.vars.example`. |
+| `README.md` | The next steps, the check, the sign-in on this machine, and the links. |
+| `package.json` | The name `my-app`, the scripts `dev`, `typecheck`, and `test`, and each `@authtempo` package at the exact version of the CLI. |
+| `pnpm-workspace.yaml` | The list `allowBuilds`, so pnpm runs the install scripts of `esbuild` and `workerd`. Other package managers do not read it. |
+| `src/index.ts` | The Worker and its mail transport `mailFor`. Step 9 shows it. |
+| `src/measure-line.ts` | The log line form of the measure entry. The app does not need it. |
+| `src/measure.ts` | The measure entry of [Performance](/docs/operations/performance/). The app does not need it. Never deploy it, because it writes each mail to the log. |
+| `test/app-shape.test.ts` | A test of a desktop client and a web client that sign in through one handoff. |
+| `test/client.test.ts` | A test that signs a person in with `@authtempo/client` and reads the session. |
+| `test/env.d.ts` | The types of the bindings of the tests. |
+| `test/observe-flush.test.ts` | A test that the Worker flushes its events through `waitUntil`. |
+| `test/setup.ts` | Applies the migrations of `@authtempo/adapter-d1` to the D1 database of the tests. |
+| `test/sign-in.test.ts` | The test of step 7, and the tests of `mailFor`. |
+| `tsconfig.base.json` | A copy of the base config of authtempo. Each `tsconfig*.json` of the app extends it. |
+| `tsconfig.json` | The config of `pnpm typecheck`, with the types of Workers and of the test pool. |
+| `vitest.config.ts` | The test pool of Workers, with a test `AUTH_SECRET` and the migrations of the D1 adapter. |
+| `wrangler.jsonc` | The config of the Worker. Step 8 shows it. |
 
 ## Next
 

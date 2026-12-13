@@ -4,46 +4,242 @@ description: Run authtempo in a Bun server on Postgres, and sign in with a magic
 type: tutorial
 sources:
   - packages/adapter-postgres/README.md "Migrations"
+  - packages/cli/src/stacks.ts
+  - packages/cli/src/templates.ts
 sidebar:
   order: 5
 ---
 
 import { Code } from "@astrojs/starlight/components";
 import server from "../../../../../../../examples/node/src/server-bun.ts?raw";
+import main from "../../../../../../../examples/node/src/main.ts?raw";
+import mail from "../../../../../samples/start/mail-provider.ts?raw";
 
 **For:** a developer who wants sign-in in a Bun server with a Postgres database.
 
-**What it does:** you run the Node example app with Bun, through `Bun.serve`. A script signs a person in with a magic link through the real server.
+**What it does:** `authtempo init` writes a server that serves the authtempo routes under `/auth` through `Bun.serve`. You start it on a local Postgres, and you sign in with a magic link on your machine.
 
 An agent can do these steps with the authtempo MCP server. See [Set up an agent](/docs/guides/agents/).
 
 ## Before you start
 
-- Do the [Node](/docs/start/node/) tutorial first. This tutorial uses the same app, `examples/my-app`.
-- Bun 1.4.3. The app pins it as a development tool, so `pnpm install` puts it in `node_modules/.bin`.
+- Node 22.18 or newer. The CLI runs on Node, and the test runs a `.ts` file with Node before it runs it with Bun.
+- pnpm 12.8.1 and git. The secret step needs git.
+- Docker, for the local Postgres.
+
+You need no Bun on your machine. The app holds Bun 1.4.3 as a dev dependency, and `pnpm exec bun` runs it.
 
 ## Steps
 
-The command `authtempo init my-app --stack bun` writes the Node app with `bun src/main.ts` as its start script. [authtempo init](/docs/reference/cli/init/) tells how.
+These are the steps that `init` prints, in their order. [authtempo init](/docs/reference/cli/init/) tells what it writes.
 
-1. Read `src/server-bun.ts`. It serves the same handler with `Bun.serve`, and sets the client IP from Bun's own call.
-
-<Code code={server} lang="ts" title="examples/my-app/src/server-bun.ts" />
-
-2. Run the test of the app.
+1. Write the app into the new folder `my-app`.
 
 ```sh
-pnpm turbo run test --filter=my-app
+npx -y @authtempo/cli init my-app --stack bun
 ```
 
-3. Find the line `bun-e2e: PASS` in the output. It comes after the line of the Node run.
-4. At the root of the repo, start the server with Bun and the settings of your deploy.
+`init` writes 12 files and prints the next steps. It runs no install and starts no container.
+
+2. Make the new folder a git repository.
 
 ```sh
-DATABASE_URL="postgres://USER:PASSWORD@HOST:5432/DATABASE" AUTH_SECRET="<32 characters or more, from openssl rand -base64 32>" BASE_URL="https://api.example.com" HOST=0.0.0.0 PORT=3000 pnpm --filter my-app exec bun src/main.ts
+cd my-app
+git init
 ```
 
-`src/main.ts` picks `Bun.serve` when it runs under Bun, and Node's `http` module when it runs under Node. The app code is the same under both.
+The secret step writes only into a file that git ignores. When the folder is inside a git repository of your own, `init` prints no `git init`. Then skip it.
+
+3. Start the local Postgres in Docker.
+
+```sh
+docker run -d --name my-app-postgres -e POSTGRES_USER=tempo -e POSTGRES_PASSWORD=tempo -e POSTGRES_DB=tempo_auth -p 127.0.0.1:5439:5432 postgres:17.12-alpine
+```
+
+If the container `my-app-postgres` exists from another tutorial, skip this step. If Docker does not answer, start Docker first. If another process holds the port of the step, stop that process.
+
+:::caution
+Warning: `init` prints these lines about the local Postgres.
+
+- The local Postgres is for development only: its password tempo is public.
+- Put no real user data in it, and keep its bind to 127.0.0.1.
+- Deploy with a database that has its own strong password.
+- When you finish, remove the container and its data: `docker rm -f -v my-app-postgres`
+:::
+
+4. Install the packages.
+
+```sh
+pnpm install
+```
+
+`pnpm-workspace.yaml` lets pnpm run the install script of `bun`, which links the Bun binary. pnpm 11 and later stop the install without it.
+
+5. Wait until the database answers.
+
+```sh
+docker exec my-app-postgres timeout 30 sh -c 'until pg_isready -h 127.0.0.1 -U tempo -q; do sleep 1; done'
+```
+
+The step waits at most 30 seconds, and prints nothing when the database answers.
+
+6. Copy the example file of the settings.
+
+```sh
+cp .env.example .env
+```
+
+`.env.example` gives `AUTH_SECRET` no value. Its `DATABASE_URL` names the local Postgres of step 3. Its `BASE_URL` is `http://127.0.0.1:3000`.
+
+7. Fill `AUTH_SECRET` with a new secret.
+
+```sh
+pnpm exec authtempo secret --write-env .env
+```
+
+The command writes only when git proves that the file is safe. A git work tree must hold it, and git must ignore it and not track it. Then it writes a new value into the empty `AUTH_SECRET` line with mode 0600, and prints no value. [authtempo secret](/docs/reference/cli/secret/) gives each rule.
+
+```text
+wrote AUTH_SECRET into /path/to/my-app/.env with mode 0600
+```
+
+Without `git init`, the command stops with exit 2 and writes nothing. Do not paste the secret into a chat or into a file that git tracks.
+
+8. Start the server with Bun. `--env-file` names the file of the settings.
+
+```sh
+pnpm exec bun --env-file=.env src/main.ts
+```
+
+The server applies the migrations of the database, and then prints these two lines:
+
+```text
+main: listening for http://127.0.0.1:3000
+main: LOCAL DEV MAIL is on: each sign-in link goes to this console. Never run this server where others can reach it, also not through a proxy.
+```
+
+When the database has the tables from an earlier start, Postgres first prints a `NOTICE` object with the code `42P07`. It is no error.
+
+9. In a second terminal, check the server.
+
+```sh
+curl -i http://127.0.0.1:3000/auth/health
+```
+
+It answers `HTTP/1.1 200 OK` with the body `{"status":"ok"}`.
+
+## Sign in on this machine
+
+`init` prints the first request of this part after the check, and `README.md` of the app gives the other steps. `mailFor` of `src/app.ts` writes each mail to the first terminal only on this machine. Two conditions must hold: `BASE_URL` is local, and the server listens on a loopback address (`HOST`, `127.0.0.1` by default).
+
+:::caution
+Warning: a proxy on the same machine can still reach such a server. Never run it with a local `BASE_URL` where others can reach it, also not through a proxy. A sign-in link is a credential: it works once and for 15 minutes. A deploy needs a mail provider.
+:::
+
+1. In the second terminal, ask for a sign-in link for the test address.
+
+```sh
+curl -i -X POST http://127.0.0.1:3000/auth/magic-link/request -H 'content-type: application/json' -d '{"email":"you@example.com"}'
+```
+
+It answers `HTTP/1.1 200 OK` with the body `{"sent":true}`.
+
+2. In the first terminal, find the line that starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`. Copy the text after `token=`.
+
+```text
+my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to you@example.com: Open this link to sign in. It is valid for 15 minutes. http://127.0.0.1:3000/auth/magic-link/verify?token=<token> If you did not ask for it, ignore this message.
+```
+
+3. Verify the token. Put the copied text in place of `<token>`.
+
+```sh
+curl -i -X POST http://127.0.0.1:3000/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'
+```
+
+It answers `HTTP/1.1 200 OK` with a `set-cookie` line for `__Host-tempo_session`. Copy the value of the cookie: the text from `ts_` up to the first `;`.
+
+4. Read the person of the session. Put the copied value in place of `<value>`.
+
+```sh
+curl -i http://127.0.0.1:3000/me -H 'cookie: __Host-tempo_session=<value>'
+```
+
+It answers `HTTP/1.1 200 OK` with the body `{"email":"you@example.com"}`. You are signed in.
+
+## Read the code and run the test
+
+`init` does not print these steps. They are the steps of this page.
+
+1. Read `src/server-bun.ts`. It serves the handler with `Bun.serve`, and sets the client IP from Bun's own call.
+
+<Code code={server} lang="ts" title="src/server-bun.ts" />
+
+2. Read `src/main.ts`. It picks `Bun.serve` under Bun and the `http` module of Node under Node.
+
+<Code code={main} lang="ts" title="src/main.ts" />
+
+3. Run the test. It makes a new database on the local Postgres, and signs a person in under Node, then under Bun.
+
+```sh
+TEMPO_AUTH_PG_URL='postgres://tempo:tempo@127.0.0.1:5439/tempo_auth' pnpm test
+```
+
+4. Find the line `bun-e2e: PASS` in the output. It comes after the line of the Node run.
+
+```text
+node-e2e: PASS version=26.10.0 checks=21 failures=0
+bun-e2e: PASS version=1.4.3 checks=21 failures=0
+```
+
+Without `TEMPO_AUTH_PG_URL`, the test stops with exit 1 and names the variable.
+
+The app code is the same under Node and Bun. [Node](/docs/start/node/) shows `src/app.ts` and the test.
+
+## Before a deploy: the mail provider
+
+With a `BASE_URL` that is not local, or a bind such as `HOST=0.0.0.0`, `mailFor` sends no mail. The start then prints no `LOCAL DEV MAIL` line. A sign-in request answers `500` with the body `{"error":"internal"}`, and the first terminal prints these two lines:
+
+```text
+my-app: no mail transport: replace the body of send in mailFor of src/app.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)
+authtempo: unhandled error POST /magic-link/request NoMailTransportError
+```
+
+1. In `src/main.ts`, replace `mailFor(baseURL, servedLocally)` with `providerMail(MAIL_API_URL, MAIL_API_KEY)` of the example, read from the environment.
+
+<Code code={mail} lang="ts" title="Example: a call to the HTTP API of your mail provider" />
+
+[Send mail from a deploy](/docs/guides/mail-transport/) explains the example, the rules for `send`, and how to keep the key. [Deploy](/docs/operations/deploy/) gives the other steps of a deploy.
+
+## Deploy
+
+1. Set these seven variables in the environment of the server, from the secret store of your host.
+
+- `DATABASE_URL`: the connection string of your Postgres database, with its own strong password.
+- `AUTH_SECRET`: a new value, not the value of your `.env`. [Secrets](/docs/operations/secrets/) tells how to make and keep it.
+- `BASE_URL`: the origin where the server answers, such as `https://api.example.com`.
+- `HOST`: the address that the server listens on, such as `0.0.0.0`. The default is `127.0.0.1`.
+- `PORT`: the port of the server. The default is `3000`.
+- `MAIL_API_URL` and `MAIL_API_KEY`: the address and the key of the API of your mail provider.
+
+2. Install Bun 1.4.3 on the server, or keep the dev dependencies in the install of the server. Bun is a dev dependency of the app, so an install with `--prod` has no Bun.
+3. Start the server with `pnpm exec bun src/main.ts`. It applies the migrations before it serves a request.
+
+## The files that init wrote
+
+| File | What it holds |
+| --- | --- |
+| `package.json` | The name `my-app`, the start script `bun src/main.ts`, and each `@authtempo` package at the exact version of the CLI. |
+| `pnpm-workspace.yaml` | The `allowBuilds` list, which lets pnpm run the install script of `bun`. |
+| `.env.example` | The settings of the server: an empty `AUTH_SECRET`, the `DATABASE_URL` of the local Postgres, and the local `BASE_URL`. |
+| `.gitignore` | `node_modules`, `.wrangler/`, `.dev.vars*`, `.env*`, and `dist`. It keeps `.dev.vars.example` and `.env.example`. |
+| `README.md` | The next steps of `init`, the check, the sign-in on this machine, and the links. |
+| `tsconfig.base.json` | A copy of the base config of authtempo. |
+| `tsconfig.json` | The config of the type check, with the types of Node and Bun. |
+| `src/app.ts` | The auth instance, the routes, and `mailFor`, the mail transport. |
+| `src/main.ts` | The start: the settings, the migrations, and the server of the runtime. |
+| `src/server-bun.ts` | The server under Bun. |
+| `src/server-node.ts` | The server under Node. [Node](/docs/start/node/) shows it. |
+| `test/e2e.ts` | One magic link sign-in through the real server. |
 
 ## Next
 

@@ -194,7 +194,11 @@ export function checkMigrate(
       ["Verify", phaseLines(page.source, "Verify"), `authtempo import verify ${stem} `],
     ];
     for (const [phase, lines, prefix] of phases) {
-      const runs = lines.map((l) => l.trim()).filter((l) => l.startsWith("authtempo import "));
+      // The CLI is a dev dependency of the app, so a guide runs it as `pnpm exec authtempo ...`.
+      // The bare form stays valid for a reader who has the CLI on the PATH.
+      const runs = lines
+        .map((l) => l.trim().replace(/^pnpm exec /, ""))
+        .filter((l) => l.startsWith("authtempo import "));
       if (!runs.some((l) => l.startsWith(prefix)))
         r.failures.push(`${page.path}: the phase ${phase} has no command \`${prefix.trim()}\``);
       for (const run of runs) {

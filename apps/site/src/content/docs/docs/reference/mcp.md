@@ -104,7 +104,7 @@ The tool takes no input.
 
 <h3 id="tool-scaffold"><code>scaffold</code></h3>
 
-Writes the files of a new app into dir, inside the server root, and overwrites no file. It runs authtempo init with the stack, and answers each file it wrote and the next steps. It runs no install.
+Writes the files of a new app into dir, inside the server root, and overwrites no file. It runs authtempo init with the stack, and answers each file it wrote and the next steps. It runs no install. The text after the JSON holds the lines that init prints after its steps, such as the check and when to skip git init. The git init step of next asks git first.
 
 | Fact | Value |
 | --- | --- |
@@ -305,8 +305,8 @@ The `bindingPerMinute` limit is eventually consistent and local to a location. S
 The drift test of the package holds these lists, because `check-mcp` reads only the wire.
 
 - No tool runs `authtempo keys`, `authtempo mcp`, `authtempo secret`, or `authtempo info`. `keys` needs the operator secret and changes a live deployment. `mcp` installs this server. `secret` makes a secret, and a secret must not enter the context of an agent. Its subcommands need the operator secret, and `secret rewrap` changes a live deployment. `info` is a support report for a person.
-- D1 migrations stay a shell command: run `authtempo migrate --target d1`. The `schema.migrate` tool serves Postgres only.
-- The `check` tool skips the two schema checks, because they need a database. Run `authtempo check` with `--target` in the shell for them.
+- D1 migrations stay a shell command: run `pnpm exec authtempo migrate --target d1`. The `schema.migrate` tool serves Postgres only.
+- The `check` tool skips the two schema checks, because they need a database. Run `pnpm exec authtempo check` with `--target` in the shell for them.
 - No tool passes `--repair` to `authtempo import`. A repair writes into users that exist, so check each such user in the app, then run it in the shell.
 - The `check` tool keeps the timeout of the CLI, 10 s a request. So one call to a slow host can take about 70 s.
 

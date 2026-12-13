@@ -19,7 +19,7 @@ sidebar:
 
 ## Before you start
 
-- The CLI, built from this repo. [Run it from this repo](/docs/reference/cli/#run-it-from-this-repo) tells how.
+- The CLI as a dev dependency of your app. [The CLI](/docs/reference/cli/) tells how.
 - The tables stay the tables of authtempo. Create and change them with [authtempo migrate](/docs/reference/cli/migrate/).
 
 ## The command

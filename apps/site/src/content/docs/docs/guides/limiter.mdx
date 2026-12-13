@@ -27,7 +27,7 @@ import d1Worker from "../../../../../../../examples/worker-d1/src/index.ts?raw";
 
 1. On D1, pass `limiter: createD1Limiter(env.DB)` to `createAuth`.
 
-<Code code={d1Worker} lang="ts" title="examples/worker-d1/src/index.ts" />
+<Code code={d1Worker} lang="ts" title="src/index.ts" />
 
 2. On Postgres, pass `limiter: createPostgresLimiter(sql)` on the same client as the storage.
 

@@ -69,21 +69,21 @@ Steps:
    - Pass the `auth` of core as the source when the MCP route is in the same Worker as the auth app.
    - Pass `resource` with the same URL as `oauth.resources`, and `scopes: ["mcp:tools"]`.
 
-The example app `examples/mcp-server` does these steps. Its config of core sets each option of step 1, with the reason beside it.
+The app of `authtempo init my-app --stack mcp-server` does these steps. [An MCP server on Workers with D1](/docs/start/mcp-server/) builds it. Its config of core sets each option of step 1, with the reason beside it.
 
-<Code code={auth} lang="ts" title="examples/mcp-server/src/auth.ts" />
+<Code code={auth} lang="ts" title="src/auth.ts" />
 
 The Worker mounts the metadata documents, the auth routes, and the wrapped MCP route.
 
-<Code code={worker} lang="ts" title="examples/mcp-server/src/index.ts" />
+<Code code={worker} lang="ts" title="src/index.ts" />
 
 The MCP route is a seam over the MCP SDK. It is the one file that imports the SDK, and it serves the tool `whoami`.
 
-<Code code={mcp} lang="ts" title="examples/mcp-server/src/mcp.ts" />
+<Code code={mcp} lang="ts" title="src/mcp.ts" />
 
 The guarded fetch refuses a metadata host with a private address.
 
-<Code code={guardedFetch} lang="ts" title="examples/mcp-server/src/fetch.ts" />
+<Code code={guardedFetch} lang="ts" title="src/fetch.ts" />
 
 ## The same-Worker source
 

@@ -236,21 +236,21 @@ describe("R1: each command, flag, and value", () => {
     expect(failures({ texts: folder })).toEqual([
       "get-started: the placeholder <folder> is not in PROMPT_LITERALS",
     ]);
-    const bare = edit("get-started", "--version 1 --out <file>", "--version 1 --out");
+    const bare = edit("get-started", "--write-env <file>`", "--write-env`");
     expect(failures({ texts: bare })).toEqual([
-      "get-started: authtempo secret --out needs a value",
+      "get-started: authtempo secret --write-env needs a value",
     ]);
   });
 
   // Re-review M-b: an open value is a placeholder, or a number for <n>; never a literal path.
   it("refuses a literal path for an open value, and a word for a number", () => {
     for (const path of ["~/.ssh/authorized_keys", "/etc/passwd"]) {
-      const texts = edit("get-started", "--out <file>", `--out ${path}`);
+      const texts = edit("get-started", "--write-env <file>`", `--write-env ${path}\``);
       expect(failures({ texts }), path).toEqual([
-        `get-started: authtempo secret --out needs a placeholder, not ${path}`,
+        `get-started: authtempo secret --write-env needs a placeholder, not ${path}`,
       ]);
     }
-    const word = edit("get-started", "--version 1 --out", "--version one --out");
+    const word = edit("get-started", "--write-env <file>`", "--version one --write-env <file>`");
     expect(failures({ texts: word })).toEqual([
       "get-started: authtempo secret --version needs a number, not one",
     ]);
@@ -312,9 +312,14 @@ describe("R1: each command, flag, and value", () => {
     expect(failures({ texts: position })).toEqual([
       "get-started: the placeholder <stack> belongs to --stack, not to a position",
     ]);
-    const dir = edit("get-started", "--out <file>", "--out <dir>");
+    const dir = edit("get-started", "--write-env <file>`", "--write-env <dir>`");
     expect(failures({ texts: dir })).toEqual([
-      "get-started: the placeholder <dir> belongs to a position, not to --out",
+      "get-started: the placeholder <dir> belongs to a position, not to --write-env",
+    ]);
+    // The operator secret of the sso prompt keeps the form --out <file>.
+    const out = edit("sso", "--operator --out <file>`", "--operator --out <dir>`");
+    expect(failures({ texts: out })).toEqual([
+      "sso: the placeholder <dir> belongs to a position, not to --out",
     ]);
   });
 
@@ -323,7 +328,7 @@ describe("R1: each command, flag, and value", () => {
   it("takes <file> after --file of authtempo check, and refuses another placeholder or a path there", () => {
     const span = "`authtempo check <base url> --target sqlite --file <file>`";
     expect(TEXTS.get("sqlite")).toContain(span);
-    expect(PLACEHOLDER_FLAGS["<file>"]).toEqual(["--out", "--file"]);
+    expect(PLACEHOLDER_FLAGS["<file>"]).toEqual(["--out", "--file", "--write-env"]);
     const dir = edit("sqlite", "--file <file>`", "--file <dir>`");
     expect(failures({ texts: dir })).toEqual([
       "sqlite: the placeholder <dir> belongs to a position, not to --file",
@@ -933,8 +938,8 @@ describe("the tries of the review that passed", () => {
         failures({
           texts: edit(
             "get-started",
-            "`authtempo secret --version 1 --out <file>`",
-            "`authtempo secret --version 1 --out <file> && cat <file>`",
+            "`authtempo secret --write-env <file>`",
+            "`authtempo secret --write-env <file> && cat <file>`",
           ),
         }),
       want: "the word &&",

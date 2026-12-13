@@ -209,6 +209,16 @@ describe("checkMigrate", () => {
     ]);
   });
 
+  it("takes the pnpm exec form of a command, and holds its copy flag", () => {
+    const a = guide("a");
+    const run = (source: string) =>
+      checkMigrate(tree([{ ...a, source }, guide("better-auth")]), ["a"], HTML, REASONS).failures;
+    expect(run(a.source.replace(MOVE("a"), `pnpm exec ${MOVE("a")}`))).toEqual([]);
+    expect(run(a.source.replace(MOVE("a"), `pnpm exec ${MOVE("a")}_OLD`))).toEqual([
+      `docs/migrate/a.mdx: a command of the phase Move does not write to the copy (--url-env COPY_URL): ${MOVE("a")}_OLD`,
+    ]);
+  });
+
   it("refuses a Move with no link to One real import, and a phase with no command", () => {
     const a = guide("a");
     const run = (source: string) =>

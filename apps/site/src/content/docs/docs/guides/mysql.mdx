@@ -58,7 +58,7 @@ Steps:
 
 1. Create the database with `CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin`.
 2. Open a mysql2 pool. For a host that is not a loopback address, check the certificate and the host name.
-3. Run `applyMysqlMigrations(pool)` at deploy, or run `authtempo migrate --target mysql`.
+3. Run `applyMysqlMigrations(pool)` at deploy, or run `pnpm exec authtempo migrate --target mysql`.
 4. Pass `createMysqlAdapter(pool)` and `createMysqlLimiter(pool)` to `createAuth`.
 
 <Code code={sample} lang="ts" title="authtempo on MySQL through a mysql2 pool" />

@@ -138,7 +138,7 @@ Yes: core signs its JWTs with ML-DSA-44 when you set `jwtMint.alg` to `"ML-DSA-4
 
 ### How do I check the post-quantum TLS of my providers?
 
-Run `authtempo check <base url> --outbound` with the operator secret of the deployment. It makes one TLS handshake with each host that the operator route or your flags name, and gives one line `outbound_key_agreement` for each. A line passes when the host chooses `X25519MLKEM768` with TLS 1.3, and a database probe sends no user and no password. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists the hosts that you must give with `--outbound-host`.
+Run `npx -y @authtempo/cli check <base url> --outbound` with the operator secret of the deployment. It makes one TLS handshake with each host that the operator route or your flags name, and gives one line `outbound_key_agreement` for each. A line passes when the host chooses `X25519MLKEM768` with TLS 1.3, and a database probe sends no user and no password. [The outbound check](/docs/reference/cli/check/#outbound_key_agreement) lists the hosts that you must give with `--outbound-host`.
 
 ### How do I limit what an AI agent can spend?
 

@@ -2,8 +2,10 @@ import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
   chmodSync,
+  closeSync,
   existsSync,
   mkdirSync,
+  openSync,
   readdirSync,
   readFileSync,
   realpathSync,
@@ -40,7 +42,11 @@ export interface Io {
   readFile(path: string): string;
   readStdin(): string;
   exists(path: string): boolean;
-  /** The path with each link resolved. The path must exist. */
+  /**
+   * The path with each link resolved, and each name as the disk holds it
+   * (realpathSync.native: on a disk that ignores case, WEB becomes web). The
+   * path must exist.
+   */
   realpath(path: string): string;
   /** The mode bits of a file (mode & 0o777). The path must exist. */
   fileMode(path: string): number;
@@ -51,11 +57,30 @@ export interface Io {
   /** The one write over a file that exists: authtempo mcp and authtempo upgrade call it. Mode 0644, or the old mode when it is narrower. */
   replaceFile(path: string, text: string): void;
   /**
-   * A new file with mode 0600 (plan 11c2): `authtempo secret --out`. It
-   * refuses any path that exists, a link too, and makes no folder on the
-   * way, so no secret file is ever replaced.
+   * A new file with mode 0600 (plan 11c2): `authtempo secret --out` writes
+   * only through it. It refuses any path that exists, a link too, and makes
+   * no folder on the way, so `--out` never replaces a secret file.
    */
   writeNewPrivate(path: string, text: string): void;
+  /**
+   * `authtempo secret --write-env` only (Task 5 of the tutorials plan). It
+   * creates `tmp` with O_EXCL and mode 0600 first: the lock. A second run
+   * then stops with EEXIST, also when a killed run left `tmp`. Then it reads
+   * `path` (null when missing), waits for `make(old)` (the git proof runs
+   * there, with `tmp` on the disk), writes its text into `tmp`, and renames
+   * `tmp` over `path`. A throw of `make` or of the write removes `tmp`.
+   * Then it waits for `verify` (ruling T9: git status after the write). A
+   * throw of `verify` puts `path` back to its old bytes, or removes it when
+   * it was missing, and throws again. When that fails too, it throws an
+   * error with the code ROLLBACK.
+   * Optional: an io with no such write (the MCP server) cannot run the flag.
+   */
+  replaceLocked?(
+    path: string,
+    tmp: string,
+    make: (old: string | null) => Promise<string>,
+    verify?: () => Promise<void>,
+  ): Promise<void>;
   /** `n` bytes of the Web Crypto source (plan 11c2): the value of `authtempo secret`. */
   randomBytes(n: number): Uint8Array;
   /** The Node version, the platform, and the architecture of the process (plan 11c2): the runtime part of `authtempo info`. */
@@ -68,10 +93,19 @@ export interface Io {
    * the outbound check of `authtempo check` (plan q1). It sends no credential.
    */
   databaseKeyAgreement(target: DatabaseProbeTarget): Promise<DatabaseKeyAgreement>;
+  /**
+   * A child process. `unsetEnv` names keys of the process env that the child
+   * does not get; a key that ends in * is a prefix (the git calls of
+   * src/git.ts).
+   */
   run(
     command: string,
     args: readonly string[],
-    options: { cwd: string; env?: Readonly<Record<string, string>> },
+    options: {
+      cwd: string;
+      env?: Readonly<Record<string, string>>;
+      unsetEnv?: readonly string[];
+    },
   ): Promise<RunResult>;
   confirm(question: string): Promise<boolean>;
   /**
@@ -136,7 +170,7 @@ export function nodeIo(): Io {
     readFile: (path) => readFileSync(path, "utf8"),
     readStdin: () => readFileSync(0, "utf8"),
     exists: (path) => existsSync(path),
-    realpath: (path) => realpathSync(path),
+    realpath: (path) => realpathSync.native(path),
     fileMode: (path) => statSync(path).mode & 0o777,
     listDir: (path) => readdirSync(path),
     writeNew(path, text) {
@@ -146,11 +180,46 @@ export function nodeIo(): Io {
     writePrivate,
     replaceFile,
     // `wx` is O_CREAT and O_EXCL: it refuses any path that exists. It refuses
-    // a link too, and a link to a missing file. So no secret file is ever
-    // replaced. The umask can only narrow the mode. `writePrivate` renames
-    // over its target, so `secret` must not use it.
+    // a link too, and a link to a missing file. So `secret --out` never
+    // replaces a secret file. The umask can only narrow the mode.
+    // `writePrivate` renames over its target, so `--out` must not use it.
+    // `--write-env` uses replaceLocked: it renames over a file whose
+    // AUTH_SECRET line it read as empty under the lock.
     writeNewPrivate: (path, text) => {
       writeFileSync(path, text, { flag: "wx", mode: 0o600 });
+    },
+    async replaceLocked(path, tmp, make, verify) {
+      // The lock: O_EXCL, mode 0600. The temp file is in the folder of the
+      // file, so the rename stays on one device and is atomic.
+      const fd = openSync(tmp, "wx", 0o600);
+      let renamed = false;
+      // The old bytes, so a rollback gives back the same bytes, also with no valid UTF-8.
+      const old = existsSync(path) ? readFileSync(path) : null;
+      try {
+        writeFileSync(fd, await make(old === null ? null : old.toString("utf8")));
+        closeSync(fd);
+        renameSync(tmp, path);
+        renamed = true;
+      } finally {
+        if (!renamed) {
+          try {
+            closeSync(fd);
+          } catch {}
+          rmSync(tmp, { force: true });
+        }
+      }
+      if (verify === undefined) return;
+      try {
+        await verify();
+      } catch (e) {
+        try {
+          if (old === null) rmSync(path, { force: true });
+          else writeFileSync(path, old);
+        } catch {
+          throw Object.assign(new Error(`cannot put ${path} back`), { code: "ROLLBACK" });
+        }
+        throw e;
+      }
     },
     // The Web Crypto source, with no seed and no fallback.
     randomBytes: (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)),
@@ -160,10 +229,15 @@ export function nodeIo(): Io {
     databaseKeyAgreement: (target) => probeDatabaseKeyAgreement(target),
     run: (command, args, options) =>
       new Promise((done, fail) => {
+        const env: Record<string, string | undefined> = { ...process.env, ...options.env };
+        const unset = options.unsetEnv ?? [];
+        for (const key of Object.keys(env))
+          if (unset.some((u) => (u.endsWith("*") ? key.startsWith(u.slice(0, -1)) : key === u)))
+            delete env[key];
         // stdin is closed: a child that asks a question reads the end of input.
         const child = spawn(command, [...args], {
           cwd: options.cwd,
-          env: { ...process.env, ...options.env },
+          env,
           stdio: ["ignore", "pipe", "pipe"],
         });
         let stdout = "";

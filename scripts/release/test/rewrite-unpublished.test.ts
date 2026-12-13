@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkPreRelease } from "../../../apps/site/scripts/check-pre-release.ts";
 import { checkUnpublished } from "../../../apps/site/scripts/check-unpublished.ts";
+import { initInstallInputs } from "../../../apps/site/scripts/lib/init-install.ts";
 import {
   PRE_RELEASE_EXEMPT,
   PRE_RELEASE_PATTERN,
@@ -147,6 +148,7 @@ describe("rewrite-unpublished on the tree", () => {
         pages,
         listed: UNPUBLISHED_PAGES,
         install: REGISTRY_INSTALL,
+        ...initInstallInputs(),
       }).failures,
     ).toEqual([]);
 

@@ -1,8 +1,13 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { INIT_PAGES, INIT_PENDING } from "../scripts/check-init-pages.ts";
 import { checkUnpublished, type UnpublishedInput } from "../scripts/check-unpublished.ts";
+import { initInstallInputs } from "../scripts/lib/init-install.ts";
 import { docsPages, readRepoFile } from "../scripts/lib/load.ts";
 import { summaryLine } from "../scripts/lib/report.ts";
+import { INIT_COMMAND } from "../src/data/npm-only.ts";
 import {
+  INIT_INSTALL_PAGES,
   REGISTRY_INSTALL,
   UNPUBLISHED_FORMS,
   UNPUBLISHED_MARK,
@@ -18,6 +23,8 @@ const BASE: UnpublishedInput = {
   pages: [page("docs/a.md", NOTE), page("docs/b.mdx", NOTE), page("docs/c.md", "Other text.")],
   listed: ["docs/a.md", "docs/b.mdx"],
   install: REGISTRY_INSTALL,
+  initPages: [],
+  initText: INIT_COMMAND,
 };
 
 const failures = (input: UnpublishedInput) => checkUnpublished(input).failures;
@@ -112,12 +119,95 @@ describe("check-unpublished", () => {
     expect(failures({ ...BASE, pages: [], listed: [] })).toEqual(["read 0 pages", "read 0 listed"]);
   });
 
+  describe("INIT_INSTALL_PAGES (case 11)", () => {
+    const initPage = "docs/start/workers-d1.mdx";
+    const withInit = (pages: ReturnType<typeof page>[]): UnpublishedInput => ({
+      ...BASE,
+      version: "0.10.0",
+      pages,
+      listed: [initPage, "docs/b.mdx"],
+      initPages: [initPage],
+    });
+
+    it("takes the init command in place of the registry install", () => {
+      const pages = [page(initPage, INIT_COMMAND), page("docs/b.mdx", REGISTRY_INSTALL)];
+      expect(failures(withInit(pages))).toEqual([]);
+    });
+
+    it("fails an init page without the init command", () => {
+      const pages = [page(initPage, REGISTRY_INSTALL), page("docs/b.mdx", REGISTRY_INSTALL)];
+      expect(failures(withInit(pages))).toEqual([
+        `${initPage}: core is at 0.10.0, and the page lacks the init command`,
+      ]);
+    });
+
+    it("asks no registry install of an init page", () => {
+      const pages = [page(initPage, `${INIT_COMMAND}node`), page("docs/b.mdx", REGISTRY_INSTALL)];
+      expect(failures(withInit(pages))).toEqual([]);
+    });
+
+    it("keeps the registry install for a listed page that is no init page", () => {
+      const pages = [page(initPage, INIT_COMMAND), page("docs/b.mdx", INIT_COMMAND)];
+      expect(failures(withInit(pages))).toEqual([
+        "docs/b.mdx: core is at 0.10.0, and the page lacks REGISTRY_INSTALL",
+      ]);
+    });
+
+    it("fails an init page that UNPUBLISHED_PAGES lacks", () => {
+      const pages = [page(initPage, INIT_COMMAND), page("docs/b.mdx", REGISTRY_INSTALL)];
+      expect(
+        failures({ ...withInit(pages), listed: ["docs/b.mdx"], initPages: [initPage] }),
+      ).toEqual([`INIT_INSTALL_PAGES lists ${initPage}, which UNPUBLISHED_PAGES lacks`]);
+    });
+
+    it("needs the init command at no version but one above 0.0.0", () => {
+      const pages = [page(initPage, NOTE), page("docs/b.mdx", NOTE)];
+      expect(failures({ ...withInit(pages), version: "0.0.0" })).toEqual([]);
+    });
+
+    it("gives each caller the same inputs: a pending stack keeps the registry install", () => {
+      expect(initInstallInputs([]).initPages).toEqual(INIT_INSTALL_PAGES);
+      expect(initInstallInputs(["workers-d1"]).initPages).toEqual(["docs/start/mcp-server.mdx"]);
+      expect(initInstallInputs(["workers-d1", "mcp-server"]).initPages).toEqual([]);
+      expect(initInstallInputs([]).initText).toBe(INIT_COMMAND);
+      expect(initInstallInputs().initPages).toEqual(
+        INIT_INSTALL_PAGES.filter(
+          (page) => !INIT_PENDING.some((stack) => INIT_PAGES[stack] === page),
+        ),
+      );
+    });
+
+    it("needs no built CLI: the release scripts import this chain and build none", () => {
+      // scripts/release/test/rewrite-unpublished.test.ts imports initInstallInputs. A package
+      // entry of @authtempo/cli points at dist, so the chain reads the source of stacks.ts.
+      for (const file of [
+        "scripts/lib/init-install.ts",
+        "scripts/check-init-pages.ts",
+        "scripts/lib/md-table.ts",
+      ]) {
+        const text = readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
+        expect(text, file).not.toMatch(/from "@authtempo\/cli/);
+        expect(text, file).not.toMatch(/from "\.\/lib\/cli-help\.ts"/);
+      }
+    });
+
+    it("lists the two start tutorials, both in UNPUBLISHED_PAGES", () => {
+      expect(INIT_INSTALL_PAGES).toEqual([
+        "docs/start/workers-d1.mdx",
+        "docs/start/mcp-server.mdx",
+      ]);
+      for (const p of INIT_INSTALL_PAGES) expect(UNPUBLISHED_PAGES).toContain(p);
+    });
+  });
+
   it("holds the real docs tree to UNPUBLISHED_PAGES", () => {
     const core = JSON.parse(readRepoFile("packages/core/package.json") ?? "{}") as {
       version: string;
     };
     const r = checkUnpublished({
       ...BASE,
+      // The init pages of the real run, as check.ts gives them.
+      ...initInstallInputs(),
       version: core.version,
       pages: docsPages(),
       listed: UNPUBLISHED_PAGES,

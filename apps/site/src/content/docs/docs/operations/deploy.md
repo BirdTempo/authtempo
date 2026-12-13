@@ -26,13 +26,13 @@ sidebar:
 2. Put each origin of the app in `trustedOrigins`, and each app scheme of a native app.
 3. Store `secret` as a secret of 32 characters or more, never in the code. It needs an estimate of 100 bits or more: make one with `openssl rand -base64 32`.
 4. Use the owned limiter of your adapter: `createD1Limiter` or `createPostgresLimiter`.
-5. Replace the mail port with a call to your mail provider.
+5. Replace the mail port with a call to your mail provider. [Send mail from a deploy](/docs/guides/mail-transport/) gives the message, the rules, and a tested example.
 6. Apply every migration before the first request. [Upgrades](/docs/operations/upgrades/) tells how.
 7. Run `auth.api.sweepExpired()` on a schedule, such as once an hour.
 8. Off Workers, pass `clientIp`, and read only the header that your server or proxy sets. Without it, every request with no client IP is one client for each per-IP limit. In the body budget, it is one client of 4 MiB.
 9. Deploy.
 10. Sign in once by each method that the API serves.
-11. Run `authtempo check` with the base URL of the API. Each check must pass, or skip for a feature that is off.
+11. Run `pnpm exec authtempo check` with the base URL of the API. Each check must pass, or skip for a feature that is off.
 12. Point a probe at `GET /auth/health`. With `observe.readiness: true`, point the readiness probe at `GET /auth/ready`.
 
 ## The probes
@@ -69,7 +69,7 @@ Use `GET`: a `HEAD` request to these routes answers 404.
 | `compatibility_flags` on D1 | `no_nodejs_compat`, `no_nodejs_compat_v2` | Node.js compatibility is on by default from 2026-08-04. |
 | `compatibility_flags` on Postgres | `nodejs_compat` | postgres.js cannot open a socket. |
 | `triggers.crons` | `["17 * * * *"]` | Expired rows stay in the database forever. |
-| `AUTH_SECRET` | `pnpm --filter my-app exec wrangler secret put AUTH_SECRET` | The secret lies in the config, readable by each person with the repo. |
+| `AUTH_SECRET` | `pnpm exec wrangler secret put AUTH_SECRET` | The secret lies in the config, readable by each person with the repo. |
 | The plan | Workers Paid with `password` | One PBKDF2 hash needs more CPU than Workers Free gives one request. |
 
 ## How it behaves

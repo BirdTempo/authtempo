@@ -37,7 +37,7 @@ The owner decided on 2026-12-13 that the settings of enhanced measurement below 
 - Form interactions (`form_start`, `form_submit`)
 - Video engagement (`video_start`, `video_progress`, `video_complete`)
 
-The owner also decided that user-provided data collection is off. These are settings in the Google account, and this repository cannot set them. The script `probe-container` reads the published container. It fails when a setting of this list is on, or when an event that this page does not name is on. It also fails when the container collects user-provided data. It also fails when the container holds no Google tag, names another destination, lacks its own id, or cannot be read. Each deploy of this site runs this check and stops when it fails.
+The owner also decided that user-provided data collection is off. These are settings in the Google account, and the code of this site cannot set them. The script `probe-container` reads the published container. It fails when a setting of this list is on, or when an event that this page does not name is on. It also fails when the container collects user-provided data. It also fails when the container holds no Google tag, names another destination, lacks its own id, or cannot be read. Each deploy of this site runs this check and stops when it fails.
 
 The owner sets in Google Analytics how long Google keeps the data. This page states no value, because Google holds that setting.
 
@@ -116,7 +116,7 @@ The content security policy (CSP) of each page refuses each inline script that h
 curl -sI https://authtempo.com/ | grep -i content-security-policy
 ```
 
-The CSP does not stop a change of the container. A person with access to the Tag Manager account can make such a change. A container change needs no commit in this repository.
+The CSP does not stop a change of the container. A person with access to the Tag Manager account can make such a change. A container change needs no change of the code of this site.
 
 The CSP does not stop these three things:
 
@@ -124,7 +124,7 @@ The CSP does not stop these three things:
 - A sandboxed custom template can run inside the container script.
 - A tag can send page data to another Google Analytics property.
 
-The controls for this are in the Google account, not in this repository. They are one user with the Publish permission, 2-step verification, and no custom template. This repository cannot check the first two. At each deploy, the deploy guard reads the published container. It refuses a custom template, a Custom HTML tag, or a Custom JavaScript variable.
+The controls for this are in the Google account, not in the code of this site. They are one user with the Publish permission, 2-step verification, and no custom template. The code of this site cannot check the first two. At each deploy, the deploy guard reads the published container. It refuses a custom template, a Custom HTML tag, or a Custom JavaScript variable.
 
 ## Next
 

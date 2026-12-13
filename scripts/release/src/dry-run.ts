@@ -147,19 +147,30 @@ export interface DryRunOptions {
    * these tarballs, in the release copy at `root`.
    */
   tarballs?: string;
+  /**
+   * False: the smoke of the apps phase runs init and its checks for each
+   * stack, and no install, typecheck, or start (--no-scaffolds). Only the dry
+   * run of release:check at the tag gives it, because the step "Dry run the
+   * tarballs" of the same job runs the whole part on the tarballs that npm
+   * receives (ruling T2 of fix round 1 of Task 6 of the tutorials plan). The
+   * summary line then says scaffold-part=skipped.
+   */
+  scaffolds?: boolean;
 }
 
 /** The form of a version of --at. */
 const VERSION_FORM = /^\d+\.\d+\.\d+$/;
 
+/** The options of the command line. */
+type DryRunArgs = { keep: boolean; at?: string; tarballs?: string; scaffolds?: false };
+
 /** The options of the command line, or the reason that it is wrong. */
-export function parseArgs(
-  argv: readonly string[],
-): { keep: boolean; at?: string; tarballs?: string } | string {
-  const out: { keep: boolean; at?: string; tarballs?: string } = { keep: false };
+export function parseArgs(argv: readonly string[]): DryRunArgs | string {
+  const out: DryRunArgs = { keep: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--keep") out.keep = true;
+    else if (a === "--no-scaffolds") out.scaffolds = false;
     else if (a === "--at" || a === "--tarballs") {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("--")) return `${a} needs a value`;
@@ -168,7 +179,8 @@ export function parseArgs(
         out.at = value;
       } else out.tarballs = value;
       i++;
-    } else return `unknown argument ${a}; give --keep, --at <version>, or --tarballs <folder>`;
+    } else
+      return `unknown argument ${a}; give --keep, --no-scaffolds, --at <version>, or --tarballs <folder>`;
   }
   // The tarballs of a folder already hold their version, so --at has nothing to set there.
   if (out.at !== undefined && out.tarballs !== undefined)
@@ -185,16 +197,21 @@ export interface DryRunReport extends Report {
   dir: string | null;
   /** One line per tarball: `<name>@<version> <sha256> files=<n>`. */
   lines: string[];
+  /** False when the run skipped the scaffold part of the smoke (--no-scaffolds). */
+  scaffolds: boolean;
 }
 
 /**
  * The summary line of the dry run. `packages` counts each released package that
- * passed each step that ran, so a PASS line has `<n> of <n>`.
+ * passed each step that ran, so a PASS line has `<n> of <n>`. A run with
+ * --no-scaffolds names the skip as scaffold-part=skipped. A line with no such
+ * field ran the scaffold part, so each line of an earlier release keeps its form.
  */
 export function dryRunLine(r: DryRunReport): string {
   const c = r.counts;
   const verdict = r.failures.length === 0 ? "PASS" : "FAIL";
-  return `release-dry-run: ${verdict} packages=${c.packages ?? 0} of ${c.released ?? 0} version=${r.version ?? "none"} tarballs=${c.tarballs ?? 0} files=${c.files ?? 0} smoke=${c.smoke ?? 0} failures=${r.failures.length}`;
+  const skip = r.scaffolds ? "" : " scaffold-part=skipped";
+  return `release-dry-run: ${verdict} packages=${c.packages ?? 0} of ${c.released ?? 0} version=${r.version ?? "none"} tarballs=${c.tarballs ?? 0} files=${c.files ?? 0} smoke=${c.smoke ?? 0}${skip} failures=${r.failures.length}`;
 }
 
 /**
@@ -330,6 +347,20 @@ export function childEnv(parent: NodeJS.ProcessEnv, files: ChildFiles, paths: To
   };
 }
 
+/**
+ * The env key of the Postgres of the run. The smoke of the apps phase starts
+ * the Postgres stacks on it (Task 6 of the tutorials plan). It holds a local
+ * address with a test password, and no other child needs it, so only that
+ * child gets it. `node scripts/test-servers.mjs run --only postgres --` sets it.
+ */
+export const PG_URL_KEY = "TEMPO_AUTH_PG_URL";
+
+/** The env of the smoke of `phase`: the env of each child, and the Postgres of the run for the apps phase. */
+export function smokeEnv(env: ChildEnv, parent: NodeJS.ProcessEnv, phase: string): ChildEnv {
+  const url = parent[PG_URL_KEY];
+  return phase === "apps" && url !== undefined ? { ...env, [PG_URL_KEY]: url } : env;
+}
+
 /** The registry that an npm or pnpm line names, with no slash at the end. */
 const registryOf = (url: string) => url.replace(/\/+$/, "");
 
@@ -403,6 +434,7 @@ export async function dryRun(options: DryRunOptions): Promise<DryRunReport> {
     version,
     dir,
     lines,
+    scaffolds: options.scaffolds !== false,
   });
   // The temp folder comes first: the empty files of childEnv are in it.
   const temp = mkdtempSync(join(options.tmp ?? tmpdir(), "authtempo-release-"));
@@ -769,7 +801,20 @@ export async function dryRun(options: DryRunOptions): Promise<DryRunReport> {
         return settle();
       }
       log(`dry-run: node smoke.mjs ${phase}`);
-      const s = run("node", ["smoke.mjs", join(repo, ".changeset/config.json"), phase], smoke, env);
+      const s = run(
+        "node",
+        [
+          "smoke.mjs",
+          join(repo, ".changeset/config.json"),
+          phase,
+          ...(phase === "apps" && options.scaffolds === false ? ["--no-scaffolds"] : []),
+        ],
+        smoke,
+        smokeEnv(env, parent, phase),
+      );
+      // The smoke prints the time of each part of the scaffold part on stderr.
+      for (const line of nonEmpty(s.stderr))
+        if (line.startsWith("smoke: ")) log(`dry-run: ${line.trim()}`);
       const smoked = reportOf(s.stdout);
       if (s.status !== 0 || smoked === null || !smoked.summary.startsWith("smoke: PASS")) {
         failures.push(`node smoke.mjs exited ${s.status}: ${smoked?.summary ?? firstLine(s)}`);
@@ -795,10 +840,11 @@ if (import.meta.main) {
     process.exit(2);
   }
   // The folder of --tarballs is relative to the working folder, such as the release copy of the job check.
-  const { keep, at, tarballs } = args;
+  const { keep, at, tarballs, scaffolds } = args;
   const report = await dryRun({
     root,
     keep,
+    ...(scaffolds === false ? { scaffolds } : {}),
     ...(at === undefined ? {} : { at }),
     ...(tarballs === undefined ? {} : { tarballs: resolve(tarballs) }),
     log: (line) => console.error(line),

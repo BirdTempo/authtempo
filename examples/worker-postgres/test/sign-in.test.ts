@@ -2,20 +2,36 @@ import { applyPostgresMigrations } from "@authtempo/adapter-postgres";
 import { createPbkdf2PasswordHash, type MailMessage } from "@authtempo/core";
 import { createRecordingSms } from "@authtempo/core/testing";
 import postgres from "postgres";
-import { afterAll, beforeAll, expect, it } from "vitest";
-import worker, { createWorker, type Env } from "../src/index";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as entry from "../src/index";
+import worker, { createWorker, type Env, mailFor } from "../src/index";
+
+/** The fixed line of mailFor on a BASE_URL that is not local: no user data, the action, and the docs URL. */
+const NO_MAIL_LINE =
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)";
+/** The start of the console line of a mail on a local run (LOCAL_MAIL_LINE of the CLI). */
+const LOCAL_MAIL = "my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:";
+
+it("exports a function or a handler object only, as workerd needs of the main module", () => {
+  // workerd reads each named export of the main module as an entrypoint: a string
+  // export stops the start with "Incorrect type for map entry" (wrangler 4.148.0).
+  for (const [name, value] of Object.entries(entry))
+    expect(typeof value === "function" || (typeof value === "object" && value !== null), name).toBe(
+      true,
+    );
+});
 
 // The tsconfig has workers-types only, so type the one Node global this file reads.
 const processEnv = (
   globalThis as unknown as { process: { env: Record<string, string | undefined> } }
 ).process.env;
 
-/** The address of a test server: `node scripts/test-servers.mjs up` writes it, and `pnpm test` passes it. */
+/** The address of a Postgres where the test may make a database. */
 function serverUrl(name: string): string {
   const url = processEnv[name];
   if (url === undefined || url === "")
     throw new Error(
-      `${name} is not set. Run: node scripts/test-servers.mjs up (pnpm test runs it for you)`,
+      `${name} is not set. Set it to the URL of a local Postgres where the test may make a database: the docker run step of README.md starts one.`,
     );
   return url;
 }
@@ -46,7 +62,7 @@ beforeAll(async () => {
     // so name the error code when there is one.
     const why = (e as { code?: string }).code ?? (e as Error).message;
     throw new Error(
-      `this test needs Postgres at ${ADMIN_URL}: ${why}. Run: node scripts/test-servers.mjs up`,
+      `this test needs Postgres at ${new URL(ADMIN_URL).host}: ${why}. Start it, or give the URL of a Postgres that answers.`,
     );
   } finally {
     await admin.end({ timeout: 5 });
@@ -99,13 +115,99 @@ it("signs a person in by magic link on Postgres and reads /me with the session c
   expect(await me.json()).toEqual({ email: "ada@example.com" });
 });
 
-it("answers 500 to a sign-in request until the app has a mail transport", async () => {
-  const res = await worker.fetch(
-    json("/auth/magic-link/request", { email: "ada@example.com" }),
-    env,
-    ctx,
-  );
-  expect(res.status).toBe(500);
+/** The console lines of one call, by stream. Each argument of console.log or console.error, joined. */
+async function consoleOf<T>(run: () => Promise<T>) {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const result = await run();
+    const lines = (spy: typeof log) => spy.mock.calls.map((c) => c.map(String).join(" "));
+    return { result, logged: lines(log), errors: lines(error) };
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+  }
+}
+
+// Ruling T11 of the tutorials plan: mail.send of the scaffold. A sign-in link is a
+// credential, so it goes to the console only on a local run. Ruling T12: on Workers a
+// local run needs a local BASE_URL AND a request URL with a local host. Cloudflare
+// sets the request URL from the host that it routed, so a deployed Worker never has one.
+describe("the mail transport of the scaffold", () => {
+  const LOCAL = "http://localhost:8787";
+  /** The host of a deployed Worker: Cloudflare puts it in the request URL. */
+  const DEPLOYED = "https://my-app.example.workers.dev";
+  // An address of each request: the Postgres limiter counts the requests of each address
+  // for the whole file, and the other rows of this file sign ada@example.com in.
+  let rows = 0;
+  const request = (origin: string, headers: Record<string, string> = {}) =>
+    new Request(`${origin}/auth/magic-link/request`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ email: `row${++rows}@example.com` }),
+    });
+  /** The default form of the Worker. */
+  const app = () => createWorker((e, servedLocally) => mailFor(e.BASE_URL, servedLocally));
+  /** No line holds a link of the verify route or an address of a request. */
+  const noLink = (lines: string[]) =>
+    expect(lines.join("\n")).not.toMatch(/magic-link\/verify|row\d+@example\.com/);
+
+  it("writes the link to one loud console line when BASE_URL and the request URL are local", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      app().fetch(request(LOCAL), { ...env, BASE_URL: LOCAL }, ctx),
+    );
+    expect(result.status).toBe(200);
+    expect(errors).toEqual([]);
+    const line = logged.find((l) => l.startsWith(LOCAL_MAIL));
+    expect(line).toMatch(
+      /^my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to row\d+@example\.com: .*http:\/\/localhost:8787\/auth\/magic-link\/verify\?token=ml_\S+/,
+    );
+  });
+
+  it("T12: logs no link and answers 500 when BASE_URL is local and the request URL is not", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      app().fetch(request(DEPLOYED), { ...env, BASE_URL: LOCAL }, ctx),
+    );
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors]);
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
+
+  it("T12: a forged Host header of localhost on a request URL that is not local changes nothing", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      app().fetch(request(DEPLOYED, { host: "localhost:8787" }), { ...env, BASE_URL: LOCAL }, ctx),
+    );
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors]);
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
+
+  it("throws on any other BASE_URL with the docs URL, and logs a fixed line with no link", async () => {
+    const { result, logged, errors } = await consoleOf(() => worker.fetch(request(BASE), env, ctx));
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors]);
+    expect(errors).toContain(NO_MAIL_LINE);
+    expect(NO_MAIL_LINE).toContain("https://authtempo.com/docs/guides/mail-transport/");
+    const thrown = await mailFor(BASE, true)
+      .send({
+        to: "ada@example.com",
+        subject: "s",
+        text: `${BASE}/auth/magic-link/verify?token=ml_x`,
+      })
+      .catch((e: unknown) => e);
+    // Core logs an unhandled error by its class name only: this name says which port failed.
+    expect((thrown as Error).name).toBe("NoMailTransportError");
+  });
+
+  it("logs no link for a request whose Host is localhost when BASE_URL is not local", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      worker.fetch(request(LOCAL, { host: "localhost:8787" }), env, ctx),
+    );
+    expect(env.BASE_URL).toBe(BASE);
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors]);
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
 });
 
 // The phone code request and the code-mode sign-up do their store work and

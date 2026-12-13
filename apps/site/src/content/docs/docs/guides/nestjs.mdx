@@ -25,7 +25,7 @@ import test from "../../../../../../../examples/nestjs/test/app.test.ts?raw";
 
 ## Steps
 
-1. Add the packages: `pnpm --filter my-app add @authtempo/core @authtempo/express @authtempo/verify`.
+1. Add the packages: `pnpm add @authtempo/core @authtempo/express @authtempo/verify`.
 2. Mount core after `NestFactory.create`: `app.use("/auth", authHandler(getAuth))`.
 3. Protect paths: `app.use(authSession({ auth: getAuth, protect, signInPath: "/sign-in" }))`.
 4. Read the session in a route with `getSession(res)`, and take `res` with `@Res({ passthrough: true })`.

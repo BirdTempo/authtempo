@@ -1,7 +1,17 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { STACK_INFO, STACKS, type Stack, type StackInfo } from "./stacks.js";
+import {
+  LOCAL_MAIL_LINE,
+  LOCAL_POSTGRES_RUN,
+  LOCAL_POSTGRES_URL,
+  SESSION_COOKIE,
+  SIGN_IN_EMAIL,
+  STACK_INFO,
+  STACKS,
+  type Stack,
+  type StackInfo,
+} from "./stacks.js";
 import { CLI_VERSION } from "./version.js";
 
 /**
@@ -139,34 +149,142 @@ function sortKeys(deps: Record<string, string>): Record<string, string> {
 }
 
 /**
- * The steps after `cd`: the install and the steps of the stack. A published
- * scaffold has the CLI as a dev dependency, so each authtempo step runs with
- * pnpm exec. An unpublished one keeps the bare form, and UNPUBLISHED_NOTE
- * gives the run form of a clone.
+ * The steps after `cd`: the start of the local Postgres of a Postgres stack,
+ * the install, and the steps of the stack. Each one runs as printed (ruling
+ * Q3 of the tutorials plan), and the release smoke runs them from the packed
+ * CLI. A published scaffold has the CLI as a dev dependency, so each
+ * authtempo step runs with pnpm exec. An unpublished one keeps the bare form,
+ * and UNPUBLISHED_NOTE gives the run form of a clone.
  */
 export function nextSteps(stack: Stack, published: boolean): string[] {
-  const steps = STACK_INFO[stack].next.map((s) =>
+  const info = STACK_INFO[stack];
+  const steps = info.next.map((s) =>
     published && s.startsWith("authtempo ") ? `pnpm exec ${s}` : s,
   );
-  return ["pnpm install", ...steps];
+  return [...info.before, "pnpm install", ...steps];
 }
 
-/** The three files that each stack adds: the README, the ignore list, and the list of the secrets with no value. */
+/**
+ * The reason of each name of allowBuilds, as a comment of the scaffold's
+ * pnpm-workspace.yaml. The root pnpm-workspace.yaml gives the same names,
+ * with the read of each install script (test/init.test.ts holds each name there).
+ */
+const BUILD_REASONS: Readonly<Record<string, string>> = {
+  esbuild: "its install script links the esbuild binary that wrangler bundles with",
+  workerd: "its install script links the workerd binary that wrangler dev runs",
+  bun: "its install script links the Bun binary that pnpm exec bun runs",
+};
+
+/**
+ * The life of a magic link in minutes: the default of core (magicLink.ttlMinutes).
+ * Core exports no constant of it, so test/init.test.ts reads it from the default
+ * mail text of core and holds this value to it.
+ */
+const LINK_MINUTES = 15;
+
+/** The name of the container of the local Postgres, from the one command (stacks.ts). */
+const CONTAINER = /--name (\S+) /.exec(LOCAL_POSTGRES_RUN)?.[1] ?? "";
+
+/**
+ * The warning lines of the local Postgres (review 2 of Task 5). `init`
+ * prints them after the check of a Postgres stack, and the README holds
+ * them. The bind to 127.0.0.1 keeps other hosts out, not other users or
+ * containers of the same machine, so the database is for local development
+ * only. Each line has 20 words or less.
+ */
+export const POSTGRES_WARNINGS: readonly string[] = [
+  "The local Postgres is for development only: its password tempo is public.",
+  "Put no real user data in it, and keep its bind to 127.0.0.1.",
+  "Deploy with a database that has its own strong password.",
+  `When you finish, remove the container and its data: docker rm -f -v ${CONTAINER}`,
+];
+
+/**
+ * The four files that each stack adds: the README, the ignore list, the list
+ * of the secrets, and the build list of pnpm. AUTH_SECRET stays empty: the
+ * secret step fills the copy. DATABASE_URL of .env.example names the local
+ * Postgres of the docker run step, a container on this machine.
+ */
 export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
   const info = STACK_INFO[stack];
   const steps = nextSteps(stack, published);
+  const copy = info.secrets.replace(/\.example$/, "");
+  const container = CONTAINER;
+  const postgres = !info.before.includes(LOCAL_POSTGRES_RUN)
+    ? []
+    : [
+        info.secrets === ".env.example"
+          ? `The \`docker run\` step starts a local Postgres in Docker, on 127.0.0.1 only. \`DATABASE_URL\` of \`${info.secrets}\` names it. For another Postgres, change that line of \`${copy}\`.`
+          : "The `docker run` step starts a local Postgres in Docker, on 127.0.0.1 only. The `export` step and `localConnectionString` of `wrangler.jsonc` name it. For another Postgres, change both.",
+        "The `docker exec` step waits until the database answers, at most 30 seconds.",
+        "",
+        ...POSTGRES_WARNINGS.slice(0, -1),
+        `When you finish, remove the container and its data: \`docker rm -f -v ${container}\``,
+        "",
+      ];
+  const builds = info.builds.join(" and ");
+  // Ruling T11 of the tutorials plan: the first sign-in on this machine, with the
+  // local mail transport of the scaffold. The release smoke does these steps.
+  const signIn = [
+    "## Sign in on this machine",
+    "",
+    `\`BASE_URL\` of \`${copy}\` is \`${info.origin}\`, a local origin. On a local origin, \`mailFor\` of \`${info.mailFile}\` writes each mail to the first terminal, not to a mailbox. So you can sign in with no mail provider.`,
+    `On any other \`BASE_URL\`, it throws, and a sign-in request answers 500, until you replace the body of its \`send\` with a call to your mail provider. A sign-in link is a credential: keep the output of that terminal out of shared logs.`,
+    ...(info.whoami === "/me"
+      ? []
+      : [
+          `On this server, a sign-in is the sign-in of a person at its auth app. An MCP client sends the person there before the consent page. \`GET ${info.whoami}\` answers the signed-in person.`,
+        ]),
+    "",
+    `1. Run \`${info.signIn}\`. It answers 200 with \`{"sent":true}\`.`,
+    `2. In the first terminal, find the line that starts with \`${LOCAL_MAIL_LINE}\`. Copy the token of its link: the text after \`token=\`.`,
+    `3. Run \`curl -i -X POST ${info.origin}/auth/magic-link/verify -H 'content-type: application/json' -d '{"token":"<token>"}'\`. It answers 200 with a \`set-cookie\` line.`,
+    `4. Run \`curl -i ${info.origin}${info.whoami} -H 'cookie: ${SESSION_COOKIE}=<value>'\`, with the \`ts_\` value of that line. It answers 200 with \`${SIGN_IN_EMAIL}\`.`,
+    "",
+    // Ruling T12: the second local sign of each kind of stack, and where the line goes.
+    ...(info.secrets === ".dev.vars.example"
+      ? [
+          "The transport writes the link only when `BASE_URL` is local and the request comes to a local host. A deployed Worker gets the host that Cloudflare routed, so it writes no link, also with a local `BASE_URL`.",
+          "",
+          // wrangler 4.148.0: with a route, dev mode takes the host of the route as the
+          // origin (--local-upstream, "defaults to dev.host or route"), run 2026-12-13.
+          "With a route in `wrangler.jsonc`, `wrangler dev` gives the Worker the host of the route, and the sign-in request answers 500. Then run `pnpm dev --local-upstream localhost:8787`.",
+          "",
+          // wrangler writes each logger line to <global config folder>/logs and keeps it 30 days.
+          `\`wrangler dev\` also writes the line to a log file in the \`logs\` folder of its config folder, such as \`~/Library/Preferences/.wrangler/logs/\` on macOS. On an error it names the file: "Logs were written to …". A link works once and for ${LINK_MINUTES} minutes: do not share that file in that time.`,
+        ]
+      : [
+          "The transport writes the link only when `BASE_URL` is local and the server listens on a loopback address (`HOST`, `127.0.0.1` by default). At the start, the server then prints `main: LOCAL DEV MAIL is on`.",
+          "",
+          `A proxy on the same machine can still reach such a server. Never run it with a local \`BASE_URL\` where others can reach it, also not through a proxy. A link works once and for ${LINK_MINUTES} minutes.`,
+        ]),
+    "",
+  ];
   const readme = [
     "# my-app",
     "",
-    `An app with authtempo sign-in on ${info.label}. \`authtempo init --stack ${stack}\` wrote it from the example app \`examples/${info.example}\` of the authtempo repo.`,
+    `An app with authtempo sign-in on ${info.label}. \`authtempo init --stack ${stack}\` wrote it.`,
     "",
     "## Next",
     "",
     ...steps.map((s, i) => `${i + 1}. Run \`${s}\`.`),
     "",
-    ...(published ? [] : [UNPUBLISHED_NOTE, ""]),
-    `\`${info.secrets}\` lists each secret with no value. Do not commit a copy with values: \`.gitignore\` lists it.`,
+    `Then, in a second terminal, run \`${info.check}\`. It answers 200.`,
     "",
+    ...(published ? [] : [UNPUBLISHED_NOTE, ""]),
+    info.secrets === ".env.example"
+      ? "If another process holds port 3000, add `PORT=<port>` to `.env`, set `BASE_URL` to that port, and use it in the check and the sign-in."
+      : "If another process holds port 8787, run `pnpm dev --port <port>`, set `BASE_URL` of `.dev.vars` to that port, and use it in the check and the sign-in.",
+    "",
+    ...postgres,
+    `The secret step writes a new value into the empty \`AUTH_SECRET\` line of \`${copy}\`, and prints no value. It writes only when git proves that the file is safe: a git work tree holds it, and git ignores it and does not track it. So \`git init\` comes first. Inside a git repository of your own, \`init\` prints no \`git init\`: skip it.`,
+    "",
+    `\`${info.secrets}\` gives \`AUTH_SECRET\` no value${info.secrets === ".env.example" ? ", and names only the local Postgres" : ""}. Do not commit a copy with values: \`.gitignore\` lists \`${copy}*\`.`,
+    "",
+    `\`pnpm-workspace.yaml\` lets pnpm run the install scripts of ${builds}. pnpm 11 and later refuse an install script that the file does not allow. Other package managers do not read it.`,
+    "If the app is inside your own pnpm workspace, move `allowBuilds` into the `pnpm-workspace.yaml` of its root, and delete this one.",
+    "",
+    ...signIn,
     "## Links",
     "",
     `- The tutorial: https://authtempo.com/docs/start/${info.page}/`,
@@ -174,30 +292,60 @@ export function extraFiles(stack: Stack, published: boolean): TemplateFile[] {
     "- The CLI: https://authtempo.com/docs/reference/cli/",
     "",
   ].join("\n");
-  const gitignore = ["node_modules", ".wrangler/", ".dev.vars", ".env", "dist", ""].join("\n");
+  // Each copy of a secrets file and the temp file of `secret --write-env` (`.env.authtempo-tmp`),
+  // but not the examples, which the app commits.
+  const gitignore = [
+    "node_modules",
+    ".wrangler/",
+    ".dev.vars*",
+    "!.dev.vars.example",
+    ".env*",
+    "!.env.example",
+    "dist",
+    "",
+  ].join("\n");
+  const secretLine = `# AUTH_SECRET: at least 32 characters and 100 bits or more. Fill it with: pnpm exec ${STACK_INFO[stack].next.find((s) => s.startsWith("authtempo secret ")) ?? ""}`;
   const secrets =
     info.secrets === ".dev.vars.example"
       ? [
           "# The secrets of wrangler dev. Copy this file to .dev.vars, which git ignores.",
-          "# AUTH_SECRET: at least 32 characters and 100 bits or more. Make one with: openssl rand -base64 32",
+          secretLine,
           "# On Cloudflare, store it with: pnpm exec wrangler secret put AUTH_SECRET",
           "AUTH_SECRET=",
+          "# BASE_URL: the origin of wrangler dev. wrangler dev reads this file over the vars of",
+          `# wrangler.jsonc, and wrangler deploy does not read it. A local origin makes mailFor of`,
+          `# ${info.mailFile} write each mail to the terminal (README.md, Sign in on this machine).`,
+          `BASE_URL=${info.origin}`,
           "",
         ]
       : [
           "# The settings of the server. Copy this file to .env, which git ignores.",
-          "# AUTH_SECRET: at least 32 characters and 100 bits or more. Make one with: openssl rand -base64 32",
+          secretLine,
           "AUTH_SECRET=",
-          "# DATABASE_URL: the connection string of your Postgres database.",
-          "DATABASE_URL=",
-          "# BASE_URL: the origin where the server answers.",
-          "BASE_URL=http://127.0.0.1:3000",
+          "# DATABASE_URL: the connection string of your Postgres database. This value is the",
+          "# local Postgres of the docker run step in README.md. Change it for a deploy.",
+          `DATABASE_URL=${LOCAL_POSTGRES_URL}`,
+          "# BASE_URL: the origin where the server answers. A local origin makes mailFor of",
+          `# ${info.mailFile} write each mail to the terminal (README.md, Sign in on this machine).`,
+          `BASE_URL=${info.origin}`,
           "",
         ];
+  const workspace = [
+    "# pnpm 11 and later run the install script of a dependency only when this",
+    "# list allows it. With no entry, pnpm install stops with ERR_PNPM_IGNORED_BUILDS.",
+    "allowBuilds:",
+    ...info.builds.map((name) => {
+      const reason = BUILD_REASONS[name];
+      if (reason === undefined) throw new Error(`BUILD_REASONS gives no reason for ${name}`);
+      return `  ${name}: true # ${reason}`;
+    }),
+    "",
+  ];
   return [
     { path: "README.md", text: readme },
     { path: ".gitignore", text: gitignore },
     { path: info.secrets, text: secrets.join("\n") },
+    { path: "pnpm-workspace.yaml", text: workspace.join("\n") },
   ];
 }
 

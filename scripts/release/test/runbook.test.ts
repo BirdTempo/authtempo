@@ -5,9 +5,10 @@ import { RESOURCES_EMPTY } from "../../../apps/site/src/data/unpublished.ts";
 import { MAX_AGE_DAYS } from "../src/check-guides.ts";
 import { checkTag } from "../src/check-tag.ts";
 import { CI_BASE } from "../src/check-workflows.ts";
-import { COPY_DRY_RUN, shellLine } from "../src/lib/release-copy.ts";
+import { TAG_DRY_RUN_LINE } from "../src/lib/release-copy.ts";
 import {
   CI_FILE,
+  DRY_RUN_FILE,
   ENVIRONMENT,
   FIRST_RELEASE,
   NODE_FLOOR,
@@ -198,9 +199,17 @@ describe("docs/release/RUNBOOK.md", () => {
       expect(TEXT, value).toContain(value);
   });
 
-  it("names the two workflows only, and the branch protection names CI_FILE", () => {
+  it("names the three workflows of a release only, and the branch protection names CI_FILE", () => {
     const named = new Set(spans(TEXT).filter((s) => /^[\w.-]+\.ya?ml$/.test(s)));
-    expect([...named].sort()).toEqual([CI_FILE, WORKFLOW_FILE].sort());
+    expect([...named].sort()).toEqual([CI_FILE, DRY_RUN_FILE, WORKFLOW_FILE].sort());
+    // Ruling T3 of fix round 1 of Task 6: a run on a runner before the merge.
+    expect(stepOf(TEXT, "At each release", 7)).toContain(
+      `run the workflow \`${DRY_RUN_FILE}\` on the version branch`,
+    );
+    // R4 of the re-review: no check links the run to the tag, so the pull request records it.
+    expect(stepOf(TEXT, "At each release", 7)).toContain(
+      "Write the run id of the `release-dry-run` run in the version pull request.",
+    );
     expect(stepOf(TEXT, "Once, before the first release", 3)).toContain(
       `Require a pull request and the job \`check\` of \`${CI_FILE}\`.`,
     );
@@ -537,9 +546,7 @@ describe("docs/release/RUNBOOK.md", () => {
       `the \`release-dry-run\` line of the step \`${name}\` of the job \`check\` of \`${WORKFLOW_FILE}\``,
     );
     const workflow = readFileSync(new URL(`.github/workflows/${WORKFLOW_FILE}`, ROOT), "utf8");
-    expect(workflow).toContain(
-      `      - name: ${name}\n        run: ${shellLine(COPY_DRY_RUN)} out\n`,
-    );
+    expect(workflow).toContain(`      - name: ${name}\n        run: ${TAG_DRY_RUN_LINE}\n`);
     expect(step).toContain(`\`version=${FIRST_RELEASE}\` at \`${TAG_PREFIX}${FIRST_RELEASE}\``);
     // The dry run of release:check writes one minor changeset, so at a tag it names the next minor.
     expect(step).toContain(

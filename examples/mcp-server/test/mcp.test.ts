@@ -4,9 +4,25 @@ import { type McpTool, requireMcpAuth } from "@authtempo/verify/mcp";
 // The seam rule (packages/mcp/test/sdk-seam.test.ts) holds for the files under src: there only
 // src/mcp.ts imports the SDK. This test imports it to run a real SDK tool behind the guard.
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { MCP_SCOPE } from "../src/auth.js";
-import worker, { createApp } from "../src/index.js";
+import * as entry from "../src/index.js";
+import worker, { createApp, createWorker, mailFor } from "../src/index.js";
+
+/** The fixed line of mailFor on a BASE_URL that is not local: no user data, the action, and the docs URL. */
+const NO_MAIL_LINE =
+  "my-app: no mail transport: replace the body of send in mailFor of src/index.ts with a call to your mail provider (https://authtempo.com/docs/guides/mail-transport/)";
+/** The start of the console line of a mail on a local run (LOCAL_MAIL_LINE of the CLI). */
+const LOCAL_MAIL = "my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:";
+
+it("exports a function or a handler object only, as workerd needs of the main module", () => {
+  // workerd reads each named export of the main module as an entrypoint: a string
+  // export stops the start with "Incorrect type for map entry" (wrangler 4.148.0).
+  for (const [name, value] of Object.entries(entry))
+    expect(typeof value === "function" || (typeof value === "object" && value !== null), name).toBe(
+      true,
+    );
+});
 
 // The values of wrangler.jsonc and vitest.config.ts, written out here, so a
 // change on either side fails a test.
@@ -210,17 +226,122 @@ describe("the MCP server example (plan 11e)", () => {
     expect(meta.status).toBe(200);
     expect(await meta.json()).not.toHaveProperty("registration_endpoint");
   });
+});
 
-  it("answers 500 to a sign-in request until the app has a mail transport", async () => {
-    const res = await worker.fetch(
-      post(
-        "/auth/magic-link/request",
-        { "content-type": "application/json" },
-        JSON.stringify({ email: "ada@example.com" }),
-      ),
-      env,
+/** The console lines of one call, by stream. Each argument of console.log or console.error, joined. */
+async function consoleOf<T>(run: () => Promise<T>) {
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const result = await run();
+    const lines = (spy: typeof log) => spy.mock.calls.map((c) => c.map(String).join(" "));
+    return { result, logged: lines(log), errors: lines(error) };
+  } finally {
+    log.mockRestore();
+    error.mockRestore();
+  }
+}
+
+// Ruling T11 of the tutorials plan: mail.send of the scaffold. A sign-in link is a
+// credential, so it goes to the console on a local BASE_URL only. A sign-in here is
+// the person's sign-in at the auth app of this server: an MCP client sends the person
+// there, and GET /auth/session then answers the user.
+describe("the mail transport of the scaffold", () => {
+  const LOCAL = "http://localhost:8787";
+  // An address of each row: the D1 limiter counts the requests of each address
+  // for the whole file, and the rows below sign ada@example.com in.
+  const ask = (origin: string, email: string, headers: Record<string, string> = {}) =>
+    new Request(`${origin}/auth/magic-link/request`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: JSON.stringify({ email }),
+    });
+
+  /** The host of a deployed Worker: Cloudflare puts it in the request URL. */
+  const DEPLOYED = "https://my-app.example.workers.dev";
+  /** A new Worker of the default form, so no app of another row is in its cache. */
+  const fresh = () => createWorker((e, servedLocally) => mailFor(e.BASE_URL, servedLocally));
+  const noLink = (lines: string[], email: string) =>
+    expect(lines.join("\n")).not.toMatch(new RegExp(`magic-link/verify|${email}`));
+
+  it("writes the link to one loud console line when BASE_URL and the request URL are local, and the link signs the person in", async () => {
+    const local = { ...env, BASE_URL: LOCAL };
+    const app = createApp(local, { mail: mailFor(LOCAL, true) });
+    const { result, logged, errors } = await consoleOf(() =>
+      fresh().fetch(ask(LOCAL, "local@example.com"), local),
     );
-    expect(res.status).toBe(500);
+    expect(result.status).toBe(200);
+    expect(errors).toEqual([]);
+    const line = logged.find((l) => l.startsWith(LOCAL_MAIL));
+    expect(line).toMatch(
+      /^my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY: to local@example\.com: .*http:\/\/localhost:8787\/auth\/magic-link\/verify\?token=ml_\S+/,
+    );
+    const link = /http:\/\/\S+/.exec(line ?? "")?.[0] ?? "";
+    const token = new URL(link).searchParams.get("token") ?? "";
+    const verify = await app.fetch(
+      new Request(`${LOCAL}/auth/magic-link/verify`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token }),
+      }),
+    );
+    expect(verify.status).toBe(200);
+    const cookie = (verify.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const session = await app.fetch(new Request(`${LOCAL}/auth/session`, { headers: { cookie } }));
+    expect(session.status).toBe(200);
+    expect(((await session.json()) as { user: { email: string } }).user.email).toBe(
+      "local@example.com",
+    );
+  });
+
+  it("throws on any other BASE_URL with the docs URL, and logs a fixed line with no link", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      worker.fetch(ask(BASE, "deploy@example.com"), env),
+    );
+    expect(result.status).toBe(500);
+    expect([...logged, ...errors].join("\n")).not.toMatch(/magic-link\/verify|deploy@example\.com/);
+    expect(errors).toContain(NO_MAIL_LINE);
+    expect(NO_MAIL_LINE).toContain("https://authtempo.com/docs/guides/mail-transport/");
+    const thrown = await mailFor(BASE, true)
+      .send({
+        to: "ada@example.com",
+        subject: "s",
+        text: `${BASE}/auth/magic-link/verify?token=ml_x`,
+      })
+      .catch((e: unknown) => e);
+    // Core logs an unhandled error by its class name only: this name says which port failed.
+    expect((thrown as Error).name).toBe("NoMailTransportError");
+  });
+
+  it("logs no link for a request whose Host is localhost when BASE_URL is not local", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      worker.fetch(ask(LOCAL, "host@example.com", { host: "localhost:8787" }), env),
+    );
+    expect(env.BASE_URL).toBe(BASE);
+    expect(result.status).toBe(500);
+    expect([...logged, ...errors].join("\n")).not.toMatch(/magic-link\/verify|host@example\.com/);
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
+
+  it("T12: logs no link and answers 500 when BASE_URL is local and the request URL is not", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      fresh().fetch(ask(DEPLOYED, "deployed@example.com"), { ...env, BASE_URL: LOCAL }),
+    );
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors], "deployed@example.com");
+    expect(errors).toContain(NO_MAIL_LINE);
+  });
+
+  it("T12: a forged Host header of localhost on a request URL that is not local changes nothing", async () => {
+    const { result, logged, errors } = await consoleOf(() =>
+      fresh().fetch(ask(DEPLOYED, "forged@example.com", { host: "localhost:8787" }), {
+        ...env,
+        BASE_URL: LOCAL,
+      }),
+    );
+    expect(result.status).toBe(500);
+    noLink([...logged, ...errors], "forged@example.com");
+    expect(errors).toContain(NO_MAIL_LINE);
   });
 });
 

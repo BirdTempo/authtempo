@@ -22,7 +22,7 @@ import test from "../../../../../samples/guides/verify-caller.test.ts?raw";
 
 ## Steps
 
-1. Add the package to the second server: `pnpm --filter my-app add @authtempo/verify`.
+1. Add the package to the second server: `pnpm add @authtempo/verify`.
 2. Make one verifier with the `issuer` and the `audience` of the second server.
 3. Add `api-token` to `accept` when scripts call the server with an API token.
 4. Set `checkSessionEnd: true` when a sign-out must end access at once.

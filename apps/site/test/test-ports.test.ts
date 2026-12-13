@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { STACK_INFO, STACKS } from "@authtempo/cli/stacks";
 import { describe, expect, it } from "vitest";
 import {
   BASE,
@@ -7,6 +8,7 @@ import {
   MAX_SLOT,
   MISSING_HINT,
   portOf,
+  SCAFFOLD_HINT,
   SERVICES,
   SLOT_0,
   STRIDE,
@@ -94,6 +96,32 @@ const EXEMPT: { file: string; line?: RegExp }[] = [
   { file: "scripts/test-ports.mjs" },
   { file: "apps/site/test/test-ports.test.ts" },
   { file: "examples/worker-postgres/wrangler.jsonc", line: /^\s*"localConnectionString": / },
+  // The shared names of the tutorials: the database that a reader starts by hand. It is the
+  // port that the scaffold of a Postgres stack names (the example's wrangler.jsonc), not a
+  // slot of the test servers, so no test reads it. The test file pins the values as typed.
+  { file: "apps/site/src/data/npm-only.ts" },
+  { file: "apps/site/test/check-npm-only.test.ts" },
+  // The same database in the one source of the CLI (LOCAL_POSTGRES_URL and LOCAL_POSTGRES_RUN
+  // of @authtempo/cli/stacks), and the steps of init that the reference page shows (Task 5).
+  {
+    file: "packages/cli/src/stacks.ts",
+    line: /^\s*(export const LOCAL_POSTGRES_URL = |"docker run -d --name my-app-postgres )/,
+  },
+  {
+    file: "apps/site/src/content/docs/docs/reference/cli/init.md",
+    line: /^(docker run -d --name my-app-postgres |export DATABASE_URL='postgres:)/,
+  },
+  // The same steps in the Postgres tutorials (Task 2), and the test step of each one, which
+  // names the same database. start-postgres-tutorials.test.ts ties each line to the shared names.
+  ...["workers-hyperdrive", "node", "bun"].map((page) => ({
+    file: `apps/site/src/content/docs/docs/start/${page}.mdx`,
+    line: /^(docker run -d --name my-app-postgres |export DATABASE_URL='postgres:|TEMPO_AUTH_PG_URL='postgres:)/,
+  })),
+  // The fake packed CLI of the smoke test gives the same two values, as the real stacks entry does.
+  {
+    file: "scripts/release/test/smoke.test.ts",
+    line: /^\s*(const LOCAL_URL = |"docker run -d --name my-app-postgres )/,
+  },
 ];
 
 /** Every text file of the trees, as a path from the repo root. */
@@ -158,23 +186,53 @@ describe("the machine checks of the test servers", () => {
     expect(portLines([{ file: "examples/worker-postgres/wrangler.jsonc", text }]).length).toBe(3);
   });
 
+  it("finds a test port on a docs page outside its exempt lines", () => {
+    // The helper scan skips docs pages; this scan does not.
+    const pg = `${54}${39}`;
+    const url = `postgres://tempo:tempo@127.0.0.1:${pg}/tempo_auth`;
+    const file = "apps/site/src/content/docs/docs/start/node.mdx";
+    const text = [
+      `export DATABASE_URL='${url}'`,
+      `TEMPO_AUTH_PG_URL='${url}' pnpm test`,
+      `Set DATABASE_URL to ${url} in .env.`,
+    ].join("\n");
+    expect(portLines([{ file, text }])).toEqual([`${file}:3: Set DATABASE_URL to ${url} in .env.`]);
+    // A page with no exempt entry gets no exempt line.
+    const other = "apps/site/src/content/docs/docs/start/x.mdx";
+    expect(portLines([{ file: other, text }]).length).toBe(3);
+  });
+
   it("ties each copy of serverUrl and its message to scripts/test-ports.mjs", () => {
     // One fact in many files: each helper copies serverUrl, because a package
     // cannot import scripts/. This scan keeps each copy equal to the one text.
-    const canonical = [
-      "function serverUrl(name: string): string {",
-      "  const url = ENV[name];",
-      '  if (url === undefined || url === "")',
-      "    throw new Error(",
-      `      \`\${name} is not set. ${MISSING_HINT}\`,`,
-      "    );",
-      "  return url;",
-      "}",
-    ].join("\n");
+    const canonicalOf = (hint: string) =>
+      [
+        "function serverUrl(name: string): string {",
+        "  const url = ENV[name];",
+        '  if (url === undefined || url === "")',
+        "    throw new Error(",
+        `      \`\${name} is not set. ${hint}\`,`,
+        "    );",
+        "  return url;",
+        "}",
+      ].join("\n");
+    // A helper inside an example that init renders runs in a new app with no test servers.
+    const scaffolded = STACKS.map((s) => `examples/${STACK_INFO[s].example}/`);
     const names = SERVICES.map((s) => s.envVar);
     const helpers: string[] = [];
     for (const file of SOURCES) {
-      if (file.startsWith("scripts/") || file === "apps/site/test/test-ports.test.ts") continue;
+      // The two files of the tutorial names hold TEST_URL_NAME as text for a reader, not a helper.
+      // So does a docs page: the test step of a Postgres tutorial names the variable (Task 2).
+      // A page runs in no test, so it is no helper. The port scan above still reads each page,
+      // and only the exempt lines of a page may hold the port (the row below proves it).
+      if (
+        file.startsWith("scripts/") ||
+        file.startsWith("apps/site/src/content/docs/") ||
+        file === "apps/site/test/test-ports.test.ts" ||
+        file === "apps/site/src/data/npm-only.ts" ||
+        file === "apps/site/test/check-npm-only.test.ts"
+      )
+        continue;
       const text = readFileSync(`${REPO}${file}`, "utf8");
       if (!names.some((name) => text.includes(name))) continue;
       helpers.push(file);
@@ -187,7 +245,9 @@ describe("the machine checks of the test servers", () => {
           "  const url = ENV[name];",
         ),
         file,
-      ).toBe(canonical);
+      ).toBe(
+        canonicalOf(scaffolded.some((p) => file.startsWith(p)) ? SCAFFOLD_HINT : MISSING_HINT),
+      );
       for (const m of text.matchAll(/\b(?:TEMPO_AUTH|AUTHTEMPO)_[A-Z0-9_]+_URL\b/g))
         expect(
           text.slice(Math.max(0, (m.index ?? 0) - 11), (m.index ?? 0) + m[0].length + 2),

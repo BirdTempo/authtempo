@@ -796,7 +796,7 @@ export const GET_STARTED_STEPS: readonly { step: number; must: readonly string[]
   {
     step: 5,
     must: [
-      "authtempo secret --version 1 --out <file>",
+      "authtempo secret --write-env <file>",
       "authtempo migrate --target <target> --dry-run",
       "mail.send",
     ],

@@ -261,7 +261,7 @@ describe("the page Analytics on this site", () => {
       "lets scripts load only from the site and from `https://www.googletagmanager.com`",
     );
     expect(part).toContain(
-      "The CSP does not stop a change of the container. A person with access to the Tag Manager account can make such a change. A container change needs no commit in this repository.",
+      "The CSP does not stop a change of the container. A person with access to the Tag Manager account can make such a change. A container change needs no change of the code of this site.",
     );
     // The three things that the policy does not stop.
     expect(part).toContain(
@@ -274,7 +274,8 @@ describe("the page Analytics on this site", () => {
       "one user with the Publish permission, 2-step verification, and no custom template",
     );
     // Second review M-4: what the deploy guard reads, as containerReport fails it.
-    expect(part).toContain("This repository cannot check the first two.");
+    // check-npm-only refuses "this repository" on a docs page (rebase of the tutorials plan).
+    expect(part).toContain("The code of this site cannot check the first two.");
     expect(part).toContain(
       "At each deploy, the deploy guard reads the published container. It refuses a custom template, a Custom HTML tag, or a Custom JavaScript variable.",
     );
@@ -397,7 +398,7 @@ describe("the page Analytics on this site", () => {
     );
     expect(part).toContain("The owner also decided that user-provided data collection is off.");
     expect(part).toContain(
-      "These are settings in the Google account, and this repository cannot set them.",
+      "These are settings in the Google account, and the code of this site cannot set them.",
     );
     // The probe, and what it fails on.
     expect(part).toContain("The script `probe-container` reads the published container.");

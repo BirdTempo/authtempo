@@ -13,6 +13,14 @@ export const CI_FILE = "ci.yml";
  */
 export const FACTS_FILE = "facts-age.yml";
 
+/**
+ * The run by hand of the job check of release.yml with no publish: the
+ * install, the warm step, the build, and the dry run of the tarballs on a
+ * runner, before a tag (fix round 1 of Task 6 of the tutorials plan, ruling
+ * T3). Read by check-workflows and the runbook test.
+ */
+export const DRY_RUN_FILE = "release-dry-run.yml";
+
 /** The GitHub environment of the publish job, with the owner as the required reviewer. Read by check-workflows and the runbook test. */
 export const ENVIRONMENT = "release";
 

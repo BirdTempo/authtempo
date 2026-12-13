@@ -17,11 +17,11 @@ sidebar:
 ## Before you start
 
 - Node 22.13 or newer. The `engines` field of `@authtempo/cli` gives this floor.
-- The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`. [Choose your stack](/docs/start/) tells how to start an app.
+- The `@authtempo` packages are on npm. Add the CLI to your app with `pnpm add -D @authtempo/cli`, and run each command as `pnpm exec authtempo …`. A scaffold of `authtempo init` already holds the CLI. [Choose your stack](/docs/start/) tells how to start an app.
 
 ## Run it from this repo
 
-The root of the repo has no `authtempo` binary, and an app that `authtempo init` writes does not depend on `@authtempo/cli`. Build the CLI once in the repo. Then run each command with `node` and the absolute path of the repo, in the folder of your app.
+This section is for work on authtempo itself, in a copy of its source. The root of the repo has no `authtempo` binary. Build the CLI once in the repo. Then run each command with `node` and the absolute path of the repo, in the folder of your app.
 
 ```sh
 cd /path/to/authtempo
@@ -113,8 +113,14 @@ Warning: a value on the command line goes into the shell history and the process
 | --- | --- |
 | `STACKS` | The stack names of `authtempo init --stack`, in order. |
 | `Stack` | One member of `STACKS`. |
-| `STACK_INFO` | The facts of each stack: its example, its label, its tutorial page, its secrets file, and its steps. |
-| `StackInfo` | One row of `STACK_INFO`. |
+| `STACK_INFO` | The facts of each stack, one `StackInfo` for each name of `STACKS`. |
+| `StackInfo` | One row of `STACK_INFO`: `example`, `label`, `page`, `secrets`, `before`, `next`, `origin`, `check`, `signIn`, `whoami`, `mailFile`, and `builds`. |
+| `LOCAL_POSTGRES_URL` | The address of the local Postgres that a Postgres stack names. |
+| `LOCAL_POSTGRES_RUN` | The `docker run` command that starts that Postgres on `127.0.0.1`. `init` prints it before the install of a Postgres stack. |
+| `LOCAL_POSTGRES_WAIT` | The `docker exec` command that waits until that Postgres answers, at most 30 seconds. `init` prints it after the install. |
+| `SIGN_IN_EMAIL` | The address of the first local sign-in: `you@example.com`. |
+| `LOCAL_MAIL_LINE` | The start of the console line in which the mail transport of a scaffold writes a mail on a local `BASE_URL`. |
+| `SESSION_COOKIE` | The name of the session cookie that the sign-in sets: `__Host-tempo_session`. |
 
 ## Next
 

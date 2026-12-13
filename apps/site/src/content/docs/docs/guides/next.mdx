@@ -34,7 +34,7 @@ import layout from "../../../../../../../examples/next/app/layout.tsx?raw";
 
 ## Steps
 
-1. Add the packages: `pnpm --filter my-app add @authtempo/core @authtempo/next`.
+1. Add the packages: `pnpm add @authtempo/core @authtempo/next`.
 2. Make the auth instance in a function, so `next build` reads no secret.
 3. Mount the routes in `app/auth/[...path]/route.ts`.
 4. Read the session with `authSession` in a server component.

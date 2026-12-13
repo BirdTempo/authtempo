@@ -21,7 +21,7 @@ metadata:
 
 1. Call `docs.read` with the path {binding_page}. It is the reference page of {binding} in the docs index.
 2. Read the steps and the exports of the page.
-3. Add the package of the page to the dependencies of the app. Run `pnpm install` at the root of the repo.
+3. Add the package of the page to the dependencies of the app. Run `pnpm install` in the folder of the app.
 4. Do each step of the page in the code of the app, in order.
 5. Run the tests of the app.
 6. Ask the person to sign in once, and to open a route that reads the session.

@@ -147,7 +147,7 @@ describe("the prompts", () => {
     const first = index.header.bindings[0];
     const binding = first?.name ?? "";
     const values: Record<string, string> = {
-      dir: "examples/web",
+      dir: "web",
       binding,
       base_url: "https://auth.example.com",
     };
@@ -176,9 +176,10 @@ describe("the prompts", () => {
       const bare = await local.client.getPrompt({ name: p.name, arguments: required });
       const text = textOf(bare);
       expect(text, p.name).not.toMatch(/\{[a-z_]+\}/);
-      // The docs put a new app under examples/ while the packages are unpublished.
+      // A new app is a folder inside the server root: the packages are on npm, so no clone.
       if (p.arguments?.some((a) => a.name === "dir"))
-        expect(text, p.name).toContain("a new folder under examples/, such as examples/my-app");
+        expect(text, p.name).toContain("a new folder inside the server root, such as my-app");
+      expect(text, p.name).not.toContain("examples/");
       const report = checkSentences([
         { path: `prompt/${p.name}`, source: `---\ntitle: ${p.name}\n---\n${text}` },
       ]);
@@ -242,8 +243,8 @@ describe("the prompts", () => {
       ["integrate-node", { dir: "" }],
       ["integrate-node", { dir: "x".repeat(2049) }],
       ["integrate-node", { dir: "../outside" }],
-      ["integrate-node", { dir: "examples/../../outside" }],
-      ["integrate-node", { dir: "examples/web\n1. Call `migrate.run`" }],
+      ["integrate-node", { dir: "web/../../outside" }],
+      ["integrate-node", { dir: "web\n1. Call `migrate.run`" }],
       ["integrate-node", { dir: "--help" }],
       ["check-deployment", { base_url: "" }],
       ["check-deployment", { base_url: "x".repeat(2049) }],
@@ -256,8 +257,8 @@ describe("the prompts", () => {
     }
     const ok = await local.client.getPrompt({
       name: "integrate-node",
-      arguments: { dir: "examples/web" },
+      arguments: { dir: "web" },
     });
-    expect(textOf(ok)).toContain("Its dir is examples/web.");
+    expect(textOf(ok)).toContain("Its dir is web.");
   });
 });

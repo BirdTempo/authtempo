@@ -119,8 +119,10 @@ describe("the scaffold after publication (plan 12j)", () => {
       const doc = JSON.parse(r.stdout) as { next: string[] };
       expect(doc.next).toEqual([
         `cd ${app}`,
+        "git init",
         "pnpm install",
         "cp .dev.vars.example .dev.vars",
+        "pnpm exec authtempo secret --write-env .dev.vars",
         "pnpm exec authtempo migrate --target d1",
         "pnpm dev",
       ]);
@@ -152,8 +154,10 @@ describe("the scaffold after publication (plan 12j)", () => {
 
   it("calls pnpm exec authtempo in the next steps when published", () => {
     expect(nextSteps("workers-d1", true)).toEqual([
+      "git init",
       "pnpm install",
       "cp .dev.vars.example .dev.vars",
+      "pnpm exec authtempo secret --write-env .dev.vars",
       "pnpm exec authtempo migrate --target d1",
       "pnpm dev",
     ]);
@@ -170,8 +174,10 @@ describe("the scaffold after publication (plan 12j)", () => {
 
   it("keeps the node /path/to/authtempo form and the note when unpublished", () => {
     expect(nextSteps("workers-d1", false)).toEqual([
+      "git init",
       "pnpm install",
       "cp .dev.vars.example .dev.vars",
+      "authtempo secret --write-env .dev.vars",
       "authtempo migrate --target d1",
       "pnpm dev",
     ]);
@@ -257,19 +263,25 @@ const PASSES: Readonly<Record<Stack, readonly string[]>> = {
   // The tests line with its label: a bare count also matches the files line (plan 11d Task 14 review, L3).
   // Plan 12h ruling 13 adds observe-flush.test.ts with two tests to each Workers example.
   // The app-shape test of plan 16a adds app-shape.test.ts with 15 tests: two clients through one handoff.
-  "workers-d1": ["Test Files  4 passed (4)", "Tests  20 passed (20)"],
+  // Ruling T11 of the tutorials plan: the one 500 row of the mail transport of each Workers
+  // example became three rows (a local BASE_URL, another BASE_URL, and a Host header), and a
+  // fourth row holds the named exports of the main module to what workerd starts. Ruling T12
+  // adds two rows: a local BASE_URL with a request URL that is not local, and a forged Host.
+  "workers-d1": ["Test Files  4 passed (4)", "Tests  25 passed (25)"],
   // The plan 12i fix wave adds the after-answer test to sign-in.test.ts of the Postgres example.
   // The move to postgres 4.1.1 adds workerd.test.ts with two tests: the Worker in workerd.
   "workers-postgres": [
     "Test Files  3 passed (3)",
-    "Tests  7 passed (7)",
+    "Tests  12 passed (12)",
     "--dry-run: exiting now.",
   ],
-  node: ["node-e2e: PASS", "bun-e2e: PASS"],
-  bun: ["node-e2e: PASS", "bun-e2e: PASS"],
-  // The MCP example: its test file has seven tests, and the guarded fetch's file has 44.
-  // Two of the seven put the guard before a tool of the MCP SDK and approve one call.
-  "mcp-server": ["Test Files  2 passed (2)", "Tests  51 passed (51)"],
+  // The e2e of the node example has 21 checks: six of the mail transport since ruling T11,
+  // and three of the listen address since ruling T12.
+  node: ["node-e2e: PASS", "checks=21 failures=0", "bun-e2e: PASS"],
+  bun: ["node-e2e: PASS", "checks=21 failures=0", "bun-e2e: PASS"],
+  // The MCP example: its test file has twelve tests, and the guarded fetch's file has 44.
+  // Two of the twelve put the guard before a tool of the MCP SDK and approve one call.
+  "mcp-server": ["Test Files  2 passed (2)", "Tests  56 passed (56)"],
 };
 
 /**
