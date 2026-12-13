@@ -73,14 +73,15 @@ export function containerReport(
   const userData = userDataOf(text);
   if (userData?.enabled === true)
     failures.push(
-      `the container collects user-provided data, with ${userData.auto.length === 0 ? "no automatic detection" : `automatic detection of ${userData.auto.join(", ")}`}; turn off ${USER_DATA_PLACE}`,
+      `the container collects user-provided data, with ${userData.auto.length === 0 ? "no automatic detection" : `automatic detection of ${userData.auto.join(", ")}`}; turn off ${USER_DATA_PLACE}. If that setting is off, read the Google tag settings of the web stream: the container file does not name the setting that turns it on`,
     );
-  // A pass needs the Google tag beside the ids (second review M-3): a body that
-  // names the ids and runs no tag is no container of the site.
-  if (!functions.includes("__googtag"))
-    failures.push(
-      `the container holds no Google tag (__googtag); a pass needs the tag of ${expect.destination}`,
-    );
+  // A pass needs the Google tag of the destination beside the ids (second
+  // review M-3): a body that names the ids and runs no tag is no container of
+  // the site. The live file of 2026-12-13T02:54:58Z runs it as
+  // `{"function":"__gct","vtp_trackingId":"G-K7J07TSRRQ",...}`, beside
+  // `__dest_ga`. It holds no `__googtag`, the name that this rule first read.
+  if (!googleTagIds(text).includes(expect.destination))
+    failures.push(`the container holds no Google tag (__gct) for ${expect.destination}`);
   const measurement = functions.filter((f) => f.startsWith("__ccd_em_"));
   for (const fn of measurement) {
     const known = expect.measurement.find((m) => m.fn === fn);
@@ -253,6 +254,14 @@ function userDataOf(text: string): UserData | null {
     enabled.some((on) => on("vtp_isAutoEnabled") && on(key)),
   ).map(([kind]) => kind);
   return { enabled: enabled.length > 0, auto };
+}
+
+/** The `vtp_trackingId` of each Google tag entry (`__gct`) of the container. */
+function googleTagIds(text: string): string[] {
+  return [...text.matchAll(/"function"\s*:\s*"__gct"/g)].flatMap((m) => {
+    const id = /"vtp_trackingId"\s*:\s*"([^"]*)"/.exec(enclosingObject(text, m.index ?? 0));
+    return id?.[1] === undefined ? [] : [id[1]];
+  });
 }
 
 /** The text of the `{...}` object that holds the position `at`, read with its strings and its nesting. */

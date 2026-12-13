@@ -50,19 +50,59 @@ describe("containerReport", () => {
     const r = containerReport(GOOD, EXPECT);
     expect(r.failures).toEqual([]);
     expect(r.destinations).toEqual(["G-K7J07TSRRQ"]);
-    expect(r.functions).toEqual(["__e", "__googtag", "__u"]);
+    expect(r.functions).toEqual(["__dest_ga", "__e", "__gct", "__u"]);
     expect(r.userData).toBeNull();
     expect(r.measurement).toEqual([]);
+  });
+
+  // The live container of 2026-12-13T02:54:58Z runs its Google tag as
+  // `{"function":"__gct","vtp_trackingId":"G-K7J07TSRRQ",...}`, beside
+  // `__dest_ga`. It holds no `__googtag`: an earlier fixture invented that name.
+  it("needs the Google tag of the live shape, __gct with the Measurement ID", () => {
+    for (const name of [
+      "google-tag.js",
+      "measurement-allowed.js",
+      "measurement-all.js",
+      "user-data.js",
+      "custom-html.js",
+    ]) {
+      expect(fixture(name), name).toContain(
+        '{"function":"__gct","vtp_trackingId":"G-K7J07TSRRQ","vtp_sessionDuration":0,"tag_id":4}',
+      );
+      expect(fixture(name), name).not.toContain("__googtag");
+    }
+    const noTag = GOOD.replace('{"function":"__gct",', '{"function":"__x",');
+    expect(containerReport(noTag, EXPECT).failures).toEqual([
+      "the container holds no Google tag (__gct) for G-K7J07TSRRQ",
+    ]);
+  });
+
+  it("passes the live shape with the three allowed events and no user-provided data", () => {
+    const r = containerReport(fixture("measurement-allowed.js"), EXPECT);
+    expect(r.failures).toEqual([]);
+    expect(r.userData).toBeNull();
+  });
+
+  it("refuses a container whose Google tag names another id", () => {
+    const other = fixture("measurement-allowed.js").replace(
+      '"vtp_trackingId":"G-K7J07TSRRQ"',
+      '"vtp_trackingId":"G-AAAAAAAAAA"',
+    );
+    expect(containerReport(other, EXPECT).failures).toEqual([
+      "the container names the destinations G-AAAAAAAAAA, G-K7J07TSRRQ; it names only G-K7J07TSRRQ",
+      "the container holds no Google tag (__gct) for G-K7J07TSRRQ",
+    ]);
   });
 
   // Fix round 1, M5: the automatic collection of user-provided data.
   const USER_DATA = fixture("user-data.js");
   // Second review M-5: one source for the path of the setting, the data file.
-  const TURN_OFF = `turn off ${USER_DATA_PLACE}`;
+  const TURN_OFF = `turn off ${USER_DATA_PLACE}. If that setting is off, read the Google tag settings of the web stream: the container file does not name the setting that turns it on`;
 
   it("names one path of the setting, from the data file", () => {
+    // Read on the owner's screen on 2026-12-13.
     expect(USER_DATA_PLACE).toBe(
-      "Google Analytics, Admin, Data collection and modification, Data collection, User-provided data collection",
+      "Google Analytics, Admin, Property settings, Data collection and modification, Data collection, User-provided data collection",
     );
     expect(readFileSync(`${SITE}scripts/lib/container.ts`, "utf8")).not.toContain(
       "Data collection,",
@@ -134,9 +174,9 @@ describe("containerReport", () => {
     expect(lines).toEqual({
       ok: true,
       out: [
-        "probe-container: functions __ccd_em_download __ccd_em_outbound_click __ccd_em_page_view __e __googtag",
+        "probe-container: functions __ccd_em_download __ccd_em_outbound_click __ccd_em_page_view __dest_ga __e __gct",
         "probe-container: enhanced measurement on: Page views (__ccd_em_page_view), Outbound clicks (__ccd_em_outbound_click), File downloads (__ccd_em_download)",
-        "probe-container: PASS functions=5 destinations=G-K7J07TSRRQ",
+        "probe-container: PASS functions=6 destinations=G-K7J07TSRRQ",
       ],
       err: [],
     });
@@ -148,7 +188,7 @@ describe("containerReport", () => {
     expect(lines.ok).toBe(false);
     expect(lines.err).toEqual([
       ...r.failures.map((f) => `probe-container: ${f}`),
-      "probe-container: FAIL functions=9 failures=4",
+      "probe-container: FAIL functions=10 failures=4",
     ]);
     expect(lines.out.filter((l) => l.includes("PASS"))).toEqual([]);
   });
@@ -197,14 +237,15 @@ describe("containerReport", () => {
 
   it("refuses a second destination and a missing one", () => {
     const two = GOOD.replace(
-      '"tag_id":1}',
-      '"tag_id":1},{"function":"__googtag","vtp_tagId":"G-AAAAAAAAAA"}',
+      '"tag_id":4}',
+      '"tag_id":4},{"function":"__gct","vtp_trackingId":"G-AAAAAAAAAA","tag_id":5}',
     );
     expect(containerReport(two, EXPECT).failures).toEqual([
       "the container names the destinations G-AAAAAAAAAA, G-K7J07TSRRQ; it names only G-K7J07TSRRQ",
     ]);
     expect(containerReport(GOOD.replaceAll(MEASUREMENT_ID, ""), EXPECT).failures).toEqual([
       "the container names the destinations (none); it names only G-K7J07TSRRQ",
+      "the container holds no Google tag (__gct) for G-K7J07TSRRQ",
     ]);
   });
 });
