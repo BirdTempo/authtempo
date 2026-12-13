@@ -521,6 +521,19 @@ describe("the next steps run as printed (ruling Q3 of the tutorials plan)", () =
       );
   });
 
+  // Final review M2 of the tutorials plan: the row below proves from the built bin that the
+  // line comes after the last step, so the reference page says so, and not "in its place".
+  it("tells on the reference page that the No git init line comes after the steps", () => {
+    const page = readFileSync(
+      join(REPO, "apps/site/src/content/docs/docs/reference/cli/init.md"),
+      "utf8",
+    );
+    expect(page).toContain(
+      "After the steps, it prints `No git init: the app is inside the git repository at <top folder>.`",
+    );
+    expect(page).not.toContain("in its place");
+  });
+
   it("prints the check after the steps, and the README says the same", () => {
     for (const stack of STACKS) {
       expect(STACK_INFO[stack].check, stack).toBe(CHECKS[stack]);
