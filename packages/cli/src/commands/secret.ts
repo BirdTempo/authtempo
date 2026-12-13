@@ -489,6 +489,18 @@ async function wouldAdd(ctx: Ctx, top: string, base: string, path: string): Prom
 }
 
 /**
+ * The .gitignore line of a path relative to the top folder of a repository: the
+ * separators of git, and a first `#` or `!` escaped, which git would read as a
+ * comment or a negation.
+ */
+export function ignoreLine(rel: string): string {
+  return rel
+    .split(/[\\/]/)
+    .join("/")
+    .replace(/^([#!])/, "\\$1");
+}
+
+/**
  * The proof in one repository whose top folder is `top`, for the canonical
  * path `file` (each name as the disk holds it) and its temp file, which is on
  * the disk now. `nearest` is the repository that holds the folder of the file.
@@ -573,9 +585,12 @@ async function proveIn(
         `git does not ignore ${file}, so a commit could take the secret: list it in .gitignore first`,
       );
     // A run that a kill stops between the write and the rename leaves the temp file with the value.
+    // Ruling T14 (b) of the final review: the refusal gives the exact line and the .gitignore
+    // of the top folder, so one added line lets the run go on. A pattern with a slash is
+    // relative to the folder of its .gitignore; a first # or ! would change its meaning.
     if ((await ignoredBy(relTmp)) === false)
       throw new Stop(
-        `git does not ignore ${tmp}, the file that the command writes first: list ${basename(tmp)} in .gitignore`,
+        `git does not ignore ${tmp}, the file that the command writes first: add the line ${ignoreLine(relTmp)} to ${join(top, ".gitignore")}`,
       );
   }
   if (exists && (await wouldAdd(ctx, top, base, rel)))

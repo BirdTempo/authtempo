@@ -66,6 +66,15 @@ export const PROMPT_LITERALS: Readonly<Record<string, string>> = {
   "git ls-files --error-unmatch .env":
     "the git command that exits 0 for a tracked env file, which the prompt then stops at",
   "git check-ignore": "the git command of the second check, after a new line in .gitignore",
+  // Ruling T14 (a) of the final review of the tutorials plan: the secret step writes
+  // `<file>.authtempo-tmp` first, and refuses when git does not ignore it.
+  "git check-ignore .dev.vars .dev.vars.authtempo-tmp":
+    "the git command that proves that git ignores the secret file on Workers and the temp file of the secret step",
+  "git check-ignore .env .env.authtempo-tmp":
+    "the git command that proves that git ignores the secret file on Node and Bun and the temp file of the secret step",
+  // Final review M5: step 4 runs the printed step of a Postgres stack with no question.
+  "docker run":
+    "the printed step of authtempo init that starts a throwaway local Postgres in Docker for development",
   // Task 7 of the tutorials plan: the count, the removal, and the copy of the secret by hand
   // left the getting-started prompt. `authtempo secret --write-env <file>` does all three.
 };

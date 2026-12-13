@@ -31,14 +31,16 @@ metadata:
 8. The step `pnpm exec authtempo secret --write-env .dev.vars` writes the secret into `.dev.vars`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
 9. A step sets `DATABASE_URL` in the shell to the local Postgres. Run it and the migration step in one shell command, so the migration reads the value.
 10. The last step starts the app and does not stop. Run it in the background. Then do the check that the lines after the steps give.
-11. The deploy needs the production database. Its URL holds a password. So the person runs the next commands in a terminal of their own, in the folder of the app.
-12. The first command, `read -rs DATABASE_URL && export DATABASE_URL`, reads the URL with no echo and keeps it out of the shell history.
-13. The second, `pnpm exec wrangler hyperdrive create my-app --connection-string="$DATABASE_URL"`, makes the Hyperdrive config. The third is `pnpm exec authtempo migrate --target postgres`.
-14. Ask the person only for the exit codes and the `id` that the second command prints. Never ask the person for the `DATABASE_URL` in the chat.
-15. Write that `id` into the Hyperdrive binding of `wrangler.jsonc`.
-16. Do the other deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person. Each step that takes a secret runs in a terminal of the person.
-17. Ask the person to sign in once with a mailed link.
-18. When the work ends, remove the local Postgres with the command of the `README.md`. Ask the person first.
+11. Then send the sign-in request of the lines after the steps. The process that you started prints a line that starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`, and the line holds the link.
+12. Read that line from the output of that process, and follow the part "Sign in on this machine" of `README.md`. The magic link is a credential: give the person no link and no token.
+13. Before a deploy, replace `mailFor` of the app with a call to the mail provider of the person. [Send mail from a deploy](/docs/guides/mail-transport/) tells how. Ask the person for the provider. The person keeps the API token of the provider in their own terminal or secret store, never in the chat.
+14. The deploy needs the production database. Its URL holds a password. So the person runs the next commands in a terminal of their own, in the folder of the app.
+15. The first command, `read -rs DATABASE_URL && export DATABASE_URL`, reads the URL with no echo and keeps it out of the shell history.
+16. The second, `pnpm exec wrangler hyperdrive create my-app --connection-string="$DATABASE_URL"`, makes the Hyperdrive config. The third is `pnpm exec authtempo migrate --target postgres`.
+17. Ask the person only for the exit codes and the `id` that the second command prints. Never ask the person for the `DATABASE_URL` in the chat.
+18. Write that `id` into the Hyperdrive binding of `wrangler.jsonc`.
+19. Do the other deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person. Each step that takes a secret runs in a terminal of the person.
+20. When the work ends, remove the local Postgres with the command of the `README.md`. Ask the person first.
 
 ## If it fails
 
@@ -48,6 +50,7 @@ metadata:
 - `pnpm exec authtempo migrate` stops before a write. [The version gate](/docs/reference/cli/migrate/#the-version-gate) tells why.
 - [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted): a page posts from an origin that is not `baseURL`. Add the origin to `trustedOrigins`.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): a limit of the flow is full. Wait for the window to end.
+- A sign-in request answers 500, and the log names `NoMailTransportError`: the app has no mail provider, and this run is not local. [Send mail from a deploy](/docs/guides/mail-transport/) gives the fix.
 
 ## Next
 

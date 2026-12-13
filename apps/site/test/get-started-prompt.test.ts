@@ -97,7 +97,8 @@ describe("prompts/get-started.txt", () => {
     expect(run).toBeGreaterThan(-1);
     for (const s of SECRET_STEPS)
       expect(STACK_INFO[s.stack].secrets.startsWith(s.file), s.stack).toBe(true);
-    expect(step).toContain("The command of step 4 prints the same step.");
+    // Final review M4: step 4 runs no command for an existing app.
+    expect(step).toContain("For a new app, the command of step 4 prints the same step.");
     const refuse = step.indexOf("If it refuses, show me its message and stop.");
     expect(refuse).toBeGreaterThan(run);
     expect(step).toContain("Never ask me for the secret, and never print or paste it.");
@@ -130,9 +131,11 @@ describe("prompts/get-started.txt", () => {
     const tracked = step.indexOf(
       "Run `git ls-files --error-unmatch .env`, or the same command on `.dev.vars`. If it exits 0, git tracks the file: stop and ask me. Do not write a secret into a tracked file.",
     );
-    const ignore = step.indexOf("Run `git check-ignore .dev.vars` on Workers");
+    const ignore = step.indexOf(
+      "Run `git check-ignore .dev.vars .dev.vars.authtempo-tmp` on Workers",
+    );
     const again = step.indexOf(
-      "If git does not ignore the file, add it to `.gitignore`, and run `git check-ignore` again. Go on only when it prints the name of the file.",
+      "If a name is missing, add it to `.gitignore` as a line of its own, and run the command again. Go on only when it prints both names.",
     );
     expect(tracked).toBeGreaterThan(-1);
     expect(ignore).toBeGreaterThan(tracked);
@@ -162,13 +165,28 @@ describe("prompts/get-started.txt", () => {
 
   // Fix round 1, review I2: the agent proves that git ignores the env file before the write.
   // The secret step proves it again, with each outer repository (ruling T6 of the tutorials plan).
-  it("checks that git ignores the env file before the write", () => {
+  // Ruling T14 (a) of the final review: the secret step also needs git to ignore its temp file
+  // `<file>.authtempo-tmp` (packages/cli/src/commands/secret.ts), so one check-ignore names both.
+  it("checks that git ignores the env file and its temp file before the write", () => {
     const step = steps[4] ?? "";
     const ignore = step.indexOf(
-      "Run `git check-ignore .dev.vars` on Workers, or `git check-ignore .env` on Node and Bun.",
+      "Run `git check-ignore .dev.vars .dev.vars.authtempo-tmp` on Workers, or `git check-ignore .env .env.authtempo-tmp` on Node and Bun.",
     );
     expect(ignore).toBeGreaterThan(-1);
+    expect(step).toContain("The second name is the temp file that the secret step writes first.");
     expect(ignore).toBeLessThan(step.indexOf("`authtempo secret --write-env <file>`"));
+  });
+
+  // Final review M5: step 4 runs the printed `docker run` of a Postgres stack, a throwaway
+  // local database. Step 5 asks only before another new database.
+  it("lets the printed docker run step make a local database, and asks before any other", () => {
+    expect(steps[3]).toContain(
+      "The printed `docker run` step starts a throwaway database on this machine, for development only. Run it, and do not ask me first.",
+    );
+    expect(steps[4]).toContain(
+      "Ask me before you make any other new database, such as one for a deploy or one that holds data.",
+    );
+    expect(steps[4]).not.toContain("Ask me before you make a new database.");
   });
 
   // Fix round 1, review M1, M2, M3.

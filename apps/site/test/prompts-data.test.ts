@@ -570,7 +570,8 @@ describe("the second wave", () => {
     expect(APPROVED.entries.filter((e) => !used.has(e)).map((e) => e.sentence)).toEqual([]);
     // 495 approved lines on 2026-12-12 (fix round 5). 487 on 2026-12-13: Task 7 of the
     // tutorials plan put the printed secret step in step 5 of get-started (15 lines out, 7 in).
-    expect(APPROVED.entries).toHaveLength(487);
+    // 490 after the final review of that plan: the temp file check, M4, and M5 (5 out, 8 in).
+    expect(APPROVED.entries).toHaveLength(490);
   });
 
   it("keeps the approved list sorted and unique, with a legend code for each code", () => {

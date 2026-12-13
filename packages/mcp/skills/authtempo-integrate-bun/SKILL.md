@@ -30,8 +30,10 @@ metadata:
 8. The step `pnpm exec authtempo secret --write-env .env` writes the secret into `.env`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
 9. The last step starts the server and does not stop. Run it in the background. Then do the check that the lines after the steps give.
 10. The server applies the migrations at its start. Do not run them a second time.
-11. Ask the person to sign in once with a mailed link.
-12. When the work ends, remove the local Postgres with the command of the `README.md`. Ask the person first.
+11. Then send the sign-in request of the lines after the steps. The process that you started prints a line that starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`, and the line holds the link.
+12. Read that line from the output of that process, and follow the part "Sign in on this machine" of `README.md`. The magic link is a credential: give the person no link and no token.
+13. Before a deploy, replace `mailFor` of the app with a call to the mail provider of the person. [Send mail from a deploy](/docs/guides/mail-transport/) tells how. Ask the person for the provider. The person keeps the API token of the provider in their own terminal or secret store, never in the chat.
+14. When the work ends, remove the local Postgres with the command of the `README.md`. Ask the person first.
 
 ## If it fails
 
@@ -40,6 +42,7 @@ metadata:
 - A step exits 2 and prints a `stopped:` line. [The exit codes](/docs/reference/cli/#the-exit-codes) give each code.
 - [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted): a page posts from an origin that is not `baseURL`. Add the origin to `trustedOrigins`.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): a limit of the flow is full. Wait for the window to end.
+- A sign-in request answers 500, and the log names `NoMailTransportError`: the app has no mail provider, and this run is not local. [Send mail from a deploy](/docs/guides/mail-transport/) gives the fix.
 
 ## Next
 

@@ -30,7 +30,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { shellPath } from "../src/commands/init.js";
 import { main } from "../src/main.js";
-import { assertFreshBuild, BIN, linesOf, runBin } from "./support/bin.js";
+import { assertFreshBuild, BIN, linesOf, REPO, runBin } from "./support/bin.js";
 import { fakeIo } from "./support/fake-io.js";
 
 /** 43 characters of the base64url alphabet with no padding: 32 bytes. */
@@ -291,6 +291,8 @@ describe("authtempo secret --write-env: each refusal writes nothing and exits 2"
     );
   });
 
+  // Ruling T14 (b) of the final review: the refusal names the exact line and the file, so a
+  // reader who adds that one line and runs the command again gets the secret.
   it("refuses when git does not ignore the temp file, so a killed run leaves no secret that git takes", () => {
     const dir = repo(".dev.vars\n");
     writeFileSync(join(dir, ".dev.vars"), "AUTH_SECRET=\n");
@@ -298,8 +300,26 @@ describe("authtempo secret --write-env: each refusal writes nothing and exits 2"
       dir,
       ".dev.vars",
       ["--write-env", ".dev.vars"],
-      `git does not ignore ${join(dir, ".dev.vars.authtempo-tmp")}, the file that the command writes first: list .dev.vars.authtempo-tmp in .gitignore`,
+      `git does not ignore ${join(dir, ".dev.vars.authtempo-tmp")}, the file that the command writes first: add the line .dev.vars.authtempo-tmp to ${join(dir, ".gitignore")}`,
     );
+    writeFileSync(join(dir, ".gitignore"), ".dev.vars\n.dev.vars.authtempo-tmp\n");
+    const r = secret(dir, ["--write-env", ".dev.vars"]);
+    expect(r.status, r.stderr).toBe(0);
+    notShown(r, valueIn(readFileSync(join(dir, ".dev.vars"), "utf8")));
+  });
+
+  it("names the line of an env file in a subfolder, relative to the .gitignore of the repository", () => {
+    const dir = repo("web/.env\n");
+    mkdirSync(join(dir, "web"));
+    const first = secret(join(dir, "web"), ["--write-env", ".env"]);
+    expect(first.status).toBe(2);
+    expect(last(first)).toBe(
+      `stopped: git does not ignore ${join(dir, "web", ".env.authtempo-tmp")}, the file that the command writes first: add the line web/.env.authtempo-tmp to ${join(dir, ".gitignore")}`,
+    );
+    writeFileSync(join(dir, ".gitignore"), "web/.env\nweb/.env.authtempo-tmp\n");
+    const r = secret(join(dir, "web"), ["--write-env", ".env"]);
+    expect(r.status, r.stderr).toBe(0);
+    notShown(r, valueIn(readFileSync(join(dir, "web", ".env"), "utf8")));
   });
 
   it("refuses a second run while the temp file of a run exists", () => {
@@ -1056,5 +1076,57 @@ describe("authtempo secret --write-env: fix round 4", () => {
       ["--write-env", "s0/.env"],
       `${join(dir, "s0")} is in the submodule s0 of ${dir}, which is not checked out: run git submodule update --init first`,
     );
+  });
+});
+
+/**
+ * Ruling T14 (c) of the final review: step 4 of the guide for an existing app, run as
+ * written. The app has a .gitignore with neither line. The test reads the two sh fences of
+ * the step: the checks, then the secret step. It adds each name of the check-ignore line to
+ * .gitignore as its own line, as the step tells, runs each check, and then runs the secret
+ * step with the built bin in place of `pnpm exec authtempo`. A commit of the whole tree then
+ * takes no value.
+ */
+describe("authtempo secret --write-env: step 4 of the guide for an existing app", () => {
+  const GUIDE = join(REPO, "apps/site/src/content/docs/docs/guides/existing-app.mdx");
+  /** The lines of each sh fence of step 4 of the guide. */
+  const fences = () => {
+    const text = readFileSync(GUIDE, "utf8");
+    const step = text.slice(text.indexOf("\n4. "), text.indexOf("\n5. "));
+    return [...step.matchAll(/^```sh\n([\s\S]*?)^```$/gm)].map((m) =>
+      (m[1] ?? "").split("\n").filter((l) => l !== ""),
+    );
+  };
+
+  it("reaches a value in .env that a commit of the whole tree does not take", () => {
+    const [checks = [], write = []] = fences();
+    const ignore = checks.find((l) => l.startsWith("git check-ignore "));
+    expect(ignore, "the checks hold a git check-ignore line").toBeDefined();
+    const names = (ignore ?? "").split(" ").slice(2);
+    const dir = repo("node_modules\n");
+    writeFileSync(join(dir, "package.json"), '{ "name": "app", "private": true }\n');
+    gitOut(dir, "add", "-A");
+    gitOut(dir, "commit", "-q", "-m", "app");
+    // The step: add each missing name to .gitignore as its own line.
+    writeFileSync(join(dir, ".gitignore"), `node_modules\n${names.join("\n")}\n`);
+    // The first check must print an error: git does not track .env.
+    const tracked = spawnSync("git", ["ls-files", "--error-unmatch", ".env"], {
+      cwd: dir,
+      encoding: "utf8",
+      env: { ...process.env, ...GIT_ENV },
+    });
+    expect(checks[0]).toBe("git ls-files --error-unmatch .env");
+    expect(tracked.status).toBe(1);
+    // The second check must print each name, one on each line.
+    expect(linesOf(gitOut(dir, ...(ignore ?? "").split(" ").slice(1)))).toEqual(names);
+    expect(write).toEqual(["pnpm exec authtempo secret --write-env .env"]);
+    const r = secret(dir, (write[0] ?? "").split(" ").slice(4));
+    expect(r.status, r.stderr).toBe(0);
+    const value = valueIn(readFileSync(join(dir, ".env"), "utf8"));
+    notShown(r, value);
+    gitOut(dir, "add", "-A");
+    gitOut(dir, "commit", "-q", "-m", "after the secret step");
+    expect(atHead(dir, ".env")).toBeNull();
+    expect(gitOut(dir, "log", "-p", "--all")).not.toContain(value);
   });
 });

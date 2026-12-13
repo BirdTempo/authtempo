@@ -178,7 +178,9 @@ describe("the guide for an existing app", () => {
     const checks = fenceAt(0);
     const write = fenceAt(1);
     const tracked = "git ls-files --error-unmatch .env";
-    const ignore = "git check-ignore .env";
+    // Ruling T14 (a) of the final review: the secret step also needs git to ignore its temp file.
+    // packages/cli/test/secret-write-env.test.ts runs these fences with a real git.
+    const ignore = "git check-ignore .env .env.authtempo-tmp";
     const secret = "pnpm exec authtempo secret --write-env .env";
     expect(checks).toEqual([tracked, ignore]);
     expect(write).toEqual([secret]);
@@ -187,11 +189,13 @@ describe("the guide for an existing app", () => {
       block.lastIndexOf("```sh"),
     );
     expect(between.join("\n")).toContain(
-      "Run the next command only when the first command printed an error and the second printed `.env`.",
+      "Run the next command only when the first command printed an error and the second printed both names.",
     );
     const text = block.join("\n");
     expect(text).toContain("If it prints `.env`, git tracks the file: stop.");
-    expect(text).toContain("run `git check-ignore .env` again");
+    expect(text).toContain(
+      "If a name is missing, add it to `.gitignore` as a line of its own, and run the command again.",
+    );
     expect(text).toContain(
       "It also refuses an `AUTH_SECRET` line with a value, and replaces no secret",
     );

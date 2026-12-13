@@ -60,14 +60,14 @@ Use the package manager of your app. Run each CLI command through it, such as `p
 The first block checks the env file, and writes nothing:
 
 - `git ls-files --error-unmatch .env` must print an error. If it prints `.env`, git tracks the file: stop. A line in `.gitignore` does not untrack a file, so a secret in it reaches each commit.
-- `git check-ignore .env` must print `.env`. If it prints nothing, add `.env` to `.gitignore`, and run `git check-ignore .env` again.
+- `git check-ignore .env .env.authtempo-tmp` must print both names, one on each line. `.env.authtempo-tmp` is the temp file that the secret command writes first. If a name is missing, add it to `.gitignore` as a line of its own, and run the command again.
 
 ```sh
 git ls-files --error-unmatch .env
-git check-ignore .env
+git check-ignore .env .env.authtempo-tmp
 ```
 
-Run the next command only when the first command printed an error and the second printed `.env`. It is the secret step that `authtempo init` prints for a new app:
+Run the next command only when the first command printed an error and the second printed both names. It is the secret step that `authtempo init` prints for a new app:
 
 ```sh
 pnpm exec authtempo secret --write-env .env

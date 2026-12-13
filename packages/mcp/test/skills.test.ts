@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ALL_CHECK_CODES } from "@authtempo/cli";
 import { COMMANDS, PROVIDERS } from "@authtempo/cli/program";
-import { STACK_INFO, STACKS, type Stack } from "@authtempo/cli/stacks";
+import { LOCAL_MAIL_LINE, STACK_INFO, STACKS, type Stack } from "@authtempo/cli/stacks";
 import { beforeAll, describe, expect, it } from "vitest";
 import { checkNpmOnly } from "../../../apps/site/scripts/check-npm-only.ts";
 import { checkSentences } from "../../../apps/site/scripts/check-sentences.ts";
@@ -25,7 +25,7 @@ import {
   NPM_ONLY_RULES,
 } from "../../../apps/site/src/data/npm-only.ts";
 import { CLI_RULE } from "../../../apps/site/src/data/prompts.ts";
-import { nextSteps } from "../../cli/dist/templates.js";
+import { nextSteps, readTemplates } from "../../cli/dist/templates.js";
 import type { AgentIndex } from "../src/index-format.js";
 import { parseSkill, skillPrompt } from "../src/prompts.js";
 import { TOOLS } from "../src/tools.js";
@@ -419,9 +419,10 @@ describe("the skill pack", () => {
     const body = files.find((x) => x.folder === "authtempo-integrate-existing-app")?.body ?? "";
     const prompt = readFileSync(join(REPO, "apps/site/prompts/get-started.txt"), "utf8");
     // Final review B-I1: a tracked env file stops the skill before any write.
+    // Ruling T14 (a) of the final review: one check-ignore names the file and its temp file.
     const commands = [
       "git ls-files --error-unmatch .env",
-      "git check-ignore .env",
+      "git check-ignore .env .env.authtempo-tmp",
       "authtempo secret --write-env <file>",
     ];
     const at = commands.map((c) => body.indexOf(`\`${c}\``));
@@ -438,7 +439,9 @@ describe("the skill pack", () => {
       ).toContain("authtempo secret --write-env <file>");
     expect(body).toContain("If it refuses, show the person its message and stop.");
     expect(body).toContain("If it exits 0, git tracks the file: stop and ask the person.");
-    expect(body).toContain("and run `git check-ignore` again");
+    expect(body).toContain(
+      "If a name is missing, add it to `.gitignore` as a line of its own, and run the command again.",
+    );
     for (const gone of ["grep -cE", "mktemp", "--out <file>", "the count"])
       expect(body, gone).not.toContain(gone);
   });
@@ -496,7 +499,13 @@ describe("the skill pack", () => {
       const secret = printed.find((s) => s.startsWith("pnpm exec authtempo secret "));
       expect(secret, stack).toBeDefined();
       expect(spans(steps), `${where} lacks ${secret}`).toContain(secret);
-      const allowed = new Set([...printed, STACK_INFO[stack].check, ...own(stack)]);
+      // The console line of the local mail transport is a printed line of the started server.
+      const allowed = new Set([
+        ...printed,
+        STACK_INFO[stack].check,
+        LOCAL_MAIL_LINE,
+        ...own(stack),
+      ]);
       // A command has a word after the program. A bare word, such as the stack node, is a value.
       for (const span of spans(steps)) {
         if (!span.includes(" ")) continue;
@@ -508,6 +517,41 @@ describe("the skill pack", () => {
       }
     }
     expect(held).toBeGreaterThan(0);
+  });
+
+  // Final review I2 of the tutorials plan, after rulings T11 and T12: the scaffold sends no
+  // mail. On this machine, mailFor writes the link to the console of the server; off it, the
+  // sign-in answers 500 with NoMailTransportError. So each stack skill reads the mail line
+  // from the server that the agent started, follows the README part, and sets a mail
+  // provider before any deploy step. The texts come from the CLI: the line, the README
+  // part, and the error in the mail file of the stack (dist/templates.json).
+  it("gives each stack skill the local sign-in, the mail step before a deploy, and the mail failure", () => {
+    const templates = readTemplates((path) => readFileSync(path, "utf8"));
+    for (const stack of STACKS) {
+      const where = `skills/${skillOf(stack)}`;
+      const body = files.find((x) => x.folder === skillOf(stack))?.body ?? "";
+      const steps = body.slice(body.indexOf("## Steps"), body.indexOf("## If it fails"));
+      const fails = body.slice(body.indexOf("## If it fails"), body.indexOf("## Next"));
+      const file = (path: string) => templates[stack].find((f) => f.path === path)?.text ?? "";
+      expect(file("README.md"), stack).toContain("\n## Sign in on this machine\n");
+      expect(file(STACK_INFO[stack].mailFile), stack).toContain(LOCAL_MAIL_LINE);
+      expect(file(STACK_INFO[stack].mailFile), stack).toContain("NoMailTransportError");
+      const lines = steps.split("\n");
+      const at = (re: RegExp) => lines.findIndex((l) => re.test(l));
+      const mailLine = at(new RegExp(`\`${LOCAL_MAIL_LINE}\``));
+      const readme = at(/the part "Sign in on this machine" of `README\.md`/);
+      const provider = at(/\(\/docs\/guides\/mail-transport\/\)/);
+      const deploy = at(/deploy steps|production database/);
+      expect(mailLine, `${where} names the mail line`).toBeGreaterThan(-1);
+      expect(readme, `${where} follows the README part`).toBeGreaterThanOrEqual(mailLine);
+      expect(provider, `${where} gives the mail step`).toBeGreaterThan(readme);
+      if (deploy > -1) expect(provider, `${where}: mail before the deploy`).toBeLessThan(deploy);
+      expect(steps, where).toContain(
+        "The person keeps the API token of the provider in their own terminal or secret store, never in the chat.",
+      );
+      expect(steps, where).not.toContain("with a mailed link");
+      expect(fails, where).toMatch(/answers 500, and the log names `NoMailTransportError`/);
+    }
   });
 
   // Review M7 of Task 4: a skill that runs a bare `authtempo` command gives the
@@ -542,8 +586,9 @@ describe("the skill pack", () => {
     expect(APPROVED.entries.filter((e) => !used.has(e)).map((e) => e.sentence)).toEqual([]);
     expect(listFaults(APPROVED)).toEqual([]);
     // 458 approved lines on 2026-12-13 (Task 7 of the tutorials plan), 82 of them with a code.
-    expect(APPROVED.entries).toHaveLength(458);
-    expect(APPROVED.entries.filter((e) => e.code !== null)).toHaveLength(82);
+    // 468 and 88 after its final review: the temp file check (I1) and the mail steps (I2).
+    expect(APPROVED.entries).toHaveLength(468);
+    expect(APPROVED.entries.filter((e) => e.code !== null)).toHaveLength(88);
     // Each stack skill gives the rule, and the stop when the secret step refuses.
     for (const stack of STACKS) {
       const body = files.find((x) => x.folder === skillOf(stack))?.body ?? "";

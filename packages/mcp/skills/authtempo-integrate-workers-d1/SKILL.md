@@ -29,8 +29,10 @@ metadata:
 6. Run the steps in order, in one shell that starts in the folder of the project. The first step goes into the new folder.
 7. The step `pnpm exec authtempo secret --write-env .dev.vars` writes the secret into `.dev.vars`, which git ignores, and prints no value. If it refuses, show the person its message and stop.
 8. The last step starts the app and does not stop. Run it in the background. Then do the check that the lines after the steps give.
-9. Do the deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person. Each step that takes a secret runs in a terminal of the person.
-10. Ask the person to sign in once with a mailed link.
+9. Then send the sign-in request of the lines after the steps. The process that you started prints a line that starts with `my-app: LOCAL DEV MAIL, NOT FOR A DEPLOY:`, and the line holds the link.
+10. Read that line from the output of that process, and follow the part "Sign in on this machine" of `README.md`. The magic link is a credential: give the person no link and no token.
+11. Before a deploy, replace `mailFor` of the app with a call to the mail provider of the person. [Send mail from a deploy](/docs/guides/mail-transport/) tells how. Ask the person for the provider. The person keeps the API token of the provider in their own terminal or secret store, never in the chat.
+12. Do the deploy steps of the page with the person. Each deploy step needs the Cloudflare sign-in of the person. Each step that takes a secret runs in a terminal of the person.
 
 ## If it fails
 
@@ -40,6 +42,7 @@ metadata:
 - `pnpm exec authtempo migrate` stops before a write. [The version gate](/docs/reference/cli/migrate/#the-version-gate) tells why.
 - [`origin_not_trusted`](/docs/reference/errors/#origin_not_trusted): a page posts from an origin that is not `baseURL`. Add the origin to `trustedOrigins`.
 - [`rate_limited`](/docs/reference/errors/#rate_limited): a limit of the flow is full. Wait for the window to end.
+- A sign-in request answers 500, and the log names `NoMailTransportError`: the app has no mail provider, and this run is not local. [Send mail from a deploy](/docs/guides/mail-transport/) gives the fix.
 
 ## Next
 

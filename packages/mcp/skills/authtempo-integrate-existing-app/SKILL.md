@@ -37,7 +37,7 @@ metadata:
 10. Do step 2 of the guide. Write one module that calls `createAuth`, with the adapter of the database of the app.
 11. Do step 3 of the guide. Serve each request under `/auth` with `auth.handle`, as the page of the framework tells.
 12. Do step 4 of the guide. The env file is `.env` on Node and Bun, and `.dev.vars` on Workers.
-13. Run `git ls-files --error-unmatch .env`, or the same command on `.dev.vars`. If it exits 0, git tracks the file: stop and ask the person. Do not write a secret into a tracked file. Then run `git check-ignore .env`, or the same command on `.dev.vars`. If it prints nothing, add the file to `.gitignore`, and run `git check-ignore` again. Go on only when it prints the name of the file.
+13. Run `git ls-files --error-unmatch .env`, or the same command on `.dev.vars`. If it exits 0, git tracks the file: stop and ask the person. Do not write a secret into a tracked file. Then run `git check-ignore .env .env.authtempo-tmp`, or the same command with `.dev.vars` in place of `.env`. The second name is the temp file that the secret step writes first. If a name is missing, add it to `.gitignore` as a line of its own, and run the command again. Go on only when it prints both names.
 14. Run `authtempo secret --write-env <file>`, with `.env` or `.dev.vars` as `<file>`. It writes the secret into that file, and prints no value.
 15. It refuses a file that git tracks or does not ignore, and an `AUTH_SECRET` line with a value. If it refuses, show the person its message and stop.
 16. Never ask the person to paste a secret into the chat. Do not show the value to the person.
