@@ -101,6 +101,8 @@ describe("docs.search", () => {
     expect((await search("magic link"))[0]?.path).toBe("/docs/guides/magic-link/");
   });
 
+  // Close: on 2026-12-13 (ruling T13 of the tutorials plan) the guide was third by 0.044 over
+  // /docs/reference/config/ after its title became "Add a second factor"; before, fourth by 0.006.
   it("finds the second factor guide in the top three for '2FA'", async () => {
     const top = (await search("2FA")).slice(0, 3).map((h) => h.path);
     expect(top).toContain("/docs/guides/second-factor/");
