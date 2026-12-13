@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { loadavg, uptime } from "node:os";
+import { availableParallelism, loadavg, uptime } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OSV_BATCH_URL } from "./check-osv.ts";
@@ -32,6 +32,8 @@ export type Exec = (
   args: readonly string[],
   cwd: string,
   echo: boolean,
+  /** Variables to add to the env of this process for the child. */
+  env?: Readonly<Record<string, string>>,
 ) => Promise<RunResult>;
 
 /** The oldest and the newest modification time (mtime) of the files under a folder, or null when it has none. */
@@ -66,6 +68,52 @@ export const EVIDENCE_RUN = [
   "--continue",
   "--log-prefix=task",
 ] as const;
+
+/**
+ * The count of workers that vitest 5.0.3 starts in one run (not watch) with no
+ * `maxWorkers` of its own: `Math.max(numCpus - 1, 1)`, in `resolveMaxWorkers` of
+ * node_modules/vitest/dist/chunks/index.DpLw24bj.js, line 11853 (read 2026-12-13).
+ */
+export const vitestDefaultWorkers = (cpus: number): number => Math.max(cpus - 1, 1);
+
+/** The CPUs of the GitHub runner of ci.yml and release.yml: ubuntu-24.04 of a public repository. */
+export const RUNNER_CPUS = 4;
+
+/**
+ * The cap on the vitest workers of each task of the evidence run (ruling R1 of
+ * the 0.11.0 release, 2026-12-13). Turbo runs 10 tasks at once by default
+ * (turbo 2.11.7, docs/reference/run.mdx), and each vitest task starts
+ * `cpus - 1` workers. On the Apple M5 Max of the owner (18 CPUs) that is up to
+ * 170 workers. Under that load the median core test of `release:check` took
+ * 3.5 times as long as in a run of core alone. The ask loop rows of
+ * agent-a3-adversarial.test.ts (about 300 ms alone) hit the limit of 5000 ms in
+ * both runs of 0.11.0 (5005, 5015, and 5000 ms). Under a load generator they
+ * reached 4575 ms at a load of 242, and foreign-jwk.test.ts timed out at 5004
+ * ms. The work of each ask is constant, so the fault was the load, not a test.
+ * The cap is the count of vitest on the runner (3 on 4 CPUs), and at most
+ * 2 workers for each 10 CPUs above that: 3 on 18 CPUs, so 10 tasks start at most
+ * 30 workers. It is never above the count of vitest on the host, so the cap
+ * never adds workers. See .superpowers/sdd/2026-12-13-release-0.11.0/ask-loop-report.md.
+ */
+export const evidenceWorkers = (cpus: number): number =>
+  Math.min(
+    Math.max(vitestDefaultWorkers(RUNNER_CPUS), Math.floor((2 * cpus) / 10)),
+    vitestDefaultWorkers(cpus),
+  );
+
+/**
+ * The env of the evidence run: `VITEST_MAX_WORKERS` only when the cap is below
+ * the count of vitest on the host. vitest 5.0.3 reads it in `resolveConfig`
+ * (node_modules/vitest/dist/chunks/index.DpLw24bj.js, line 14592) and it
+ * replaces the `maxWorkers` of a config. So on the runner the env stays as it
+ * was, and adapter-mysql keeps its own `maxWorkers` of 4 there. turbo.json
+ * lists the variable in `globalPassThroughEnv`; turbo's strict env mode drops
+ * each variable that it does not list.
+ */
+export function evidenceEnv(cpus: number): Record<string, string> | undefined {
+  const workers = evidenceWorkers(cpus);
+  return workers < vitestDefaultWorkers(cpus) ? { VITEST_MAX_WORKERS: String(workers) } : undefined;
+}
 
 /**
  * The release checks of scripts/release that run alone, in the order of spec
@@ -448,6 +496,8 @@ export interface ReleaseCheckOptions {
   load?: () => number[];
   /** The time since the machine started, in seconds. */
   uptime?: () => number;
+  /** The CPU count of the host. The default is os.availableParallelism. */
+  cpus?: () => number;
   /** False with --no-osv: check-osv prints as not run. */
   osv?: boolean;
   /** False with --no-dry-run: the dry run prints as not run. */
@@ -476,25 +526,32 @@ export interface ReleaseCheckReport extends Report {
   scaffolds: boolean;
   /** The 1-minute load average at the start. */
   load: number;
+  /** The cap on the vitest workers of each task of the evidence run (evidenceWorkers). */
+  workers: number;
 }
 
 /**
- * The summary line: `release-check: PASS tasks=<n> of <n> cached=0 packages=<p> of <p> checks=<c> of <c> dry-run=PASS load=<l>`.
- * With --no-scaffolds, `scaffold-part=skipped` follows the dry-run field.
+ * The summary line: `release-check: PASS tasks=<n> of <n> cached=0 packages=<p> of <p> checks=<c> of <c> dry-run=PASS load=<l> workers=<w> failures=0`.
+ * With --no-scaffolds, `scaffold-part=skipped` follows the dry-run field. The
+ * load and the workers are the conditions of the evidence.
  */
 export function releaseCheckLine(r: ReleaseCheckReport): string {
   const c = r.counts;
   const verdict = r.failures.length === 0 ? "PASS" : "FAIL";
   const skip = r.scaffolds ? "" : " scaffold-part=skipped";
-  return `release-check: ${verdict} tasks=${c.tasks ?? 0} of ${c.total ?? 0} cached=${c.cached ?? 0} packages=${c.packages ?? 0} of ${c.withTest ?? 0} checks=${c.checks ?? 0} of ${c.checksTotal ?? 0} dry-run=${r.dryRun}${skip} load=${r.load.toFixed(2)} failures=${r.failures.length}`;
+  return `release-check: ${verdict} tasks=${c.tasks ?? 0} of ${c.total ?? 0} cached=${c.cached ?? 0} packages=${c.packages ?? 0} of ${c.withTest ?? 0} checks=${c.checks ?? 0} of ${c.checksTotal ?? 0} dry-run=${r.dryRun}${skip} load=${r.load.toFixed(2)} workers=${r.workers} failures=${r.failures.length}`;
 }
 
 const formatLoad = (l: number[]) => l.map((v) => v.toFixed(2)).join(" ");
 
 /** Each child process through node:child_process, with the env of this process. */
-export const spawnExec: Exec = (cmd, args, cwd, echo) =>
+export const spawnExec: Exec = (cmd, args, cwd, echo, env) =>
   new Promise((resolve) => {
-    const child = spawn(cmd, [...args], { cwd, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, [...args], {
+      cwd,
+      stdio: ["ignore", "pipe", "pipe"],
+      ...(env === undefined ? {} : { env: { ...process.env, ...env } }),
+    });
     let stdout = "";
     let stderr = "";
     child.stdout.setEncoding("utf8");
@@ -537,6 +594,7 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
   const log = options.log ?? (() => {});
   const env = options.env ?? process.env;
   const start = (options.load ?? loadavg)();
+  const cpus = (options.cpus ?? availableParallelism)();
   const failures: string[] = [];
   const notes: string[] = [];
   const counts: Record<string, number> = {
@@ -557,6 +615,7 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
     dryRun: "not-run",
     scaffolds: options.scaffolds !== false,
     load: start[0] ?? 0,
+    workers: evidenceWorkers(cpus),
   };
   const seconds = (options.uptime ?? uptime)();
   notes.push(
@@ -588,9 +647,14 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
   const released = new Set(releasedNames(root));
 
   // 1. The evidence run.
-  log(`release-check: ${EVIDENCE_RUN.join(" ")}`);
+  const evidenceVars = evidenceEnv(cpus);
+  const prefix = Object.entries(evidenceVars ?? {}).map(([k, v]) => `${k}=${v} `);
+  log(`release-check: ${prefix.join("")}${EVIDENCE_RUN.join(" ")}`);
+  notes.push(
+    `cpus ${cpus}; vitest workers of each task ${report.workers}${evidenceVars === undefined ? " (the vitest count of the host, no VITEST_MAX_WORKERS)" : " (VITEST_MAX_WORKERS)"}`,
+  );
   const [cmd = "", ...args] = EVIDENCE_RUN;
-  const evidence = await exec(cmd, args, root, true);
+  const evidence = await exec(cmd, args, root, true, evidenceVars);
   const evidenceLog = `${evidence.stdout}\n${evidence.stderr}`;
   const run = readTurboRun(evidenceLog, withTest, {
     withTypecheck,
