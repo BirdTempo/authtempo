@@ -1,5 +1,30 @@
 # @authtempo/mcp
 
+## 0.11.0
+
+### Patch Changes
+
+- a28edea: The docs index adds the page "Analytics on this site" (`/docs/site-analytics/`), which states what the site measures. The OpenAPI reference page has one corrected sentence: no docs page sends a request to a deployment. The tools and the skill pack do not change.
+- 1f319c3: The stack prompts take a folder inside the server root, and give the `init` command for a session with no local tool. The default folder is no longer under `examples/`, and no skill names a clone or a folder of the authtempo repo.
+  
+  The `scaffold` tool gives a fuller answer. After the JSON, its text holds the lines that `init` prints after its steps. They are the check, the warnings of the local Postgres, the line on `git init`, and the docs link. The `git init` step of `next` asks git first. It skips `git init` inside a git repository that keeps the app, as `init` does. The keys of the answer do not change.
+  
+  Each stack skill runs the steps that `scaffold` or `authtempo init` gives, in the form that `init` prints. The secret step is `pnpm exec authtempo secret --write-env`: it prints no value, and the skill stops when it refuses. No skill asks the person for a secret in the chat. The Worker on Postgres skill no longer asks for `DATABASE_URL`. The person runs the production database steps in a terminal of their own, and gives only the exit codes and the Hyperdrive id. The MCP server skill keeps the deploy for a new server.
+  
+  The docs index of the server has a new guide, "Send mail from a deploy". It gives the message of the mail port, the rules for `send`, and a tested call to a mail provider.
+  
+  The existing-app, deployment check, and migration skills run the CLI as `pnpm exec authtempo`, `npx authtempo` on npm, or `yarn authtempo`, and never as `npm exec authtempo`, which drops flags.
+- 8c90e82: The skill for an existing app writes `AUTH_SECRET` with `authtempo secret --write-env`, the secret step that `authtempo init` prints. The skill no longer counts the line, removes an empty line, or copies a secret file by hand. The command refuses a line with a value, a file that git tracks, and a file that git does not ignore. Each skill that runs an `authtempo` command now also gives the npx form. With no `@authtempo/cli` in the app, the agent runs `npx -y @authtempo/cli`, as the prompts of the site tell.
+  
+  Before the secret step, the skill for an existing app checks that git ignores the env file and its temp file, with one `git check-ignore`. Each stack skill now ends with the local sign-in. The agent reads the mail line from the output of the server that it started, and follows the `README.md` of the app. Before a deploy, the skill sets the mail provider of the person, and the person keeps its token out of the chat. A 500 with `NoMailTransportError` has a line in "If it fails".
+- d1d244a: The docs index of the MCP server lists the entry `@authtempo/core/transport-report` and its exports.
+- Updated dependencies [99b145d]
+- Updated dependencies [ebc2bc0]
+- Updated dependencies [ebc2bc0]
+- Updated dependencies [317b87e]
+  - @authtempo/cli@0.11.0
+  - @authtempo/core@0.11.0
+
 ## 0.10.0
 
 ### Minor Changes
