@@ -1,6 +1,7 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { DOCS, REPO } from "../scripts/lib/paths.ts";
+import { changesetText } from "./changeset-text.ts";
 
 // Two sentences of the reference pages state what core does. Each is held to
 // the source that does it (rulings 42 d, 49 a, and 58 a of plan 12n). A
@@ -9,8 +10,16 @@ import { DOCS, REPO } from "../scripts/lib/paths.ts";
 /** The text of a file with each run of white space as one space: a line wraps. */
 const flat = (path: string) => readFileSync(path, "utf8").replace(/\s+/g, " ");
 const ENGINE = `${REPO}packages/core/src/engine/`;
-// The changeset of the final proof (plan 12o). The version branch deletes it, so its fact skips there.
-const PROOF_FINAL_CHANGESET = `${REPO}.changeset/core-proof-final.md`;
+/**
+ * The text of the changeset of the final proof (plan 12o). The version step of
+ * 0.1.0 moved it into a bullet of the core changelog, so the row reads it there.
+ */
+const proofFinalText = () =>
+  changesetText(
+    `${REPO}.changeset/core-proof-final.md`,
+    `${REPO}packages/core/CHANGELOG.md`,
+    "A mailbox proof is final.",
+  ).replace(/\s+/g, " ");
 const source = (file: string) => readFileSync(`${ENGINE}${file}`, "utf8");
 
 /** The text of the errors page from the heading of `code` to the next heading. */
@@ -142,13 +151,9 @@ describe("the conflict entry of the errors page (ruling 42 d of plan 12n, decisi
       expect(words).toContain(JSON_WORDS);
   });
 
-  // The version branch deletes each changeset. There the summary counts a skip (ruling 70 of plan 12j).
-  it.skipIf(!existsSync(PROOF_FINAL_CHANGESET))(
-    "holds the two answers of the lost verify link in the changeset of plan 12o (ruling 26)",
-    () => {
-      expect(flat(PROOF_FINAL_CHANGESET)).toContain(JSON_WORDS);
-    },
-  );
+  it("holds the two answers of the lost verify link in the changeset of plan 12o (ruling 26)", () => {
+    expect(proofFinalText()).toContain(JSON_WORDS);
+  });
 
   it("holds the spent link of the magic link, and the kept link of the reset and the invitation confirm", () => {
     // The magic link spends its row before the claim, outside the claim's transaction.
@@ -252,8 +257,16 @@ describe("the final claim of the hooks guide and the claim-rule page (decisions 
 
 /** The page and the section that the fact of the session proof holds (plan 12p). */
 const PROOF_PAGE = 'concepts/claim-rule.md, the section "The session proof"';
-// The changeset of the session proof (plan 12p). The version branch deletes it, so its fact skips there.
-const SESSION_PROOF_CHANGESET = `${REPO}.changeset/core-session-proof.md`;
+/**
+ * The text of the changeset of the session proof (plan 12p). The version step
+ * of 0.1.0 moved it into a bullet of the core changelog, so the row reads it there.
+ */
+const sessionProofText = () =>
+  changesetText(
+    `${REPO}.changeset/core-session-proof.md`,
+    `${REPO}packages/core/CHANGELOG.md`,
+    "A session now holds a proof flag, `proved`,",
+  ).replace(/\s+/g, " ");
 
 /** The steps of the claim on the page, in the order of claimEmail. */
 const ORDER_WORDS = [
@@ -440,16 +453,12 @@ describe("the session proof of the claim-rule page (plan 12p)", () => {
     );
   });
 
-  // The version branch deletes each changeset. There the summary counts a skip (ruling 70 of plan 12j).
-  it.skipIf(!existsSync(SESSION_PROOF_CHANGESET))(
-    "names the five forms in the Breaking line of the changeset, and what to pass",
-    () => {
-      const forms = fiveForms();
-      expect(flat(SESSION_PROOF_CHANGESET)).toContain(
-        `Breaking: ${listOf(forms)} take \`session\` in place of \`user\` or \`userId\`. Pass the answer of \`api.getSession\` or \`auth.session\`.`,
-      );
-    },
-  );
+  it("names the five forms in the Breaking line of the changeset, and what to pass", () => {
+    const forms = fiveForms();
+    expect(sessionProofText()).toContain(
+      `Breaking: ${listOf(forms)} take \`session\` in place of \`user\` or \`userId\`. Pass the answer of \`api.getSession\` or \`auth.session\`.`,
+    );
+  });
 });
 
 const PORT_ROWS = [
