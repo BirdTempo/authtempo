@@ -984,8 +984,9 @@ describe("the sweep event (plan 12h Task 6)", () => {
     // ssoExpiryNotices, and plan 14a adds agentGrants, agentGrantsLeft, goneUserGrants, and
     // goneUserGrantsLeft (ruling O-R7). Plan 14b Task 9 adds agentReceipts, agentReceiptsLeft,
     // goneUserReceipts, and goneUserReceiptsLeft (ruling C15). Plan 14c Task 9 adds
-    // agentTripSignals and agentTripSignalsLeft (ruling A14).
-    expect(Object.keys(result)).toHaveLength(34);
+    // agentTripSignals and agentTripSignalsLeft (ruling A14). The change of 2026-12-18 adds
+    // calls and callBudget.
+    expect(Object.keys(result)).toHaveLength(36);
     expect(sweep?.durationMs).toBe(0);
     expect(sweep?.rejected).toBeUndefined();
     const fields = Object.keys(own(sweep)).filter((k) => k !== "name");

@@ -225,6 +225,9 @@ describe("sweepExpired", () => {
       goneUserReceiptsLeft: false,
       agentTripSignals: 0,
       agentTripSignalsLeft: false,
+      // The real count of the memory adapter; sweep-calls.test.ts holds its value.
+      calls: expect.any(Number),
+      callBudget: 50,
     });
 
     const ids = (await storage.findMany("verification", [])).map((r) => r.id).sort();
@@ -279,6 +282,9 @@ describe("sweepExpired", () => {
       goneUserReceiptsLeft: false,
       agentTripSignals: 0,
       agentTripSignalsLeft: false,
+      // The real count of the memory adapter; sweep-calls.test.ts holds its value.
+      calls: expect.any(Number),
+      callBudget: 50,
     });
   });
 

@@ -49,6 +49,9 @@ export const SWEEP_KEYS: Readonly<Record<keyof SweepResult, true>> = {
   // The count and the flag of the owed trip signals of plan 14c (ruling A14).
   agentTripSignals: true,
   agentTripSignalsLeft: true,
+  // The calls that the sweep sent, and its budget (2026-12-18): an app reads what one run cost.
+  calls: true,
+  callBudget: true,
 };
 
 /** The keys of `SweepResult` that hold a boolean. */
