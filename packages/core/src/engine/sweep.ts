@@ -160,6 +160,16 @@ export interface SweepResult {
    * is off.
    */
   agentTripSignalsLeft: boolean;
+  /**
+   * The storage calls and the fetches that this sweep sent. With a storage adapter that counts
+   * its statements (`statementsSent`, which each shipped adapter has), this is the real count.
+   * With an adapter of your own that has no counter, it is the worst case of each step. The
+   * expired rows of most kinds go in one statement each, whatever their number, so a quiet sweep
+   * sends about 20 calls. Only the steps that work one row at a time use the rest of the budget.
+   */
+  calls: number;
+  /** The `callBudget` of this sweep: `SWEEP_CALL_BUDGET` (50) unless the call set another. */
+  callBudget: number;
 }
 
 // The first delete removes every verification row past `expiresAt`,
@@ -1645,6 +1655,8 @@ export async function sweepExpired(
     goneUserReceiptsLeft,
     agentTripSignals,
     agentTripSignalsLeft,
+    calls: meter.used,
+    callBudget: budget,
   };
   // One event with every count of the result (plan 12h Task 6). The api flushes it (spec 31 item 4).
   config.observe.emit({
