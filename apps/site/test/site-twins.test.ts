@@ -198,7 +198,7 @@ describe("the twins of the build", () => {
     const paths = [...built.keys()].map(rootPathOf);
     expect([...paths].sort()).toEqual([...SITE_ORDER].sort());
     // Ruling S7 of 2026-12-12: the matrix is two pages, so the site has eleven root pages.
-    expect(SITE_ORDER).toHaveLength(11);
+    expect(SITE_ORDER).toHaveLength(12);
     expect(twinFile("/")).toBe("index.md");
     for (const [file, html] of built) {
       const path = rootPathOf(file);
@@ -255,7 +255,7 @@ describe("the twins of the build", () => {
     expect(urls).toEqual(SITE_ORDER.map((p) => `https://authtempo.com/${twinFile(p)}`));
     const full = readFileSync(`${DIST}llms-full.txt`, "utf8");
     const sources = [...full.matchAll(/^Source: (\S+)$/gm)].map((m) => m[1]);
-    expect(sources.slice(0, 12)).toEqual(
+    expect(sources.slice(0, 13)).toEqual(
       [AGENTS_GUIDE, ...SITE_ORDER].map((p) => `https://authtempo.com/${twinFile(p)}`),
     );
   });

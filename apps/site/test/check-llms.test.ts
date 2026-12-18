@@ -83,14 +83,15 @@ describe("checkLlms", () => {
     const b = fresh();
     const r = checkLlms(b.files(), b.llms, b.full, pages, order, groups, ROOTS);
     expect(r.failures).toEqual([]);
-    // Five pages and eleven root pages, sixteen twins, the MCP server line, the OpenAPI document,
+    // Five pages and twelve root pages, seventeen twins, the MCP server line, the OpenAPI document,
     // and five group files (Task 1 of the agent quickstarts: links 18 -> 23), and 29 prompts
-    // (Task 2: links 23 -> 52). The second wave of prompts adds 26 (links 52 -> 78).
+    // (Task 2: links 23 -> 52). The second wave of prompts adds 26 (links 52 -> 78). The
+    // contact page of 2026-12-18 adds one root page (links 78 -> 79).
     expect(r.counts).toEqual({
       pages: 5,
-      site: 11,
-      links: 78,
-      twins: 16,
+      site: 12,
+      links: 79,
+      twins: 17,
       groups: 5,
       prompts: 55,
     });
@@ -118,9 +119,9 @@ describe("checkLlms", () => {
       checkLlms(without.files(), without.llms, without.full, pages, order, groups, ROOTS).counts,
     ).toEqual({
       pages: 5,
-      site: 11,
-      links: 78,
-      twins: 16,
+      site: 12,
+      links: 79,
+      twins: 17,
       groups: 5,
       prompts: 55,
     });
@@ -136,12 +137,12 @@ describe("checkLlms", () => {
     const r = checkLlms(b.files(), b.llms, b.full, tree, sidebar, groups, ROOTS);
     expect(r.failures).toEqual([]);
     // One more page, one more link: links stay pages + site + 2 + the group files (19 -> 24),
-    // and the 29 prompts (24 -> 53), and the 26 of the second wave (53 -> 79).
+    // and the 29 prompts (24 -> 53), the 26 of the second wave (53 -> 79), and the contact page (79 -> 80).
     expect(r.counts).toEqual({
       pages: 6,
-      site: 11,
-      links: 79,
-      twins: 17,
+      site: 12,
+      links: 80,
+      twins: 18,
       groups: 5,
       prompts: 55,
     });
@@ -157,7 +158,7 @@ describe("checkLlms", () => {
     expect(b.full).toMatch(/^# authtempo\n\n> .*\n\n# Set up an agent\n\nSource: /);
     // Case 6 of Task 4: the site twins follow the guide, in SITE_ORDER.
     const sources = [...b.full.matchAll(/^Source: (\S+)$/gm)].map((m) => m[1]);
-    expect(sources.slice(0, 12)).toEqual(
+    expect(sources.slice(0, 13)).toEqual(
       ["/docs/guides/agents/", ...SITE_ORDER].map(
         (p) => `https://authtempo.com/${p.slice(1)}index.md`,
       ),
@@ -357,6 +358,7 @@ describe("checkLlms", () => {
         "- [Page pricing](https://authtempo.com/pricing/index.md): About /pricing/.",
         "- [Page security](https://authtempo.com/security/index.md): About /security/.",
         "- [Page demo](https://authtempo.com/demo/index.md): About /demo/.",
+        "- [Page contact](https://authtempo.com/contact/index.md): About /contact/.",
         "",
       ].join("\n"),
     );

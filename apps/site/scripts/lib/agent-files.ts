@@ -28,7 +28,7 @@ export const TOP_LEVEL_SECTION = "Overview";
 /**
  * The root pages under "## Site" of llms.txt, in this order: the product
  * pages, the dated comparisons, then pricing, security, and the demo (Task 4
- * of the site update). A new root page throws in the build until it has a
+ * of the site update), and last the contact page (2026-12-18). A new root page throws in the build until it has a
  * place here. check-llms fails a root page that this list lacks, and a path
  * of this list that the build lacks.
  */
@@ -44,6 +44,7 @@ export const SITE_ORDER: readonly string[] = [
   "/pricing/",
   "/security/",
   "/demo/",
+  "/contact/",
 ];
 
 /**
