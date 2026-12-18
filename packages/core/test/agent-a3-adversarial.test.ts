@@ -186,6 +186,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/**
+ * The count of asks of each ask loop. Each ask is one real call of the use
+ * route, so the count sets the time of the test. With 1000 asks, the two rows
+ * took about 0.4 to 0.6 s alone, and 2.0 to 4.3 s of their 5 s limit in the
+ * release check of 0.11.0. Each loop keeps its span of time, so a step of the
+ * clock is the span over ASKS. 100 asks still put 10 asks in each minute of
+ * the approval end time: more than AGENT_APPROVALS_PENDING_MAX, so the pending
+ * cap is reached, and each window of the limiter is reached exactly, as before.
+ * The asks past each cap change no assertion.
+ */
+const ASKS = 100;
+
 describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
   it("fatigue (A10, A11, C20): a denied action asked 100 times in 60 s: 100 deny approval_denied; 1 row; 1 port call; deny receipts at the cap of AGENT_DENY_RECEIPTS", async () => {
     const n = notifyPort();
@@ -207,7 +219,7 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
     );
   });
 
-  it("ask loop (A11 (1), (2)): 1000 asks with new arguments in 600 s: exactly AGENT_APPROVAL_ASKS.max rows, at most AGENT_APPROVALS_PENDING_MAX pending at once; each other ask denies rate_limited with no row", async () => {
+  it("ask loop (A11 (1), (2)): 100 asks with new arguments in 600 s: exactly AGENT_APPROVAL_ASKS.max rows, at most AGENT_APPROVALS_PENDING_MAX pending at once; each other ask denies rate_limited with no row", async () => {
     const n = notifyPort();
     // An end time of 1 minute frees the count of A11 (1) at each minute, so the cap of the
     // limiter `agents-approval:grant` is what stops the loop. The token lives 15 minutes.
@@ -220,7 +232,7 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
     // Ruling A40: a new ask deletes the rows of the grant past their end, so the test counts the
     // rows that each ask wrote (the ids that were not there before it), not the rows that stay.
     const written = new Set<string>();
-    for (let i = 0; i < 1000; i++) {
+    for (let i = 0; i < ASKS; i++) {
       const before = new Set((await approvalsOf(w)).map((r) => r.id));
       const a = await use(w, sendForm({ n: i }));
       const rows = await approvalsOf(w);
@@ -236,7 +248,7 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
         expect(a, `ask ${i}`).toEqual(denyOf("rate_limited"));
         expect(added).toEqual([]);
       }
-      w.h.clock.advance(600);
+      w.h.clock.advance(600_000 / ASKS);
     }
     expect(w.h.clock.now().getTime() - start).toBe(600_000);
     expect(written.size).toBe(waits);
@@ -249,7 +261,7 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
     expect(n.sent).toHaveLength(waits);
   });
 
-  it("ask loop (A11 (3)): 1000 asks with new arguments in 899 s, inside one window of the notices: more rows than AGENT_APPROVAL_NOTICES.max, and exactly that many port calls", async () => {
+  it("ask loop (A11 (3)): 100 asks with new arguments in 899 s, inside one window of the notices: more rows than AGENT_APPROVAL_NOTICES.max, and exactly that many port calls", async () => {
     const n = notifyPort();
     // The token lives 15 minutes, so the loop runs 899 s: two windows of the asks of the grant,
     // and one window of the notices of the user.
@@ -260,7 +272,8 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
     // new row as the ask wrote it, read just after that ask. Each ask also compares the ids before
     // and after it: a wait adds its own row only, and a deny adds no row.
     const rows: AgentApprovalRow[] = [];
-    for (let i = 0; i < 1000; i++) {
+    const start = w.h.clock.now().getTime();
+    for (let i = 0; i < ASKS; i++) {
       const before = new Set((await approvalsOf(w)).map((r) => r.id));
       const a = await use(w, sendForm({ n: i }));
       const added = (await approvalsOf(w)).filter((r) => !before.has(r.id)).map((r) => r.id);
@@ -271,9 +284,10 @@ describe("loops (rulings A10, A11; plan rows fatigue and ask loop)", () => {
         expect(a, `ask ${i}`).toEqual(denyOf("rate_limited"));
         expect(added, `ask ${i}`).toEqual([]);
       }
-      w.h.clock.advance(899);
+      w.h.clock.advance(899_000 / ASKS);
     }
-    expect(899 * 1000).toBeLessThan(AGENT_APPROVAL_NOTICES.seconds * 1000);
+    expect(w.h.clock.now().getTime() - start).toBe(899_000);
+    expect(899_000).toBeLessThan(AGENT_APPROVAL_NOTICES.seconds * 1000);
     expect(new Set(rows.map((r) => r.id)).size).toBe(rows.length);
     expect(rows.length).toBeGreaterThan(AGENT_APPROVAL_NOTICES.max);
     // Two windows of the limiter (the second starts at the first ask after 600 s), each reached
