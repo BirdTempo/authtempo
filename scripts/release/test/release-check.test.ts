@@ -8,6 +8,7 @@ import {
   buildFailures,
   CHECK_EXEMPT,
   CHECKS,
+  defaultBase,
   EVIDENCE_RUN,
   type Exec,
   evidenceWorkers,
@@ -429,22 +430,33 @@ describe("release-check", () => {
     const based = fakeExec({
       "check-changesets": (args) => ok(`check-changesets: PASS ref=${args[1]} failures=0\n`),
     });
-    expect((await check({ exec: based.exec, base: "origin/main" })).notes).toContain(
-      "check-changesets: PASS ref=origin/main failures=0",
-    );
+    const withBase = await check({ exec: based.exec, base: "origin/main" });
+    expect(withBase.notes).toContain("check-changesets: PASS ref=origin/main failures=0");
+    expect(withBase.notes).toContain("base origin/main");
+    expect((await check({ exec: based.exec })).notes).toContain("base main");
     expect(parseArgs(["--no-osv", "--no-dry-run", "--base", "origin/main"])).toEqual({
       osv: false,
       dryRun: false,
       scaffolds: true,
       base: "origin/main",
     });
-    expect(parseArgs([])).toEqual({ osv: true, dryRun: true, scaffolds: true, base: "main" });
+    // With no --base, the command line takes defaultBase.
+    expect(parseArgs([])).toEqual({ osv: true, dryRun: true, scaffolds: true, base: undefined });
     expect(parseArgs(["--no-scaffolds"])).toEqual({
       osv: true,
       dryRun: true,
       scaffolds: false,
-      base: "main",
+      base: undefined,
     });
+    // A local main that nobody pulled lags the remote (changed=174 on 2026-12-13).
+    const asked: string[] = [];
+    const has = (refs: string[]) => (ref: string) => {
+      asked.push(ref);
+      return refs.includes(ref);
+    };
+    expect(defaultBase(has(["refs/remotes/origin/main", "refs/heads/main"]))).toBe("origin/main");
+    expect(defaultBase(has(["refs/heads/main"]))).toBe("main");
+    expect(asked).toEqual(["refs/remotes/origin/main", "refs/remotes/origin/main"]);
     expect(() => parseArgs(["--base"])).toThrow("unknown argument --base");
     expect(() => parseArgs(["--osv"])).toThrow("unknown argument --osv");
   });

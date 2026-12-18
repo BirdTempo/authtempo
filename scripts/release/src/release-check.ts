@@ -4,6 +4,7 @@ import { availableParallelism, loadavg, uptime } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { OSV_BATCH_URL } from "./check-osv.ts";
+import { commitOf } from "./lib/git.ts";
 import { WITH_POSTGRES } from "./lib/release-copy.ts";
 import { releasedNames } from "./lib/released.ts";
 import type { Report } from "./lib/report.ts";
@@ -510,7 +511,7 @@ export interface ReleaseCheckOptions {
    * same job runs the whole part (ruling T2 of fix round 1 of Task 6).
    */
   scaffolds?: boolean;
-  /** The ref of check-changesets and check-records: --base, or main. */
+  /** The ref of check-changesets and check-records: --base, or defaultBase on the command line, or main. */
   base?: string;
   /** The env that the OSV rule reads. The default is process.env. */
   env?: NodeJS.ProcessEnv;
@@ -686,6 +687,7 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
 
   // 3. The release checks, each alone, and the site check from the site run.
   const base = options.base ?? "main";
+  notes.push(`base ${base}`);
   const osvUrl = env.OSV_URL;
   for (const check of CHECKS) {
     if (check.name === "check-osv") {
@@ -825,14 +827,29 @@ export async function releaseCheck(options: ReleaseCheckOptions): Promise<Releas
   return finish();
 }
 
+/**
+ * The ref of --base when the command line gives none: `origin/main` when the
+ * checkout has it, else `main`. A local `main` that nobody pulled lags the
+ * remote. On 2026-12-13 such a `main` was at an old release, and
+ * check-changesets read the changes of old releases (changed=174). A fetch
+ * moves `origin/main`, and a fork or a copy with no remote keeps `main`.
+ */
+export const defaultBase = (hasRef: (ref: string) => boolean): string =>
+  hasRef("refs/remotes/origin/main") ? "origin/main" : "main";
+
 /** The options of the command line: --no-osv, --no-dry-run, --no-scaffolds, and --base <ref>. */
 export function parseArgs(argv: readonly string[]): {
   osv: boolean;
   dryRun: boolean;
   scaffolds: boolean;
-  base: string;
+  base: string | undefined;
 } {
-  const out = { osv: true, dryRun: true, scaffolds: true, base: "main" };
+  const out: { osv: boolean; dryRun: boolean; scaffolds: boolean; base: string | undefined } = {
+    osv: true,
+    dryRun: true,
+    scaffolds: true,
+    base: undefined,
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--no-osv") out.osv = false;
@@ -856,9 +873,11 @@ if (import.meta.main) {
     console.error((error as Error).message);
     process.exit(2);
   }
+  const root = fileURLToPath(new URL("../../../", import.meta.url));
   const report = await releaseCheck({
-    root: fileURLToPath(new URL("../../../", import.meta.url)),
+    root,
     ...args,
+    base: args.base ?? defaultBase((ref) => commitOf(root, ref) !== null),
     log: (line) => console.error(line),
   });
   console.log(releaseCheckLine(report));
