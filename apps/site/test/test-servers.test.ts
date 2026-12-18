@@ -673,3 +673,25 @@ describe("the test-servers command", () => {
     expect(() => checkPortsFree([port], "authtempo-s1", LANE)).not.toThrow();
   });
 });
+
+describe("the MySQL servers of a slot (docker-compose.slots.yml)", () => {
+  /** The lines of one service of the slot compose file, up to the next service. */
+  function serviceOf(text: string, name: string): string {
+    const at = text.indexOf(`\n  ${name}:\n`);
+    if (at === -1) throw new Error(`docker-compose.slots.yml has no service ${name}`);
+    const next = text.slice(at + 1).search(/\n {2}\w[\w-]*:\n/);
+    return text.slice(at, next === -1 ? undefined : at + 1 + next);
+  }
+
+  it("runs each MySQL server with no binary log and two malloc arenas, so a reused set does not grow", () => {
+    // A set that ran about 5 hours lost its 8.4 server at the 768 MiB limit on
+    // 2026-12-13. The binary log on tmpfs and the malloc arenas of the server
+    // grew with each run. The comment of the file holds the measure.
+    const text = readFileSync(`${REPO}docker-compose.slots.yml`, "utf8");
+    for (const name of ["mysql84", "mysql97"]) {
+      const service = serviceOf(text, name);
+      expect(service, name).toMatch(/\n {6}- --skip-log-bin\n/);
+      expect(service, name).toMatch(/\n {4}environment:\n {6}MALLOC_ARENA_MAX: "2"\n/);
+    }
+  });
+});

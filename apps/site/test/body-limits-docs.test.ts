@@ -1,9 +1,10 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { ipKey } from "@authtempo/core";
 import { describe, expect, it } from "vitest";
 // The derivation of core's body limits: the largest valid body of each route (ruling 84 Low 2).
 import { largestBodies } from "../../../packages/core/test/body-limits.ts";
 import { DOCS, REPO } from "../scripts/lib/paths.ts";
+import { changesetText } from "./changeset-text.ts";
 
 // This test holds the request body limits of core. They come from rulings
 // 43, 46, 51, 56, 59, 63, 64, 66, 68, 69, 72, 75, 79, and 84 of the 12j lane.
@@ -50,8 +51,16 @@ type FileKey = keyof typeof FILES;
 // and L1 of plan 12l). It is not in FILES. FILES holds each cap number of a
 // file, and this README states a SAML size, 262144, that is no body cap.
 const COMPAT_README = `${REPO}packages/compat-better-auth/README.md`;
-// The changeset of plan 12l. The version branch deletes it, so its fact skips there.
-const WRITE_ORDER_CHANGESET = `${REPO}.changeset/sso-write-order.md`;
+/**
+ * The text of the changeset of plan 12l. The version step of 0.1.0 moved it
+ * into a bullet of the core changelog, so the row reads it there.
+ */
+const writeOrderText = () =>
+  changesetText(
+    `${REPO}.changeset/sso-write-order.md`,
+    `${REPO}packages/core/CHANGELOG.md`,
+    "The two SSO connection writes name their row in the query.",
+  ).replace(/\s+/g, " ");
 // The SSO guard of core: the bound of the member rows of its pre-check (rr-final L2).
 const GUARD = `${REPO}packages/core/src/engine/sso/guard.ts`;
 
@@ -816,19 +825,15 @@ describe("the order of an SSO connection write (plan 12l)", () => {
       expect(textOf(file), file).toContain(sentence);
   });
 
-  // The version branch deletes each changeset. There the summary counts a skip (ruling 70 of plan 12j).
-  it.skipIf(!existsSync(WRITE_ORDER_CHANGESET))(
-    "names the two writes and the floor read of the delete in the changeset of plan 12l (rr-final M1)",
-    () => {
-      const kib = constant("BODY_CAP_FLOOR") / 1024;
-      const text = textOf(WRITE_ORDER_CHANGESET);
-      for (const sentence of [
-        "An account that manages no organization reads no large body: each of its writes to these two routes gets a refusal before any byte.",
-        `\`POST /sso/connections/delete\` reads its body first, at most ${kib} KiB, and then runs the manager guard.`,
-      ])
-        expect(text).toContain(sentence);
-    },
-  );
+  it("names the two writes and the floor read of the delete in the changeset of plan 12l (rr-final M1)", () => {
+    const kib = constant("BODY_CAP_FLOOR") / 1024;
+    const text = writeOrderText();
+    for (const sentence of [
+      "An account that manages no organization reads no large body: each of its writes to these two routes gets a refusal before any byte.",
+      `\`POST /sso/connections/delete\` reads its body first, at most ${kib} KiB, and then runs the manager guard.`,
+    ])
+      expect(text).toContain(sentence);
+  });
 
   it("states that the body of /sso/update-provider names a provider, not the organization (rr-final L1)", () => {
     const text = textOf(COMPAT_README);

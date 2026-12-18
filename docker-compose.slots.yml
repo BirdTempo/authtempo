@@ -154,8 +154,33 @@ services:
   #   128M: 1/1, 536/482 MiB, 2m21s.
   # No size up to 128M gave a run with no warning, and the run time did not
   # change. 32M halves the count of 16M for 16 MiB a server.
+  #
+  # The growth of a reused set (follow-up of 0.11.0). On 2026-12-13 the 8.4
+  # server of a set that ran about 5 hours exited 137 at its 768 MiB limit.
+  # The tests drop each database that they make, so two other parts grew.
+  # 1. The binary log. MySQL writes it by default, keeps it for 30 days, and
+  #    starts a new file only at 1 GiB. On tmpfs it counts as memory. No test
+  #    reads it, because no replica runs. --skip-log-bin stops it.
+  # 2. The heap of the server. glibc gives each thread group its own malloc
+  #    arena, and an arena keeps freed memory. MALLOC_ARENA_MAX of 2 lets the
+  #    server use the freed memory again.
+  # Measure, 2026-12-18 on slot 2, Apple M5 Max (18 CPUs): five runs in a row
+  # of the adapter-mysql tests (822 pass each run) on one new set. After each
+  # run, memory.peak, anon, and shmem (the tmpfs) of the cgroup, in MiB, 8.4:
+  #   no change (4 runs, load 9 to 12): peak 595, 659, 703, 736. The binary
+  #     log was 119 MiB after run 4, and shmem grew 30 a run.
+  #   --skip-log-bin only (4 runs, load 8 to 36): peak 555, 598, 619, 655.
+  #     shmem stayed at 146, and anon grew 20 to 35 a run.
+  #   --skip-log-bin and --table-open-cache=256 (5 runs, load 12 to 31): peak
+  #     547 to 650, anon 345 to 445. So the table cache is not the cause.
+  #   --skip-log-bin and MALLOC_ARENA_MAX 2 (5 runs, load 20 to 35): peak 474,
+  #     510, 510, 510, 511. anon 279 to 296. The 9.7 server: peak 446 from run 2.
+  # The runs took about the same time with each setting.
   mysql84:
     extends: { file: docker-compose.yml, service: mysql84 }
+    # The heap of a reused server stops its growth (see above).
+    environment:
+      MALLOC_ARENA_MAX: "2"
     container_name: !reset null
     labels:
       authtempo.worktree: "${AUTHTEMPO_WORKTREE:?run scripts/test-servers.mjs up}"
@@ -167,12 +192,17 @@ services:
       - --performance-schema=OFF
       - --innodb-redo-log-capacity=32M
       - --innodb-log-buffer-size=4M
+      # The binary log on tmpfs grows with each run of a reused set (see above).
+      - --skip-log-bin
     ports: !override
       - "${AUTHTEMPO_PORT_MYSQL84:?run scripts/test-servers.mjs up}:3306"
     tmpfs:
       - /var/lib/mysql:size=384m
   mysql97:
     extends: { file: docker-compose.yml, service: mysql97 }
+    # The heap of a reused server stops its growth (see above).
+    environment:
+      MALLOC_ARENA_MAX: "2"
     container_name: !reset null
     labels:
       authtempo.worktree: "${AUTHTEMPO_WORKTREE:?run scripts/test-servers.mjs up}"
@@ -184,6 +214,8 @@ services:
       - --performance-schema=OFF
       - --innodb-redo-log-capacity=32M
       - --innodb-log-buffer-size=4M
+      # The binary log on tmpfs grows with each run of a reused set (see above).
+      - --skip-log-bin
     ports: !override
       - "${AUTHTEMPO_PORT_MYSQL97:?run scripts/test-servers.mjs up}:3306"
     tmpfs:

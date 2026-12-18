@@ -323,7 +323,8 @@ describe("docs/release/RUNBOOK.md", () => {
 
   it("runs the check as the job check of release.yml does, and starts no docker set", () => {
     // release-check starts the test servers through scripts/test-servers.mjs (ruling 50 of plan 12j).
-    const commands = ["pnpm install --frozen-lockfile", "pnpm release:check"];
+    // The base is origin/main: a local main that nobody pulled lags it (changed=174 on 2026-12-13).
+    const commands = ["pnpm install --frozen-lockfile", "pnpm release:check --base origin/main"];
     const step = stepOf(TEXT, "At each release", 1);
     const workflow = readFileSync(new URL(`.github/workflows/${WORKFLOW_FILE}`, ROOT), "utf8");
     const runs = [...workflow.matchAll(/^\s+- run: (.+)$/gm)].map((m) => m[1] ?? "");
