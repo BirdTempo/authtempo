@@ -227,17 +227,17 @@ describe("checkSitePages", () => {
     expect(r.failures).toEqual(["read 0 pages"]);
   });
 
-  // Case 8 of Task 0, and ruling S7 of 2026-12-12: the matrix is two entries, so
-  // the tree holds ten, and a lost one fails.
-  it("holds the entry count of the real tree at ten", () => {
-    expect(MINIMUM_ENTRIES).toBe(10);
+  // Case 8 of Task 0, and ruling S7 of 2026-12-12: the matrix is two entries.
+  // contact.md of 2026-12-18 makes the tree hold eleven, and a lost one fails.
+  it("holds the entry count of the real tree at eleven", () => {
+    expect(MINIMUM_ENTRIES).toBe(11);
     const all = sitePages();
-    expect(all.length).toBe(10);
+    expect(all.length).toBe(11);
     expect(checkSitePages(all, rootPages(), MINIMUM_ENTRIES).failures).toEqual([]);
     const lost = all.filter((e) => e.path !== "site/pricing.md");
     expect(checkSitePages(lost, rootPages(), MINIMUM_ENTRIES).failures).toEqual([
       "/pricing/ (pricing/index.html) has no entry in src/content/site/",
-      "entries=9 is below MINIMUM_ENTRIES=10; an entry is lost",
+      "entries=10 is below MINIMUM_ENTRIES=11; an entry is lost",
     ]);
   });
 

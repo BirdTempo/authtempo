@@ -129,6 +129,7 @@ describe("the build layout (plan 11a)", () => {
       "compare/clerk/index.html",
       "compare/index.html",
       "compare/post-quantum/index.html",
+      "contact/index.html",
       "demo/index.html",
       "features/index.html",
       "index.html",

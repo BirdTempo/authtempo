@@ -50,6 +50,9 @@ export const FOOTER_LINKS: readonly { label: string; href: string }[] = [
   { label: "Security", href: "/security/" },
   // The page that states what the site measures (plan 2026-12-12-site-analytics, Task 5).
   { label: "Analytics", href: "/docs/site-analytics/" },
+  // The page with the email address of the project (2026-12-18). It comes after
+  // Analytics, which a test holds right after Security.
+  { label: "Contact", href: "/contact/" },
   { label: "Changelog", href: `${SITE.docs}changelog/` },
   { label: "Feed", href: FEED_PATH },
   // The index of the docs for an agent (Task 1 of the agent quickstarts).

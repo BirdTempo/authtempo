@@ -1,0 +1,28 @@
+---
+// biome-ignore-all lint/correctness/noUnusedImports: the template uses each import, and Biome 2.5.15 reads the frontmatter only
+// biome-ignore-all lint/correctness/noUnusedVariables: the template uses each const, and Biome 2.5.15 reads the frontmatter only
+// /contact/, in the layout of brand spec 10. The prose and the address are
+// the entry contact.md, so the address has one source. The section on
+// vulnerabilities sends a report to /security/, which keeps it private.
+import { getEntry } from "astro:content";
+import PageHero from "../components/PageHero.astro";
+import { entryParts, sectionOf } from "../data/entry.ts";
+import { renderMarkdown } from "../data/markdown.ts";
+import Site from "../layouts/Site.astro";
+
+const entry = await getEntry("site", "contact");
+if (entry === undefined) throw new Error("contact.astro: src/content/site/contact.md is missing");
+const parts = entryParts(entry.body ?? "");
+const report = sectionOf(parts, "Report a vulnerability", "src/content/site/contact.md");
+---
+<Site title={entry.data.title} description={entry.data.description} path={entry.data.page}>
+  <PageHero title={entry.data.title}><Fragment set:html={await renderMarkdown(parts.lede)} /></PageHero>
+  <div class="prose"><Fragment set:html={await renderMarkdown(parts.intro)} /></div>
+  <section class="prose"><Fragment set:html={await renderMarkdown(report)} /></section>
+</Site>
+<style>
+  .prose { max-width: var(--at-measure); }
+  section { margin-bottom: calc(var(--at-rhythm) * 2); }
+  .prose :global(p) { margin: 0 0 var(--at-rhythm); }
+  .prose :global(h2) { margin: calc(var(--at-rhythm) * 2) 0 var(--at-rhythm); font-size: var(--at-text-h2); line-height: var(--at-leading-h2); letter-spacing: var(--at-tracking-h2); font-weight: 600; }
+</style>

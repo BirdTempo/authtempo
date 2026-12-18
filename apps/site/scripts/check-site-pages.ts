@@ -12,9 +12,10 @@ import { type CheckReport, requireCounts } from "./lib/report.ts";
  * adds compare-clerk.md, the entry of /compare/clerk/. The site update of
  * 2026-12-11 adds agents.md, post-quantum.md, and the matrix entry, which
  * ruling S7 of 2026-12-12 split into compare-agents.md and
- * compare-post-quantum.md, so the count rose from 9 to 10.
+ * compare-post-quantum.md, so the count rose from 9 to 10. The change of
+ * 2026-12-18 adds contact.md, the entry of /contact/, so the count is 11.
  */
-export const MINIMUM_ENTRIES = 10;
+export const MINIMUM_ENTRIES = 11;
 
 /**
  * The entries whose pages state claims of the code with a stronger voice
