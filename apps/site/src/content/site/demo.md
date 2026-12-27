@@ -15,3 +15,7 @@ Do not use a real password.
 ## What the demo does not show
 
 ## The limits
+
+The demo stores no IP address. It stores a keyed hash of the address to count the visits of each visitor. For an IPv6 address, it also stores a keyed hash of the network.
+
+It deletes the hash after one hour. Cloudflare can restore a deleted row for 30 days. That row has the hash and not the address.

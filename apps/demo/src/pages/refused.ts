@@ -2,8 +2,8 @@ import { DEMO_LIMITS, type GateLimit } from "../facts.js";
 import { html } from "../html.js";
 import { utcTime } from "./layout.js";
 
-/** Each refusal of the Worker that a browser can meet on a page view. */
-export type Refusal = GateLimit | "requestsPerIpPerMinute" | "cross_site";
+/** Each refusal of the Worker or of a sandbox that a browser can meet on a page view. */
+export type Refusal = GateLimit | "requestsPerIpPerMinute" | "requestsPerSandbox" | "cross_site";
 
 /** The title and the paragraphs of the page of one refusal. `retryAt` is in ms since the epoch. */
 export function refusedText(refusal: Refusal, retryAt: number): { title: string; lines: string[] } {
@@ -18,11 +18,36 @@ export function refusedText(refusal: Refusal, retryAt: number): { title: string;
           again,
         ],
       };
+    case "sandboxesPerNetwork":
+      return {
+        title: "The demo limit is reached",
+        lines: [
+          `This IPv6 network made ${DEMO_LIMITS.sandboxesPerNetwork} sandboxes in the last hour. That is the limit sandboxesPerNetwork.`,
+          again,
+        ],
+      };
     case "sandboxesTotal":
       return {
         title: "The demo limit is reached",
         lines: [
           `All visitors made ${DEMO_LIMITS.sandboxesTotal} sandboxes in the last hour. That is the limit sandboxesTotal.`,
+          again,
+        ],
+      };
+    case "sandboxesPerDay":
+      return {
+        title: "The demo limit is reached",
+        lines: [
+          `All visitors made ${DEMO_LIMITS.sandboxesPerDay} sandboxes today. That is the limit sandboxesPerDay.`,
+          again,
+        ],
+      };
+    case "requestsPerSandbox":
+      return {
+        title: "The demo limit is reached",
+        lines: [
+          `This sandbox answered ${DEMO_LIMITS.requestsPerSandbox} requests. That is the limit requestsPerSandbox.`,
+          "The sandbox resets at the time below, and your next visit makes a new one.",
           again,
         ],
       };

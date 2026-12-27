@@ -1,6 +1,7 @@
 import { cloudflareTest } from "@cloudflare/vitest-plugin";
 import { defineConfig } from "vitest/config";
 import { conformanceCountReporter } from "../../scripts/conformance-count-reporter.mjs";
+import { TEST_HASH_KEY } from "./test/hash-key.js";
 import { outboundLog } from "./test/outbound-log.js";
 import { LONG_TEST_MS } from "./test/test-time.js";
 
@@ -17,6 +18,8 @@ export default defineConfig({
     cloudflareTest({
       wrangler: { configPath: "./wrangler.jsonc" },
       miniflare: {
+        // The secret of the deployed Worker, with a value of the tests only.
+        bindings: { DEMO_HASH_KEY: TEST_HASH_KEY },
         // Miniflare sends each fetch of the Worker and of its Durable Objects
         // to a host outside workerd here. The recorder keeps it and answers
         // 599, so no request reaches a real host during a test.

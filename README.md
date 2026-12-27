@@ -184,8 +184,9 @@ The adapter, CLI, import, compat, and example tests need Postgres, three libSQL 
   and its CSP lets scripts load only from the site and from one Google
   host. The page Analytics on this site states what it measures and who
   controls the tag.
-- The demo holds no secret and sends no request out of its Worker. Each
-  limit of the demo is our own code.
+- The demo sends no request out of its Worker. Each limit of the demo is our
+  own code. It stores a keyed hash of each IP and no IP. The key is the one
+  secret of the Worker, and no file of this repository holds it.
 - Every operator act writes an audit row in the transaction of the act. Core
   never changes or deletes an audit row. An operator secret reaches only the
   scopes of its config entry, and an impersonation never reaches an operator
@@ -216,25 +217,24 @@ The owner runs or decides each item below. No task of plan 11b runs one. This is
 - `/pricing/` and `/security/`: do not publish them before plan 12j sets the license. Until then `/pricing/` says "The license is not set yet.", and `/security/` says that the reporting channel is not set yet.
 - `REPO_URL`: set the repository address for the GitHub link of the site header (ruling 7 of the plan 11b lane). Until then the header has no such link.
 - The docs search: at publication, search the docs for `passkey` under the new CSP of the site. A search that fails shows that the CSP blocks Pagefind.
-- The demo: deploy the demo Worker and add the custom domain `demo.authtempo.com` with its DNS record. Then set `workers_dev`, `preview_urls`, and the route in `apps/demo/wrangler.jsonc`, and set `DEMO_PUBLISHED` in `apps/demo/src/facts.ts` to `true`. Until then `/demo/` links no host and gives the local command.
-- The startup time: at the first upload of the demo, read the Worker startup time that wrangler prints. The platform limit is 1 s, and an upload over it fails.
+- The demo: deploy the demo Worker by "The hosted demo" of `docs/release/RUNBOOK.md`. The deploy also makes the DNS record of `demo.authtempo.com`. Deploy the demo before the site, because `/demo/` links it.
+- The startup time: at each upload of the demo, read the Worker startup time that wrangler prints. The platform limit is 1 s, and an upload over it fails.
 - A real device: after publication, sign in to the demo with a real phone and a real authenticator app.
 
 ### The request budget of the demo (final review m7)
 
-- At publication, add a WAF rate rule on the demo zone, and choose the Workers plan. No owned limit holds the count of requests in full.
-- One request makes at most four Durable Object calls. The count of `apps/demo/src/flood.ts` takes 600 requests per IP per minute in each isolate, and it is weak, because each isolate counts alone.
-- Workers Free has daily quotas of 100,000 requests, and also of 100,000 Durable Object requests and 100,000 rows written. A call over a quota fails until 00:00 UTC. The source is the Durable Objects pricing page, last updated 2026-10-18, read 2026-10-20.
-- With four Durable Object calls a request, a flood ends the Durable Object quota after about 25,000 requests. The demo then stops for the rest of that day.
-- One new sandbox writes 24 rows by the SQLite cursor counts of a local pool probe (2026-10-20), and each flow writes more. So on Workers Free, the rows-written quota ends after about 4,100 new sandboxes a day. At the gate total of 600 an hour, that is about seven hours. Choose the plan, or a lower gate total, with this number.
-- On Workers Paid, Cloudflare bills each request and each Durable Object call of such a flood.
-- The gate total of 600 sandboxes an hour is one pool for all visitors. One IPv6 /48 holds 65,536 /64 keys, so one host can fill the total in 120 requests. The /64 or /48 key of core `ipKey` is an owner choice.
+- Our own code holds the new sandboxes of an address (5 an hour), of an IPv6 /48 (30 an hour), of an hour (600), and of a UTC day (3,000). It also holds the requests of one sandbox (2,000). A cookie that the Worker did not sign makes no Durable Object call.
+- No owned limit holds the count of requests in full. A flood with no cookie still makes one Worker request and one gate call each. The count of `apps/demo/src/flood.ts` is weak, because each isolate counts alone. The rate limit binding `FLOOD` counts 600 requests a minute of one address in one Cloudflare location. A flood from many addresses passes both.
+- Add a WAF rate rule for the host `demo.authtempo.com`. It stops a flood before the Worker. Without it, Cloudflare bills each request and each Durable Object call of a flood on Workers Paid.
+- On Workers Free, a flood ends the daily quota of 100,000 requests, and the demo stops until 00:00 UTC. The source is the Durable Objects pricing page, last updated 2026-10-18, read 2026-10-20.
+- One new sandbox wrote 24 rows by the SQLite cursor counts of a local pool probe (2026-10-20). At 3,000 sandboxes a day that is 72,000 rows, below the 100,000 rows a day of Workers Free. Each request and each flow writes more.
+- The two totals are one pool for all visitors. One IPv6 /48 gets 30 sandboxes an hour, so one host needs 20 such networks to fill the hourly total. A person with many addresses can still fill a total. The demo then refuses each new visitor until the window ends.
 
 ### The IP rule and point-in-time recovery (final review I4)
 
-- The demo deletes each IP within one hour: the gate alarm and the sandbox alarm delete the rows.
+- The demo stores no IP. It stores a keyed hash of the address, and one of the /48 of an IPv6 address. The gate alarm and the sandbox alarm delete them within one hour.
 - Cloudflare can restore the store of a SQLite-backed Durable Object to any point of the past 30 days. The SQLite storage API page says so. The page was last updated 2026-09-21, and it was read on 2026-10-20.
-- So the account can restore a deleted IP for 30 days. Spec 24 item 11 says that the demo stores no IP past one hour. Choose the words of the spec and of `/demo/`, or an owned change that keeps no clear IP.
+- A restored store holds the hash and not the IP. The key is a Worker secret, `DEMO_HASH_KEY`, and it is outside the store. A person who has both can test an IP against a hash. So do not call the hash anonymous.
 
 ### The compare facts (final review m4 and m6)
 

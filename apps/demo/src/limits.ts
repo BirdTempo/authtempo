@@ -6,7 +6,8 @@ import { readBodyField, readJsonField } from "./read-body.js";
 /*
  * The limits of one sandbox. Each count is a count of rows in the store of
  * the sandbox, read before core runs, so a refusal changes nothing. The gate
- * limits (sandboxesPerIp, sandboxesTotal, windowMs) are in gate.ts.
+ * limits (sandboxesPerIp, sandboxesPerNetwork, sandboxesTotal, sandboxesPerDay,
+ * windowMs) are in gate.ts. sandbox.ts counts requestsPerSandbox.
  *
  * The platform limits that these numbers stay under (read 2026-10-20):
  * - Durable Objects limits page, last updated 2026-06-01: 5 GB of SQLite
@@ -17,22 +18,25 @@ import { readBodyField, readJsonField } from "./read-body.js";
  * - Workers limits page, last updated 2026-10-12: a request body of 100 MB
  *   on the Free and Pro Cloudflare plans. The demo cap bodyBytes is 16 KiB.
  * - Workers limits page, last updated 2026-10-12: 100,000 requests a day on
- *   Workers Free. The gate total holds the new sandboxes, but no owned limit
- *   holds the count of requests in full (final review m7). One request makes
- *   at most four Durable Object calls: two exists() calls, the gate admit,
- *   and the create. The count of src/flood.ts stops one client in one
- *   isolate only. A flood across isolates can use up the daily quota of
- *   Workers Free and stop the demo for that day. On Workers Paid, Cloudflare
- *   bills each request and each Durable Object call. The WAF rate rule at
- *   publication is then the only control of such a flood: an owner input.
+ *   Workers Free. The gate holds the new sandboxes of an hour and of a day,
+ *   and requestsPerSandbox holds the work of each one. A cookie that this
+ *   Worker did not sign makes no Durable Object call. No owned limit holds the
+ *   count of requests in full (final review m7): a flood with no cookie still
+ *   makes one Worker request and one gate call each. The count of src/flood.ts
+ *   stops one client in one isolate, and the binding FLOOD stops it in one
+ *   Cloudflare location. A flood from many addresses passes both. On Workers Free such a flood can use
+ *   up the daily quota and stop the demo for that day. On Workers Paid,
+ *   Cloudflare bills each request and each Durable Object call. A WAF rate
+ *   rule stops such a flood before the Worker: an owner input.
  * - Durable Objects pricing page, last updated 2026-10-18 (re-review R9):
  *   Workers Free has daily quotas of 100,000 Durable Object requests,
  *   13,000 GB-s, 5 million rows read, and 100,000 rows written. A request
  *   over a quota fails until 00:00 UTC. With four calls a request, the
- *   Durable Object quota ends before the Workers quota. One create writes
+ *   Durable Object quota ends before the Workers quota. One create wrote
  *   24 rows by the SQLite cursor counts (a pool probe of 2026-10-20). So the
- *   rows-written quota ends after about 4,100 new sandboxes a day, below the
- *   gate total of 600 an hour. The flows write more: an owner input.
+ *   rows-written quota ends after about 4,100 new sandboxes a day, and
+ *   sandboxesPerDay is below that. Each request writes one more row for its
+ *   count, and the flows write more. The site account is on Workers Paid.
  */
 
 /** A route as "<METHOD> <path under /auth>", with :provider for a provider name. */

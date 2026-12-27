@@ -1,0 +1,4 @@
+# The first visit to any page makes a sandbox and spends one of the gate limits.
+# So a crawler must not come here. The site at https://authtempo.com describes the demo.
+User-agent: *
+Disallow: /

@@ -41,6 +41,12 @@ describe("the page rules", () => {
     });
   });
 
+  it("keeps each crawler out, because a first visit spends one sandbox", () => {
+    const text = readFileSync(join(PKG, "public/robots.txt"), "utf8");
+    const lines = text.split("\n").filter((line) => line !== "" && !line.startsWith("#"));
+    expect(lines).toEqual(["User-agent: *", "Disallow: /"]);
+  });
+
   it("sets the CSP and nosniff on /assets/* and /fonts/* in public/_headers", () => {
     const found = rules(readFileSync(join(PKG, "public/_headers"), "utf8"));
     expect([...found.keys()]).toEqual(["/assets/*", "/fonts/*"]);

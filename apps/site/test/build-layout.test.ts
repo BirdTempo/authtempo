@@ -950,7 +950,9 @@ describe("the demo page (plan 11b Task 12)", () => {
     const rows = [...limits.matchAll(/<li\b[^>]* id="limit-([^"]+)"[^>]*>([\s\S]*?)<\/li>/g)];
     expect(rows.map((m) => m[1])).toEqual([
       "sandboxesPerIp",
+      "sandboxesPerNetwork",
       "sandboxesTotal",
+      "sandboxesPerDay",
       "windowMs",
       "sandboxLifeMs",
       "usersPerSandbox",
@@ -959,6 +961,7 @@ describe("the demo page (plan 11b Task 12)", () => {
       "organizationsPerSandbox",
       "mailsKept",
       "bodyBytes",
+      "requestsPerSandbox",
       "requestsPerIpPerMinute",
     ]);
     const shown = (key: keyof typeof DEMO_LIMITS) => {
@@ -967,8 +970,10 @@ describe("the demo page (plan 11b Task 12)", () => {
     };
     for (const [, key = "", body = ""] of rows) {
       const k = key as keyof typeof DEMO_LIMITS;
-      // The IPv6 note names a prefix length, not a limit.
-      const words = textOf(body).replace(`An IPv6 address counts by its /${ipv6Prefix()}.`, "");
+      // The two IPv6 notes name a prefix length, not a limit.
+      const words = textOf(body)
+        .replace(`An IPv6 address counts by its /${ipv6Prefix()}.`, "")
+        .replace("A network is the /48 of an IPv6 address.", "");
       const numbers = (words.match(/\d+/g) ?? []).map(Number);
       expect({ k, numbers }).toEqual({ k, numbers: [shown(k)] });
     }
@@ -977,7 +982,7 @@ describe("the demo page (plan 11b Task 12)", () => {
     );
   });
 
-  it("says that the hosted demo is not open while DEMO_PUBLISHED is false", () => {
+  it("links the hosted demo while DEMO_PUBLISHED is true, else gives the local command", () => {
     const end = main().split('<p class="end')[1]?.split("</p>")[0] ?? "";
     if (DEMO_PUBLISHED) {
       expect(end).toMatch(/<a\b[^>]* href="https:\/\/demo\.authtempo\.com\/"/);

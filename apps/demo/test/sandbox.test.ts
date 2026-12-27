@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { Sandbox } from "../src/sandbox.js";
 import { sqliteD1 } from "../src/sqlite-d1.js";
 import { fetchSelf, nextIp } from "./helpers.js";
+import { keyOf, unknownId } from "./visitors.js";
 
 const ORIGIN = "https://demo.authtempo.com";
 const COOKIE_RE =
@@ -48,14 +49,16 @@ async function visitFrom(ip: string): Promise<void> {
 
 /** One hour and 1 ms pass for the gate row of `ip`: its time moves back. */
 async function hourPasses(ip: string): Promise<void> {
+  const visitor = await keyOf(ip);
   await runInDurableObject(gate(), (_instance, state) => {
-    state.storage.sql.exec("UPDATE admit SET at = at - 3600001 WHERE ip = ?", ip);
+    state.storage.sql.exec("UPDATE admit SET at = at - 3600001 WHERE visitor = ?", visitor);
   });
 }
 
-function gateRows(ip: string): Promise<Record<string, SqlStorageValue>[]> {
+async function gateRows(ip: string): Promise<Record<string, SqlStorageValue>[]> {
+  const visitor = await keyOf(ip);
   return runInDurableObject(gate(), (_instance, state) =>
-    state.storage.sql.exec("SELECT ip FROM admit WHERE ip = ?", ip).toArray(),
+    state.storage.sql.exec("SELECT visitor FROM admit WHERE visitor = ?", visitor).toArray(),
   );
 }
 
@@ -97,7 +100,7 @@ describe("the demo Worker and its sandboxes", () => {
 
   it("takes the first cookie of the name that names a live sandbox", async () => {
     const id = await visit();
-    const unknown = "0123456789abcdef0123456789abcdef";
+    const unknown = await unknownId();
     for (const cookie of [
       `__Host-demo_sandbox=x; __Host-demo_sandbox=${id}`,
       `__Host-demo_sandbox=${unknown}; __Host-demo_sandbox=${id}`,
@@ -115,7 +118,7 @@ describe("the demo Worker and its sandboxes", () => {
   it("reads at most two values of the sandbox cookie (final review m7)", async () => {
     const id = await visit();
     // Each value read costs one exists() call; the live id in third place is never read.
-    const unknown = ["1", "2"].map((d) => d.repeat(32));
+    const unknown = [await unknownId(), await unknownId()];
     const cookie = [...unknown, id].map((v) => `__Host-demo_sandbox=${v}`).join("; ");
     const res = await fetchSelf(`${ORIGIN}/`, {
       redirect: "manual",
@@ -125,7 +128,7 @@ describe("the demo Worker and its sandboxes", () => {
   });
 
   it("an unknown id never initializes a sandbox", async () => {
-    const unknown = "0123456789abcdef0123456789abcdef";
+    const unknown = await unknownId();
     const res = await fetchSelf(`${ORIGIN}/`, {
       redirect: "manual",
       headers: { cookie: `__Host-demo_sandbox=${unknown}`, "cf-connecting-ip": nextIp() },
@@ -239,7 +242,7 @@ describe("the demo Worker and its sandboxes", () => {
     expect(await read()).toEqual(before);
   });
 
-  it("deletes an IP at the next admit one hour after its visit", async () => {
+  it("deletes a visitor key at the next admit one hour after its visit", async () => {
     await visitFrom("192.0.2.1");
     await hourPasses("192.0.2.1");
     await visitFrom("192.0.2.2");
@@ -247,7 +250,7 @@ describe("the demo Worker and its sandboxes", () => {
     expect(await gateRows("192.0.2.2")).toHaveLength(1);
   });
 
-  it("deletes an IP by the gate alarm one hour after its visit, with no other visit", async () => {
+  it("deletes a visitor key by the gate alarm one hour after its visit, with no other visit", async () => {
     await visitFrom("192.0.2.3");
     const before = await gateAlarm();
     expect(before.alarm).toBe(before.oldest + 3_600_000);

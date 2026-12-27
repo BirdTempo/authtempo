@@ -4,6 +4,7 @@ import { DEMO_LIMITS } from "../src/facts.js";
 import { PAGE_POLICY } from "../src/html.js";
 import { utcTime } from "../src/pages/layout.js";
 import { call, type Jar } from "./helpers.js";
+import { keyOf } from "./visitors.js";
 
 // A refused page view gets a page, not raw JSON (final review Low 3 of plan
 // 11b). A browser navigation sends Accept with text/html. Any other request
@@ -27,9 +28,12 @@ function waitRange(retryAt: number, before: number, after: number): [number, num
 }
 
 /** The time of the oldest gate row of `ip`, in ms since the epoch. */
-function oldestRow(ip: string): Promise<number> {
+async function oldestRow(ip: string): Promise<number> {
+  const visitor = await keyOf(ip);
   return runInDurableObject(env.GATE.get(env.GATE.idFromName("gate")), (_i, state) =>
-    Number(state.storage.sql.exec("SELECT min(at) AS m FROM admit WHERE ip = ?", ip).one().m),
+    Number(
+      state.storage.sql.exec("SELECT min(at) AS m FROM admit WHERE visitor = ?", visitor).one().m,
+    ),
   );
 }
 

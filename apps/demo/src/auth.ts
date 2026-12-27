@@ -3,7 +3,7 @@ import { type Auth, type AuthConfig, createAuth, createPbkdf2PasswordHash } from
 import type { Mailbox } from "./mailbox.js";
 import { demoProvider, demoProviderFetch } from "./provider.js";
 
-/** The header that carries the visitor IP from the Worker to the sandbox. */
+/** The header that carries the visitor key (src/visitor-key.ts) from the Worker to the sandbox. It never holds an IP. */
 export const CLIENT_IP_HEADER = "x-demo-client-ip";
 
 /** What the config of one sandbox reads: its origin, its secret, its store, and its mailbox. */
@@ -33,9 +33,10 @@ export function demoConfig(input: DemoInput): AuthConfig {
     trustedOrigins: [origin],
     storage: createD1Adapter(db),
     limiter: createD1Limiter(db),
-    // The Worker deletes any incoming x-demo-client-ip and sets it from
-    // cf-connecting-ip; only the Worker reaches this object. Core's per-IP
-    // limits then count the real visitor.
+    // The Worker deletes any incoming x-demo-client-ip and sets it to the keyed
+    // hash of cf-connecting-ip; only the Worker reaches this object. Core's
+    // per-IP limits then count the real visitor, and no row of core holds an
+    // IP. Core prints no value in a mail that is not an IP.
     clientIp: (r) => r.headers.get(CLIENT_IP_HEADER),
     mail: mailbox,
     social: { oauth2: [demoProvider(origin)], fetch: demoProviderFetch(origin, db) },
