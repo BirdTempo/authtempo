@@ -6,19 +6,31 @@
 // The port is DEMO_DEV_PORT of src/facts.ts, or DEMO_PORT when it is set.
 // Each other argument goes to wrangler, as `--persist-to <dir>` for a new store.
 import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DEMO_DEV_PORT, demoDevOrigin } from "../src/facts.ts";
 
-/** The arguments of `wrangler` for a local run on `port`. */
-export function devArgs(port) {
+/**
+ * The arguments of `wrangler` for a local run on `port`. The deployed Worker
+ * reads DEMO_HASH_KEY from its secret, and it answers 503 without one. A local
+ * run gets `hashKey`, a new random value each run, so no key file is necessary.
+ * A cookie of an earlier run then names no sandbox, and the page makes a new one.
+ */
+export function devArgs(port, hashKey) {
   return [
     "dev",
     "--port",
     String(port),
     "--local-protocol",
     "https",
+    // Without it, wrangler takes the host of "routes" in wrangler.jsonc and
+    // rewrites the URL and the Origin of each request to demo.authtempo.com.
+    "--local-upstream",
+    `localhost:${port}`,
     "--var",
     `DEMO_ORIGIN:${demoDevOrigin(port)}`,
+    "--var",
+    `DEMO_HASH_KEY:${hashKey}`,
   ];
 }
 
@@ -36,7 +48,8 @@ if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.a
   const port = devPort(process.env);
   console.log(`dev: open ${demoDevOrigin(port)}/ and accept the local certificate of wrangler`);
   // The four keys of each wrangler spawn (ruling 40 of plan 11e).
-  const child = spawn("pnpm", ["exec", "wrangler", ...devArgs(port), ...process.argv.slice(2)], {
+  const args = devArgs(port, randomBytes(32).toString("hex"));
+  const child = spawn("pnpm", ["exec", "wrangler", ...args, ...process.argv.slice(2)], {
     cwd: PKG,
     stdio: "inherit",
     env: {

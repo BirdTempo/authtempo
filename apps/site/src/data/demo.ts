@@ -15,9 +15,9 @@ export const DEMO_PAGE = {
   thenOpen: "Then open this address in your browser:",
   /** wrangler signs the certificate of a local https run itself. */
   certificate: "The local run has its own certificate, so the browser asks you to accept it.",
-  /** The end of the page once the owner sets DEMO_PUBLISHED to true. */
+  /** The end of the page while DEMO_PUBLISHED is true. */
   open: "Open the demo",
-  /** The planned host of the demo, from the demo facts (decision 2 of 2026-10-14). */
+  /** The host of the demo, from the demo facts (decision 2 of 2026-10-14). */
   host: `${DEMO_PLANNED_ORIGIN}/`,
 } as const;
 
@@ -79,7 +79,9 @@ export const LIMIT_WORDS: { readonly [K in keyof typeof DEMO_LIMITS]: (n: number
   sandboxesPerIp: (n) =>
     `${n} new sandboxes per address per ${windowWords(DEMO_LIMITS.windowMs)}. An IPv6 address counts by its /${ipv6Prefix()}.`,
   sandboxesTotal: (n) => `${n} new sandboxes in total per ${windowWords(DEMO_LIMITS.windowMs)}.`,
-  windowMs: (n) => `The gate deletes each address ${minutes(n)} minutes after its visit.`,
+  sandboxesPerDay: (n) => `${n} new sandboxes in total per UTC day.`,
+  windowMs: (n) =>
+    `The gate deletes the keyed hash of each address ${minutes(n)} minutes after its visit.`,
   sandboxLifeMs: (n) => `The demo deletes each sandbox ${minutes(n)} minutes after it starts.`,
   usersPerSandbox: (n) => `${n} users per sandbox.`,
   passkeysPerSandbox: (n) => `${n} passkeys per sandbox.`,
@@ -87,6 +89,7 @@ export const LIMIT_WORDS: { readonly [K in keyof typeof DEMO_LIMITS]: (n: number
   organizationsPerSandbox: (n) => `${n} organizations per sandbox.`,
   mailsKept: (n) => `The mailbox keeps the newest ${n} mails.`,
   bodyBytes: (n) => `A request body of at most ${n} bytes.`,
+  requestsPerSandbox: (n) => `Each sandbox answers ${n} requests.`,
   requestsPerIpPerMinute: (n) =>
     `${n} requests per address per minute in each copy of the demo script. Cloudflare runs many copies, so this limit is weak.`,
 };

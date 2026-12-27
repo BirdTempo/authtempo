@@ -79,7 +79,8 @@ export const DEMO_OFF: readonly { name: string; reason: string; place: DemoOffPl
   },
   {
     name: "The captcha",
-    reason: "A real Turnstile key is a key of a real provider, and the demo holds no secret.",
+    reason:
+      "A real Turnstile key is a key of a real provider, and the demo uses no outside provider.",
     place: { kind: "config", path: "captcha" },
   },
   {
@@ -100,8 +101,8 @@ export const DEMO_OFF: readonly { name: string; reason: string; place: DemoOffPl
   },
 ];
 
-/** The owner sets this to true at publication (plan 11b, deviation 11). */
-export const DEMO_PUBLISHED = false;
+/** True since the publication at DEMO_PLANNED_ORIGIN. The /demo/ page of the site links the demo only when it is true. */
+export const DEMO_PUBLISHED = true;
 
 /**
  * The planned origin of the hosted demo (decision 2 of 2026-10-14). The var
@@ -133,11 +134,18 @@ export const DOCS_BASE = "https://authtempo.com/docs";
  * gate.ts checks the gate limits, and limits.ts checks the sandbox limits.
  */
 export const DEMO_LIMITS = {
-  /** New sandboxes per IP per hour. The gate counts the rows of its admit table with this ip (an IPv6 address by its /64). One visitor rarely needs more than one. */
+  /** New sandboxes per IP per hour. The gate counts the rows of its admit table with this visitor key (an IPv6 address by its /64). One visitor rarely needs more than one. */
   sandboxesPerIp: 5,
   /** New sandboxes in total per hour. The gate counts all rows of its admit table. Holds the platform cost of the demo. */
   sandboxesTotal: 600,
-  /** The window of both gate counts. The gate also deletes each IP at its end (spec 24 item 11). */
+  /**
+   * New sandboxes in total per UTC day. The hourly total alone permits 14,400
+   * a day. This total holds the cost of a flood that lasts a day, on each
+   * Workers plan. At 24 rows a create, it also stays below the 100,000 rows a
+   * day that Workers Free can write (limits.ts).
+   */
+  sandboxesPerDay: 3_000,
+  /** The window of the two hourly gate counts. The gate also deletes each visitor key at its end (spec 24 item 11). */
   windowMs: 3_600_000,
   /** The life of a sandbox from its creation. No extension on use. */
   sandboxLifeMs: 3_600_000,
@@ -151,6 +159,12 @@ export const DEMO_LIMITS = {
   /** A body above this answers 413 before the parse. The largest demo form is under 2 KiB. */
   bodyBytes: 16_384,
   /**
+   * Requests that one sandbox answers in its life. The sandbox keeps the count
+   * in its store, so the count is exact across isolates. A visitor who tries
+   * each flow sends a few hundred. "Start again" gives a new sandbox.
+   */
+  requestsPerSandbox: 2_000,
+  /**
    * Requests per IP per minute in one isolate, counted before any Durable
    * Object call (src/flood.ts). A person who clicks through the demo sends far
    * fewer. Weak: each isolate counts alone (final review m7).
@@ -158,5 +172,8 @@ export const DEMO_LIMITS = {
   requestsPerIpPerMinute: 600,
 } as const;
 
-/** The two limits that the gate checks, by their keys of DEMO_LIMITS. */
-export type GateLimit = Extract<keyof typeof DEMO_LIMITS, "sandboxesPerIp" | "sandboxesTotal">;
+/** The three limits that the gate checks, by their keys of DEMO_LIMITS. */
+export type GateLimit = Extract<
+  keyof typeof DEMO_LIMITS,
+  "sandboxesPerIp" | "sandboxesTotal" | "sandboxesPerDay"
+>;

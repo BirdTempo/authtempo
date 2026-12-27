@@ -10,6 +10,8 @@ declare global {
       GATE: DurableObjectNamespace<Gate>;
       ASSETS: Fetcher;
       DEMO_ORIGIN: string;
+      /** The Worker secret of src/visitor-key.ts. Never print it and never log it. */
+      DEMO_HASH_KEY: string;
     }
   }
 }

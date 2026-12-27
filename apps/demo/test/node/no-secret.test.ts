@@ -5,7 +5,8 @@ import { API_TOKEN_PREFIX, SESSION_TOKEN_PREFIX } from "@authtempo/core/credenti
 import { describe, expect, it } from "vitest";
 import { DEMO_PLANNED_ORIGIN } from "../../src/facts.ts";
 
-// The demo holds no secret (plan 11b, Global Constraints). These tests read
+// The files of the demo hold no secret (plan 11b, Global Constraints). The one
+// Worker secret is DEMO_HASH_KEY, and wrangler.jsonc has its name only. These tests read
 // wrangler.jsonc, the bundle that scripts/dry-run.mjs writes to dist/bundle/,
 // the copied assets of dist/public/, and the source. The build runs the dry
 // run, and the test task waits for the build (ruling 44 of the plan 11b lane).
@@ -164,10 +165,22 @@ function credentials(text: string): string[] {
 }
 
 describe("no secret in the demo", () => {
-  it("has one var, DEMO_ORIGIN", () => {
+  it("has one var, DEMO_ORIGIN, and names one required secret", () => {
     const config = JSON.parse(stripComments(readFileSync(join(PKG, "wrangler.jsonc"), "utf8"))) as {
       vars?: Record<string, unknown>;
+      secrets?: unknown;
+      routes?: unknown;
+      workers_dev?: unknown;
+      preview_urls?: unknown;
     };
+    // A var is clear text in the dashboard, so the key must never be one. The
+    // required list stops a deploy that has no key.
+    expect(config.secrets).toEqual({ required: ["DEMO_HASH_KEY"] });
+    // One public host: core refuses each call from a page of another origin.
+    const host = new URL(DEMO_PLANNED_ORIGIN).host;
+    expect(config.routes).toEqual([{ pattern: host, custom_domain: true }]);
+    expect(config.workers_dev).toBe(false);
+    expect(config.preview_urls).toBe(false);
     expect(Object.keys(config.vars ?? {})).toEqual(["DEMO_ORIGIN"]);
     expect(config.vars?.DEMO_ORIGIN).toBe("https://demo.authtempo.com");
     // The site reads the planned host from the facts, so the var and the facts are one value.
@@ -291,6 +304,8 @@ describe("no secret in the demo", () => {
       "name",
       "observability",
       "preview_urls",
+      "routes",
+      "secrets",
       "vars",
       "workers_dev",
     ]);

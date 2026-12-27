@@ -951,6 +951,7 @@ describe("the demo page (plan 11b Task 12)", () => {
     expect(rows.map((m) => m[1])).toEqual([
       "sandboxesPerIp",
       "sandboxesTotal",
+      "sandboxesPerDay",
       "windowMs",
       "sandboxLifeMs",
       "usersPerSandbox",
@@ -959,6 +960,7 @@ describe("the demo page (plan 11b Task 12)", () => {
       "organizationsPerSandbox",
       "mailsKept",
       "bodyBytes",
+      "requestsPerSandbox",
       "requestsPerIpPerMinute",
     ]);
     const shown = (key: keyof typeof DEMO_LIMITS) => {
@@ -977,7 +979,7 @@ describe("the demo page (plan 11b Task 12)", () => {
     );
   });
 
-  it("says that the hosted demo is not open while DEMO_PUBLISHED is false", () => {
+  it("links the hosted demo while DEMO_PUBLISHED is true, else gives the local command", () => {
     const end = main().split('<p class="end')[1]?.split("</p>")[0] ?? "";
     if (DEMO_PUBLISHED) {
       expect(end).toMatch(/<a\b[^>]* href="https:\/\/demo\.authtempo\.com\/"/);

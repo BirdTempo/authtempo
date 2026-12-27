@@ -49,12 +49,16 @@ const FILE_NAMES = new Set([
   // each of them to worker/sink.ts and to wrangler.jsonc.
   "GA_API_SECRET",
   "GA_MEASUREMENT_ID",
+  // The secret and the var of the demo Worker. The test "the steps of the
+  // hosted demo" holds each of them to apps/demo/wrangler.jsonc.
+  "DEMO_HASH_KEY",
+  "DEMO_ORIGIN",
 ]);
 
 /** The folders whose .ts files may export a capital name of the runbook. */
 const EXPORT_DIRS = ["apps/site/src/data", "apps/site/scripts", "scripts/release/src"];
-/** The one file outside those folders that exports a name of the runbook. */
-const EXPORT_FILES = ["packages/core/src/schema.ts"];
+/** The files outside those folders that export a name of the runbook. */
+const EXPORT_FILES = ["packages/core/src/schema.ts", "apps/demo/src/facts.ts"];
 
 /** The text of one `## ` section, without its heading, up to the next `## `. */
 function section(text: string, heading: string): string {
@@ -910,5 +914,39 @@ describe("RUNBOOK.md, the steps of the site analytics", () => {
     expect(step7).toContain(
       `If it starts with \`guard-deploy: FAIL ${fetchFault}\`, deploy again when a GET of the container answers.`,
     );
+  });
+});
+
+describe("the steps of the hosted demo", () => {
+  const TEXT_OF_DEMO = section(TEXT, "The hosted demo");
+  const config = readFileSync(new URL("apps/demo/wrangler.jsonc", ROOT), "utf8");
+
+  it("names the Worker, the host, the secret, and the var of the demo config", () => {
+    expect(config).toContain('"name": "authtempo-demo"');
+    expect(TEXT_OF_DEMO).toContain("`authtempo-demo`");
+    expect(config).toContain('"pattern": "demo.authtempo.com", "custom_domain": true');
+    expect(TEXT_OF_DEMO).toContain("`https://demo.authtempo.com`");
+    expect(config).toContain('"required": ["DEMO_HASH_KEY"]');
+    expect(config).toContain('"DEMO_ORIGIN": "https://demo.authtempo.com"');
+  });
+
+  it("builds before the deploy, and deploys the demo before the site", () => {
+    const list = steps(TEXT_OF_DEMO);
+    const at = (text: string) => list.findIndex((step) => step.includes(text));
+    expect(at("pnpm turbo run build --filter=@authtempo/demo --force")).toBe(0);
+    expect(at("`DEMO_HASH_KEY`")).toBe(1);
+    expect(at("exec wrangler deploy`")).toBe(2);
+    expect(at("deploy the site too")).toBe(list.length - 1);
+  });
+
+  it("makes the secret in a private file, gives it to the deploy, and deletes the file", () => {
+    const block = /```sh\n([\s\S]*?)```/.exec(TEXT_OF_DEMO)?.[1]?.trimEnd().split("\n");
+    expect(block).toEqual([
+      "umask 077",
+      'keyfile="$(mktemp)"',
+      'printf \'DEMO_HASH_KEY=%s\\n\' "$(openssl rand -hex 32)" > "$keyfile"',
+      'pnpm --filter @authtempo/demo exec wrangler deploy --secrets-file "$keyfile"',
+      'rm -f "$keyfile"',
+    ]);
   });
 });

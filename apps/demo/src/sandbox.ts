@@ -7,6 +7,7 @@ import { createMailbox, MAILBOX_DDL, type Mailbox } from "./mailbox.js";
 import { MIGRATIONS } from "./migrations.gen.js";
 import { DEMO_BODIES } from "./pages/index.js";
 import { DEMO_PAGES, page } from "./pages/layout.js";
+import { refusedPage } from "./pages/refused.js";
 import { PROVIDER_DDL, providerRoute } from "./provider.js";
 import { sqliteD1 } from "./sqlite-d1.js";
 
@@ -58,6 +59,7 @@ export class Sandbox extends DurableObject<Cloudflare.Env> {
       sql.exec(put, "created_at", String(createdAt));
       sql.exec(put, "reset_at", String(resetAt));
       sql.exec(put, "secret", randomSecret());
+      sql.exec(put, "requests", "0");
     });
     return { resetAt };
   }
@@ -70,6 +72,9 @@ export class Sandbox extends DurableObject<Cloudflare.Env> {
   /** Answers one request of a live sandbox. No path here makes a sandbox. */
   async handle(request: Request): Promise<Response> {
     if (!this.isLive()) return json(404, { error: "no_sandbox" });
+    // The count comes before all work, so a refused request does nothing else.
+    // The Worker answers /reset itself, so "Start again" works past the limit.
+    if (this.countRequest() > DEMO_LIMITS.requestsPerSandbox) return this.refuseUntilReset(request);
     const { auth, db, mailbox } = this.open();
     const url = new URL(request.url);
     if (url.pathname.startsWith("/auth/")) {
@@ -78,11 +83,7 @@ export class Sandbox extends DurableObject<Cloudflare.Env> {
       const checked =
         route === null ? null : await checkSandboxLimit(this.ctx.storage.sql, route, request);
       if (checked !== null && !checked.ok) {
-        // A cap holds until the alarm deletes the sandbox, so the wait ends at the reset (re-review R4).
-        const refused = json(429, { error: "demo_limit", limit: checked.limit });
-        const wait = Math.max(1, Math.ceil((this.resetAt() - Date.now()) / 1000));
-        refused.headers.set("retry-after", String(wait));
-        return refused;
+        return this.withWait(json(429, { error: "demo_limit", limit: checked.limit }));
       }
       return auth.handle(request);
     }
@@ -129,6 +130,31 @@ export class Sandbox extends DurableObject<Cloudflare.Env> {
       body: body(state),
       script,
     });
+  }
+
+  /** Counts this request in the store, and answers the new count. An eviction keeps it. */
+  private countRequest(): number {
+    return this.ctx.storage.sql
+      .exec<{ n: number }>(
+        "UPDATE demo_meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'requests' RETURNING CAST(value AS INTEGER) AS n",
+      )
+      .one().n;
+  }
+
+  /** The 429 answer past requestsPerSandbox: a page for a page view, else JSON. */
+  private refuseUntilReset(request: Request): Response {
+    const limit = "requestsPerSandbox";
+    const view = (request.headers.get("accept") ?? "").includes("text/html");
+    return this.withWait(
+      view ? refusedPage(429, limit, this.resetAt()) : json(429, { error: "demo_limit", limit }),
+    );
+  }
+
+  /** A cap holds until the alarm deletes the sandbox, so the wait ends at the reset (re-review R4). */
+  private withWait(refused: Response): Response {
+    const wait = Math.max(1, Math.ceil((this.resetAt() - Date.now()) / 1000));
+    refused.headers.set("retry-after", String(wait));
+    return refused;
   }
 
   /** The reset time that create() wrote, in ms since the epoch. */

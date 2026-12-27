@@ -10,8 +10,10 @@ const WINDOW_MS = 60_000;
  *
  * This limit is weak. Cloudflare runs many isolates, and each isolate counts
  * alone, so a flood across many isolates passes. It stops one client that
- * floods one isolate. The WAF rate rule at publication is the strong control,
- * and it is an owner input (README, owner list).
+ * floods one isolate. The counts of the gate and of each sandbox are exact,
+ * and they hold the stored data and the work of a sandbox. A WAF rate rule can
+ * also stop requests before the Worker. It is an owner input (README, owner
+ * list). The keys here are clear IPs. They stay in memory and reach no store.
  */
 export class IsolateCount {
   private readonly counts = new Map<string, { start: number; n: number }>();

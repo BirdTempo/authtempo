@@ -14,6 +14,7 @@ import {
   signInByLink,
   whoami,
 } from "./helpers.js";
+import { keyOf } from "./visitors.js";
 
 const EMAIL = "ada@example.com";
 
@@ -29,7 +30,9 @@ describe("the guards of the demo", () => {
     await call(jar, "POST", "/auth/magic-link/request", { email: EMAIL }, ips);
     const token = (await lastLink(jar, EMAIL)).searchParams.get("token") ?? "";
     await call(jar, "POST", "/auth/magic-link/verify", new URLSearchParams({ token }), ips);
-    expect(await rowsIn(jar, "SELECT ip FROM ta_session")).toEqual([{ ip: "203.0.113.7" }]);
+    expect(await rowsIn(jar, "SELECT ip FROM ta_session")).toEqual([
+      { ip: await keyOf("203.0.113.7") },
+    ]);
   });
 
   it("keeps the mail of one sandbox out of the mailbox of another", async () => {

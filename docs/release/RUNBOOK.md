@@ -251,6 +251,27 @@ This branch is a stop: it needs a reviewed change before any publish. `check-wor
 - Never run `npm unpublish`. An app that pins the version then fails its install, and npm never accepts the same version again.
 - For a security fault, also follow `SECURITY.md`: an advisory, and a "Security:" line in the changeset of the fix.
 
+## The hosted demo
+
+The demo is the Worker `authtempo-demo` at `https://demo.authtempo.com`. A release does not deploy it. Deploy it when a change of `apps/demo` or of core must reach it. Run each command from the root of a clean worktree of the merged commit.
+
+1. Build the demo with no cache: `pnpm turbo run build --filter=@authtempo/demo --force`. Expect `demo-dry-run: PASS`. Without the build, the deploy sends the old assets. A page script can then call a route that the Worker does not have.
+2. At the first deploy only, make the secret `DEMO_HASH_KEY` and deploy with it, by the commands below. The commands print no value. wrangler refuses a deploy without the secret. The Worker also answers 503 without it.
+3. At each later deploy, run `pnpm --filter @authtempo/demo exec wrangler deploy`. It keeps the secret.
+4. Read the line `Worker Startup Time` that wrangler prints. The platform limit is 1 s, and Cloudflare refuses an upload over it.
+5. Open `https://demo.authtempo.com/` in a browser, and sign in by a magic link from the mailbox page. Without this step, no one knows that the live origin and `DEMO_ORIGIN` are equal. If they differ, core refuses each call with `origin_not_trusted`.
+6. At the first deploy, and after each change of a limit, deploy the site too. Do it after the demo, by step 16 of "At each release". `/demo/` links the host and states each limit.
+
+```sh
+umask 077
+keyfile="$(mktemp)"
+printf 'DEMO_HASH_KEY=%s\n' "$(openssl rand -hex 32)" > "$keyfile"
+pnpm --filter @authtempo/demo exec wrangler deploy --secrets-file "$keyfile"
+rm -f "$keyfile"
+```
+
+To change the secret, run the same commands again. Each open sandbox then stops, and its visitor gets a new one at the next visit. The per-IP counts of the last hour start again. To stop the demo, remove its custom domain in the dashboard of Cloudflare, set `DEMO_PUBLISHED` in `apps/demo/src/facts.ts` to `false`, and deploy the site.
+
 ## What the checks do not prove
 
 - The job `node-versions` of `ci.yml` runs the built packages on Node 22.0.0, 22.13.0, 22.24.0, 23.4.0, 24.0.0, and 24.7.0. 22.24.0 is the newest Node 22, with OpenSSL 3.5. The same job runs the key agreement report only on the official builds of Node 24.21.0 and 26.10.0. A local Homebrew build measured these two versions first. All other jobs run Node 26.10.0 only. The floor is 22.13 for `@authtempo/cli`, `@authtempo/mcp`, `@authtempo/compat-better-auth`, `@authtempo/import`, and `@authtempo/adapter-sqlite`. It is 22 for the other packages.

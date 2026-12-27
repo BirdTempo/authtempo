@@ -70,14 +70,18 @@ afterAll(async () => {
 
 describe("the local demo", () => {
   it("names one port in the listen address and in DEMO_ORIGIN", () => {
-    expect(devArgs(8787)).toEqual([
+    expect(devArgs(8787, "a local key")).toEqual([
       "dev",
       "--port",
       "8787",
       "--local-protocol",
       "https",
+      "--local-upstream",
+      "localhost:8787",
       "--var",
       "DEMO_ORIGIN:https://localhost:8787",
+      "--var",
+      "DEMO_HASH_KEY:a local key",
     ]);
     expect(devPort({})).toBe(8787);
     expect(devPort({ DEMO_PORT: "51234" })).toBe(51234);

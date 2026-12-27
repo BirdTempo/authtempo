@@ -12,7 +12,16 @@ Run each command from the repository root.
 - `pnpm --filter @authtempo/demo typecheck`: the Worker source, the page scripts, and the tests.
 - `pnpm --filter @authtempo/demo dev`: the Worker on your machine. Open `https://localhost:8787/`. `scripts/dev.mjs` runs `wrangler dev` over local https on port 8787 and sets `DEMO_ORIGIN` to that origin. So core trusts the page origin, and each mail link and provider URL leads back to the local run. `DEMO_PORT` names another port. wrangler makes its own certificate, so the browser asks you to accept it. `test/node/dev.test.ts` starts the script on a free port and sends a magic-link request from the page origin.
 
-The package is private. It has no publication: `workers_dev` and `preview_urls` are off, and it has no route.
+The package is private, so npm never gets it. The hosted demo is this Worker at `https://demo.authtempo.com`, a custom domain. `workers_dev` and `preview_urls` are off, because core trusts one origin. Only the owner deploys it. `docs/release/RUNBOOK.md` has the steps.
+
+## The secret and the IP
+
+The Worker has one secret, `DEMO_HASH_KEY`. Without it, the Worker answers 503 to each request but an asset. `src/visitor-key.ts` uses it for two values:
+
+- The visitor key: a keyed hash of the IP. The gate and the sandboxes store this key and no IP, and an alarm deletes it within one hour. Cloudflare can restore the store of a Durable Object for 30 days, and a restored store then holds no IP. This is not anonymous data: a person with the secret and a restored store can test an IP against a key.
+- The check part of a sandbox id: a cookie with an invented id makes no Durable Object call.
+
+A change of the secret has no migration. Each open sandbox stops, and its visitor gets a new one at the next visit.
 
 ## What the demo shows
 
@@ -26,17 +35,19 @@ Each limit is our own code. `src/gate.ts` checks the gate limits, and `src/limit
 
 | Limit | Value | Source line |
 | --- | --- | --- |
-| New sandboxes per IP per hour (an IPv6 address counts by its /64) | 5 | `src/facts.ts:137` `sandboxesPerIp` |
-| New sandboxes in total per hour | 600 | `src/facts.ts:139` `sandboxesTotal` |
-| The window of both gate counts | 1 hour | `src/facts.ts:141` `windowMs` |
-| The life of a sandbox from its creation, with no extension on use | 60 minutes | `src/facts.ts:143` `sandboxLifeMs` |
-| Users per sandbox | 10 | `src/facts.ts:145` `usersPerSandbox` |
-| Passkeys per sandbox | 10 | `src/facts.ts:146` `passkeysPerSandbox` |
-| API tokens per sandbox | 10 | `src/facts.ts:147` `tokensPerSandbox` |
-| Organizations per sandbox | 10 | `src/facts.ts:148` `organizationsPerSandbox` |
-| Mails kept per sandbox, the newest first | 50 | `src/facts.ts:150` `mailsKept` |
-| Request body, above which the Worker answers 413 | 16 KiB | `src/facts.ts:152` `bodyBytes` |
-| Requests per IP per minute in one isolate, before any Durable Object call (weak: each isolate counts alone) | 600 | `src/facts.ts:158` `requestsPerIpPerMinute` |
+| New sandboxes per IP per hour (an IPv6 address counts by its /64) | 5 | `src/facts.ts:138` `sandboxesPerIp` |
+| New sandboxes in total per hour | 600 | `src/facts.ts:140` `sandboxesTotal` |
+| New sandboxes in total per UTC day | 3,000 | `src/facts.ts:147` `sandboxesPerDay` |
+| The window of the two hourly gate counts | 1 hour | `src/facts.ts:149` `windowMs` |
+| The life of a sandbox from its creation, with no extension on use | 60 minutes | `src/facts.ts:151` `sandboxLifeMs` |
+| Users per sandbox | 10 | `src/facts.ts:153` `usersPerSandbox` |
+| Passkeys per sandbox | 10 | `src/facts.ts:154` `passkeysPerSandbox` |
+| API tokens per sandbox | 10 | `src/facts.ts:155` `tokensPerSandbox` |
+| Organizations per sandbox | 10 | `src/facts.ts:156` `organizationsPerSandbox` |
+| Mails kept per sandbox, the newest first | 50 | `src/facts.ts:158` `mailsKept` |
+| Request body, above which the Worker answers 413 | 16 KiB | `src/facts.ts:160` `bodyBytes` |
+| Requests that one sandbox answers in its life | 2,000 | `src/facts.ts:166` `requestsPerSandbox` |
+| Requests per IP per minute in one isolate, before any Durable Object call (weak: each isolate counts alone) | 600 | `src/facts.ts:172` `requestsPerIpPerMinute` |
 
 This table is a copy for a reader. `src/facts.ts` is the source. `test/limits.test.ts` and `test/timer.test.ts` hold each number. When a number changes, change this row in the same commit.
 

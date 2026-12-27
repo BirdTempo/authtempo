@@ -24,6 +24,7 @@ import {
   sandboxId,
   signInByLink,
 } from "./helpers.js";
+import { keyOf } from "./visitors.js";
 
 const REFUSED = { error: "demo_limit" };
 
@@ -38,18 +39,20 @@ function firstVisit(ip: string, headers: Record<string, string> = {}): Promise<R
 
 /** Time passes for the gate rows of `ip` (or of each IP): their time moves back by `ms`. */
 async function rowsAge(ms: number, ip?: string): Promise<void> {
+  const visitor = ip === undefined ? undefined : await keyOf(ip);
   await runInDurableObject(gate(), (_instance, state) => {
-    if (ip === undefined) state.storage.sql.exec("UPDATE admit SET at = at - ?", ms);
-    else state.storage.sql.exec("UPDATE admit SET at = at - ? WHERE ip = ?", ms, ip);
+    if (visitor === undefined) state.storage.sql.exec("UPDATE admit SET at = at - ?", ms);
+    else state.storage.sql.exec("UPDATE admit SET at = at - ? WHERE visitor = ?", ms, visitor);
   });
 }
 
-function gateIps(): Promise<string[]> {
+/** The visitor key of each gate row. */
+function gateKeys(): Promise<string[]> {
   return runInDurableObject(gate(), (_instance, state) =>
     state.storage.sql
-      .exec<{ ip: string }>("SELECT ip FROM admit")
+      .exec<{ visitor: string }>("SELECT visitor FROM admit")
       .toArray()
-      .map((r) => r.ip),
+      .map((r) => r.visitor),
   );
 }
 
@@ -367,8 +370,10 @@ describe("the limits of the demo", () => {
         body: await head.text(),
       }).toEqual({ i, status: 204, cookie: null, body: "" });
     }
-    expect((await gateIps()).filter((x) => x === ip)).toEqual([]);
+    const key = await keyOf(ip);
+    expect((await gateKeys()).filter((x) => x === key)).toEqual([]);
     expect((await firstVisit(ip)).status).toBe(303);
+    expect((await gateKeys()).filter((x) => x === key)).toHaveLength(1);
   });
 
   it("counts the addresses of one IPv6 /64 as one IP", async () => {
@@ -378,11 +383,8 @@ describe("the limits of the demo", () => {
     expect(sixth.status).toBe(429);
     expect(await sixth.json()).toEqual({ ...REFUSED, limit: "sandboxesPerIp" });
     expect((await firstVisit("2001:db8:1:3::1")).status).toBe(303);
-    const seen = await gateIps();
-    expect(seen.filter((ip) => ip === "2001:db8:1:2::/64")).toHaveLength(5);
-    // No row keeps a whole address of the /64.
-    const whole = seen.filter((ip) => ip.startsWith("2001:db8:1:2:") && !ip.endsWith("/64"));
-    expect(whole).toEqual([]);
+    const key = await keyOf("2001:db8:1:2::1");
+    expect((await gateKeys()).filter((x) => x === key)).toHaveLength(5);
   });
 
   it("reads a two-way body as core reads it on each route, in both orders and both types", async () => {
@@ -498,9 +500,10 @@ describe("the limits of the demo", () => {
     const ips = { "cf-connecting-ip": "203.0.113.9", "x-demo-client-ip": "1.2.3.4" };
     const jar: Jar = { cookies: new Map() };
     expect((await call(jar, "GET", "/", undefined, ips)).status).toBe(303);
-    const seen = await gateIps();
-    expect(seen.filter((ip) => ip === "203.0.113.9")).toHaveLength(1);
-    expect(seen).not.toContain("1.2.3.4");
+    const seen = await gateKeys();
+    const key = await keyOf("203.0.113.9");
+    expect(seen.filter((x) => x === key)).toHaveLength(1);
+    expect(seen).not.toContain(await keyOf("1.2.3.4"));
     const sent = await call(
       jar,
       "POST",
@@ -512,7 +515,8 @@ describe("the limits of the demo", () => {
     // The limiter stores each key with U+001F and its window after it.
     const rows = await rowsIn(jar, "SELECT key FROM ta_limit WHERE key LIKE 'magic-link:ip:%'");
     const keys = rows.map((r) => String(r.key).split("\u001f")[0]);
-    expect(keys).toEqual(["magic-link:ip:203.0.113.9"]);
+    // ipKey of core gives the prefix text: to a value that is not an IP.
+    expect(keys).toEqual([`magic-link:ip:text:${key}`]);
   });
 
   it("answers 400 to a request with no cf-connecting-ip", async () => {
@@ -532,8 +536,7 @@ describe("the limits of the demo", () => {
     await rowsAge(3_600_001);
     const results = await runInDurableObject(gate(), async (instance: Gate) => {
       const out: boolean[] = [];
-      for (let i = 0; i < 600; i++)
-        out.push((await instance.admit(`10.0.${i >> 8}.${i & 255}`, Date.now())).ok);
+      for (let i = 0; i < 600; i++) out.push((await instance.admit(`visitor ${i}`, Date.now())).ok);
       return out;
     });
     expect(results.filter((ok) => ok)).toHaveLength(600);
