@@ -2,6 +2,7 @@ import type { RouteFeature } from "@authtempo/core/routes";
 import { DOCS_BASE } from "../facts.js";
 import { type Html, html } from "../html.js";
 import type { DemoMail } from "../mail.js";
+import { ART, MARK } from "./art.js";
 
 /** The state of a sandbox that a page shows. */
 export interface PageState {
@@ -16,6 +17,8 @@ export interface PageState {
 export interface DemoPage {
   path: string;
   title: string;
+  /** The h1 of the page. Absent: the title. */
+  heading?: string;
   /** The feature of core that the page shows, or null for a page of the demo itself. */
   feature: RouteFeature | null;
   /** The docs page of the feature: an absolute URL on authtempo.com. */
@@ -24,7 +27,13 @@ export interface DemoPage {
 
 /** The pages of the demo, in the order of the header list. */
 export const DEMO_PAGES = [
-  { path: "/", title: "authtempo demo", feature: null, guide: `${DOCS_BASE}/start/` },
+  {
+    path: "/",
+    title: "authtempo demo",
+    heading: "Try each way to sign in",
+    feature: null,
+    guide: `${DOCS_BASE}/start/`,
+  },
   {
     path: "/password",
     title: "Password",
@@ -94,7 +103,8 @@ export interface Field {
  * One call form of a method page. The page script reads `data-call` and
  * makes the call. The form posts to its own page when no script runs, so a
  * password never goes into a URL. A form with a password field is followed
- * by the cost line.
+ * by the cost line. The outcome is empty until the script writes the result
+ * of the call there: a phone shows the last call far below the form.
  */
 export function callForm(
   call: string,
@@ -114,7 +124,7 @@ export function callForm(
     password && !fields.some((f) => f.type === "email")
       ? html`<input type="email" name="username" autocomplete="username" hidden>`
       : "";
-  const form = html`<form class="call" method="post" data-call="${call}">${legend === null ? "" : html`<h2>${legend}</h2>`}${username}${inputs}<button type="submit">${submit}</button></form>`;
+  const form = html`<form class="call" method="post" data-call="${call}">${legend === null ? "" : html`<h2>${legend}</h2>`}${username}${inputs}<button type="submit">${submit}</button><p class="outcome" role="status"></p></form>`;
   if (!password) return form;
   return html`${form}<p class="cost">${COST_LINE}</p>`;
 }
@@ -127,17 +137,21 @@ export function utcTime(at: number): string {
 /** The name of a page script: the file /assets/js/<name>.js of the browser build. */
 const SCRIPT_RE = /^[a-z][a-z-]*$/;
 
-/** The blocks that each method page shows after its forms: the session, the last call, and the guide. */
+/** The column beside the forms of a method page: the last call, the session, and the guide. */
 function methodParts(entry: DemoPage): Html {
-  return html`<section class="session"><h2>Your session</h2><div class="row">${callForm("session", null, [], "Read the session")}${callForm("sign-out", null, [], "Sign out")}</div></section>
-<section class="exchange" aria-live="polite"><h2>The last call</h2><pre id="exchange">No call yet.</pre></section>
-<p class="guide"><a href="${entry.guide}">Read the guide of this method</a></p>`;
+  return html`<div class="side">
+<section class="exchange"><h2>The last call</h2><pre id="exchange">No call yet.</pre></section>
+<section class="session"><h2>Your session</h2><div class="row">${callForm("session", null, [], "Read the session")}${callForm("sign-out", null, [], "Sign out")}</div></section>
+<p class="guide"><a href="${entry.guide}">Read the guide of this method</a></p>
+</div>`;
 }
 
 /**
  * One page of the demo: the layout around the body. The layout holds the
- * viewport, the two style sheets, the header with the page list, the test
- * data line, and the reset form. The Worker adds the page headers.
+ * viewport, the two style sheets, the test data line, the reset form, and
+ * the header with the page list. The list is a popover: a narrow window opens
+ * it with a button and no script. A wide window always shows it (demo.css).
+ * The Worker adds the page headers.
  */
 export function page(input: {
   title: string;
@@ -150,6 +164,14 @@ export function page(input: {
   if (script !== null && !SCRIPT_RE.test(script))
     throw new Error(`demo: bad script name ${script}`);
   const entry: DemoPage | undefined = DEMO_PAGES.find((p) => p.path === path);
+  const kind =
+    entry === undefined
+      ? "chooser"
+      : entry.feature !== null
+        ? "method"
+        : path === "/"
+          ? "home"
+          : "mails";
   const nav = DEMO_PAGES.map(
     (p) =>
       html`<li><a href="${p.path}"${p.path === path ? html` aria-current="page"` : ""}>${p.path === "/" ? "Home" : p.title}</a></li>`,
@@ -165,11 +187,13 @@ export function page(input: {
 ${script === null ? "" : html`<script type="module" src="/assets/js/${script}.js"></script>`}
 </head>
 <body>
-<header class="top"><a class="brand" href="/">authtempo demo</a><nav aria-label="Demo pages"><ul>${nav}</ul></nav></header>
-<main>
-<p class="notice">Test data only. Do not use a real password. Everything is deleted at <time datetime="${new Date(resetAt).toISOString()}">${utcTime(resetAt)}</time>.</p>
-<form class="reset" method="post" action="/reset"><button type="submit">Start again</button></form>
-<h1>${title}</h1>
+<a class="skip" href="#content">Skip to the content</a>
+<section class="ribbon" aria-label="Test data"><p class="notice">Test data only. Do not use a real password. Everything is deleted at <time datetime="${new Date(resetAt).toISOString()}">${utcTime(resetAt)}</time>.</p>
+<form class="reset" method="post" action="/reset"><button type="submit">Start again</button></form></section>
+<header class="top"><div class="bar"><a class="brand" href="/">${MARK}authtempo demo</a><button class="menu" type="button" popovertarget="pages">Pages</button><nav id="pages" popover aria-label="Demo pages"><ul>${nav}</ul></nav></div></header>
+<main id="content" class="${kind}">
+<h1>${entry?.heading ?? title}</h1>
+${entry !== undefined && entry.feature !== null ? (ART[entry.path] ?? "") : ""}
 ${body}
 ${entry !== undefined && entry.feature !== null ? methodParts(entry) : ""}
 </main>

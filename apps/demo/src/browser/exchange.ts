@@ -1,22 +1,62 @@
-import { browserWebAuthn, type Client, createClient } from "../client/index.js";
+import {
+  browserWebAuthn,
+  type Client,
+  type ClientCode,
+  createClient,
+  errorText,
+} from "../client/index.js";
 import { cutTokens } from "./cut.js";
 
-/** Writes the print of the last call. textContent only, so an answer is never markup. */
-function show(text: string): void {
-  const out = document.getElementById("exchange");
-  if (out !== null) out.textContent = text;
+/** A span of the print. textContent only, so an answer is never markup. */
+function span(kind: string, value: string): HTMLSpanElement {
+  const el = document.createElement("span");
+  el.className = kind;
+  el.textContent = value;
+  return el;
 }
+
+/** Writes the print of the last call. */
+function show(...parts: (Node | string)[]): void {
+  document.getElementById("exchange")?.replaceChildren(...parts);
+}
+
+/** A key with its colon, a text, or a number, true, false, or null of printed JSON. */
+const JSON_PART = /("(?:[^"\\]|\\.)*")(\s*:)?|\b(?:true|false|null)\b|-?\b\d[\d.eE+-]*/g;
+
+/** The printed JSON as spans, one kind for each part. */
+function painted(json: string): (Node | string)[] {
+  const out: (Node | string)[] = [];
+  let at = 0;
+  for (const m of json.matchAll(JSON_PART)) {
+    out.push(json.slice(at, m.index));
+    const kind = m[1] === undefined ? "value" : m[2] === undefined ? "text" : "key";
+    out.push(span(kind, m[0]));
+    at = m.index + m[0].length;
+  }
+  out.push(json.slice(at));
+  return out;
+}
+
+/** True when the last answer was a refusal of a demo limit. The client knows no such code. */
+let limited = false;
 
 /** The fetch of the client: it prints the method, the path, the status, and the JSON answer of each call. */
 async function recorded(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const request = new Request(input, init);
   const res = await fetch(request);
   const json = (res.headers.get("content-type") ?? "").includes("application/json");
-  const answer = json
-    ? JSON.stringify(cutTokens(await res.clone().json()), null, 2)
-    : "No JSON answer.";
+  const data: unknown = json ? await res.clone().json() : null;
+  limited =
+    typeof data === "object" && data !== null && "error" in data && data.error === "demo_limit";
+  const answer = json ? painted(JSON.stringify(cutTokens(data), null, 2)) : ["No JSON answer."];
   // The path only: a query can hold a token.
-  show(`${request.method} ${new URL(request.url).pathname} ${res.status}\n${answer}`);
+  show(
+    span("call-line", `${request.method} ${new URL(request.url).pathname}`),
+    " ",
+    span(res.ok ? "status" : "status refused", String(res.status)),
+    "\n",
+    ...answer,
+  );
   return res;
 }
 
@@ -47,6 +87,29 @@ const COMMON: Readonly<Record<string, Run>> = {
   "sign-out": () => client.signOut(),
 };
 
+/** The calls that can send a mail to the mailbox, on any page. */
+const MAILS: ReadonlySet<string> = new Set(["sign-up", "request", "request-reset", "invite"]);
+
+/** One sentence for the result of a call: the text of an error code, or what to do next. */
+function outcome(name: string, result: unknown): (Node | string)[] {
+  if (limited) return ["This sandbox is at a demo limit. Use Start again to get a new sandbox."];
+  const r = result as { ok: boolean; code?: ClientCode; value?: unknown };
+  if (!r.ok) return [errorText(r.code ?? "unexpected")];
+  if (name === "session") {
+    const session = r.value as { user: { email: string } } | null;
+    return [
+      session === null ? "You are signed out." : `You are signed in as ${session.user.email}.`,
+    ];
+  }
+  if (name === "sign-out") return ["You are signed out."];
+  if (name === "list" || name === "status") return ["Done. The last call shows the answer."];
+  if (!MAILS.has(name)) return ["Done."];
+  const link = document.createElement("a");
+  link.href = "/mailbox";
+  link.textContent = "Open the mailbox";
+  return ["Done. The demo sends the mail to the mailbox. ", link];
+}
+
 /**
  * Binds each form[data-call] of the page to its call. A form with no call,
  * or a call with no form, throws, so a page and its script cannot drift.
@@ -61,7 +124,22 @@ export function bind(runs: Readonly<Record<string, Run>>): void {
     bound.add(name);
     form.addEventListener("submit", (event) => {
       event.preventDefault();
-      run(new FormData(form)).catch((error: unknown) => show(`The call stopped: ${String(error)}`));
+      // One call at a time: a second press before the answer does nothing.
+      if (form.ariaBusy === "true") return;
+      const out = form.querySelector(".outcome");
+      form.ariaBusy = "true";
+      limited = false;
+      out?.replaceChildren();
+      run(new FormData(form))
+        .then((result) => out?.replaceChildren(...outcome(name, result)))
+        .catch((error: unknown) => {
+          const why = error instanceof Error ? error.message : String(error);
+          show(`The call stopped: ${why}`);
+          out?.replaceChildren(why);
+        })
+        .finally(() => {
+          form.ariaBusy = null;
+        });
     });
   }
   for (const name of Object.keys(all))

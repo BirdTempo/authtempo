@@ -11,12 +11,16 @@ export function startPanel(secret: string): void {
   const panel = document.getElementById("totp-panel");
   const code = document.getElementById("totp-code");
   const shown = document.getElementById("totp-secret");
-  if (panel === null || code === null || shown === null) throw new Error("demo: no TOTP panel");
+  const left = document.getElementById("totp-left");
+  if (panel === null || code === null || shown === null || !(left instanceof HTMLProgressElement))
+    throw new Error("demo: no TOTP panel");
   const key = base32Decode(secret);
   shown.textContent = secret;
   panel.hidden = false;
   const tick = async () => {
-    code.textContent = await totpCode(key, new Date());
+    const now = new Date();
+    code.textContent = await totpCode(key, now);
+    left.value = 30 - (Math.floor(now.getTime() / 1000) % 30);
   };
   if (timer !== null) clearInterval(timer);
   void tick();

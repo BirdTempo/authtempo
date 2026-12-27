@@ -7,9 +7,9 @@ const CODE = { name: "code", label: "Code", type: "text", autocomplete: "one-tim
 export const emailCodePage: PageBody = {
   script: "email-code",
   body: () => html`<p class="lede">Ask for a code, then read it in the mailbox. Type the code here to sign in.</p>
-${callForm("request", "Ask for a sign-in code", [EMAIL], "Send the code")}
+<div class="forms">${callForm("request", "Ask for a sign-in code", [EMAIL], "Send the code")}
 ${callForm("verify", "Sign in with the code", [EMAIL, CODE], "Sign in")}
-<p>A code can also reset the password of an account that has one.</p>
+<p class="note">A code can also reset the password of an account that has one.</p>
 ${callForm("request-reset", "Ask for a reset code", [EMAIL], "Send the reset code")}
 ${callForm(
   "reset",
@@ -21,5 +21,5 @@ ${callForm(
   ],
   "Reset the password",
 )}
-<p><a href="/mailbox">Open the mailbox</a></p>`,
+<p class="note"><a href="/mailbox">Open the mailbox</a></p></div>`,
 };

@@ -79,7 +79,9 @@ describe("the demo pages", () => {
       expect(doc).toContain(
         '<form class="reset" method="post" action="/reset"><button type="submit">Start again</button></form>',
       );
-      expect(doc).toContain(`<h1>${p.title}</h1>`);
+      // The home page has a heading of its own; its title stays "authtempo demo".
+      const heading = p.path === "/" ? "Try each way to sign in" : p.title;
+      expect(doc.match(/<h1\b[^>]*>[^<]*<\/h1>/g), p.path).toEqual([`<h1>${heading}</h1>`]);
       served++;
     }
     expect(served).toBe(10);
@@ -106,6 +108,36 @@ describe("the demo pages", () => {
       }
     // Password 4 (sign-up, sign-in, reset, change), email code 1 (reset), second factor 2.
     expect(forms).toBe(7);
+  });
+
+  it("gives each call form one empty outcome line that a screen reader announces", async () => {
+    const { pages } = await allPages();
+    const counts: Record<string, number> = {};
+    for (const [path, doc] of pages)
+      for (const m of doc.matchAll(
+        /<form class="call" method="post" data-call="[^>]*>[\s\S]*?<\/form>/g,
+      )) {
+        // The script writes the result there. On a phone the last call is far below the form.
+        expect(m[0].endsWith('<p class="outcome" role="status"></p></form>'), m[0]).toBe(true);
+        counts[path] = (counts[path] ?? 0) + 1;
+      }
+    // Each method page has forms; the home, the mailbox, and the provider page have none.
+    expect(Object.keys(counts)).toEqual(Object.keys(GUIDES));
+  });
+
+  it("opens the page list with a button and no script, and lets a keyboard skip it", async () => {
+    const { pages } = await allPages();
+    for (const [path, doc] of pages) {
+      const target = /<button class="menu" type="button" popovertarget="([a-z]+)">/.exec(doc)?.[1];
+      expect(target, path).toBeDefined();
+      const lists = doc.match(new RegExp(`<nav id="${target}" popover[^>]*>`, "g"));
+      expect(lists, path).toHaveLength(1);
+      const skip = /<a class="skip" href="#([a-z]+)">/.exec(doc)?.[1];
+      expect(doc.split(`<main id="${skip}"`), path).toHaveLength(2);
+      // The skip link is the first link of the body.
+      expect(doc.indexOf("<a "), path).toBe(doc.indexOf('<a class="skip"'));
+    }
+    expect(pages.length).toBe(11);
   });
 
   it("sets the page CSP on every page", async () => {

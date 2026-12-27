@@ -11,7 +11,7 @@ export function providerBody(input: {
 }): Html {
   const buttons = Object.entries(input.identities).map(
     ([key, id]) =>
-      html`<li><button type="submit" name="identity" value="${key}">${id.name} (${id.email})</button></li>`,
+      html`<li><button type="submit" name="identity" value="${key}"><strong>${id.name}</strong> <span>${id.email}</span></button></li>`,
   );
   return html`<p class="lede">This page stands in for a real provider. It runs inside your sandbox.</p>
 <form class="call" method="post" action="${input.action}">

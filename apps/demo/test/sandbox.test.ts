@@ -95,7 +95,7 @@ describe("the demo Worker and its sandboxes", () => {
     });
     expect(res.status).toBe(200);
     expect(res.headers.get("set-cookie")).toBeNull();
-    expect(await res.text()).toContain("<h1>authtempo demo</h1>");
+    expect(await res.text()).toContain("<h1>Try each way to sign in</h1>");
   });
 
   it("takes the first cookie of the name that names a live sandbox", async () => {
@@ -109,7 +109,7 @@ describe("the demo Worker and its sandboxes", () => {
         redirect: "manual",
         headers: { cookie, "cf-connecting-ip": nextIp() },
       });
-      const home = (await res.text()).includes("<h1>authtempo demo</h1>");
+      const home = (await res.text()).includes("<h1>Try each way to sign in</h1>");
       expect({ cookie, status: res.status, home }).toEqual({ cookie, status: 200, home: true });
     }
     expect(await stubOf(unknown).exists()).toBe(false);
