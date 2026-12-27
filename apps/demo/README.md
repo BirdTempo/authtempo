@@ -22,6 +22,8 @@ The Worker has one secret, `DEMO_HASH_KEY`. Without it, the Worker answers 503 t
 - The visitor key: a keyed hash of the IP. The gate and the sandboxes store this key and no IP, and an alarm deletes it within one hour. Cloudflare can restore the store of a Durable Object for 30 days, and a restored store then holds no IP. This is not anonymous data: a person with the secret and a restored store can test an IP against a key.
 - The check part of a sandbox id: a cookie with an invented id makes no Durable Object call.
 
+A request over plain http gets a redirect to the same page at `DEMO_ORIGIN`, before each count. The sandbox cookie is `Secure`, so an http visit can keep no sandbox. `test/https.test.ts` holds this rule.
+
 A change of the secret has no migration. Each open sandbox stops, and its visitor gets a new one at the next visit.
 
 ## What the demo shows

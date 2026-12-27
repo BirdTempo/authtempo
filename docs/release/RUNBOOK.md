@@ -259,7 +259,7 @@ The demo is the Worker `authtempo-demo` at `https://demo.authtempo.com`. A relea
 2. At the first deploy only, make the secret `DEMO_HASH_KEY` and deploy with it, by the commands below. The commands print no value. wrangler refuses a deploy without the secret. The Worker also answers 503 without it.
 3. At each later deploy, run `pnpm --filter @authtempo/demo exec wrangler deploy`. It keeps the secret.
 4. Read the line `Worker Startup Time` that wrangler prints. The platform limit is 1 s, and Cloudflare refuses an upload over it.
-5. Open `https://demo.authtempo.com/` in a browser, and sign in by a magic link from the mailbox page. Without this step, no one knows that the live origin and `DEMO_ORIGIN` are equal. If they differ, core refuses each call with `origin_not_trusted`.
+5. Open `https://demo.authtempo.com/` in a browser, and sign in by a magic link from the mailbox page. Without this step, no one knows that the live origin and `DEMO_ORIGIN` are equal. If they differ, core refuses each call with `origin_not_trusted`. Then run `curl -sI http://demo.authtempo.com/`. Expect `308` and a `Location` that starts with `https://`. With another answer, a visitor over http goes in a loop and spends each sandbox of the address.
 6. At the first deploy, and after each change of a limit, deploy the site too. Do it after the demo, by step 16 of "At each release". `/demo/` links the host and states each limit.
 
 ```sh
