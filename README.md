@@ -223,16 +223,16 @@ The owner runs or decides each item below. No task of plan 11b runs one. This is
 
 ### The request budget of the demo (final review m7)
 
-- Our own code holds the new sandboxes of an hour (600) and of a UTC day (3,000), and the requests of one sandbox (2,000). A cookie that the Worker did not sign makes no Durable Object call.
-- No owned limit holds the count of requests in full. A flood with no cookie still makes one Worker request and one gate call each. The count of `apps/demo/src/flood.ts` is weak, because each isolate counts alone.
+- Our own code holds the new sandboxes of an address (5 an hour), of an IPv6 /48 (30 an hour), of an hour (600), and of a UTC day (3,000). It also holds the requests of one sandbox (2,000). A cookie that the Worker did not sign makes no Durable Object call.
+- No owned limit holds the count of requests in full. A flood with no cookie still makes one Worker request and one gate call each. The count of `apps/demo/src/flood.ts` is weak, because each isolate counts alone. The rate limit binding `FLOOD` counts 600 requests a minute of one address in one Cloudflare location. A flood from many addresses passes both.
 - Add a WAF rate rule for the host `demo.authtempo.com`. It stops a flood before the Worker. Without it, Cloudflare bills each request and each Durable Object call of a flood on Workers Paid.
 - On Workers Free, a flood ends the daily quota of 100,000 requests, and the demo stops until 00:00 UTC. The source is the Durable Objects pricing page, last updated 2026-10-18, read 2026-10-20.
 - One new sandbox wrote 24 rows by the SQLite cursor counts of a local pool probe (2026-10-20). At 3,000 sandboxes a day that is 72,000 rows, below the 100,000 rows a day of Workers Free. Each request and each flow writes more.
-- The two totals are one pool for all visitors. One IPv6 /48 holds 65,536 /64 keys, so one host can fill the hourly total in 120 requests, and the daily total in five hours. The demo then refuses each new visitor until the window ends. The /64 or /48 key of core `ipKey` is an owner choice.
+- The two totals are one pool for all visitors. One IPv6 /48 gets 30 sandboxes an hour, so one host needs 20 such networks to fill the hourly total. A person with many addresses can still fill a total. The demo then refuses each new visitor until the window ends.
 
 ### The IP rule and point-in-time recovery (final review I4)
 
-- The demo stores no IP. It stores a keyed hash, and the gate alarm and the sandbox alarm delete it within one hour.
+- The demo stores no IP. It stores a keyed hash of the address, and one of the /48 of an IPv6 address. The gate alarm and the sandbox alarm delete them within one hour.
 - Cloudflare can restore the store of a SQLite-backed Durable Object to any point of the past 30 days. The SQLite storage API page says so. The page was last updated 2026-09-21, and it was read on 2026-10-20.
 - A restored store holds the hash and not the IP. The key is a Worker secret, `DEMO_HASH_KEY`, and it is outside the store. A person who has both can test an IP against a hash. So do not call the hash anonymous.
 

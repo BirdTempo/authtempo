@@ -12,18 +12,20 @@ const DAY_MS = 86_400_000;
 
 /**
  * The one gate of new sandboxes, at idFromName("gate"). It keeps one row per
- * admitted sandbox with its visitor key and time. No other place keeps a
- * visitor key past one hour: each sandbox stores one in its own rows, and its
- * alarm deletes them. Per window, it admits sandboxesPerIp rows of one key and
- * sandboxesTotal rows in all. Its alarm deletes each key one hour after its
- * visit (ruling 32). Per UTC day, it admits sandboxesPerDay in all. The table
- * of that count holds a day and a number, so it has no data of a visitor.
+ * admitted sandbox with its visitor key, its network key, and its time. No
+ * other place keeps a visitor key past one hour: each sandbox stores one in its
+ * own rows, and its alarm deletes them. Only the gate stores a network key. Per
+ * window, it admits sandboxesPerIp rows of one key, sandboxesPerNetwork rows of
+ * one IPv6 /48, and sandboxesTotal rows in all. Its alarm deletes each row one
+ * hour after its visit (ruling 32). Per UTC day, it admits sandboxesPerDay in
+ * all. The table of that count holds a day and a number, so it has no data of
+ * a visitor.
  */
 export class Gate extends DurableObject<Cloudflare.Env> {
   constructor(ctx: DurableObjectState, env: Cloudflare.Env) {
     super(ctx, env);
     ctx.storage.sql.exec(
-      "CREATE TABLE IF NOT EXISTS admit (visitor TEXT NOT NULL, at INTEGER NOT NULL)",
+      "CREATE TABLE IF NOT EXISTS admit (visitor TEXT NOT NULL, network TEXT, at INTEGER NOT NULL)",
     );
     ctx.storage.sql.exec(
       "CREATE TABLE IF NOT EXISTS admit_day (day INTEGER PRIMARY KEY, n INTEGER NOT NULL)",
@@ -32,10 +34,12 @@ export class Gate extends DurableObject<Cloudflare.Env> {
 
   /**
    * Admits one new sandbox for `visitor`, the key that visitorKey() makes of
-   * the IP. The Worker makes the key, so no IP reaches this object.
+   * the IP. `network` is the key that networkKey() makes, or null for IPv4.
+   * The Worker makes the keys, so no IP reaches this object.
    */
   async admit(
     visitor: string,
+    network: string | null,
     now: number,
   ): Promise<{ ok: true } | { ok: false; limit: GateLimit; retryAt: number }> {
     const sql = this.ctx.storage.sql;
@@ -56,12 +60,21 @@ export class Gate extends DurableObject<Cloudflare.Env> {
       .one();
     if (perIp.n >= DEMO_LIMITS.sandboxesPerIp)
       return { ok: false, limit: "sandboxesPerIp", retryAt: (perIp.m ?? now) + KEEP_MS };
+    // SQL compares no row with null, so an IPv4 visit counts 0 here.
+    const perNetwork = sql
+      .exec<{ n: number; m: number | null }>(
+        "SELECT count(*) AS n, min(at) AS m FROM admit WHERE network = ?",
+        network,
+      )
+      .one();
+    if (perNetwork.n >= DEMO_LIMITS.sandboxesPerNetwork)
+      return { ok: false, limit: "sandboxesPerNetwork", retryAt: (perNetwork.m ?? now) + KEEP_MS };
     const total = sql
       .exec<{ n: number; m: number | null }>("SELECT count(*) AS n, min(at) AS m FROM admit")
       .one();
     if (total.n >= DEMO_LIMITS.sandboxesTotal)
       return { ok: false, limit: "sandboxesTotal", retryAt: (total.m ?? now) + KEEP_MS };
-    sql.exec("INSERT INTO admit (visitor, at) VALUES (?, ?)", visitor, now);
+    sql.exec("INSERT INTO admit (visitor, network, at) VALUES (?, ?, ?)", visitor, network, now);
     sql.exec(
       "INSERT INTO admit_day (day, n) VALUES (?, 1) ON CONFLICT (day) DO UPDATE SET n = n + 1",
       day,

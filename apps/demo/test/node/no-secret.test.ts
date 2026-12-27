@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { API_TOKEN_PREFIX, SESSION_TOKEN_PREFIX } from "@authtempo/core/credentials";
 import { describe, expect, it } from "vitest";
-import { DEMO_PLANNED_ORIGIN } from "../../src/facts.ts";
+import { DEMO_LIMITS, DEMO_PLANNED_ORIGIN } from "../../src/facts.ts";
 
 // The files of the demo hold no secret (plan 11b, Global Constraints). The one
 // Worker secret is DEMO_HASH_KEY, and wrangler.jsonc has its name only. These tests read
@@ -172,6 +172,7 @@ describe("no secret in the demo", () => {
       routes?: unknown;
       workers_dev?: unknown;
       preview_urls?: unknown;
+      ratelimits?: unknown;
     };
     // A var is clear text in the dashboard, so the key must never be one. The
     // required list stops a deploy that has no key.
@@ -179,6 +180,14 @@ describe("no secret in the demo", () => {
     // One public host: core refuses each call from a page of another origin.
     const host = new URL(DEMO_PLANNED_ORIGIN).host;
     expect(config.routes).toEqual([{ pattern: host, custom_domain: true }]);
+    // The limit of the binding is a copy of the owned number, so the two must not drift.
+    expect(config.ratelimits).toEqual([
+      {
+        name: "FLOOD",
+        namespace_id: "8001",
+        simple: { limit: DEMO_LIMITS.requestsPerIpPerMinute, period: 60 },
+      },
+    ]);
     expect(config.workers_dev).toBe(false);
     expect(config.preview_urls).toBe(false);
     expect(Object.keys(config.vars ?? {})).toEqual(["DEMO_ORIGIN"]);
@@ -304,6 +313,7 @@ describe("no secret in the demo", () => {
       "name",
       "observability",
       "preview_urls",
+      "ratelimits",
       "routes",
       "secrets",
       "vars",

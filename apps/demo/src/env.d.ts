@@ -9,6 +9,8 @@ declare global {
       SANDBOX: DurableObjectNamespace<Sandbox>;
       GATE: DurableObjectNamespace<Gate>;
       ASSETS: Fetcher;
+      /** The rate limit binding, one count for all isolates of one Cloudflare location. */
+      FLOOD: RateLimit;
       DEMO_ORIGIN: string;
       /** The Worker secret of src/visitor-key.ts. Never print it and never log it. */
       DEMO_HASH_KEY: string;

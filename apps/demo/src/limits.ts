@@ -6,8 +6,8 @@ import { readBodyField, readJsonField } from "./read-body.js";
 /*
  * The limits of one sandbox. Each count is a count of rows in the store of
  * the sandbox, read before core runs, so a refusal changes nothing. The gate
- * limits (sandboxesPerIp, sandboxesTotal, sandboxesPerDay, windowMs) are in
- * gate.ts. sandbox.ts counts requestsPerSandbox.
+ * limits (sandboxesPerIp, sandboxesPerNetwork, sandboxesTotal, sandboxesPerDay,
+ * windowMs) are in gate.ts. sandbox.ts counts requestsPerSandbox.
  *
  * The platform limits that these numbers stay under (read 2026-10-20):
  * - Durable Objects limits page, last updated 2026-06-01: 5 GB of SQLite
@@ -23,7 +23,8 @@ import { readBodyField, readJsonField } from "./read-body.js";
  *   Worker did not sign makes no Durable Object call. No owned limit holds the
  *   count of requests in full (final review m7): a flood with no cookie still
  *   makes one Worker request and one gate call each. The count of src/flood.ts
- *   stops one client in one isolate only. On Workers Free such a flood can use
+ *   stops one client in one isolate, and the binding FLOOD stops it in one
+ *   Cloudflare location. A flood from many addresses passes both. On Workers Free such a flood can use
  *   up the daily quota and stop the demo for that day. On Workers Paid,
  *   Cloudflare bills each request and each Durable Object call. A WAF rate
  *   rule stops such a flood before the Worker: an owner input.

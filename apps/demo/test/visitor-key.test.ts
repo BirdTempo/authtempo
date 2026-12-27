@@ -1,6 +1,12 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
-import { isSandboxId, isUsableKey, newSandboxId, visitorKey } from "../src/visitor-key.js";
+import {
+  isSandboxId,
+  isUsableKey,
+  networkKey,
+  newSandboxId,
+  visitorKey,
+} from "../src/visitor-key.js";
 import worker from "../src/worker.js";
 import { TEST_HASH_KEY } from "./hash-key.js";
 import { call, type Jar, lastLink, mailbox, ORIGIN, SANDBOX_COOKIE, sandboxId } from "./helpers.js";
@@ -47,6 +53,18 @@ describe("the visitor key", () => {
     const key = await visitorKey(TEST_HASH_KEY, "2001:db8:1:2::1");
     expect(await visitorKey(TEST_HASH_KEY, "2001:db8:1:2:ffff::9")).toBe(key);
     expect(await visitorKey(TEST_HASH_KEY, "2001:db8:1:3::1")).not.toBe(key);
+  });
+});
+
+describe("the network key", () => {
+  it("is one key for each /64 of an IPv6 /48, and null for IPv4", async () => {
+    const key = await networkKey(TEST_HASH_KEY, "2001:db8:1:2::1");
+    expect(key).toMatch(/^[0-9a-f]{32}$/);
+    expect(await networkKey(TEST_HASH_KEY, "2001:db8:1:ffff::9")).toBe(key);
+    expect(await networkKey(TEST_HASH_KEY, "2001:db8:2:2::1")).not.toBe(key);
+    expect(await visitorKey(TEST_HASH_KEY, "2001:db8:1:2::1")).not.toBe(key);
+    expect(await networkKey(TEST_HASH_KEY, "203.0.113.70")).toBeNull();
+    expect(await networkKey(TEST_HASH_KEY, "::ffff:203.0.113.70")).toBeNull();
   });
 });
 

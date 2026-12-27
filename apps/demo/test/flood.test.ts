@@ -1,7 +1,10 @@
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vitest";
 import { DEMO_LIMITS } from "../src/facts.js";
 import { IsolateCount } from "../src/flood.js";
-import { call, type Jar, newSandbox } from "./helpers.js";
+import worker from "../src/worker.js";
+import { call, type Jar, newSandbox, ORIGIN } from "./helpers.js";
+import { keyOf } from "./visitors.js";
 
 // The first limit of the Worker (final review m7 of plan 11b): a count per IP
 // in one isolate, before any Durable Object call.
@@ -51,4 +54,49 @@ describe("the count of one isolate", () => {
     // Another address still reaches the same sandbox.
     expect((await call(jar, "GET", "/whoami")).status).toBe(401);
   }, 120_000);
+});
+
+describe("the count of one Cloudflare location", () => {
+  /** One visit with no cookie, on a Worker whose FLOOD binding is `limit`. It counts the gate calls. */
+  async function visit(ip: string, limit: RateLimit["limit"]) {
+    let gateCalls = 0;
+    const GATE = {
+      idFromName: () => null,
+      get: () => {
+        gateCalls += 1;
+        return { admit: async () => ({ ok: true }) };
+      },
+    };
+    const request = new Request(`${ORIGIN}/`, { headers: { "cf-connecting-ip": ip } });
+    const res = await worker.fetch(
+      request as Parameters<typeof worker.fetch>[0],
+      {
+        ...env,
+        FLOOD: { limit },
+        GATE,
+      } as unknown as Cloudflare.Env,
+    );
+    return { res, gateCalls };
+  }
+
+  it("refuses before the gate call, and gives the binding the visitor key", async () => {
+    const keys: string[] = [];
+    const { res, gateCalls } = await visit("203.0.113.201", async ({ key }) => {
+      keys.push(key);
+      return { success: false };
+    });
+    expect(res.status).toBe(429);
+    expect(await res.json()).toEqual({ error: "demo_limit", limit: "requestsPerIpPerMinute" });
+    expect(res.headers.get("retry-after")).toBe("60");
+    expect(gateCalls).toBe(0);
+    expect(keys).toEqual([await keyOf("203.0.113.201")]);
+  });
+
+  it("passes the request when the binding fails, so the owned limits decide", async () => {
+    const { res, gateCalls } = await visit("203.0.113.202", async () => {
+      throw new Error("the binding is down");
+    });
+    expect(res.status).toBe(303);
+    expect(gateCalls).toBe(1);
+  });
 });

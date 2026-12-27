@@ -536,7 +536,8 @@ describe("the limits of the demo", () => {
     await rowsAge(3_600_001);
     const results = await runInDurableObject(gate(), async (instance: Gate) => {
       const out: boolean[] = [];
-      for (let i = 0; i < 600; i++) out.push((await instance.admit(`visitor ${i}`, Date.now())).ok);
+      for (let i = 0; i < 600; i++)
+        out.push((await instance.admit(`visitor ${i}`, null, Date.now())).ok);
       return out;
     });
     expect(results.filter((ok) => ok)).toHaveLength(600);

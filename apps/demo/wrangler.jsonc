@@ -30,6 +30,15 @@
       { "name": "GATE", "class_name": "Gate" }
     ]
   },
+  // One count for all isolates of one Cloudflare location. The count of
+  // src/flood.ts sees one isolate only. The limit is requestsPerIpPerMinute of
+  // src/facts.ts, and a test holds the two equal. The platform calls the count
+  // approximate, and each location counts alone (Rate Limiting page of the
+  // Workers docs, read 2026-12-27). No other Worker may use this namespace_id,
+  // because the count is one per account and id.
+  "ratelimits": [
+    { "name": "FLOOD", "namespace_id": "8001", "simple": { "limit": 600, "period": 60 } }
+  ],
   // Workers Free supports SQLite-backed classes only (Durable Objects changelog
   // of 2026-07-09, read 2026-10-14).
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Sandbox", "Gate"] }],

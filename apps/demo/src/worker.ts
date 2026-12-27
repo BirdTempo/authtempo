@@ -5,7 +5,7 @@ import { Gate } from "./gate.js";
 import { PAGE_HEADERS } from "./html.js";
 import { type Refusal, refusedPage } from "./pages/refused.js";
 import { Sandbox } from "./sandbox.js";
-import { isSandboxId, isUsableKey, newSandboxId, visitorKey } from "./visitor-key.js";
+import { isSandboxId, isUsableKey, networkKey, newSandboxId, visitorKey } from "./visitor-key.js";
 
 export { Gate, Sandbox };
 
@@ -175,8 +175,30 @@ async function reset(request: Request, env: Cloudflare.Env, origin: string): Pro
   return new Response(null, { status: 303, headers: { ...home, "set-cookie": CLEAR_COOKIE } });
 }
 
-/** Every answer of the script but the assets, for the visitor with the key `visitor`. */
-async function route(request: Request, env: Cloudflare.Env, visitor: string): Promise<Response> {
+/**
+ * The count of all isolates in one Cloudflare location: the rate limit binding
+ * FLOOD. It gets the visitor key and no IP. The platform calls this count
+ * approximate, so it helps the owned limits and replaces none. When the
+ * binding fails, the request passes, and FIRST and the gate still count.
+ */
+async function overFlood(env: Cloudflare.Env, visitor: string): Promise<boolean> {
+  try {
+    return !(await env.FLOOD.limit({ key: visitor })).success;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Every answer of the script but the assets, for the visitor with the key
+ * `visitor` in the IPv6 network with the key `network`.
+ */
+async function route(
+  request: Request,
+  env: Cloudflare.Env,
+  visitor: string,
+  network: string | null,
+): Promise<Response> {
   const url = new URL(request.url);
   if (url.pathname === "/reset") return reset(request, env, url.origin);
 
@@ -193,7 +215,7 @@ async function route(request: Request, env: Cloudflare.Env, visitor: string): Pr
   if (request.method !== "GET") return json(409, { error: "sandbox_reset" });
 
   const gate = env.GATE.get(env.GATE.idFromName("gate"));
-  const admitted = await gate.admit(visitor, Date.now());
+  const admitted = await gate.admit(visitor, network, Date.now());
   if (!admitted.ok) {
     const body = { error: "demo_limit", limit: admitted.limit };
     return refuse(request, 429, body, admitted.limit, admitted.retryAt);
@@ -225,14 +247,19 @@ export default {
     const ip = request.headers.get("cf-connecting-ip");
     if (ip === null || ip === "") return withPageHeaders(json(400, { error: "no_client_ip" }));
     const now = Date.now();
-    if (!FIRST.take(ip, now)) {
+    const flood = (until: number): Response => {
       const limit = "requestsPerIpPerMinute";
       const body = { error: "demo_limit", limit };
-      return withPageHeaders(refuse(request, 429, body, limit, FIRST.until(ip, now)));
-    }
+      return withPageHeaders(refuse(request, 429, body, limit, until));
+    };
+    if (!FIRST.take(ip, now)) return flood(FIRST.until(ip, now));
+    const visitor = await visitorKey(env.DEMO_HASH_KEY, ip);
+    // The binding tells no end of its window, so the wait is one full minute.
+    if (await overFlood(env, visitor)) return flood(now + 60_000);
     const bounded = await capped(request);
     if (bounded === null) return withPageHeaders(json(413, { error: "body_too_large" }));
     // The clear IP goes no further than this line.
-    return withPageHeaders(await route(bounded, env, await visitorKey(env.DEMO_HASH_KEY, ip)));
+    const network = await networkKey(env.DEMO_HASH_KEY, ip);
+    return withPageHeaders(await route(bounded, env, visitor, network));
   },
 } satisfies ExportedHandler<Cloudflare.Env>;

@@ -1,5 +1,10 @@
 import { ipKey } from "@authtempo/core";
-import { DEMO_LIMITS, DEMO_PLANNED_ORIGIN, demoDevOrigin } from "@authtempo/demo/facts";
+import {
+  DEMO_LIMITS,
+  DEMO_NETWORK_PREFIX,
+  DEMO_PLANNED_ORIGIN,
+  demoDevOrigin,
+} from "@authtempo/demo/facts";
 
 /**
  * The parts of /demo/ outside its entry (plan 11b Task 12). Every number comes
@@ -78,6 +83,8 @@ function windowWords(ms: number): string {
 export const LIMIT_WORDS: { readonly [K in keyof typeof DEMO_LIMITS]: (n: number) => string } = {
   sandboxesPerIp: (n) =>
     `${n} new sandboxes per address per ${windowWords(DEMO_LIMITS.windowMs)}. An IPv6 address counts by its /${ipv6Prefix()}.`,
+  sandboxesPerNetwork: (n) =>
+    `${n} new sandboxes per network per ${windowWords(DEMO_LIMITS.windowMs)}. A network is the /${DEMO_NETWORK_PREFIX} of an IPv6 address.`,
   sandboxesTotal: (n) => `${n} new sandboxes in total per ${windowWords(DEMO_LIMITS.windowMs)}.`,
   sandboxesPerDay: (n) => `${n} new sandboxes in total per UTC day.`,
   windowMs: (n) =>

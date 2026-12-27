@@ -16,8 +16,9 @@ The package is private, so npm never gets it. The hosted demo is this Worker at 
 
 ## The secret and the IP
 
-The Worker has one secret, `DEMO_HASH_KEY`. Without it, the Worker answers 503 to each request but an asset. `src/visitor-key.ts` uses it for two values:
+The Worker has one secret, `DEMO_HASH_KEY`. Without it, the Worker answers 503 to each request but an asset. `src/visitor-key.ts` uses it for three values:
 
+- The network key: a keyed hash of the /48 of an IPv6 address. Only the gate stores it, and its alarm deletes it within one hour.
 - The visitor key: a keyed hash of the IP. The gate and the sandboxes store this key and no IP, and an alarm deletes it within one hour. Cloudflare can restore the store of a Durable Object for 30 days, and a restored store then holds no IP. This is not anonymous data: a person with the secret and a restored store can test an IP against a key.
 - The check part of a sandbox id: a cookie with an invented id makes no Durable Object call.
 
@@ -36,18 +37,19 @@ Each limit is our own code. `src/gate.ts` checks the gate limits, and `src/limit
 | Limit | Value | Source line |
 | --- | --- | --- |
 | New sandboxes per IP per hour (an IPv6 address counts by its /64) | 5 | `src/facts.ts:138` `sandboxesPerIp` |
-| New sandboxes in total per hour | 600 | `src/facts.ts:140` `sandboxesTotal` |
-| New sandboxes in total per UTC day | 3,000 | `src/facts.ts:147` `sandboxesPerDay` |
-| The window of the two hourly gate counts | 1 hour | `src/facts.ts:149` `windowMs` |
-| The life of a sandbox from its creation, with no extension on use | 60 minutes | `src/facts.ts:151` `sandboxLifeMs` |
-| Users per sandbox | 10 | `src/facts.ts:153` `usersPerSandbox` |
-| Passkeys per sandbox | 10 | `src/facts.ts:154` `passkeysPerSandbox` |
-| API tokens per sandbox | 10 | `src/facts.ts:155` `tokensPerSandbox` |
-| Organizations per sandbox | 10 | `src/facts.ts:156` `organizationsPerSandbox` |
-| Mails kept per sandbox, the newest first | 50 | `src/facts.ts:158` `mailsKept` |
-| Request body, above which the Worker answers 413 | 16 KiB | `src/facts.ts:160` `bodyBytes` |
-| Requests that one sandbox answers in its life | 2,000 | `src/facts.ts:166` `requestsPerSandbox` |
-| Requests per IP per minute in one isolate, before any Durable Object call (weak: each isolate counts alone) | 600 | `src/facts.ts:172` `requestsPerIpPerMinute` |
+| New sandboxes per IPv6 /48 per hour | 30 | `src/facts.ts:144` `sandboxesPerNetwork` |
+| New sandboxes in total per hour | 600 | `src/facts.ts:146` `sandboxesTotal` |
+| New sandboxes in total per UTC day | 3,000 | `src/facts.ts:153` `sandboxesPerDay` |
+| The window of the three hourly gate counts | 1 hour | `src/facts.ts:155` `windowMs` |
+| The life of a sandbox from its creation, with no extension on use | 60 minutes | `src/facts.ts:157` `sandboxLifeMs` |
+| Users per sandbox | 10 | `src/facts.ts:159` `usersPerSandbox` |
+| Passkeys per sandbox | 10 | `src/facts.ts:160` `passkeysPerSandbox` |
+| API tokens per sandbox | 10 | `src/facts.ts:161` `tokensPerSandbox` |
+| Organizations per sandbox | 10 | `src/facts.ts:162` `organizationsPerSandbox` |
+| Mails kept per sandbox, the newest first | 50 | `src/facts.ts:164` `mailsKept` |
+| Request body, above which the Worker answers 413 | 16 KiB | `src/facts.ts:166` `bodyBytes` |
+| Requests that one sandbox answers in its life | 2,000 | `src/facts.ts:172` `requestsPerSandbox` |
+| Requests per IP per minute in one isolate, before any Durable Object call (weak: each isolate counts alone; the binding `FLOOD` counts the same number in one Cloudflare location) | 600 | `src/facts.ts:180` `requestsPerIpPerMinute` |
 
 This table is a copy for a reader. `src/facts.ts` is the source. `test/limits.test.ts` and `test/timer.test.ts` hold each number. When a number changes, change this row in the same commit.
 

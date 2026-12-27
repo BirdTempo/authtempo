@@ -74,6 +74,17 @@ async function prosePage(title: string, path: string, body: Html, script: string
   return { path: `demo${path}`, source } satisfies Page;
 }
 
+/** Each refusal once. The type needs a key for each one, so a new refusal stops the typecheck until it is here. */
+const REFUSALS = Object.keys({
+  sandboxesPerIp: true,
+  sandboxesPerNetwork: true,
+  sandboxesTotal: true,
+  sandboxesPerDay: true,
+  requestsPerSandbox: true,
+  requestsPerIpPerMinute: true,
+  cross_site: true,
+} satisfies Record<Refusal, true>) as Refusal[];
+
 describe("the prose of the demo pages", () => {
   it("keeps each page's prose to the term list and the sentence limits", async () => {
     const glossary: Page = {
@@ -98,18 +109,12 @@ describe("the prose of the demo pages", () => {
       ),
     );
     // The pages of a refused view (final review Low 3).
-    const refusals: Refusal[] = [
-      "sandboxesPerIp",
-      "sandboxesTotal",
-      "requestsPerIpPerMinute",
-      "cross_site",
-    ];
-    for (const r of refusals) {
+    for (const r of REFUSALS) {
       const doc = await refusedPage(429, r, STATE.resetAt).text();
       const source = `---\ntitle: ${r}\n---\n\n${textOf(doc).join("\n\n")}\n`;
       pages.push({ path: `demo/refused/${r}`, source });
     }
-    expect(pages.length).toBe(15);
+    expect(pages.length).toBe(18);
     for (const p of pages) {
       const terms = checkTerms([glossary, p]);
       expect(terms.failures, p.path).toEqual([]);
@@ -147,15 +152,10 @@ describe("the prose of the demo pages", () => {
       script: null,
     });
     docs.set("demo/provider/authorize", await chooser.text());
-    for (const r of [
-      "sandboxesPerIp",
-      "sandboxesTotal",
-      "requestsPerIpPerMinute",
-      "cross_site",
-    ] as const)
+    for (const r of REFUSALS)
       docs.set(`demo/refused/${r}`, await refusedPage(429, r, STATE.resetAt).text());
     const report = checkClaims({ pages: docs, names: otherNames() });
-    expect(report.counts.pages).toBe(15);
+    expect(report.counts.pages).toBe(18);
     expect(report.failures).toEqual([]);
   });
 

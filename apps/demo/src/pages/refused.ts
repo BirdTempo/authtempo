@@ -18,6 +18,14 @@ export function refusedText(refusal: Refusal, retryAt: number): { title: string;
           again,
         ],
       };
+    case "sandboxesPerNetwork":
+      return {
+        title: "The demo limit is reached",
+        lines: [
+          `This IPv6 network made ${DEMO_LIMITS.sandboxesPerNetwork} sandboxes in the last hour. That is the limit sandboxesPerNetwork.`,
+          again,
+        ],
+      };
     case "sandboxesTotal":
       return {
         title: "The demo limit is reached",

@@ -136,6 +136,12 @@ export const DOCS_BASE = "https://authtempo.com/docs";
 export const DEMO_LIMITS = {
   /** New sandboxes per IP per hour. The gate counts the rows of its admit table with this visitor key (an IPv6 address by its /64). One visitor rarely needs more than one. */
   sandboxesPerIp: 5,
+  /**
+   * New sandboxes per IPv6 /48 per hour. One host can hold a whole /48, which
+   * has 65,536 /64 keys, so sandboxesPerIp alone does not hold that host. An
+   * IPv4 address has no such row.
+   */
+  sandboxesPerNetwork: 30,
   /** New sandboxes in total per hour. The gate counts all rows of its admit table. Holds the platform cost of the demo. */
   sandboxesTotal: 600,
   /**
@@ -145,7 +151,7 @@ export const DEMO_LIMITS = {
    * day that Workers Free can write (limits.ts).
    */
   sandboxesPerDay: 3_000,
-  /** The window of the two hourly gate counts. The gate also deletes each visitor key at its end (spec 24 item 11). */
+  /** The window of the three hourly gate counts. The gate also deletes each visitor key at its end (spec 24 item 11). */
   windowMs: 3_600_000,
   /** The life of a sandbox from its creation. No extension on use. */
   sandboxLifeMs: 3_600_000,
@@ -167,13 +173,21 @@ export const DEMO_LIMITS = {
   /**
    * Requests per IP per minute in one isolate, counted before any Durable
    * Object call (src/flood.ts). A person who clicks through the demo sends far
-   * fewer. Weak: each isolate counts alone (final review m7).
+   * fewer. Weak: each isolate counts alone (final review m7). The rate limit
+   * binding FLOOD of wrangler.jsonc has the same number for all isolates of
+   * one Cloudflare location.
    */
   requestsPerIpPerMinute: 600,
 } as const;
 
-/** The three limits that the gate checks, by their keys of DEMO_LIMITS. */
+/** The four limits that the gate checks, by their keys of DEMO_LIMITS. */
 export type GateLimit = Extract<
   keyof typeof DEMO_LIMITS,
-  "sandboxesPerIp" | "sandboxesTotal" | "sandboxesPerDay"
+  "sandboxesPerIp" | "sandboxesPerNetwork" | "sandboxesTotal" | "sandboxesPerDay"
 >;
+
+/**
+ * The prefix length of the IPv6 network that sandboxesPerNetwork counts, a
+ * multiple of 16 below the /64 of core ipKey. The site states it on /demo/.
+ */
+export const DEMO_NETWORK_PREFIX = 48;
