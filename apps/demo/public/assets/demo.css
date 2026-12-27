@@ -1,13 +1,21 @@
 /*
- * The styles of the demo pages (plan 11b Task 10). Each color, font, and
- * space is a token of tokens.css (brand spec 4 to 6), which the layout
- * loads first. test/node/assets.test.ts fails a literal color here and a
- * token name that tokens.css does not define.
+ * The styles of the demo pages (plan 11b Task 10, redesign of 2026-12-27).
+ * Each color and font is a token of tokens.css (brand spec 4 to 6), which the
+ * layout loads first. test/node/assets.test.ts fails a literal color here and
+ * a token name that tokens.css does not define. A tint is a color-mix of tokens.
+ *
+ * The page has two surfaces: the light slab holds what a visitor does, and
+ * the dark slab holds what the API answers. Nothing else is a box.
  */
+/* biome-ignore-all lint/style/noDescendingSpecificity: the rules follow the order of the page, and each pair that the rule names selects different elements. */
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+}
+html {
+  scroll-padding-top: 5rem;
+  -webkit-text-size-adjust: 100%;
 }
 body {
   margin: 0;
@@ -17,163 +25,916 @@ body {
   font-size: var(--at-text-body);
   line-height: var(--at-leading-body);
   overflow-wrap: anywhere;
+  -webkit-font-smoothing: antialiased;
+}
+h1,
+h2,
+h3,
+p,
+ul {
+  margin: 0;
+}
+ul {
+  padding: 0;
+  list-style: none;
 }
 a {
   color: var(--at-accent-text);
+  text-underline-offset: 0.2em;
+  text-decoration-thickness: 1px;
 }
 code,
 pre {
   font-family: var(--at-font-mono);
-  font-size: var(--at-text-mono);
-  line-height: var(--at-leading-mono);
+  font-size: 0.9em;
 }
-.top {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: baseline;
-  gap: var(--at-unit) calc(var(--at-unit) * 3);
-  padding: calc(var(--at-unit) * 2) var(--at-margin);
-  border-bottom: 1px solid var(--at-line);
-}
-.brand {
-  color: var(--at-ink);
-  font-weight: 600;
-  text-decoration: none;
-}
-.top ul {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--at-unit) calc(var(--at-unit) * 2);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  font-size: var(--at-text-small);
-  line-height: var(--at-leading-small);
-}
-.top a[aria-current="page"] {
-  color: var(--at-ink);
-  font-weight: 600;
-  text-decoration: none;
-  border-bottom: var(--at-rail) solid var(--at-accent);
-}
-main {
-  max-width: calc(var(--at-measure) + var(--at-margin) * 2);
-  padding: var(--at-rhythm) var(--at-margin) calc(var(--at-rhythm) * 2);
+[hidden] {
+  display: none;
 }
 h1 {
-  margin: var(--at-rhythm) 0 var(--at-unit);
+  font-size: var(--at-text-display);
+  font-weight: 600;
+  line-height: var(--at-leading-display);
+  letter-spacing: var(--at-tracking-display);
+  text-wrap: balance;
+}
+h2 {
+  font-size: var(--at-text-h3);
+  font-weight: 600;
+  line-height: var(--at-leading-h3);
+  letter-spacing: var(--at-tracking-h3);
+}
+.lede {
+  max-width: 38rem;
+  color: var(--at-mute);
+  font-size: calc(var(--at-text-h3) * 1.05);
+  line-height: 1.45;
+  letter-spacing: var(--at-tracking-h3);
+  text-wrap: pretty;
+}
+
+/* Buttons. A form that changes something has the ink button. A read has the quiet one. */
+button,
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2.75rem;
+  padding: 0 1.25rem;
+  border: 0;
+  border-radius: 0.625rem;
+  background: var(--at-ink);
+  color: var(--at-paper);
+  font: 500 1rem / 1.2 var(--at-font-sans);
+  letter-spacing: -0.005em;
+  text-decoration: none;
+  cursor: pointer;
+  transition: background-color 0.2s ease;
+}
+button:hover {
+  background: color-mix(in srgb, var(--at-ink) 86%, var(--at-paper));
+}
+.button,
+.menu,
+[data-call="session"] button,
+[data-call="sign-out"] button,
+[data-call="list"] button,
+[data-call="status"] button {
+  background: color-mix(in srgb, var(--at-ink) 8%, transparent);
+  color: var(--at-ink);
+}
+.button:hover,
+.menu:hover,
+[data-call="session"] button:hover,
+[data-call="sign-out"] button:hover,
+[data-call="list"] button:hover,
+[data-call="status"] button:hover {
+  background: color-mix(in srgb, var(--at-ink) 14%, transparent);
+}
+[aria-busy="true"] button {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+/* The line of the test data, above the header. It scrolls away, and the header stays. */
+.skip {
+  position: absolute;
+  z-index: 3;
+  top: 0.5rem;
+  left: 0.5rem;
+  padding: 0.5rem 1rem;
+  border-radius: 0.5rem;
+  background: var(--at-surface);
+  transform: translateY(-200%);
+}
+.skip:focus {
+  transform: none;
+}
+.ribbon {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 0 1rem;
+  padding: 0.5rem 1.25rem;
+  background: var(--at-surface);
+  font-size: 0.875rem;
+  line-height: var(--at-leading-small);
+  text-align: center;
+}
+.reset button {
+  min-height: 1.75rem;
+  padding: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: var(--at-accent-text);
+  font-size: 0.875rem;
+}
+.reset button:hover {
+  background: none;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.top {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  border-block: 1px solid var(--at-line);
+  background: color-mix(in srgb, var(--at-paper) 82%, transparent);
+  -webkit-backdrop-filter: saturate(1.8) blur(20px);
+  backdrop-filter: saturate(1.8) blur(20px);
+}
+.bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1.5rem;
+  max-width: calc(var(--at-frame) + 3rem);
+  min-height: 3.25rem;
+  margin: 0 auto;
+  padding: 0 1.5rem;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--at-ink);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.brand .at-mark {
+  width: 1.375rem;
+  height: 1.375rem;
+}
+.menu {
+  min-height: 2.25rem;
+  padding: 0 0.875rem;
+  font-size: 0.875rem;
+}
+.top nav {
+  inset: 3.75rem 0.75rem auto;
+  width: auto;
+  margin: 0;
+  padding: 0.5rem;
+  border: 1px solid var(--at-line);
+  border-radius: 1.125rem;
+  background: var(--at-surface);
+  color: var(--at-ink);
+  box-shadow: var(--at-shadow-lift);
+}
+/* The list opens below its button. Without anchors, it opens at a fixed distance from the top. */
+@supports (top: anchor(bottom)) {
+  .menu {
+    anchor-name: --pages;
+  }
+  .top nav {
+    position-anchor: --pages;
+    top: calc(anchor(bottom) + 0.75rem);
+  }
+}
+.top nav a {
+  display: block;
+  padding: 0.625rem 0.875rem;
+  border-radius: 0.625rem;
+  color: var(--at-ink);
+  font-size: 1.0625rem;
+  text-decoration: none;
+}
+.top nav a[aria-current="page"] {
+  background: color-mix(in srgb, var(--at-ink) 7%, transparent);
+  font-weight: 500;
+}
+
+/* The page frame. */
+main {
+  max-width: calc(var(--at-frame) + 3rem);
+  margin: 0 auto;
+  padding: 3rem 1.5rem 6rem;
+}
+
+/* The home page: the mark at the size of a poster, then one tile for each method. */
+.home > h1 {
+  font-size: clamp(2.75rem, 7.2vw, 5.75rem);
+  line-height: 0.98;
+  letter-spacing: -0.045em;
+}
+.home > .lede {
+  margin-top: 1.5rem;
+}
+.hero-mark {
+  display: flex;
+  justify-content: center;
+}
+.hero-mark .at-mark {
+  width: min(62vw, 15rem);
+  height: auto;
+  margin: 2.5rem 0 1rem;
+}
+.home > h2 {
+  margin: 3.5rem 0 1.5rem;
   font-size: var(--at-text-h1);
   line-height: var(--at-leading-h1);
   letter-spacing: var(--at-tracking-h1);
-  font-weight: 600;
 }
-h2 {
-  margin: 0 0 var(--at-unit);
-  font-size: var(--at-text-h3);
-  line-height: var(--at-leading-h3);
-  letter-spacing: var(--at-tracking-h3);
-  font-weight: 600;
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
 }
-p {
-  margin: 0 0 calc(var(--at-unit) * 2);
+.tiles li:last-child {
+  grid-column: 1 / -1;
 }
-.notice {
-  padding: var(--at-unit) calc(var(--at-unit) * 2);
-  border-left: var(--at-rail) solid var(--at-accent);
+.tiles li {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 0 1rem 1.25rem;
+  border-radius: 1.25rem;
   background: var(--at-surface);
-  font-size: var(--at-text-small);
-  line-height: var(--at-leading-small);
 }
-.lede {
-  font-size: var(--at-text-h3);
+.tiles .art {
+  width: 100%;
+  max-width: 20rem;
+  margin: 1.25rem auto 1rem;
+}
+.tiles h3 {
+  font-size: calc(var(--at-text-h3) * 1.1);
+  font-weight: 600;
   line-height: var(--at-leading-h3);
+  letter-spacing: var(--at-tracking-h2);
 }
-.warn,
-.cost,
-.meta {
+.tiles a {
+  color: var(--at-ink);
+  text-decoration: none;
+}
+/* The whole tile opens the page, and its focus ring goes round the tile. */
+.tiles a::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 1.25rem;
+  content: "";
+}
+.tiles a:focus-visible {
+  outline: none;
+}
+.tiles a:focus-visible::after {
+  outline: var(--at-ring);
+  outline-offset: var(--at-ring-offset);
+}
+.tiles li:hover a {
+  color: var(--at-accent-text);
+}
+.tiles p {
+  margin-top: 0.25rem;
   color: var(--at-mute);
-  font-size: var(--at-text-small);
-  line-height: var(--at-leading-small);
+  font-size: 0.9375rem;
+  line-height: 1.45;
+}
+/* The mailbox is where each method ends, so its tile is the dark one. */
+.tiles li:last-child {
+  background: var(--at-code);
+}
+.tiles li:last-child a,
+.tiles li:last-child:hover a {
+  color: var(--at-code-ink);
+}
+.tiles li:last-child p {
+  color: color-mix(in srgb, var(--at-code-ink) 68%, var(--at-code));
+}
+.tiles li:last-child .field {
+  fill: var(--at-code);
+  stroke: color-mix(in srgb, var(--at-code-ink) 38%, var(--at-code));
+}
+.tiles li:last-child .ink {
+  fill: var(--at-code-ink);
+}
+.tiles li:last-child .soft {
+  fill: color-mix(in srgb, var(--at-code-ink) 28%, var(--at-code));
+}
+.foot {
+  margin-top: 2rem;
+  color: var(--at-mute);
+  font-size: 1rem;
+}
+
+/* The drawings. */
+.art {
+  display: block;
+  height: auto;
+}
+.art .field {
+  fill: var(--at-surface);
+  stroke: color-mix(in srgb, var(--at-ink) 20%, var(--at-surface));
+  stroke-width: 1.5;
+}
+.art .field.on {
+  stroke: var(--at-accent);
+  stroke-width: 2.5;
+}
+.art .ink {
+  fill: var(--at-ink);
+}
+.art .soft {
+  fill: color-mix(in srgb, var(--at-ink) 16%, var(--at-surface));
+}
+.art .accent {
+  fill: var(--at-accent);
+}
+.art .on-accent {
+  fill: var(--at-code-ink);
+}
+.art .pointer {
+  fill: var(--at-ink);
+  stroke: var(--at-surface);
+  stroke-width: 2.5;
+  stroke-linejoin: round;
+}
+.art .ridge {
+  fill: none;
+  stroke: var(--at-ink);
+  stroke-width: 7;
+  stroke-linecap: round;
+}
+.art .ridge .on,
+.art .time {
+  stroke: var(--at-accent);
+}
+.art .track,
+.art .time,
+.art .halo {
+  fill: none;
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+.art .track {
+  stroke: color-mix(in srgb, var(--at-ink) 10%, var(--at-surface));
+}
+.art .halo {
+  stroke: var(--at-accent);
+  stroke-width: 2.5;
+}
+.art .wire,
+.art .invited {
+  fill: none;
+  stroke: color-mix(in srgb, var(--at-ink) 28%, var(--at-surface));
+  stroke-width: 2;
+}
+.art .invited {
+  stroke: var(--at-accent);
+  stroke-dasharray: 5 5;
+}
+.art .code {
+  fill: var(--at-code);
+  stroke: var(--at-line);
+}
+.art .code-dot {
+  fill: color-mix(in srgb, var(--at-code-ink) 60%, var(--at-code));
+}
+.art text {
+  fill: var(--at-ink);
+  font-size: 24px;
+  font-weight: 500;
+  text-anchor: middle;
+}
+.art .mono {
+  font-family: var(--at-font-mono);
+}
+.art .sans {
+  font-family: var(--at-font-sans);
+  font-size: 20px;
+}
+.art .code-text {
+  fill: var(--at-code-ink);
+}
+
+/* A method page: the head, then the forms beside the last call. */
+.method {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.method > .art {
+  display: none;
+}
+.method > .lede {
+  margin-top: 1rem;
+}
+.sub,
+.warn {
+  max-width: 38rem;
+  margin-top: 0.75rem;
+  color: var(--at-mute);
+  font-size: 1rem;
 }
 .warn {
   color: var(--at-ink);
 }
-form.call,
-.panel,
-.mail,
-.exchange {
-  margin: 0 0 var(--at-rhythm);
-  padding: calc(var(--at-unit) * 2);
-  border: 1px solid var(--at-line);
+.forms {
+  margin-top: 2.5rem;
+  padding: 0 1.5rem;
+  border-radius: 1.5rem;
   background: var(--at-surface);
 }
-form.call + .cost {
-  margin-top: calc(var(--at-rhythm) * -1 + var(--at-unit));
-  margin-bottom: var(--at-rhythm);
+.call {
+  display: grid;
+  justify-items: start;
 }
-.session {
-  margin: var(--at-rhythm) 0;
+/* Margins and not a gap: an empty outcome must add no space below the button. */
+.call > * + *:not(.outcome:empty) {
+  margin-top: 1.125rem;
+}
+.forms > .call,
+.forms > .panel {
+  padding: 1.75rem 0;
+}
+.forms > * + .call,
+.forms > * + .note,
+.forms > * + .panel {
+  border-top: 1px solid var(--at-line);
+}
+.forms > .note + .call {
+  padding-top: 1.25rem;
+  border-top: 0;
+}
+.note {
+  padding-top: 1.75rem;
+  color: var(--at-mute);
+  font-size: 1rem;
+}
+.note:last-child {
+  padding-bottom: 1.75rem;
+}
+.cost {
+  max-width: 34rem;
+  margin-top: -0.75rem;
+  padding-bottom: 1.75rem;
+  color: var(--at-mute);
+  font-size: 0.8125rem;
+  line-height: var(--at-leading-small);
+}
+label {
+  display: grid;
+  gap: 0.375rem;
+  width: 100%;
+  font-size: 0.875rem;
+  font-weight: 500;
+  line-height: var(--at-leading-small);
+}
+/* 16 px or more: a smaller field makes a phone zoom the page. */
+input {
+  width: 100%;
+  height: 3rem;
+  padding: 0 0.875rem;
+  border: 1px solid color-mix(in srgb, var(--at-ink) 48%, var(--at-surface));
+  border-radius: 0.625rem;
+  background: var(--at-surface);
+  color: var(--at-ink);
+  font: 400 1.0625rem / 1.2 var(--at-font-sans);
+  transition: border-color 0.2s ease;
+}
+input:hover {
+  border-color: var(--at-ink);
+}
+input:focus-visible {
+  border-color: var(--at-accent);
+  outline-offset: 0;
+}
+input[name="code"],
+input[name="token"],
+input[name="id"],
+input[name="organizationId"] {
+  font-family: var(--at-font-mono);
+}
+.outcome {
+  font-size: 0.9375rem;
+  font-weight: 500;
+  line-height: var(--at-leading-small);
+}
+
+/* The answer of the API, in the dark slab. */
+.side {
+  display: grid;
+  gap: 1.75rem;
+  align-content: start;
+  margin-top: 1rem;
+}
+.exchange {
+  min-width: 0;
+  padding: 1.75rem 1.5rem;
+  border-radius: 1.5rem;
+  background: var(--at-code);
+  color: var(--at-code-ink);
+}
+pre {
+  min-height: 11rem;
+  max-height: 60vh;
+  margin: 1rem 0 0;
+  overflow: auto;
+  color: color-mix(in srgb, var(--at-code-ink) 62%, var(--at-code));
+  font-size: 0.8125rem;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+pre .call-line,
+pre .text {
+  color: var(--at-code-ink);
+}
+pre .key,
+pre .value {
+  color: color-mix(in srgb, var(--at-accent) 50%, var(--at-code-ink));
+}
+pre .status {
+  padding: 0.125rem 0.5rem;
+  border-radius: 0.375rem;
+  background: var(--at-code-ink);
+  color: var(--at-code);
+  font-weight: 500;
+}
+pre .refused {
+  background: none;
+  box-shadow: inset 0 0 0 1px var(--at-code-ink);
+  color: var(--at-code-ink);
+}
+.session,
+.guide {
+  padding: 0 1.5rem;
 }
 .row {
   display: flex;
   flex-wrap: wrap;
-  gap: calc(var(--at-unit) * 2);
+  gap: 0.75rem;
+  margin-top: 0.875rem;
 }
-.row form.call {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  background: none;
+/* The buttons stay on one line, and each outcome takes the line below. */
+.row .call {
+  display: contents;
 }
-label {
-  display: block;
-  margin: 0 0 calc(var(--at-unit) * 2);
+.row .outcome {
+  order: 1;
+  flex-basis: 100%;
 }
-input {
-  display: block;
-  width: 100%;
-  margin-top: var(--at-unit);
-  padding: var(--at-unit);
-  border: 1px solid var(--at-mute);
-  background: var(--at-paper);
+.row .call > * + *:not(.outcome:empty) {
+  margin-top: 0;
+}
+/* The row gap must not show below the buttons while both outcomes are empty. */
+.row .outcome:empty {
+  position: absolute;
+}
+
+/* The demo authenticator. */
+.panel {
+  display: grid;
+  gap: 0.75rem;
+}
+.panel p {
+  color: var(--at-mute);
+  font-size: 1rem;
+}
+.panel .code code {
   color: var(--at-ink);
-  font: inherit;
-}
-button {
-  padding: var(--at-unit) calc(var(--at-unit) * 2);
-  border: 1px solid var(--at-ink);
-  background: var(--at-ink);
-  color: var(--at-paper);
-  font: inherit;
+  font-size: 3rem;
   font-weight: 500;
-  cursor: pointer;
+  line-height: 1.1;
+  letter-spacing: 0.08em;
 }
-.reset button {
-  border-color: var(--at-line);
-  background: var(--at-surface);
+.panel #totp-secret {
   color: var(--at-ink);
 }
-.identities,
-.methods {
-  margin: 0 0 var(--at-rhythm);
-  padding: 0;
-  list-style: none;
+progress {
+  width: 14rem;
+  max-width: 100%;
+  height: 0.25rem;
+  border: 0;
+  border-radius: 1rem;
+  overflow: hidden;
+  appearance: none;
+  background: color-mix(in srgb, var(--at-ink) 10%, var(--at-surface));
 }
-.identities li,
-.methods li {
-  margin: 0 0 var(--at-unit);
+progress::-webkit-progress-bar {
+  background: transparent;
 }
-pre {
-  margin: 0;
-  padding: calc(var(--at-unit) * 2);
-  overflow-x: auto;
-  white-space: pre-wrap;
-  background: var(--at-code);
-  color: var(--at-code-ink);
+progress::-webkit-progress-value {
+  border-radius: 1rem;
+  background: var(--at-accent);
 }
-.panel code {
-  font-size: var(--at-text-h3);
+progress::-moz-progress-bar {
+  border-radius: 1rem;
+  background: var(--at-accent);
 }
-[hidden] {
-  display: none;
+
+/* The mailbox. */
+.mails,
+.chooser {
+  max-width: calc(var(--at-measure) + 3rem);
+}
+.mails > .lede,
+.chooser > .lede {
+  margin-top: 1rem;
+}
+.again {
+  margin-top: 1.5rem;
+}
+/* minmax(0) lets a long mail link be cut. Without it, the link makes the list wider than the page. */
+.list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  margin-top: 2.5rem;
+}
+.mail {
+  padding: 1.75rem;
+  border-radius: 1.5rem;
+  background: var(--at-surface);
+}
+.mail p + p {
+  margin-top: 1rem;
+}
+.mail .meta {
+  margin: 0.25rem 0 1.25rem;
+  color: var(--at-mute);
+  font-size: 0.875rem;
+}
+.mail code {
+  color: var(--at-ink);
+  font-size: 1.375em;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  user-select: all;
+}
+/* A mail link is a long URL. It shows as one target, with the URL cut on one line. */
+.mail a {
+  display: block;
+  overflow: hidden;
+  padding: 0.875rem 1.125rem;
+  border-radius: 0.875rem;
+  background: color-mix(in srgb, var(--at-accent) 9%, var(--at-surface));
+  color: color-mix(in srgb, var(--at-ink) 72%, var(--at-surface));
+  font-family: var(--at-font-mono);
+  font-size: 0.8125rem;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mail a:hover {
+  background: color-mix(in srgb, var(--at-accent) 15%, var(--at-surface));
+}
+.mail a::before {
+  display: block;
+  color: var(--at-accent-text);
+  font: 500 1.0625rem / 1.5 var(--at-font-sans);
+  content: "Open the link";
+}
+.empty {
+  padding: 2rem 1.75rem 2.5rem;
+  border-radius: 1.5rem;
+  background: var(--at-surface);
+  color: var(--at-mute);
+  text-align: center;
+}
+.empty .art {
+  width: 15rem;
+  max-width: 100%;
+  margin: 0 auto 1rem;
+}
+
+/* The page of the demo provider, and the page of a refused view. */
+.chooser > h1,
+.refused h1 {
+  font-size: var(--at-text-h1);
+  line-height: var(--at-leading-h1);
+}
+.chooser .call {
+  margin-top: 2rem;
+  padding: 1.75rem;
+  border-radius: 1.5rem;
+  background: var(--at-surface);
+}
+.identities {
+  width: 100%;
+}
+.identities li + li {
+  border-top: 1px solid var(--at-line);
+}
+.identities button {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 1rem;
+  width: calc(100% + 1.5rem);
+  min-height: 3.75rem;
+  margin: 0 -0.75rem;
+  padding: 0.5rem 0.75rem;
+  background: none;
+  color: var(--at-ink);
+  font-size: 1.0625rem;
+  text-align: left;
+}
+.identities button:hover {
+  background: color-mix(in srgb, var(--at-ink) 6%, transparent);
+}
+.identities strong {
+  font-weight: 500;
+}
+.identities span {
+  color: var(--at-mute);
+  font-weight: 400;
+  font-size: 1rem;
+}
+.refused main {
+  max-width: calc(var(--at-measure) + 3rem);
+  padding-top: 6rem;
+}
+.refused main p {
+  margin-top: 1rem;
+  color: var(--at-mute);
+}
+
+@media (min-width: 40rem) {
+  .tiles {
+    gap: 1rem;
+  }
+  .tiles li {
+    padding: 0 1.75rem 1.75rem;
+    border-radius: 1.5rem;
+  }
+  .tiles a::after {
+    border-radius: 1.5rem;
+  }
+  .tiles p {
+    font-size: 1rem;
+  }
+  /* Two fields share a row, so a page of five forms stays short. */
+  .forms .call:has(label) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 1rem;
+  }
+  .forms .call > :not(label) {
+    grid-column: 1 / -1;
+  }
+  .forms,
+  .exchange {
+    padding-inline: 2rem;
+  }
+  .session,
+  .guide {
+    padding-inline: 2rem;
+  }
+  .mail,
+  .chooser .call {
+    padding: 2rem;
+  }
+}
+@media (min-width: 64rem) {
+  main {
+    padding-top: 5rem;
+  }
+  .home {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 26rem);
+    column-gap: 3rem;
+  }
+  .home > * {
+    grid-column: 1 / -1;
+  }
+  .home > h1 {
+    grid-column: 1;
+    align-self: end;
+  }
+  .home > .lede {
+    grid-column: 1;
+    align-self: start;
+  }
+  .home > .hero-mark {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .hero-mark .at-mark {
+    width: 24rem;
+    margin: 0 -1.5rem 0 0;
+  }
+  .home > h2 {
+    margin-top: 6rem;
+  }
+  .tiles {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+  /* The magic link is the method to try first: it needs no password and no device. */
+  .tiles li:nth-child(2) {
+    grid-area: span 2 / span 2;
+  }
+  .tiles li:nth-child(2) .art {
+    max-width: none;
+    margin: auto;
+  }
+  .tiles li:nth-child(2) h3 {
+    font-size: var(--at-text-h2);
+  }
+  .tiles li:nth-child(7) {
+    grid-column: span 2;
+  }
+  /* The same height as the drawings beside it, so the three titles align. */
+  .tiles li:nth-child(7) .art {
+    max-width: 14.3125rem;
+  }
+  .tiles li:last-child {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    column-gap: 3rem;
+    padding: 1rem 3rem;
+  }
+  .tiles li:last-child .art {
+    grid-row: 1 / span 2;
+    margin: 1rem auto;
+  }
+  .tiles li:last-child h3 {
+    align-self: end;
+    font-size: var(--at-text-h2);
+  }
+  .method {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 27rem);
+    column-gap: 1.5rem;
+  }
+  .method > * {
+    grid-column: 1;
+  }
+  .method > .art {
+    display: block;
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    align-self: center;
+    justify-self: center;
+    width: 20rem;
+  }
+  .forms {
+    grid-row: 4;
+    align-self: start;
+    margin-top: 3.5rem;
+  }
+  .side {
+    position: sticky;
+    top: 4.75rem;
+    grid-row: 4;
+    grid-column: 2;
+    align-self: start;
+    margin-top: 3.5rem;
+  }
+}
+@media (min-width: 72rem) {
+  .menu {
+    display: none;
+  }
+  /* A wide window shows the list in the header, open or not. */
+  .top nav {
+    position: static;
+    display: block;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    overflow: visible;
+  }
+  .top nav ul {
+    display: flex;
+    gap: 0.25rem;
+  }
+  .top nav a {
+    padding: 0.3125rem 0.625rem;
+    border-radius: 0.5rem;
+    color: var(--at-mute);
+    font-size: 0.875rem;
+    transition: color 0.2s ease;
+  }
+  .top nav a:hover,
+  .top nav a[aria-current="page"] {
+    color: var(--at-ink);
+  }
+}
+/* The browser fades one page into the next. */
+@media (prefers-reduced-motion: no-preference) {
+  @view-transition {
+    navigation: auto;
+  }
 }

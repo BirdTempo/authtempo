@@ -6,16 +6,16 @@ const ORG = { name: "organizationId", label: "Id of the organization", type: "te
 export const organizationsPage: PageBody = {
   script: "organizations",
   body: () => html`<p class="lede">Make an organization, then invite a second address. Sign in first.</p>
-<p>The invitation goes to the mailbox. Sign in as the second address to accept it.</p>
-${callForm(
-  "create",
-  "Make an organization",
-  [
-    { name: "name", label: "Name", type: "text" },
-    { name: "slug", label: "Slug", type: "text" },
-  ],
-  "Make it",
-)}
+<p class="sub">The invitation goes to the mailbox. Sign in as the second address to accept it.</p>
+<div class="forms">${callForm(
+    "create",
+    "Make an organization",
+    [
+      { name: "name", label: "Name", type: "text" },
+      { name: "slug", label: "Slug", type: "text" },
+    ],
+    "Make it",
+  )}
 ${callForm("list", "Your organizations", [], "List the organizations")}
 ${callForm(
   "invite",
@@ -23,5 +23,5 @@ ${callForm(
   [ORG, { name: "email", label: "Email", type: "email" }],
   "Send the invitation",
 )}
-${callForm("activate", "Set the active organization", [ORG], "Set it")}`,
+${callForm("activate", "Set the active organization", [ORG], "Set it")}</div>`,
 };

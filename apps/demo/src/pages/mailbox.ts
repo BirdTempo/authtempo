@@ -1,5 +1,6 @@
 import { type Html, html } from "../html.js";
 import type { DemoMail } from "../mail.js";
+import { ART } from "./art.js";
 import type { PageBody, PageState } from "./layout.js";
 
 /** A URL in a mail text. The end stops before a space, a quote, or an angle bracket. */
@@ -59,6 +60,6 @@ export const mailboxPage: PageBody = {
   body: (
     s: PageState,
   ) => html`<p class="lede">The mails of your sandbox, newest first. Only your sandbox can read them.</p>
-<p><a href="/mailbox">Read the mailbox again</a></p>
-${s.mail.length === 0 ? html`<p class="empty">The mailbox is empty. Ask for a link or a code on a method page.</p>` : s.mail.map((m) => mailHtml(m, s.origin))}`,
+<p class="again"><a class="button" href="/mailbox">Read the mailbox again</a></p>
+<div class="list">${s.mail.length === 0 ? html`<div class="empty">${ART["/mailbox"] ?? ""}<p>The mailbox is empty. Ask for a link or a code on a method page.</p></div>` : s.mail.map((m) => mailHtml(m, s.origin))}</div>`,
 };

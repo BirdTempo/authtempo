@@ -1,5 +1,6 @@
 import { DEMO_LIMITS, type GateLimit } from "../facts.js";
 import { html } from "../html.js";
+import { MARK } from "./art.js";
 import { utcTime } from "./layout.js";
 
 /** Each refusal of the Worker or of a sandbox that a browser can meet on a page view. */
@@ -85,8 +86,8 @@ export function refusedPage(status: number, refusal: Refusal, retryAt: number): 
 <link rel="stylesheet" href="/assets/tokens.css">
 <link rel="stylesheet" href="/assets/demo.css">
 </head>
-<body>
-<header class="top"><a class="brand" href="/">authtempo demo</a></header>
+<body class="refused">
+<header class="top"><div class="bar"><a class="brand" href="/">${MARK}authtempo demo</a></div></header>
 <main>
 <h1>${title}</h1>
 ${lines.map((line) => html`<p>${line}</p>`)}

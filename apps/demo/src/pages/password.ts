@@ -4,17 +4,17 @@ import { callForm, type PageBody } from "./layout.js";
 export const passwordPage: PageBody = {
   script: "password",
   body: () => html`<p class="lede">Sign up with an address and a password. The demo sends a link to the mailbox.</p>
-<p>Open the link in the mailbox to prove the address. Then sign in with the password.</p>
-${callForm(
-  "sign-up",
-  "Sign up",
-  [
-    { name: "email", label: "Email", type: "email", autocomplete: "email" },
-    { name: "password", label: "Password", type: "password", autocomplete: "new-password" },
-    { name: "name", label: "Name", type: "text", autocomplete: "name", optional: true },
-  ],
-  "Sign up",
-)}
+<p class="sub">Open the link in the mailbox to prove the address. Then sign in with the password.</p>
+<div class="forms">${callForm(
+    "sign-up",
+    "Sign up",
+    [
+      { name: "email", label: "Email", type: "email", autocomplete: "email" },
+      { name: "password", label: "Password", type: "password", autocomplete: "new-password" },
+      { name: "name", label: "Name", type: "text", autocomplete: "name", optional: true },
+    ],
+    "Sign up",
+  )}
 ${callForm(
   "sign-in",
   "Sign in",
@@ -30,7 +30,7 @@ ${callForm(
   [{ name: "email", label: "Email", type: "email", autocomplete: "email" }],
   "Send the reset link",
 )}
-<p>The reset link in the mailbox opens a page of its own. You can also copy the token of the link into this form.</p>
+<p class="note">The reset link in the mailbox opens a page of its own. You can also copy the token of the link into this form.</p>
 ${callForm(
   "reset",
   "Reset the password",
@@ -53,5 +53,5 @@ ${callForm(
     { name: "newPassword", label: "New password", type: "password", autocomplete: "new-password" },
   ],
   "Change the password",
-)}`,
+)}</div>`,
 };
