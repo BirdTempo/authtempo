@@ -232,8 +232,27 @@ async function route(
   });
 }
 
+/**
+ * The same path at DEMO_ORIGIN for a request over plain http, or null for a
+ * request over https. The sandbox cookie is Secure, so a browser refuses it
+ * over http. Without this step each http visit makes a sandbox, goes to the
+ * same http page with no cookie, and makes the next one, until the address has
+ * no sandbox left in the hour. The zone setting "Always Use HTTPS" can do the
+ * same step, but the limit must hold when that setting changes. 308 keeps the
+ * method.
+ */
+function toHttps(request: Request, env: Cloudflare.Env): Response | null {
+  const url = new URL(request.url);
+  if (url.protocol !== "http:") return null;
+  const location = `${env.DEMO_ORIGIN}${url.pathname}${url.search}`;
+  return new Response(null, { status: 308, headers: { location } });
+}
+
 export default {
   async fetch(request, env): Promise<Response> {
+    // Before each count: this answer reads no store and makes no sandbox.
+    const secure = toHttps(request, env);
+    if (secure !== null) return withPageHeaders(secure);
     const { pathname } = new URL(request.url);
     // A file of the build. public/_headers sets the headers of these answers.
     if (ASSET_PREFIXES.some((p) => pathname.startsWith(p))) return env.ASSETS.fetch(request);
